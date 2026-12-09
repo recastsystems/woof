@@ -18,6 +18,7 @@ from woof.hex.device_memory_release import (
     LMEM_KNOB,
     LMEM_MIN_FRAME_KNOB,
     LMEM_WAIT_KNOB,
+    MEMORY_PEAK_KNOB,
     POOL_KNOB,
     POOL_MIN_BYTES_KNOB,
     DevicePhaseRelease,
@@ -332,6 +333,28 @@ def test_card_pressure_is_read_at_most_once_a_second_per_card():
         pool.held = pool.used + 400
     assert len(reads) == 2 and pool.held == pool.used
     assert release.receipt()["pool_release"]["releases"] >= 1
+
+
+def test_experimental_card_peak_uses_fresh_pressure_samples():
+    from woof.hex.device_memory_release import POOL_PRESSURE_RECHECK_SECONDS
+
+    cp, pool, runtime = _fake_cp()
+    now = [100.0]
+    reads = []
+    runtime.memGetInfo = lambda: (reads.append(1), (runtime.free_bytes, runtime.total_bytes))[1]
+    assert "sampled_card_memory" not in DevicePhaseRelease(cp, environ={}).receipt()
+    release = DevicePhaseRelease(cp, environ={MEMORY_PEAK_KNOB: "1"}, clock=lambda: now[0])
+    for seconds, used_gib in ((0, 6), (0, 12), (POOL_PRESSURE_RECHECK_SECONDS, 9),
+                              (2 * POOL_PRESSURE_RECHECK_SECONDS, 8)):
+        now[0] = 100.0 + seconds
+        runtime.free_bytes = runtime.total_bytes - (used_gib << 30)
+        pool.used, pool.held = used_gib << 29, used_gib << 30
+        with release.phase("slot:pbl"):
+            pool.held = pool.used + 400
+    assert len(reads) == 3
+    sampled = release.receipt()["sampled_card_memory"]
+    assert sampled["peak_used_bytes_by_device"] == {0: 9 << 30}
+    assert sampled["cupy_pool_at_peak_by_device"] == {0: {"live_bytes": 9 << 29, "idle_bytes": 9 << 29}}
 
 
 _GIB = 1 << 30

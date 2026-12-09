@@ -19,6 +19,7 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
   65 |   1  |   0  |      | SNOW     | kg m-2  | Water equivalent of snow (W_SNOW)        |  0  |  1  | 60  |  1  |
   66 |   1  |   0  |      | SNOWH    | m       | Physical snow depth (H_SNOW)             |  0  |  1  | 11  |  1  |
   91 |   1  |   0  |      | SEAICE   | proprtn | Sea-ice area fraction (FR_ICE)           | 10  |  2  |  0  |  1  |
+ 224 |   1  |   0  |      | ICONSOIL | -       | ICON soil type (SOILTYP, TERRA 1-10)     |  2  |  3  | 196 |  1  |
   85 | 112  |   1  |   0  | SOILT001 | K       | T_SO node 0.5 cm (TERRA layer 0-1 cm)    |  2  |  3  | 18  | 106 |
   85 | 112  |   2  |   0  | SOILT002 | K       | T_SO node 2 cm (layer 1-3 cm)            |  2  |  3  | 18  | 106 |
   85 | 112  |   6  |   0  | SOILT006 | K       | T_SO node 6 cm (layer 3-9 cm)            |  2  |  3  | 18  | 106 |
@@ -63,3 +64,6 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 #  dewpoint (scratch); the writer derives RH.  Pressure-level RELHUM is over
 #  water, so the dwd row leaves the over-ice conversion off.
 #  Geopotential FI becomes HGT through the GEOPT rule.
+#  ICONSOIL is the ICON soil type SOILTYP (TERRA types 1-10, discipline 2
+#  category 3 parameter 196, remapped nearest). Only the gfs_v17 start reads
+#  it (hexcore/gfs_v17_rows/icon.py), for the TERRA soil-water knots.

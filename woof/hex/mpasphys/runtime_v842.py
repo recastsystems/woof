@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 from time import perf_counter
 from typing import Any
@@ -24,6 +25,20 @@ from .driver_v842 import interval_seconds
 from .native_backend import NativePhysics
 from .pool_v842 import NativePoolHydration
 from .session_v842 import NativePhysicsSession, native_working_directory
+
+
+def _upload_initialized_scalars(cp, target, source, *, max_bytes=16 << 20):
+    """Copy the initialized registry words by level slabs into the resident state."""
+    if not source.size:
+        return
+    if target.shape != source.shape:
+        raise ValueError(f'initialized scalar shape {source.shape} does not fit {target.shape}')
+    level_bytes = source.shape[-1] * source.dtype.itemsize
+    levels = max(1, max_bytes // level_bytes)
+    for field in range(source.shape[0]):
+        for first in range(0, source.shape[1], levels):
+            slab = (field, slice(first, first + levels))
+            target[slab] = cp.asarray(source[slab])
 
 
 def commit_outer_scalar_groups(session, atmosphere, cp):
@@ -91,7 +106,7 @@ class ResidentNativeCoupling:
     """Hold outer sources and hand transport to native; mpas_atm_time_integration.F:2140-2816."""
 
     # MPAS outer-step coupling ownership: mpas_atm_time_integration.F:2140-2816.
-    def __init__(self, session, dycore, geometry, names):
+    def __init__(self, session, dycore, geometry, names, *, single_process=False):
         self.session, self.dycore = session, dycore
         self.geometry, self.names = geometry, tuple(names)
         self.cp = dycore.cp
@@ -106,6 +121,7 @@ class ResidentNativeCoupling:
             cache_dir=Path(dycore.cache.cache_directory)/'mpasphys')
         self.sources = None
         self.transport = None
+        self.single_process = single_process
         # A limited-area run's dycore carries native's garbage column (nCells+1, nEdges+1); the physics pools hold the
         # entity extent.  None on a closed mesh, where every array below keeps its global path.
         self.regional = getattr(dycore, 'regional_v841', None)
@@ -359,13 +375,15 @@ class ResidentNativeCoupling:
         from ..cuda_physics_v841 import CudaMpasStageSourcesV842
         cp = self.cp
 
-        from ..turbo_controls import fwd_speed_enabled as _fwd_pad_reg
-        _fast_pad = bool(_fwd_pad_reg())
+        from ..turbo_controls import fwd_speed_enabled, inline_scrub_enabled
+        _fast_pad = bool(fwd_speed_enabled())
         _pad_cache = None
         if _fast_pad:
             _pad_cache = getattr(self, '_fast_regional_pad_bufs', None)
             if _pad_cache is None:
                 _pad_cache = self._fast_regional_pad_bufs = {}
+
+        inline_scrub = inline_scrub_enabled()
 
         def pad(slot_name, value, like):
             if value is None or value.shape == like.shape:
@@ -378,12 +396,15 @@ class ResidentNativeCoupling:
                 if buf is None or buf.shape != like.shape or buf.dtype != value.dtype:
                     buf = cp.empty(like.shape, dtype=value.dtype)
                     _pad_cache[slot_name] = buf
-                buf[..., :value.shape[-1]] = value
-                buf[..., -1] = 0
-                return buf
-            padded = cp.zeros(like.shape, dtype=value.dtype)
-            padded[..., :value.shape[-1]] = value
-            return padded
+            elif inline_scrub:
+                buf = cp.empty(like.shape, dtype=value.dtype)
+            else:
+                padded = cp.zeros(like.shape, dtype=value.dtype)
+                padded[..., :value.shape[-1]] = value
+                return padded
+            buf[..., :value.shape[-1]] = value
+            buf[..., -1] = 0
+            return buf
 
         return CudaMpasStageSourcesV842(pad('rho', sources.rho, state.rho),
                                         pad('rho_u', sources.rho_u, saved.normal_velocity),
@@ -470,6 +491,16 @@ class ResidentNativeCoupling:
             cached = self._boundary_columns = self.cp.asarray(regional.bdy_mask_cell) > 0
         return cached
 
+    def boundary_forcing_selector(self, mask):
+        """Experimental: reuse the fixed rank's boundary indices instead of scanning the mask each step."""
+        if (os.environ.get('WOOF_HEX_CACHE_BOUNDARY_FORCING_INDICES') != '1'
+                or getattr(self.dycore, 'halo_exchanger_v841', None) is None):
+            return mask
+        cached = getattr(self, '_boundary_forcing_indices', None)
+        if cached is None or cached[0] is not mask:
+            cached = self._boundary_forcing_indices = (mask, self.cp.flatnonzero(mask))
+        return cached[1]
+
     def solve_cells(self):
         """Columns physics owns: the dycore's on a closed mesh, the entity extent (no garbage column) on a region."""
         if getattr(self, 'regional', None) is not None:
@@ -510,8 +541,8 @@ class ResidentNativeCoupling:
         if boundary is not None:
             # LB1 (see boundary_forcing_columns): the convective closure reads no boundary-zone relaxation as
             # resolved advection.  ``rate`` is the dycore's own array, so the theta forcing is copied first.
-            from ..turbo_controls import fwd_speed_enabled as _fwd_bdy
-            if _fwd_bdy():
+            from ..turbo_controls import fwd_speed_enabled, inline_scrub_enabled
+            if fwd_speed_enabled():
                 _z0 = self.cp.float32(0.0)
                 rth = self.cp.where(boundary, _z0, rth)
                 if convection in ('cu_grell_freitas', 'cu_ntiedtke'):
@@ -519,8 +550,17 @@ class ResidentNativeCoupling:
             else:
                 if rate is not None:
                     rth = rth.copy()
-                rth[:, boundary] = 0
-                rqv[:, boundary] = 0
+                if inline_scrub_enabled():
+                    # CuPy boolean indexing reads the selected count back to the host.
+                    indices = getattr(self, '_boundary_column_indices', None)
+                    if indices is None:
+                        indices = self._boundary_column_indices = self.cp.flatnonzero(boundary)
+                    rth[:, indices] = 0
+                    rqv[:, indices] = 0
+                else:
+                    columns = self.boundary_forcing_selector(boundary)
+                    rth[:, columns] = 0
+                    rqv[:, columns] = 0
         atmosphere=self.dycore.atmosphere
         candidate=DeviceAtmosphere(atmosphere.mesh,state,atmosphere.vertical,
                     atmosphere.reference,saved,atmosphere.terrain,atmosphere.h2d)
@@ -841,8 +881,10 @@ def native_stream_filename(stream, out, start):
             with target.open('rb') as actual, Path(source).open('rb') as expected:
                 if hashlib.file_digest(actual,'sha256').digest()!=hashlib.file_digest(expected,'sha256').digest():
                     raise ValueError(f'native staged stream input already differs: {target}')
-        else:
-            shutil.copyfile(source,target)
+        else:   # whole or absent, never half written: same-host rank threads stage into one directory
+            partial=target.with_name(f'.{target.name}.{os.getpid()}.{threading.get_ident()}')
+            shutil.copyfile(source,partial)
+            os.replace(partial,target)
     return str(template)
 
 
@@ -930,9 +972,10 @@ class StepRecordWriter:
     receipt (``json.dumps(indent=2)``, three stage rows a step, so quadratic in
     the run) and opened and appended ``physics-calls.jsonl`` on the one host
     thread that issues the card's work, every step.  The WOOF-ArWen route hands
-    its receipts to a background writer.  Here the call log lines are
-    serialised on the step thread (the driver reuses its call list) and
-    appended in order by one writer thread; the receipt is serialised at most
+    its receipts to a background writer. By default, the step thread
+    serialises the reused driver call list. With inline scrub enabled it
+    sends a snapshot for the writer to serialise. The writer appends records
+    in order. The receipt is serialised at most
     every ``WOOF_HEX_RECEIPT_EVERY_SECONDS`` (30 s; 0 = every step) and at
     step 1, stops and the end, and written by the same thread with an atomic
     rename.  The call log's bytes are unchanged; ``close`` drains both before
@@ -962,20 +1005,22 @@ class StepRecordWriter:
             try:
                 if item is None:
                     return
-                kind, path, text = item
+                kind, path, payload = item
                 if self._error is not None:
                     continue
-                if kind == 'append':
+                if kind in ('append', 'append_calls'):
                     handle = self._handles.get(path)
                     if handle is None:
                         handle = self._handles[path] = Path(path).open('a')
-                    handle.write(text)
+                    if kind == 'append_calls':
+                        payload = json.dumps(payload) + '\n'
+                    handle.write(payload)
                 elif kind == 'flush':
                     for handle in self._handles.values():
                         handle.flush()
                 else:
                     temporary = Path(str(path) + '.partial')
-                    temporary.write_text(text)
+                    temporary.write_text(payload)
                     os.replace(temporary, path)
             except BaseException as error:  # reported on the step thread at the next call
                 self._error = error
@@ -991,6 +1036,12 @@ class StepRecordWriter:
         self._raise()
         self.lines += 1
         self._queue.put(('append', str(path), line))
+
+    def append_calls(self, path, *, step, calls):
+        """Queue a snapshot of the driver's append-only call rows for this step."""
+        self._raise()
+        self.lines += 1
+        self._queue.put(('append_calls', str(path), dict(step=step, calls=tuple(calls))))
 
     def receipt(self, path, receipt, *, force=False):
         """Serialise ``receipt`` now if forced or due; the file write happens on the writer thread."""
@@ -1067,6 +1118,32 @@ def moving_publication_due(moving, *, step, steps, dt):
         return False
     model_seconds = float(getattr(moving, 'offset_seconds', 0.0) or 0.0) + step * dt
     return not model_seconds % frame
+
+
+def moving_host_pools_due(moving, *, step, steps, dt):
+    """Whether the host pool mirrors must be published after ``step``: a moving step that reads them
+    (``moving_publication_due``) for anything other than a checkpoint seal.
+
+    A seal reads the card's words itself (moving_v842.SealedPools); a tracker frame (a frame step with a
+    controller), the final export and step 0 still read the host pools.  THE COST THIS REMOVES (seal-mem,
+    21 Nov 2026): every checkpoint step downloaded every resident pool into the host pools, whose pages the run
+    never touches otherwise, so the first seal kept them resident for the rest of the run (0.55 GiB on the lead
+    rank of the two-host 43,324-cell disc; 13.6 GiB on four ranks of one box) and each seal held the pools twice.
+    """
+    if not moving_publication_due(moving, step=step, steps=steps, dt=dt):
+        return False
+    checkpoint_due = getattr(moving, 'checkpoint_due', None)
+    if step == 0 or checkpoint_due is None or not checkpoint_due(step, dt):
+        return True
+    route = getattr(moving, 'route', moving)
+    if step >= steps and getattr(route, 'export_path', None):
+        return True
+    control = getattr(moving, 'control', None)
+    frame = float(getattr(moving, 'frame_seconds', 0.0) or 0.0)
+    if control is None or frame <= 0.0:
+        return False
+    model_seconds = float(getattr(moving, 'offset_seconds', 0.0) or 0.0) + step * dt
+    return step >= steps or not model_seconds % frame
 
 
 def moving_columns_due(moving, *, step, steps, dt):
@@ -1735,6 +1812,15 @@ def open_limited_area_dycore(arguments, layout, mesh, grid, profiles, state, ref
         les_dissipation=les, driver_type=driver_type)
 
 
+def _commit_dycore_atmosphere(dycore, atmosphere):
+    dycore.atmosphere = atmosphere
+    regional = getattr(dycore, 'regional_v841', None)
+    if regional is not None:
+        # The boundary runtime reads the same fixed geometry from each step's
+        # atmosphere. Release its reference to the initial state and diagnostics.
+        regional.atmosphere = atmosphere
+
+
 def limited_area_receipt(arguments, dycore, coupling=None):
     """What drove the boundary, for the run's receipt."""
     runtime = dycore.regional_v841
@@ -1811,6 +1897,9 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
     receipt_path = (out/'native-physics-receipt.json' if execution is None
                     else execution.receipt_path(out))
     resumed = moving is not None and moving.carrier is not None
+    if (getattr(config, 'mynn_cadence_seconds', None) is not None
+            and layout.configs['config_do_restart'] and not resumed):
+        raise ValueError('MYNN cadence requires a continuation checkpoint to restore the held rates and call phase')
     # RP6 (correct mode with config_pbl_interval). Breakage this refusal prevents: the surface precipitation
     # window (precip_window_v842) lives on the device and the pristine Registry restart stream cannot hold it, so
     # a native-file restart would silently drop the precipitation that fell since the last land-surface call.
@@ -2012,6 +2101,11 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
     if _fwd_speed_rt():
         from ..cuda_regional_forecast_fast_v841 import install_fast_native_dycore
         install_fast_native_dycore(dycore)
+    else:
+        # Scalar sub-steps past a vertical Courant number of 1 on a global one-card dycore (woof.hex.scalar_substep);
+        # a regional dycore is left as it is.
+        from .. import scalar_substep as _ss_rt
+        _ss_rt.install(dycore)
     from woof.hip_backend import active as hip_active
     if hip_active():
         # from_host has finished uploading these initial conditions. No later
@@ -2167,16 +2261,18 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
             receipt['limited_area_sentinels']=remap_limited_area_sentinels(native,layout)
         from .streams_output_v842 import PhysicsStreams, output_inventory
         receipt['missing_fields']=output_inventory(streams,layout)
-        coupling=ResidentNativeCoupling(session,dycore,geometry,names)
+        coupling=ResidentNativeCoupling(session,dycore,geometry,names, single_process=execution is None)
         if chemistry is not None:
             coupling.chemistry=chemistry
             dycore.chemistry=chemistry
-        from ..stochastic import resolve_options, StochasticPhysics, RRFS_V2_ENSEMBLE
+        from ..stochastic import route_options, StochasticPhysics
         stochastic_path = getattr(arguments, 'physics_namelist', None)
-        # The RRFS suite route resolves --sppt/--skeb from NOAA's RRFS v2 ensemble settings.
-        stochastic_config = resolve_options(getattr(arguments, 'stochastic', None),
+        # Every RRFS suite row (hrrrv5 runs on mpasphys_rrfs_44c0849) resolves --sppt/--skeb from NOAA's RRFS v2
+        # ensemble settings (stochastic.route_base).  The forecast door has already resolved the run's configuration
+        # with the same base (forecast_door.bind_route_stochastic), so this resolve returns that configuration.
+        stochastic_config = route_options(getattr(arguments, 'stochastic', None),
             None if stochastic_path is None else Path(stochastic_path).read_text(),
-            base=RRFS_V2_ENSEMBLE if getattr(config, 'table_key', None) == 'mpasphys_rrfs' else None)
+            table_key=getattr(config, 'table_key', None))
         stochastic_restart = None if not resumed else moving.carrier.get('stochastic')
         if stochastic_config.enabled:
             partition = getattr(execution, 'stochastic_partition', None)
@@ -2228,6 +2324,9 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                 value=dycore.cp.array(value,copy=True)
                 value[...,-1]=0
             session.put('diag',name,value)
+        # The final regional image was needed only for initialization. The
+        # dycore retains its own reference and the Registry has a host copy.
+        del value
         session.put('mesh','zz',dycore.atmosphere.vertical.zz)
         session.put('mesh','dss',dycore.atmosphere.vertical.dss)
         session.put('mesh','edgeNormalVectors',mesh.arrays['edgeNormalVectors'].T)
@@ -2294,6 +2393,9 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
             output=output_lifetime.enter_context(streams_type(session,streams,out,final_time=stop,
                 diagnostics=diagnostics,
                 history_from_minutes=getattr(arguments, 'history_from_minutes', 0.0)))
+            if not rank_execution and getattr(moving, 'fixed_mesh', False):
+                moving.open_checkpoint_writer()
+                output_lifetime.callback(moving.close_checkpoint_writer)
             # A fresh run on its own mesh that only writes checkpoints (checkpoint_v842 CheckpointRoute.fixed_mesh, no
             # carrier) moves nothing: correct mode completes its initial frame like a plain run.  THE BREAKAGE THIS
             # FIXES (fix/hex-ckpt-surface-fields): every fresh --checkpoint-hours run, DA background forecasts included,
@@ -2335,16 +2437,12 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                 output.extra_history=chemistry.history_fields
                 output.extra_history_attrs={'CHEMISTRY':chemistry.history_attribute()}
             receipt['output_metadata']=getattr(output,'metadata_receipt',None)
-            initialized_scalars = dycore.cp.asarray(native.get_field('state','scalars')[...,:-1])
+            initialized_scalars = native.get_field('state','scalars')[...,:-1]
             registry_scalars = coupling._registry_rows(dycore.atmosphere.state.scalars)
             if limited_area:
                 # The garbage column (the last) keeps the regional dycore's own word.
-                registry_scalars[..., :initialized_scalars.shape[-1]] = initialized_scalars
-            else:
-                registry_scalars[...] = initialized_scalars
-            # The initial-scalars upload is spent once copied.  THE BREAKAGE THIS PREVENTS: as a local of this
-            # function it stayed allocated for the whole forecast, a scalars-sized block (3 KB per cell on hrrrv5,
-            # 0.9 GB on the largest conus3km rank of 8) under every phase (device-memory census, 2026-10-28).
+                registry_scalars = registry_scalars[..., :initialized_scalars.shape[-1]]
+            _upload_initialized_scalars(dycore.cp, registry_scalars, initialized_scalars)
             del initialized_scalars, registry_scalars
             if resident:
                 ResidentPhysicsGlue = resident_glue_type(config)
@@ -2359,6 +2457,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                 steps=steps, out=out, execution=execution, carried=wave_carrier,
                 weights=physics_map if physics_map is not None else getattr(moving, 'wave_weights', None),
                 source_carrier=None if not resumed else moving.carrier, clock_offset=wave_offset)
+            if getattr(session, 'ocean_coupled', None) is not None and execution is not None:
+                session.ocean_coupled.bind_execution(execution)
             if (wave_binding is None) != (wave_carrier is None) and resumed:
                 raise ValueError('wave mode differs between checkpoint and resumed forecast')
             if getattr(arguments, 'wind_farms', None) not in (None, '', 'off'):
@@ -2382,8 +2482,14 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
             # THE BREAKAGE THE MULTI-RANK EXCLUSION PREVENTS: a gathered (samehost) or class (LTS) frame is written
             # by rank/class 0 from every rank's words, but each validator sees only its own rank's checks, so a
             # refused state on another rank could reach that file; those executions keep the forecast-thread wait.
-            output.output_validator = deferred_checks.output_validator if execution is None else None
-            host_check_wait = execution is not None
+            writer_checks = execution is None or (
+                not rank_execution and type(output) is PhysicsStreams
+                and getattr(execution, 'history_writer_checks', False)
+                and os.environ.get('WOOF_HEX_ASYNC_OUTPUT_CHECKS') == '1')
+            output.output_validator = deferred_checks.output_validator if writer_checks else None
+            host_check_wait = not writer_checks
+            if execution is not None and writer_checks:
+                receipt['output_validation'] = dict(history='background writer', pool_readers='forecast thread')
             output_lifetime.enter_context(collecting(deferred_checks))
             output_lifetime.push(deferred_checks.prefer_earlier)
             if execution is not None:
@@ -2406,6 +2512,8 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                                                 if ('state', 'index_qv') in layout.indices else None))
             session.nest_look = nest_look
             balance=balance_series_sampler(arguments,layout,names,grid.vertical_grid,dycore,out)
+            from ..turbo_controls import inline_scrub_enabled
+            inline_scrub = inline_scrub_enabled()
             records = StepRecordWriter()
             output_lifetime.callback(records.close)
             receipt['step_records'] = records.summary()
@@ -2466,12 +2574,13 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                             callback = diagnostics.prepare_step(step=step, dt=dt)
                             if callback is not None:
                                 acoustic_output['acoustic_output_callback'] = callback
-                        if les is not None:
+                        if les is not None and les.frame['les_surface_opt'] == 2:
                             # les_surface='varying' reads the physics fluxes
                             # (mpas_atm_dissipation_models.F:919,1533-1534).
-                            for name in ('ustm','hfx','qfx'):
-                                if ('diag_physics',name) in native._fields:
-                                    les.set(name,session.field('diag_physics',name))
+                            les.set_surface_fluxes({
+                                name: session.field('diag_physics',name) for name in ('ustm','hfx','qfx')
+                                if ('diag_physics',name) in native._fields
+                            })
                         # Registry's qv group exists in the dry suite too. Native
                         # always computes the moist coefficients from that active
                         # group (mpas_atm_time_integration.F:2125-2152).
@@ -2480,7 +2589,7 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                                 physics_post_transport_callback=coupling.post_transport,
                                 physics_mass_loading_count=layout.indices['state','moist_end'],
                                 **acoustic_output)
-                        dycore.atmosphere=result.atmosphere
+                        _commit_dycore_atmosphere(dycore, result.atmosphere)
                         if chemistry is not None:
                             with timed_stage(receipt['stage_timings'], 'chemistry', timeline='post.forecast_process.native.chemistry',
                                              parallelism={'device':'GPU','cards':1,'host_threads':1}):
@@ -2512,13 +2621,17 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                         receipt['iau']=coupling.iau.receipt()
                     if les is not None:
                         receipt['les_execution']=les.receipt(step)
-                    records.append(calls_path, json.dumps(dict(step=step,calls=session.driver.calls))+'\n')
+                    if inline_scrub:
+                        records.append_calls(calls_path, step=step, calls=session.driver.calls)
+                    else:
+                        records.append(calls_path, json.dumps(dict(step=step,calls=session.driver.calls))+'\n')
                 if balance is not None:
                     # Step 0 is the initial state; then every step, as the ArWen route samples its macro steps.
                     balance.sample(balance.view, float(step)*float(dt), dycore.cp)
                     receipt['balance_series']=dict(path=str(balance.path),rows=len(balance.rows))
                 moving_pools = moving_publication_due(moving, step=step, steps=steps, dt=dt)
                 moving_columns = moving_pools or moving_columns_due(moving, step=step, steps=steps, dt=dt)
+                moving_host_pools = moving_pools and moving_host_pools_due(moving, step=step, steps=steps, dt=dt)
                 publish = native_publication_required(native, streams, step=step, steps=steps,
                     moving=moving if moving_columns else None, lazy=lazy_publication,output=output,
                     when=output.current_time(step=step,dt=dt))
@@ -2556,7 +2669,13 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
                         # views, a moving carrier only at a frame or its last
                         # step (moving_publication_due). Ordinary stream capture
                         # reads device buffers directly and never needs this copy.
-                        if consumer_publication or moving_pools:
+                        checkpoint_publication = getattr(moving, 'defer_pool_publication', None)
+                        defer_checkpoint = (moving_pools and not consumer_publication and not rank_execution
+                            and resident and type(output) is PhysicsStreams and checkpoint_publication is not None
+                            and checkpoint_publication(step, steps=steps, dt=dt, session=session, dycore=dycore))
+                        if defer_checkpoint:
+                            timing['pools_download_deferred_to_checkpoint'] = True
+                        elif consumer_publication or moving_host_pools:
                             session.publish()
                             timing['pools_downloaded'] = True
                         writing = perf_counter()
@@ -2609,6 +2728,9 @@ def _run_native_dynamics(arguments, config, layout, payload, streams, library,
             output.close()
             if getattr(session, 'ocean_pwp', None) is not None:
                 receipt['ocean_pwp'] = session.ocean_pwp.receipt()
+            if getattr(session, 'ocean_coupled', None) is not None:
+                session.ocean_coupled.log_final_books()
+                receipt['ocean_coupled'] = session.ocean_coupled.receipt()
             tc = getattr(session.device_pools, 'tc_exchange', None)
             if tc is not None:
                 from woof.tc.receipt import receipt as tc_receipt

@@ -614,7 +614,7 @@ def test_a_fresh_install_makes_its_venv_on_the_python314t_already_on_path(tmp_pa
     # cftime 1.6.6 has no cp314t wheel; 1.6.5 does, and only --prefer-binary picks it.
     assert _engine_install(rows) == ['-m', 'pip', 'install', '--prefer-binary', '-e', '.[gpu-cu13,render]']
     # The engine re-runs itself with PYTHON_GIL=0; the installer never exports it,
-    # because a Python with the lock refuses to start when it sees PYTHON_GIL=0.
+    # because a Python 3.13+ with the lock refuses to start when it sees PYTHON_GIL=0.
     assert all(row.get('python_gil') is None for row in rows)
     assert not any(row['kind'] in ('uv', 'curl', 'uv-installer') for row in rows)
 

@@ -311,7 +311,9 @@ def append_runtime_surface_records(path, *, adapter, cycle, lead, host,
         from woof.fetch import select_fetch_engine
         binary = select_fetch_engine("rust", progress=progress).binary
     from woof.fetch import RW_FETCH_SOURCES, count_grib2_messages
+    from woof.filesystem_paths import replace_file_with_retry
     evidence = []
+    appended = False
     path = Path(path)
     with tempfile.TemporaryDirectory(prefix=".runtime-surface-", dir=path.parent) as scratch:
         root = Path(scratch)
@@ -375,11 +377,21 @@ def append_runtime_surface_records(path, *, adapter, cycle, lead, host,
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
                 source.seek(0)
                 shutil.copyfileobj(source, target)
+            appended = True
             evidence.append({"field": name, "units": units, "selector": selector,
                              "numeric_selector": dict(numeric_selector),
                              "source_file": entry["name"], "url": entry["grib_url"],
                              "sha256": digest, "bytes": field.stat().st_size,
                              "fetch_mode": entry["mode"],
                              "source_file_sha256": entry["sha256"]})
-        os.replace(combined, path)
+        if appended:
+            # Not a bare os.replace: on Windows that refuses ("[WinError 5]
+            # Access is denied") whenever any other handle is open on the
+            # soil file at that instant (a virus scan of the 400 MB file
+            # rw_fetch just closed, an indexer, a stat), and the whole fetch
+            # stopped on it (GitHub issue #6).  The helper renames with
+            # POSIX semantics, which such handles do not block, and backs
+            # off for about 4 s against one that does.  A lead whose every
+            # field fell back appended nothing and is left as fetched.
+            replace_file_with_retry(combined, path)
     return evidence

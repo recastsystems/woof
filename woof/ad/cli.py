@@ -10,15 +10,15 @@ again on one offered kernel of each physics family that woof.ad's generator
 reaches among woof's own kernels (woof.ad.reach; docs/ad.md, "Reach").
 Every shipped derivative kernel names the card architectures its checks ran on
 ("proven_on" in MANIFEST.json and REACH.json); the command prints this card's
-architecture and warns once when a kernel was not checked on it
-(``--allow-unproven-arch`` silences the warning).
+architecture and, for a kernel not measured on it, one line saying so: this
+run is then that card's check.
 ``woof adjoint-test CASE`` runs the gates of the regional adjoint (one physics
 suite; docs/adjoint.md) on a built-in case; ``--wrfinput DIR`` (experimental,
 opt-in) runs them, and ``woof sensitivity``, on a real domain from a WRF-style
 real-data start folder.
-On a card architecture the regional adjoint's kernels were not
-checked on ("proven_on" in woof/ad/regional/PROVEN.json) it and ``woof sensitivity`` run
-and warn once (``--allow-unproven-arch`` silences the warning).
+It and ``woof sensitivity`` run on any card architecture, with one log line
+when the regional adjoint's kernels were not measured on it ("proven_on" in
+woof/ad/regional/PROVEN.json).
 All run on woof's default arithmetic; GPUWM_WRF_EXACT=1 is refused.
 """
 from __future__ import annotations
@@ -49,7 +49,9 @@ def register_cli(subparsers):
                         "reaches among woof's own kernels (woof.ad.reach)")
     p.add_argument("--grid", type=int, default=None, help="forecast grid points per side for --strict (default 48)")
     p.add_argument("--allow-unproven-arch", action="store_true",
-                   help="silence the warning on a card architecture the derivative kernels were not checked on (they run there either way)")
+                   help="accepted and changes nothing since 3.0.11: kernels whose checks were measured on other "
+                        "card architectures run on this one with one log line naming the measured ones, and "
+                        "this command is that card's check")
     p.add_argument("--steps", default="1", help="regional: window lengths in steps, comma-separated (default 1)")
     p.add_argument("--directions", default="white-all,white-dyn,smooth-dyn,fields",
                    help="regional: finite-difference directions, comma-separated: white-all, white-dyn, smooth-dyn, "
@@ -82,10 +84,16 @@ def register_cli(subparsers):
                         "limiters, microphysics, radiation; docs/adjoint.md 'Held switches'). Default: none")
     s.add_argument("--checkpoints", choices=("card", "host"), default="card",
                    help="where --slots keeps its stored states (default card)")
+    s.add_argument("--held-radiation", choices=("allow", "refuse"), default="allow",
+                   help="a window that calls radiation and then holds its heating: allow (default; one log "
+                        "line cites what was measured over such windows, docs/adjoint.md 'Held radiation') "
+                        "or refuse it by name")
     s.add_argument("--out", type=Path, default=Path("sensitivity.npz"), help="output file (.npz)")
     _wrfinput_arguments(s)
     s.add_argument("--allow-unproven-arch", action="store_true",
-                   help="silence the warning on a card architecture the regional adjoint's derivative kernels were not checked on (they run there either way)")
+                   help="accepted and changes nothing since 3.0.11 (except for a kernel whose own check failed "
+                        "on this architecture, which it runs anyway): an architecture the derivative kernels "
+                        "were not measured on runs with one log line; woof adjoint-test CASE is its check")
     _regularisation_arguments(s)
     s.add_argument("--suite", default=None, metavar="SUITE",
                    help="gfs_v17 (experimental): the GFS v17 physics step's derivative; refused with the slots that "
@@ -275,7 +283,7 @@ def adjoint_test_main(args) -> int:
     from woof.ad.kernels import RefusedKernel, card_arch
     allow = bool(getattr(args, "allow_unproven_arch", False))
     print(f"woof adjoint-test: card architecture {card_arch()}"
-          + (" (--allow-unproven-arch: no warning for kernels not checked here)" if allow else ""))
+          + (" (--allow-unproven-arch: accepted, no longer needed)" if allow else ""))
     if args.reach:
         from woof.ad import reach
         try:
@@ -340,7 +348,7 @@ def _regional_test(args) -> int:
         print(f"woof adjoint-test: the regional adjoint runs on a CUDA card, and this host has none ({exc})")
         return 2
     print(f"woof adjoint-test: card architecture {arch}"
-          + (" (--allow-unproven-arch: no warning for kernels not checked here)" if allow else ""))
+          + (" (--allow-unproven-arch: accepted, no longer needed)" if allow else ""))
     try:
         session.attach(allow_unproven_arch=allow)
     except RefusedKernel as refusal:
@@ -405,7 +413,8 @@ def sensitivity_main(args) -> int:
             stab[opt] = v if v == "exact" else float(v)
         result = door.sensitivity(case, args.steps, args.measure, slots=args.slots, regularisation=reg,
                                   held=held, checkpoints=args.checkpoints,
-                                  allow_unproven_arch=bool(getattr(args, "allow_unproven_arch", False)), **stab)
+                                  allow_unproven_arch=bool(getattr(args, "allow_unproven_arch", False)),
+                                  held_radiation=getattr(args, "held_radiation", "allow"), **stab)
     except RefusedKernel as refusal:
         print(f"woof sensitivity: REFUSED {refusal}")
         return 2

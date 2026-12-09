@@ -10,10 +10,28 @@ woof hex regional --point LAT,LON --fine-dx-m 937.5 --radius-km 100 \
     --geog /path/to/WPS_GEOG
 ```
 
+The forecast runs the `convection_permitting` suite by default. Add
+`--forecast-arg=--physics-suite=hrrrv5` to run NOAA's hrrrv5 suite.
+
+The door passes the forecast `--dt row`, so every suite, hrrrv5 included, runs
+the step the mesh admits on its own shortest edge (18 s on a 3 km region);
+`mesh-plan --point` and the mesh stage print that step, with NOAA's hrrrv5 deck
+step named beside it. The run's log, events and closing line name its shape
+from the spacing it builds (`point-3000m` for `--fine-dx-m 3000`); the receipt
+keeps the table row under `row`. Soundings and meteograms are branded from the
+run's records, init source included
+(`WOOF Hex · Region 3 km · Init HRRR 8 Dec 2026 17Z`). With gpuwm 3.0.14 their
+headline names the spacing of the cells the maps draw, the region's interior
+and not its boundary rings, by the maps' rule, finest first (`hex 3-6.9 km`
+beside the maps' `Core zoom 3-6.9 km` on a 3 km region with a 280 km core);
+wind barbs stop at the region's rim with the shading; and the maps of an
+`add-nest` nest carry `hex` and `source: hex 0.7.6 WOOF-ArWen nest`.
+
 The door passes its mesh registry and contract evidence internally. There is
 no environment variable to set by hand. `RUN/regional-receipt.json` records
 start, finish, wall time and outcome for every stage, the mesh and product
-counts. Preparation stages can reuse their files; the forecast destination
+counts; a run done one `--stage` at a time adds each stage to the same receipt and lists each
+invocation. Preparation stages can reuse their files; the forecast destination
 must be fresh. `--card` selects a measured sizing row when supplied.
 
 The source is a `limited_area` row in `data/init-sources.v1.json`; run shapes
@@ -52,6 +70,201 @@ gaps or n/a; later frames have valid winds.
 The component doors remain available for inspecting each stage. `--spec`
 hands the generator an authored spec unchanged; `--point` writes one and
 records it. Their mesh and HRRR mechanics follow.
+
+## Run one regional domain across cards on one host (experimental)
+
+The regional door uses one card by default. To split a domain, pass
+`--devices` with a comma-separated list of distinct CUDA device ordinals.
+`--samehost-devices` is an alias. If you set `CUDA_VISIBLE_DEVICES`, number
+the remaining cards from zero in the order in that mask. Choose the cards
+explicitly. Each selected card holds one rank, and the memory check uses
+that card's own free memory.
+Hex partitions the regional grid, keeps the stencil halos and lateral
+boundary data each rank needs, and writes history for the assembled domain.
+On Linux, the default executor starts one process per distinct card. See
+[same-host ranks](manual/12-same-host-ranks.md) for executor and transport
+settings.
+
+On the Kentucky test host, a same-process `cudaMemcpyPeer` test over
+NVLink measured 129.3 GB/s for a verified 1 GiB copy while the cards were
+busy. Hex's native CUDA IPC check declined the host's IOMMU configuration.
+In the initial strict forecast, a failed startup byte check disabled NCCL
+peer-to-peer transfers, so the ranks exchanged halos through host memory.
+[In-process copy receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-host-inprocess-peer.json)
+
+Later isolated probes verified that NCCL can transfer bytes directly between
+the two process ranks on this host. They reproduced a race in the original
+startup byte check and passed when the test ordered the buffer initialization
+and copy on the same CUDA stream. Check the reported transport before
+comparing speed.
+
+`--samehost-ranks threads` keeps the ranks in one process. In a diagnostic
+on the 329,362-cell Kentucky HRRRv5 mesh, the two-card threaded forecast with
+peer copies took a median 0.300 s per steady step without radiation. The
+single-card run on the same mesh took 0.540 s. The two-card arm was profiled.
+The comparison reflects both the split and its transport.
+[Threaded run and reference](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r277-threads.json)
+
+On the 381 km Kentucky core, two H100s advanced steady steps without
+radiation 2.02× as fast as one H100. The larger 382 km core completed the
+measured window on two cards. The live check refused that core on one
+card with the zero margin used for the comparison.
+[Kentucky timings and memory measurements](benchmark-ledger.md#kentucky-regional-scaling-and-capacity)
+
+### Kentucky from HRRR
+
+On a Linux host with CUDA 13 support, install woof hex in a virtual
+environment. The `--devices` spelling and H100 profile require the
+experimental support described in the 0.7.4 changelog. Set
+`GPUWM_WPS_GEOG` to your staged WPS geography
+directory. See [install and geography](manual/02-quickstart.md) if you need
+to stage geography first.
+
+```bash
+python3 -m venv hex-venv
+. hex-venv/bin/activate
+python -m pip install "recast-woof[gpu-cu13]"
+```
+
+The plan below prices the Kentucky disk on the `h100-80gb` profile.
+Read the row for the suite you intend to run. The MiB entries estimate peak
+memory on the largest rank's card, and `(no)` means the required free memory
+with headroom exceeds that profile's budget. The fewest cards that fit can
+fall between the displayed counts.
+Each card of every row, one card or several, is priced against the free memory the
+forecast door read on an idle card of that class where one was recorded (15,610.5 MiB
+on an RTX 5070 Ti), else the nameplate; the plan's memory line names the budget and its basis.
+
+```bash
+woof hex mesh-plan --point 37.67,-84.11 --fine-dx-m 1000 --radius-km 250 \
+  --card h100-80gb --physics-suite hrrrv5 --plan-only
+```
+
+The `hrrrv5` row estimates 65,054 MiB on one card and 29,676 MiB per card
+with two. The plan says one H100 fits this request. The example splits the
+domain across two. At launch, the forecast checks the actual partitions and
+reads each selected card's free memory. For this grid the launch check
+asked for about 32,239 MiB free per card with margin. See
+[capacity planning](manual/04-meshes-and-static.md#46-capacity-planning-by-card)
+for how estimates and admission relate.
+
+```bash
+woof hex regional --point 37.67,-84.11 --fine-dx-m 1000 --radius-km 250 \
+  --source hrrr --cycle 2026-12-03T06 --hours 1 --history-every-minutes 60 \
+  --geog "$GPUWM_WPS_GEOG" --work-dir kentucky --devices 0,1 \
+  --forecast-arg=--physics-suite=hrrrv5 --no-products
+
+woof hex render \
+  --history kentucky/forecast/*history.2026-12-03_07.00.00.nc \
+  --mesh kentucky/mesh/point-n37.67w84.11-1000m-r250km-cull.grid.nc \
+  --init kentucky/init/init.nc --simulation-start 2026-12-03_06:00:00 \
+  --products 2m_dewpoint,2m_temperature_10m_winds --out kentucky-maps
+```
+
+Open the dewpoint and surface temperature and wind PNGs under
+`kentucky-maps/mesh/`. The regional stage receipt is
+`kentucky/regional-receipt.json`. The forecast's per-card admission and rank
+launch receipts are in `kentucky/forecast/`.
+
+For the 0.7.4 clean-install walk on the four-card host, the exact regional
+command is:
+
+```bash
+CUDA_VISIBLE_DEVICES=2,3 woof hex regional --point 37.67,-84.11 \
+  --fine-dx-m 1000 --radius-km 381 --source hrrr --cycle 2026-12-03T06 \
+  --hours 1 --devices 0,1 --forecast-arg=--physics-suite=hrrrv5 \
+  --work-dir run
+```
+
+The prepared-deck `forecast` command and its clean-install transcript are
+recorded here when the walk is sealed: **TODO: insert the verbatim command,
+stdout/stderr, return code, per-card peaks, and renderer map paths from the
+hex2-door receipt.** The walk must also include the deliberate over-capacity
+refusal for the 180 m, approximately two-million-cell plan; it must name the
+required card count and must not reach CUDA allocation.
+
+The regional door preserves the selected suite when extra forecast arguments
+are supplied. For an LES dynamics argument it also supplies
+`config_pbl_scheme=off`, `config_convection_scheme=off`, and
+`config_gwdo_scheme=off`, unless those keys were explicitly supplied. The
+generated `mesh-rows.json` is updated after init from that init's own
+`nVertLevels` and `nSoilLevels`. A limited-area row with four soil levels is
+refused by `mynn_ruc_gsl_column`; use a nine-soil producer row such as
+`hrrrv5`, or a four-soil MPAS/Noah route.
+
+In the Kentucky replay, both H100 ranks completed 600 steps over NCCL.
+The assembled history advanced to 07:00 UTC and the renderer wrote both
+maps. The replay reused prepared mesh, initial and boundary data.
+[Walkthrough receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-walkthrough.json)
+
+If a selected card has too little free memory, the forecast stops before
+constructing the rank stacks and writes `device-memory-admission.json`.
+One walkthrough attempt passed its boundary checks, then exited with
+status `2` and this message as other jobs took GPU memory.
+
+```text
+woof hex: MPAS device admission refused 272,669 mesh cells on card 0 (NVIDIA H100 80GB HBM3): its ranks need 32,239 MiB free including halos and margin, but 30,989 MiB is free. this split fits on cards 0,1 with 32,239 MiB free each. Forecast has not started.
+```
+
+Rerun the forecast when the selected cards have the reported free memory,
+or select a different set of cards. The work directory keeps the completed
+preparation stages.
+
+### Small disks
+
+On the Kentucky host, the shared WPS geography used by HRRRv5 statics
+occupied about 43 GiB. A prepared one-hour regional work directory held
+about 3.8 GB of weather input under `met/` before cleanup. Reuse the
+completed work directory to avoid downloading those inputs again.
+After the init and boundary files are written, remove the weather download
+and decode caches (`met/fetch`, `met/fetch-cache`, `met/native`) if you need
+the space. Retain the `MET:*` intermediates if you intend to rebuild the
+initial state.
+`WOOF_HEX_PREP_CACHE` selects the host preparation cache directory.
+The default cap is 48 GiB. Before storing an entry, the cache evicts old
+entries as needed to keep a filesystem reserve of 10 GiB or 10% of the
+filesystem, whichever is larger. If eviction cannot make enough room,
+preparation continues without storing that entry on disk.
+`WOOF_HEX_PREP_CACHE_MAX_GB` sets an explicit size policy in place of
+the default reserve. Put the cache on a filesystem with room for
+the prepared inputs you want to reuse.
+
+### Strict numerics and large-eddy runs
+
+The strict comparison starts from the same grid, initial state, boundary
+files and physics settings on each arm. It compares the split forecast's
+owned fields in whole-domain order with a single-card reference, including
+the lateral boundary zone. See
+[the strict check](manual/12-same-host-ranks.md#strict-regional-identity)
+for the rerun and comparison scope.
+
+Large-eddy dissipation uses the MPAS-physics route. In the regional command,
+replace the HRRRv5 suite argument with
+`--forecast-arg=--physics-backend=mpasphys` and
+`--forecast-arg=--physics-suite=convection_permitting`. Set the LES model
+with a forecast argument such as
+`--forecast-arg=--physics=config_les_model=prognostic_1.5_order`.
+The regional `hrrrv5` route refuses LES settings. Set
+`--forecast-arg=--physics=config_les_surface=varying` and
+`--forecast-arg=--physics=config_mix_scalars=true` for the tested
+prognostic setup. Add `--forecast-arg=--numerics=strict` for the identity
+check. On the 1 km Kentucky disk, both strict runs completed
+50 six-second steps. The single-card and two-card forecasts matched bit
+for bit in all 129 history and 119 diagnostic arrays at each of
+06:00 and 06:05 UTC. The two ranks used NCCL.
+[Prognostic LES comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-les-strict.json)
+
+A separate strict pair with `config_les_model=3d_smagorinsky` and the same
+surface and scalar settings also completed 50 steps on one and two
+cards. All 496 saved arrays matched across the initial and five-minute
+frames. Both split ranks used NCCL and passed its startup peer test.
+[Smagorinsky LES comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-smag-strict.json)
+
+Both configurations need the LES fixes. With varying surface fluxes and
+scalar mixing, the published 0.7.0 wheel stopped at the first integration
+step for both closures. The one-card runs hit a scalar-array shape error,
+fixed in 0.7.1. The split runs hit a surface-friction array shape error when
+copying between owned cells and the local array with halos, fixed in 0.7.4.
 
 ## `mesh-plan --point`: the ladder is data
 
@@ -131,7 +344,7 @@ a cull row with no `lbc_source`; a document of another schema.
 
 ## `intermediate`: HRRR onto the lat-lon record the engines read
 
-The gap, measured in `docs/source-matrix.md`: the engine's intermediate writer
+The gap, measured in `components/hex/docs/source-matrix.md`: the engine's intermediate writer
 refuses to mint a projected grid as `iproj 0`, and `rw_mpas_init` /
 `rw_mpas_lbc` invert projection code 0 only. This door resamples the
 projected product onto a regular 0.025-degree lat-lon box over the cull (cut
@@ -369,7 +582,7 @@ maximum; the card's own contribution, the other yardstick, is zero.
 below either yardstick, and the speed it buys is the same five per cent at
 30 s as at 120 s. The knob ships selectable with the every-step default,
 which is what this tree does. If a held cadence is ever graded against
-observations (MRMS, ASOS; the referee `docs/obs-referee.md` names), 30 s is
+observations (MRMS, ASOS; the referee `components/hex/docs/obs-referee.md` names), 30 s is
 the arm to grade: the same saving as 120 s with the smallest differences.
 The time in a step is elsewhere -- the host health gate (a fifth of it),
 the per-step rollback snapshot and the double-launched recovery kernels
@@ -484,7 +697,7 @@ and, from the section below, the element-parallel launch geometry of the
 level-independent dycore kernels, neither of which changes a byte; the cadence
 knob and local time stepping ship selectable and off, each with the
 measurement that kept it off in its own section above and in
-`docs/local-timestep-lam.md`.
+`components/hex/docs/local-timestep-lam.md`.
 
 ## The element-parallel kernels, measured 2026-09-14
 
@@ -745,3 +958,27 @@ Noah-MP inside the engine (1,613 kernels, 229 memsets and 83 copies a call for
 2.4 ms of device work) and about 4 ms is the preparation, recovery, clamp and
 gate flag reads. The CUDA admission is answered from memory (68 calls a step,
 0.14 ms in all) and the health gate costs 0.3 ms a step.
+
+## Regional memory options
+
+For CUDA regional forecasts, `WOOF_HEX_LBC_HOST_GEOMETRY=1` keeps the
+boundary derivation geometry in pinned host memory and uploads it at each
+boundary admission. `WOOF_HEX_LBC_HOST_FIELDS=1` keeps the current
+interval's uncoupled fields and edge density in pinned host memory after
+admission. Those fields are uploaded for the next interval or when explicitly
+requested. Both options are experimental and off by default.
+
+The regional fork allocates a reference temperature and edge trigonometry
+only for the configured perturbation-mixing terms that read them.
+
+For MPAS physics history and restart stream output,
+`WOOF_HEX_HISTORY_DEVICE_STAGE=0` copies straight to the pinned host frame
+on the forecast stream. This frees room for the rest of the forecast while
+the frame is transferred. The compact memory policy already uses this path.
+
+On the MPAS RRTMG route, `WOOF_HEX_RRTMG_SW_HOST_TABLE=1` parks the packed
+shortwave coefficients in pinned host memory and uploads them for sunlit
+batches. `WOOF_HEX_RRTMG_LW_HOST_TABLE=1` parks the initialized longwave
+coefficients and lookup arrays. A longwave call uploads the coefficients and
+rebuilds the pointer tables before launching the solver. Both options are
+experimental and off by default.

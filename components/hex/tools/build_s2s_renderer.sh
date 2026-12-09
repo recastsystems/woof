@@ -93,7 +93,8 @@ fi
 # its own navy colours and the title in per cent, the view's name and spacing in every `var:` map title, windowed
 # maps (the wind swath) drawn with the hourly maps' overlays (a cyclone's track), a narrow frame and its colour bar
 # centred on the canvas, the simulated IR read from the converter's cell field when the frame carries it (IR_TB),
-# a 600 hPa temperature / height / winds recipe for the models whose files carry the level, southern helicity maps
+# a 600 hPa temperature / height / winds recipe (in the engine itself since woof 3.0.14, so this patch no longer
+# carries it), southern helicity maps
 # saying they are cyclonic positive, and the click-sounding window (sharppyrs) leaving out storm motion and
 # helicity over ground above 3,000 m with no CAPE.
 if ! grep -q mask_land_on_water_only_plane "$out/source/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs"; then

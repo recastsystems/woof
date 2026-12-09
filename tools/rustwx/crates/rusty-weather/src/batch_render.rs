@@ -1439,8 +1439,10 @@ fn apply_planned_canvas(
         config.output_height = height;
     }
     if config.place_label_overlay.is_none() {
-        config.place_label_overlay =
-            rustwx_products::direct::planned_place_labels(config.domain.bounds);
+        config.place_label_overlay = rustwx_products::direct::planned_place_labels(
+            config.domain.bounds,
+            store.projection(),
+        );
     }
     Ok(())
 }
@@ -1643,7 +1645,44 @@ fn resolve_render_domain(
 
 fn native_grid_domain(store: &StoreFieldSource) -> Result<DomainSpec, String> {
     let (latitudes, longitudes) = store.grid_coordinates();
+    if rustwx_core::is_cartesian_projection(store.projection()) {
+        return cartesian_grid_domain_from_coordinates(latitudes, longitudes);
+    }
     native_grid_domain_from_coordinates(latitudes, longitudes)
+}
+
+/// The render domain of a Cartesian model plane (an idealized grid whose
+/// coordinates are kilometres north and east, `GridProjection::Cartesian`):
+/// its own kilometre box, exactly, with none of the degree rules of
+/// [`native_grid_domain_from_coordinates`] (antimeridian choice, pole
+/// clamp, half-degree padding), which would stretch or wrap a plane's
+/// kilometres.  Every projected-map builder frames a plane on its whole
+/// grid and ignores these bounds for placement; they stay kilometres.
+pub fn cartesian_grid_domain_from_coordinates(
+    north_km: &[f32],
+    east_km: &[f32],
+) -> Result<DomainSpec, String> {
+    if north_km.is_empty() || north_km.len() != east_km.len() {
+        return Err(format!(
+            "grid.rwg coordinate lengths are invalid (y {}, x {})",
+            north_km.len(),
+            east_km.len()
+        ));
+    }
+    let (mut x0, mut x1, mut y0, mut y1) =
+        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    for (&y, &x) in north_km.iter().zip(east_km) {
+        if x.is_finite() && y.is_finite() {
+            x0 = x0.min(f64::from(x));
+            x1 = x1.max(f64::from(x));
+            y0 = y0.min(f64::from(y));
+            y1 = y1.max(f64::from(y));
+        }
+    }
+    if ![x0, x1, y0, y1].iter().all(|value| value.is_finite()) || x1 <= x0 || y1 <= y0 {
+        return Err("grid.rwg plane grid has no finite x/y extent".to_string());
+    }
+    Ok(DomainSpec::new("native_grid", (x0, x1, y0, y1)))
 }
 
 /// The native-grid render domain of a bare lat/lon mesh.
@@ -1774,6 +1813,33 @@ mod tests {
     use rw_store::writer::HourWriter;
 
     use super::*;
+
+    /// A les-batch plane's km coordinates are framed as they are: read as
+    /// degrees they were padded by half a degree and, past 180 km, wrapped
+    /// as longitudes.
+    #[test]
+    fn a_cartesian_plane_is_framed_on_its_own_kilometres() {
+        let (nx, ny) = (117usize, 117usize);
+        let mut north = Vec::new();
+        let mut east = Vec::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                north.push(((j as f64 + 0.5) * 0.12) as f32);
+                east.push(((i as f64 + 0.5) * 0.12) as f32);
+            }
+        }
+        let domain = cartesian_grid_domain_from_coordinates(&north, &east).unwrap();
+        let (x0, x1, y0, y1) = domain.bounds;
+        assert!((x0 - 0.06).abs() < 1e-6 && (x1 - 13.98).abs() < 1e-4, "{:?}", domain.bounds);
+        assert!((y0 - 0.06).abs() < 1e-6 && (y1 - 13.98).abs() < 1e-4, "{:?}", domain.bounds);
+
+        // A plane wider than 360 km keeps its width.
+        let wide_east: Vec<f32> = east.iter().map(|x| x * 40.0).collect();
+        let wide = cartesian_grid_domain_from_coordinates(&north, &wide_east).unwrap();
+        assert!(wide.bounds.1 - wide.bounds.0 > 550.0, "{:?}", wide.bounds);
+
+        assert!(cartesian_grid_domain_from_coordinates(&[1.0, 1.0], &[2.0, 2.0]).is_err());
+    }
 
     #[test]
     fn infers_operational_and_local_wrf_run_names() {

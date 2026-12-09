@@ -12,13 +12,26 @@ preprocessor resolves the file's round-to-nearest macros (``cpp -P``), so the ge
 compiles; then ``tools/ad/cuda-ad-gen`` writes ``gfs_mp_post_tl.cu``, ``gfs_mp_post_ad.cu`` and
 ``gfs_mp_post_ad_meta.json``.  The forward file is never changed.
 
-TWO MECHANICAL REWRITES of the derivative copy, each counted (a forward text that no longer has exactly these
+THREE MECHANICAL REWRITES of the derivative copy, each counted (a forward text that no longer has exactly these
 words stops the generation):
 
 * the tracer argument ``q`` is an array of pointers in the forward (qv, then the condensates).  The generator
   differentiates array parameters, not arrays behind a pointer table, so the derivative copy takes one array
   ``(1 + nncl, level, column)`` holding the same fields in the same order: the parameter's declaration and its two
   reads are rewritten (:data:`REWRITES`).  The arithmetic is the forward's.
+* the snow-fraction quotient (``GFS_MP_generic_post.F90:497-517``) reads ``snow0[i] + ice0[i] + graupel0[i]`` and
+  (when ``tsfc[i] < 273.15``) ``rainc[i]`` in both numerator and denominator.  Differentiating ``num / total`` naively
+  splits each shared input across ``+1/total`` and ``-sr_out/total``: on pure-frozen columns (``sr_out == 1``) the
+  two huge opposite reverse leaves perturb downstream accumulation/bucket cotangents (182.54x independent-pair floor
+  at 120 km), and on near-one columns (``0 < rain0 << rainc``) or mixed directions (``d_rain0 << d_rainc``) separate
+  rounding of the two large terms still breaks TL/AD transpose.  The counted rewrite routes this block through
+  ``gfs_snow_ratio`` (:data:`REWRITES`, :data:`DERIVATIVE_RULES`), which evaluates the exact forward binary64 primal
+  ``total`` and ``sr_out`` in the original addition order and applies the shared-input coefficient
+  ``(liquid / total) / total`` (``liquid`` = the inputs only in the denominator: ``rain0``, and ``rainc`` when warm;
+  ``1 - s`` would round to 0 on near-one columns and lose that direction) and the denominator-only coefficient
+  ``-s / total`` identically in both TL and AD, so no input ever enters both terms.  A total so small that a
+  coefficient overflows (only possible with ``rainmin <= 0``, e.g. a subnormal total) has no representable
+  derivative: both coefficients are 0 there in both modes, never inf or NaN.
 * ``glibc_exp`` and ``glibc_pow`` (the engine's glibc-equal routines of ``glibc_flt64.cuh``, which the forward
   module includes) are named to the generator by one-line stand-ins so it attaches their analytic derivative; in
   the generated files each stand-in's body is then replaced by a call of the real routine, and the files are
@@ -59,7 +72,52 @@ REWRITES = (
     ("const double* const* __restrict__ q,", "const double* __restrict__ q,", 1),
     ("w = __dadd_rn((w),(q[c][ik]));", "w = __dadd_rn((w),(q[(long long)c * levs * ncol + ik]));", 1),
     ("__dadd_rn((q[0][ik]),(w))", "__dadd_rn((q[ik]),(w))", 1),
+    (
+        "        double sr_out = zero, csnow;\n"
+        "        if (tsfc[i] >= 273.15) csnow = zero; else csnow = rainc[i];\n"
+        "        double total = __dadd_rn((__dadd_rn((__dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]))),(rain0[i]))),(rainc[i]));\n"
+        "        if (total > rainmin) sr_out = __ddiv_rn((__dadd_rn((__dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]))),(csnow))),(total));",
+        "        double _ad_frozen = __dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]));\n"
+        "        double sr_out = gfs_snow_ratio(_ad_frozen, rain0[i], rainc[i], tsfc[i], rainmin);",
+        1,
+    ),
 )
+
+#: stand-in helper for the snow-fraction quotient; replaced after cuda-ad-gen with a branch-aware derivative rule
+#: that evaluates the exact forward binary64 primal and uses identical liquid / total**2 and -s / total weights in TL/AD
+SR_STANDIN = "__device__ __forceinline__ double gfs_snow_ratio(double frozen, double r0, double rc, double tsfc, double rainmin) { return 0.0; }"
+SR_GENERATED_STUB = "__device__ inline ad_t gfs_snow_ratio(ad_t frozen, ad_t r0, ad_t rc, ad_t tsfc, ad_t rainmin) { return 0.0; }"
+SR_GENERATED_RULE = (
+    "template <typename T>\n"
+    "__device__ __forceinline__ ad::Dual<T> _ad_sr_combine("
+    "double s, const ad::Dual<T>& a, double wa, const ad::Dual<T>& b, double wb) {\n"
+    "    const T ta = static_cast<T>(wa), tb = static_cast<T>(wb);\n"
+    "    const T ds = ((ta != T(0) && a.d != T(0)) ? (ta * a.d) : T(0))\n"
+    "               + ((tb != T(0) && b.d != T(0)) ? (tb * b.d) : T(0));\n"
+    "    return ad::Dual<T>(static_cast<T>(s), ds);\n"
+    "}\n"
+    "template <typename T>\n"
+    "__device__ __forceinline__ ad::RevVar<T> _ad_sr_combine("
+    "double s, const ad::RevVar<T>& a, double wa, const ad::RevVar<T>& b, double wb) {\n"
+    "    return ad::rev_binary(a, b, static_cast<T>(s), static_cast<T>(wa), static_cast<T>(wb));\n"
+    "}\n"
+    "__device__ inline ad_t gfs_snow_ratio(ad_t frozen, ad_t r0, ad_t rc, ad_t tsfc, ad_t rainmin) {\n"
+    "    const bool warm = (ad::ad_val(tsfc) >= 273.15);\n"
+    "    const double fv = ad::ad_val(frozen), r0v = ad::ad_val(r0), rcv = ad::ad_val(rc);\n"
+    "    const double total = ::__dadd_rn(::__dadd_rn(fv, r0v), rcv);\n"
+    "    if (!(total > ad::ad_val(rainmin))) return ad_t(0.0);\n"
+    "    const double num = ::__dadd_rn(fv, warm ? 0.0 : rcv);\n"
+    "    const double s = ::__ddiv_rn(num, total);\n"
+    "    const double liq = warm ? ::__dadd_rn(r0v, rcv) : r0v;\n"
+    "    double w_shared = ::__ddiv_rn(::__ddiv_rn(liq, total), total);\n"
+    "    double w_denom = -::__ddiv_rn(s, total);\n"
+    "    if (!(isfinite(w_shared) && isfinite(w_denom))) { w_shared = 0.0; w_denom = 0.0; }\n"
+    "    const ad_t shared = warm ? frozen : __dadd_rn(frozen, rc);\n"
+    "    const ad_t denom_only = warm ? __dadd_rn(r0, rc) : r0;\n"
+    "    return _ad_sr_combine(s, shared, w_shared, denom_only, w_denom);\n"
+    "}"
+)
+DERIVATIVE_RULES = ((SR_GENERATED_STUB, SR_GENERATED_RULE),)
 #: the stand-ins that name the engine's glibc-equal routines to the generator, and what replaces each in its
 #: output: the call of the real routine (glibc_flt64.cuh, in front of the generated file when it is compiled)
 STANDINS = (
@@ -112,7 +170,7 @@ def derivative_copy() -> str:
         if found != count:
             raise ForwardMoved(f"{LABEL}: expected {count} of {old!r} in the preprocessed forward, found {found}")
         text = text.replace(old, new)
-    return "\n".join(s for s, _ in STANDINS) + "\n" + text
+    return "\n".join([*(s for s, _ in STANDINS), SR_STANDIN]) + "\n" + text
 
 
 def generate(generator: Path, out: Path) -> dict:
@@ -140,6 +198,10 @@ def generate(generator: Path, out: Path) -> dict:
             if text.count(made) != 1:
                 raise RuntimeError(f"{path.name}: expected the math wrapper once: {made}")
             text = text.replace(made, wanted)
+        for stub, rule in DERIVATIVE_RULES:
+            if text.count(stub) != 1:
+                raise RuntimeError(f"{path.name}: expected the derivative rule stub once: {stub}")
+            text = text.replace(stub, rule)
         path.write_text(text, encoding="utf-8")
     manifest = {
         "what": ("Tangent-linear and adjoint kernels of the gfs_v17 step after the microphysics (GFS_MP_generic_post "
@@ -149,6 +211,7 @@ def generate(generator: Path, out: Path) -> dict:
         "rewrites": [{"forward": o, "derivative_copy": n, "count": c} for o, n, c in REWRITES],
         "standins": [{"generator_input": s, "generated_file": r} for s, r in STANDINS],
         "math_wrappers": [{"as_generated": a, "generated_file": b} for a, b in WRAPPERS],
+        "derivative_rules": [{"as_generated": a, "generated_file": b} for a, b in DERIVATIVE_RULES],
     }
     (out / "MANIFEST.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest

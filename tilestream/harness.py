@@ -192,6 +192,47 @@ def halo_radius(cfg) -> int:
     return max(radius, dependency_halo(cfg))
 
 
+def stage_halo_radius(cfg) -> int:
+    """Horizontal dependency radius of ONE RK stage, in mass cells, for ``cfg``.
+
+    The radius a split run's halo pays when its ranks exchange the
+    stage-advanced fields between RK stages (:mod:`tilestream.stage_exchange`)
+    instead of only after the whole step.  :func:`halo_radius` adds the three
+    stages' reaches, ``(3 + 1) + (3 + ns // 2) + (3 + ns)``; with every
+    stage's output refreshed in the halo before the next stage starts, only
+    the widest single stage is paid: the last one, 5th-order advection (3)
+    plus ``ns`` acoustic substeps::
+
+        radius = 3 + ns
+
+    The held tendencies a stage also reads (the once-per-step Smagorinsky and
+    sixth-order filter terms, computed from the step's starting fields, which
+    the post-step exchange made exact across the whole window) reach no
+    further than the advection stencil, so they add nothing to it.  The two
+    consumers :func:`halo_radius` widens for widen this the same way: KF
+    trigger 2's nine-point averages (+2) and the epilogue's updraft-helicity
+    stencil (``UH_DIAGNOSTIC_HALO_CELLS``), which reads the final stage's
+    output at the one instant the stage's own cone has eaten the halo.  The
+    fire coupling keeps its own reach (:func:`tilestream.sfire.dependency_halo`).
+
+    ``ns = 10`` (the acoustic ceiling of a 6 km run whose adaptive step may
+    reach 72 s) gives 13, against 25 for the whole step.
+    """
+    ns = int(cfg.time_step_sound)
+    if ns % 2 != 0:
+        raise ValueError(f"time_step_sound must be even, got {ns}")
+    radius = 3 + ns
+    if int(cfg.cu_physics) == 1 and int(getattr(cfg, "kfeta_trigger", 1)) == 2:
+        radius += 2
+    if (int(getattr(cfg, "nwp_diagnostics", 0) or 0)
+            or int(getattr(cfg, "gsd_diagnostics", 0) or 0)):
+        from woof.core.uh_diag import UH_DIAGNOSTIC_HALO_CELLS
+
+        radius += UH_DIAGNOSTIC_HALO_CELLS
+    from tilestream.sfire import dependency_halo
+    return max(radius, dependency_halo(cfg))
+
+
 # --------------------------------------------------------------------------
 # config
 # --------------------------------------------------------------------------

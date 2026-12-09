@@ -68,8 +68,10 @@ def test_policy_floor_sits_between_the_measured_anchors() -> None:
 def test_disabled_apvm_records_positive_roughness_but_keeps_zero_geometry_refusal():
     dc = np.array([3000.0, 3000.0])
     dv = np.array([35.7, 1500.0])
+    # 0.7.3: 0.0119 is between the 1e-3 refusal floor and the 0.02 margin: it runs with one line
+    assert admit_dual_edges(dv, dc).edges_below_floor == 1
     with pytest.raises(DualEdgeAdmissionError):
-        admit_dual_edges(dv, dc)
+        admit_dual_edges(np.array([1.0, 1500.0]), dc)
     result = admit_dual_edges(dv, dc, policy=DualEdgePolicy(apvm_upwinding=0.0))
     assert result.edges_below_floor == 1
     assert result.minimum_ratio == pytest.approx(0.0119)

@@ -916,17 +916,68 @@ def _batches(rows, size=256):
         yield batch
 
 
+def _default_composition_workers(available: int | None = None) -> int:
+    """Bounded default worker count for :class:`Walk`.
+
+    Honors ``WOOF_TEST_SERIAL=1`` (forces 1) and explicit
+    ``WOOF_COMPOSITION_WORKERS``. When running inside a parallel Stage 1 slot
+    (``PYTEST_XDIST_WORKER`` or ``STAGE1_SLOT``), caps inner workers cleanly so
+    parallel slots do not oversubscribe the host.
+    """
+    import os
+
+    if available is None:
+        available = (
+            len(os.sched_getaffinity(0))
+            if hasattr(os, 'sched_getaffinity')
+            else (os.cpu_count() or 1)
+        )
+    available = max(1, int(available))
+    if os.environ.get('WOOF_TEST_SERIAL', '').strip().lower() in ('1', 'true', 'yes'):
+        return 1
+    raw = os.environ.get('WOOF_COMPOSITION_WORKERS', '').strip()
+    if raw:
+        requested = int(raw)
+        if requested < 1:
+            raise ValueError('composition workers must be positive')
+        return min(requested, available)
+    if os.environ.get('PYTEST_XDIST_WORKER') or os.environ.get('STAGE1_SLOT'):
+        slots_raw = (
+            os.environ.get('STAGE1_SLOTS')
+            or os.environ.get('PYTEST_XDIST_WORKER_COUNT')
+            or ''
+        ).strip()
+        if slots_raw.isdigit() and int(slots_raw) > 0:
+            return max(1, min(4, available // int(slots_raw)))
+        return min(2, available)
+    return min(16, max(1, available // 2)) if available >= 4 else available
+
+
 class Walk:
     """Accumulates every attempt so the receipt can be built from it."""
 
     def __init__(self, jobs: int | None = None) -> None:
         import os
         available = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else (os.cpu_count() or 1)
-        requested = int(os.environ.get('WOOF_COMPOSITION_WORKERS', '8')) if jobs is None else jobs
-        if requested < 1:
-            raise ValueError('composition workers must be positive')
-        self.jobs = min(requested, available)
+        if jobs is None:
+            self.jobs = _default_composition_workers(available)
+        else:
+            if jobs < 1:
+                raise ValueError('composition workers must be positive')
+            self.jobs = min(jobs, available)
         self.rows: list[tuple[str, str, dict, Outcome]] = []
+        self._pool = None
+
+    def __enter__(self) -> "Walk":
+        if self.jobs > 1 and self._pool is None:
+            from concurrent.futures import ProcessPoolExecutor
+            self._pool = ProcessPoolExecutor(max_workers=self.jobs)
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._pool is not None:
+            self._pool.shutdown(wait=True)
+            self._pool = None
 
     def run_many(self, rows) -> None:
         # Bounded batches avoid one Future per combination in the full
@@ -934,6 +985,10 @@ class Walk:
         if self.jobs == 1:
             for batch in _batches(rows):
                 self.rows.extend(_attempt_batch(batch))
+            return
+        if self._pool is not None:
+            for outcomes in self._pool.map(_attempt_batch, _batches(rows)):
+                self.rows.extend(outcomes)
             return
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(max_workers=self.jobs) as pool:
@@ -1075,13 +1130,21 @@ class Walk:
 
         measured: dict[str, list[int]] = {}
         anchor = dict(ANCHORS["ysu-mm5-noah-rrtmgp"], **TIER_A_HELD)
+        probes: list[tuple[str, str, dict[str, object]]] = []
         for axis in AXES:
-            in_schema = []
             for candidate in _SCAN:
                 combination = dict(anchor)
                 combination[axis.name] = candidate
-                outcome = self.run(
-                    "E-schema-scan", combination, axis.name)
+                probes.append(("E-schema-scan", axis.name, combination))
+        start = len(self.rows)
+        self.run_many(probes)
+        results = self.rows[start:]
+        offset = 0
+        for axis in AXES:
+            in_schema = []
+            for candidate in _SCAN:
+                _tier, _label, _combination, outcome = results[offset]
+                offset += 1
                 # The predicate asks "did the loader recite this axis's
                 # whole menu", which is the shape every VALUE refusal
                 # takes and no COMBINATION refusal does.
@@ -1116,14 +1179,14 @@ def evaluate(*, jobs: int | None = None) -> dict[str, object]:
         datetime.fromisoformat(START_TIME), RUN_SECONDS,
         ref_lat=REF_LAT, ref_lon=REF_LON)
 
-    walk = Walk(jobs=jobs)
-    walk.tier_a()
-    walk.tier_b()
-    walk.tier_c()
-    walk.tier_d()
-    walk.tier_g()
-    remedies = walk.tier_f()
-    measured = walk.tier_e()
+    with Walk(jobs=jobs) as walk:
+        walk.tier_a()
+        walk.tier_b()
+        walk.tier_c()
+        walk.tier_d()
+        walk.tier_g()
+        remedies = walk.tier_f()
+        measured = walk.tier_e()
 
     #: Tiers A-D are the composition measurement.  E is a schema probe (it
     #: deliberately offers values no schema admits) and F re-runs the same

@@ -245,8 +245,63 @@ def register_nest(*, nri, nrj, i_parent_start, j_parent_start,
         xig=sint_offsets(nri, xstag), xjg=sint_offsets(nrj, ystag))
 
 
+#: EXPERIMENTAL, off by default, value-changing: the FORCE boundary tables
+#: (``bdy_interp1``) from a nest.cu module compiled with multiply-add
+#: contraction and a binary32 reciprocal of the parent step
+#: (``-DGPUWM_NEST_FAST_INTERP``).  Strict numerics and WRF-exact refuse it.
+FAST_INTERP_ENV = "GPUWM_NEST_FAST_INTERP"
+
+
+def fast_interp_enabled() -> bool:
+    """``GPUWM_NEST_FAST_INTERP=1`` (or ``WOOF_FWD_SPEED_ALL=1``); refused under strict numerics
+    and WRF-exact, by the name that asked for it."""
+    import os
+    raw = os.environ.get(FAST_INTERP_ENV, "").strip().lower()
+    if raw not in ("", "0", "false", "no", "off", "1", "true", "yes", "on"):
+        raise ValueError(f"{FAST_INTERP_ENV}={raw!r}: use 1 to turn it on or 0 to leave it off")
+    from woof.core.regional_speed import _resolve_mode, requested_by
+    by = requested_by(FAST_INTERP_ENV)
+    if by is None:
+        return False
+    if _resolve_mode() == "strict":
+        raise ValueError(
+            f"{by}=1 is refused under strict numerics "
+            "(--numerics strict / GPUWM_WRF_EXACT=1)")
+    return True
+
+
+#: The two lines of nest.cu's boundary kernels that form the tendency with a
+#: REAL*8 reciprocal of the parent step (interp_fcn.F:2500/:2583), and their
+#: GPUWM_NEST_FAST_INTERP form.
+_RDT_DOUBLE = ("    double rdt = 1.0 / (double)cdt;                            // :2500\n"
+               "    bdy_tend[slot] = (float)(rdt * (double)(psca - nv));       // :2583\n")
+_RDT_FLOAT = ("    float rdt = 1.0f / cdt;\n"
+              "    bdy_tend[slot] = rdt * (psca - nv);\n")
+
+
+def fast_interp_source(nest_source: str) -> str:
+    """nest.cu's two boundary kernels with the binary32 reciprocal (GPUWM_NEST_FAST_INTERP)."""
+    if nest_source.count(_RDT_DOUBLE) != 2:
+        raise RuntimeError(
+            f"{FAST_INTERP_ENV}: expected the REAL*8 tendency in both nest.cu boundary kernels, "
+            f"found {nest_source.count(_RDT_DOUBLE)}")
+    return nest_source.replace(_RDT_DOUBLE, _RDT_FLOAT)
+
+
+def force_module_source(fast: bool = False) -> tuple[str, tuple[str, ...]]:
+    """The composed FORCE module's exact source and options (``fast``: GPUWM_NEST_FAST_INTERP's)."""
+    from pathlib import Path
+    kdir = Path(__file__).parent / "kernels"
+    nest = (kdir / "nest.cu").read_text()
+    options = ("-std=c++17", "-fmad=false")
+    if fast:
+        nest = fast_interp_source(nest)
+        options = ("-std=c++17", "-fmad=true", "-DGPUWM_NEST_FAST_INTERP=1")
+    return _preamble() + nest + "\n" + (kdir / "nest_force.cu").read_text(), options
+
+
 @lru_cache(maxsize=None)
-def _nest_module(preparation=False):
+def _nest_module(preparation=False, force=False, fast=False):
     """Compile nest.cu under the forecast or prepared-input arithmetic contract.
 
     A dedicated loader (rather than ``kernels.load_module``) because this
@@ -255,23 +310,37 @@ def _nest_module(preparation=False):
     fp64_mirror_floor comparator (nest_gates.FP64_MIRROR_MAX_ULPS).
     Fast forecast numerics relaxes that requirement; preparation keeps it
     to match the host FP32 operator regardless of the forecast mode.
+
+    ``force`` composes kernels/nest_force.cu after nest.cu: the resident
+    FORCE's boundary kernel that reads the parent step from device memory,
+    with the same options, so its SINT is the ordinary module's.  ``fast``
+    (with ``force``) is :data:`FAST_INTERP_ENV`'s module: both boundary
+    tendencies in binary32 and contraction allowed.  nest.cu's text is the
+    same in all of them.
     """
     import cupy as cp
     from pathlib import Path
-    src = _preamble() + (Path(__file__).parent / "kernels"
-                         / "nest.cu").read_text()
+    kdir = Path(__file__).parent / "kernels"
+    nest = (kdir / "nest.cu").read_text()
     options = ("-std=c++17", "-fmad=false")
     if preparation:
         # The host SINT rounds each FP32 operation. Contracting its CUDA
         # counterpart changes the child's terrain before the column physics.
         # This module is separate from the forecast's fast nest operators.
         options += ("-DGPUWM_PREPARATION_IDENTITY=1",)
+        src = _preamble() + nest
+        name = "nest_preparation"
+    elif force:
+        src, options = force_module_source(fast)
+        name = "nest_force_fast_interp" if fast else "nest_force"
+    else:
+        src = _preamble() + nest
+        name = "nest"
     mod = cp.RawModule(code=src,
                        options=options,
                        name_expressions=None)
     mod.compile()
     from woof.certify.kernel_manifest import record_module
-    name = "nest_preparation" if preparation else "nest"
     record_module(f"woof.core.nest_interp:{name}", source=src,
                   options=options, module=mod)
     return mod
@@ -279,6 +348,18 @@ def _nest_module(preparation=False):
 
 def _kernel(name):
     return _nest_module().get_function(name)
+
+
+def _force_kernel(name):
+    """A FORCE boundary-table kernel: :data:`FAST_INTERP_ENV`'s module when it is on.
+
+    The by-value kernels come from the ordinary module unless the switch is
+    on; the device-step kernel from the composed FORCE module.
+    """
+    fast = fast_interp_enabled()
+    if fast or name.endswith("_cdtbuf"):
+        return _nest_module(force=True, fast=fast).get_function(name)
+    return _kernel(name)
 
 
 def _launch(kernel, count, args):
@@ -550,7 +631,7 @@ def bdy_interp1(cfld, nfld, reg: NestRegistration, *,
     if selected == _SIDES:
         tables = tuple(array for side in _SIDES for array in out[side])
         count = 2 * nz * sz * (reg.nyc + reg.nxc)
-        _launch(_kernel("nest_bdy_interp1_all_sides"), count, (
+        _launch(_force_kernel("nest_bdy_interp1_all_sides"), count, (
             c3, n3, *tables,
             dev["ci"], dev["ip"], dev["cj"], dev["jp"],
             dev["xig"], dev["xjg"], cdt, np.int32(sz),
@@ -562,7 +643,7 @@ def bdy_interp1(cfld, nfld, reg: NestRegistration, *,
             continue
         value, tendency = out[side]
         count = nz * sz * (reg.nyc if index < 2 else reg.nxc)
-        _launch(_kernel("nest_bdy_interp1"), count, (
+        _launch(_force_kernel("nest_bdy_interp1"), count, (
             c3, n3, value, tendency,
             dev["ci"], dev["ip"], dev["cj"], dev["jp"],
             dev["xig"], dev["xjg"], cdt,
@@ -570,6 +651,63 @@ def bdy_interp1(cfld, nfld, reg: NestRegistration, *,
             np.int32(nz), np.int32(reg.nyc), np.int32(reg.nxc),
             np.int32(nyp), np.int32(nxp)))
     return out
+
+
+def bdy_interp1_cdtbuf(cfld, nfld, reg: NestRegistration, *, cdt_buf, out,
+                       spec_zone=1, relax_zone=4, spec_bdy_width=5):
+    """:func:`bdy_interp1`'s four sides, the parent step read from ``cdt_buf``.
+
+    ``cdt_buf`` is a one-word float32 device array holding the parent's REAL
+    step; the caller writes it (stream-ordered) before each launch and
+    validates the step as :func:`bdy_interp1` does.  The tables are the
+    by-value kernel's words.  For the FORCE coupler's captured graph
+    (:meth:`woof.core.nest.NestCoupler.force`), whose replay must see each
+    step's own ``cdt``.
+    """
+    if reg.wrapper != "bdy":
+        raise ValueError("bdy_interp1 needs a wrapper='bdy' registration")
+    c3, n3 = _as3d(cfld), _as3d(nfld)
+    nz, nyp, nxp = c3.shape
+    if (nyp, nxp) != (reg.nyp, reg.nxp):
+        raise ValueError("parent field does not match the registration")
+    if n3.shape != (nz, reg.nyc, reg.nxc):
+        raise ValueError("child field does not match the registration")
+    sz = bdy_width(spec_zone, relax_zone, spec_bdy_width)
+    shapes = {"west": (nz, reg.nyc, sz), "east": (nz, reg.nyc, sz),
+              "south": (nz, sz, reg.nxc), "north": (nz, sz, reg.nxc)}
+    for side in _SIDES:
+        value, tendency = out[side]
+        _check_table(value, shapes[side], f"{side} value table")
+        _check_table(tendency, shapes[side], f"{side} tendency table")
+    dev = reg.device_tables(alloc=None)
+    tables = tuple(array for side in _SIDES for array in out[side])
+    count = 2 * nz * sz * (reg.nyc + reg.nxc)
+    _launch(_force_kernel("nest_bdy_interp1_all_sides_cdtbuf"), count, (
+        c3, n3, *tables,
+        dev["ci"], dev["ip"], dev["cj"], dev["jp"],
+        dev["xig"], dev["xjg"], cdt_buf, np.int32(sz),
+        np.int32(nz), np.int32(reg.nyc), np.int32(reg.nxc),
+        np.int32(nyp), np.int32(nxp)))
+    return out
+
+
+def boundary_read_extent(reg: NestRegistration, sz: int) -> tuple[int, int, int, int, int, int, int, int]:
+    """The parent cells the four boundary strips' SINT reads, per strip.
+
+    ``(i_west_hi, i_east_lo, j_south_hi, j_north_lo, i_lo, i_hi, j_lo, j_hi)``
+    in the registration's parent coordinates: the west strip (child columns
+    ``0..sz-1``) reads parent columns up to ``i_west_hi``, the east strip
+    from ``i_east_lo``, the south strip rows up to ``j_south_hi``, the north
+    strip from ``j_north_lo``; every strip reads within
+    ``[j_lo, j_hi] x [i_lo, i_hi]``.  ``sint_point`` reads +-2 cells about
+    each donor (sint.F ior = 2).
+    """
+    ci, cj = np.asarray(reg.ci), np.asarray(reg.cj)
+    sz = int(sz)
+    return (int(ci[:sz].max()) + 2, int(ci[-sz:].min()) - 2,
+            int(cj[:sz].max()) + 2, int(cj[-sz:].min()) - 2,
+            int(ci.min()) - 2, int(ci.max()) + 2,
+            int(cj.min()) - 2, int(cj.max()) + 2)
 
 
 def blend_terrain(ter_interpolated, ter_input, *,
@@ -1057,7 +1195,7 @@ def mask_donor_index(n_child: int, ratio: int, pos: int):
 
 def interp_mask_field(cfld, *, nri, nrj, i_parent_start, j_parent_start,
                       child_landuse, parent_landuse, flag_category,
-                      child_shape=None):
+                      child_shape=None, window=None):
     """WRF's masked surface/soil nest interpolator, host side.
 
     ``interp_mask_field`` (interp_fcn.F:4075-4275) -- the interpolator the
@@ -1112,6 +1250,10 @@ def interp_mask_field(cfld, *, nri, nrj, i_parent_start, j_parent_start,
 
     ci, dx = mask_donor_index(nx_child, nri, i_parent_start)
     cj, dy = mask_donor_index(ny_child, nrj, j_parent_start)
+    if window is not None:
+        sy, sx = window
+        ci, dx, cj, dy = ci[sx], dx[sx], cj[sy], dy[sy]
+        child_lu = child_lu[window]
     ny_par, nx_par = parent_lu.shape
     if ci.min() < 0 or cj.min() < 0 or ci.max() + 1 > nx_par - 1 \
             or cj.max() + 1 > ny_par - 1:

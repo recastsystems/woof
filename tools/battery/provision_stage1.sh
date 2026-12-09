@@ -33,4 +33,5 @@ for workspace in "${WORKSPACES[@]}"; do
   (cd "$workspace" && env -u CARGO_TARGET_DIR "$RUSTUP" run "$TOOLCHAIN" cargo build --release --locked --offline)
 done
 GPUWM_NO_LOCAL_GPU=1 "$PY" -m woof.cli fetch-tables
-echo "provision_stage1: done (${WORKSPACES[*]}; Thompson tables staged)"
+"$PY" -m tools.battery.native_abi_preflight --tree "$ROOT" --check-env --require-nonempty
+echo "provision_stage1: done (${WORKSPACES[*]}; Thompson tables staged; native ELF ABI verified)"

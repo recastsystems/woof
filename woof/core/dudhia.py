@@ -145,6 +145,61 @@ def _device_columns(arrays, mu, surface_albedo, exner, *, solcon, cssca,
     return heating, swdown, gsw
 
 
+def in_place_applies(cfg, atmosphere, *, icloud: int) -> bool:
+    """True when a Dudhia call merges no cloud into its radiation copies: no cumulus scheme
+    (whose column feedback or KF-CuP cloud would merge), no shallow-cumulus cloud
+    (``shcu_physics = 5``), no cumulus feedback, and no MYNN boundary-layer cloud."""
+    return (int(getattr(cfg, "cu_physics", 0)) == 0
+            and int(getattr(cfg, "shcu_physics", 0)) != 5
+            and atmosphere.get("cumulus_feedback") is None
+            and not (icloud not in (2, 3) and mynn_bl_cloud_active(
+                getattr(cfg, "bl_pbl_physics", 0), getattr(cfg, "icloud_bl", 0))))
+
+
+def dudhia_shortwave_levels(
+        temperature, pressure, qv, qc, qr, qi, qs, qg, dz, cosine_zenith, albedo, *,
+        solcon: float, exner, icloud: int = 1, swrad_scat: float = 1.0):
+    """:func:`dudhia_shortwave_columns` on ``(nz, ny, nx)`` bottom-up device fields, in place.
+
+    ``dudhia_sw_column`` addresses layer ``l`` (top down) of column ``c`` at ``base + c *
+    col_stride + l * lay_stride``.  With ``col_stride = 1``, ``lay_stride = -ny * nx`` and
+    ``base = (nz - 1) * ny * nx`` that is level ``nz - 1 - l`` of the bottom-up field: the
+    element the transposed top-down copy holds there.  The kernel reads the same words and
+    writes the same heating, SWDOWN and GSW, without the copies, the heating already in the
+    ``(nz, ny, nx)`` layout.  Returns ``(theta_heating, swdown, gsw)``, the last two ``(ny, nx)``.
+    """
+    import cupy as cp
+    from woof.core.kernels import load_module
+
+    if not np.isfinite(solcon) or solcon <= 0.0 or not np.isfinite(swrad_scat) or swrad_scat < 0.0:
+        raise ValueError("solcon must be positive and swrad_scat non-negative")
+    if icloud not in (0, 1, 2, 3):
+        raise ValueError("icloud must be 0, 1, 2 or 3")
+    nz, ny, nx = temperature.shape
+    layers = [cp.ascontiguousarray(value, dtype=cp.float32) for value in (
+        temperature, pressure, qv, qc, qr, qi, qs, qg, dz)]
+    if any(value.shape != (nz, ny, nx) for value in layers):
+        raise ValueError("Dudhia level inputs must share shape (nz,ny,nx)")
+    ncol = ny * nx
+    pi3d = cp.ascontiguousarray(exner, dtype=cp.float32)
+    mu = cp.ascontiguousarray(cp.asarray(cosine_zenith, dtype=cp.float32).reshape(-1))
+    surface_albedo = cp.ascontiguousarray(cp.asarray(albedo).reshape(-1), dtype=cp.float32)
+    if pi3d.shape != (nz, ny, nx) or mu.shape != (ncol,) or surface_albedo.shape != (ncol,):
+        raise ValueError("Dudhia exner, cosine and albedo must match the level fields")
+    heating = cp.empty((nz, ny, nx), dtype=cp.float32)
+    gsw = cp.empty((ny, nx), dtype=cp.float32)
+    swdown = cp.empty((ny, nx), dtype=cp.float32)
+    if ncol:
+        kernel = load_module("dudhia_sw").get_function("dudhia_sw_column")
+        block = 128
+        kernel(((ncol + block - 1) // block,), (block,),
+               (*layers, pi3d, mu, surface_albedo, heating, gsw, swdown,
+                np.float32(solcon), _wrf_cssca(swrad_scat), np.int32(icloud),
+                np.int32(1), np.int32(ncol), np.int32(nz),
+                np.int64(1), np.int64(-ncol), np.int64((nz - 1) * ncol)))
+    return heating, swdown, gsw
+
+
 def dudhia_shortwave_columns(
         temperature, pressure, qv, qc, qr, qi, qs, qg, dz,
         cosine_zenith, albedo, *, solcon: float,
@@ -352,6 +407,34 @@ class DudhiaShortwaveRadiation:
         value = getattr(state, name, None)
         return fallback if value is None else value
 
+    def _shortwave_in_place(self, state, cfg, fields, atmosphere, temperature,
+                            qc, qr, qi, qs, qg):
+        """The call with no cloud merge: :func:`dudhia_shortwave_levels` on the fields."""
+        import cupy as cp
+        from woof.core.physics import RadiationResult, _physics_period_seconds
+        from woof.core.solar import solar_period_seconds
+
+        nz, ny, nx = temperature.shape
+        valid_time = (self.start_time
+                      + timedelta(seconds=float(state.elapsed_seconds)))
+        radt_minutes = cfg.radt if cfg.radt > 0.0 else cfg.radt_minutes
+        interval = solar_period_seconds(
+            cfg, _physics_period_seconds(radt_minutes, cfg))
+        mu, solcon = wrf_solar_geometry(
+            valid_time, self.latitude_deg, self.longitude_deg,
+            hour_offset_seconds=0.5 * interval,
+            generation=getattr(cfg, "solar_generation", "wrf_480"),
+            start_time=self.start_time, elapsed_seconds=state.elapsed_seconds)
+        heating, swdown, gsw = dudhia_shortwave_levels(
+            temperature, atmosphere["pressure"], atmosphere["qv"], qc, qr, qi, qs, qg,
+            atmosphere["dz"], mu, fields["albedo"], solcon=solcon,
+            exner=atmosphere["exner"], icloud=self.icloud, swrad_scat=self.swrad_scat)
+        mu32 = cp.ascontiguousarray(cp.asarray(mu, dtype=cp.float32).reshape(ny, nx))
+        self.update_count += 1
+        return RadiationResult(
+            rthratenlw=cp.zeros_like(heating), rthratensw=heating,
+            swdown=swdown, glw=fields["glw"], gsw=gsw, coszen=mu32)
+
     def __call__(self, *, atmosphere, fields, state, cfg):
         import cupy as cp
 
@@ -387,6 +470,14 @@ class DudhiaShortwaveRadiation:
             liquid, _ = merge_kfcup_clouds(liquid, fraction, flags,
                 fields, cfg, level_major=True)
             qc = liquid.reshape(nz, ny, nx)
+        if (in_place_applies(cfg, atmosphere, icloud=self.icloud)
+                and hasattr(temperature, "__cuda_array_interface__")):
+            # No cloud merge applies and the fields are on the card: the column kernel reads
+            # them where they are, through its strides, instead of transposed top-down copies.
+            # The same kernel on the same words: the same heating, SWDOWN and GSW.  (Host
+            # arrays keep the column route and its NumPy mirror.)
+            return self._shortwave_in_place(
+                state, cfg, fields, atmosphere, temperature, qc, qr, qi, qs, qg)
         qc_cols = self._top_down(qc)
         qi_cols = self._top_down(qi)
         active_bl = self.icloud not in (2, 3) and mynn_bl_cloud_active(

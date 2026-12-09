@@ -16,6 +16,7 @@
   "sources": [
     {
       "id": "gfs",
+      "gfs_v17_start": {"row": "gfs", "passthrough": true},
       "aliases": [
         "gfs-0p25",
         "ncep-gfs"
@@ -37,6 +38,7 @@
           "url": [
             "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
             "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
+            "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
             "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
           ],
           "index": {
@@ -156,6 +158,7 @@
             "url": [
               "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/atmos/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
               "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{yyyymmdd}/{hh}/gfs.t{hh}z.pgrb2.0p25.f{lead:03d}",
+              "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
               "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
             ],
             "index": {
@@ -217,8 +220,13 @@
         }
       },
       "archive": {
-        "mirrors": "url lists are tried in order: the AWS layout with atmos/ (2021-03-22 12Z on), the AWS layout without it (2021-01-01 to 2021-03-22 06Z), then NCAR GDEX d084001 (2015-01-15 on, no .idx: read whole). The same three holdings as gpuwm's rw-wps-archive-layouts.v1.json gfs rows.",
+        "mirrors": "url lists are tried in order: the AWS layout with atmos/ (2021-03-22 12Z on), the AWS layout without it (2021-01-01 to 2021-03-22 06Z), then NCAR GDEX d084001 (2015-01-15 on, no .idx: read whole), through OSDF first and data.gdex.ucar.edu second. The same three holdings as gpuwm's rw-wps-archive-layouts.v1.json gfs rows.",
         "delayed": [
+          {
+            "prefix": "https://osdf-director.osg-htc.org/ncar/gdex/d084001/",
+            "delay_hours": 48,
+            "basis": "The OSDF route to the same GDEX d084001 files (data.gdex.ucar.edu sends a certificate chain that did not verify on the hosts tested; the gfs-gdex row reads OSDF first for that reason): the same holdings, so the same delay."
+          },
           {
             "prefix": "https://data.gdex.ucar.edu/d084001/",
             "delay_hours": 48,
@@ -251,6 +259,7 @@
     },
     {
       "id": "gfs-gdex",
+      "gfs_v17_start": {"row": "cfs_gdex"},
       "aliases": [
         "gfs-historical"
       ],
@@ -268,7 +277,10 @@
           "role": "primary",
           "transport": "https",
           "filename": "gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
-          "url": "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+          "url": [
+            "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+            "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
+          ],
           "streams": 16
         },
         {
@@ -317,7 +329,10 @@
             "role": "surface",
             "transport": "https",
             "filename": "gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
-            "url": "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+            "url": [
+              "https://osdf-director.osg-htc.org/ncar/gdex/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2",
+              "https://data.gdex.ucar.edu/d084001/{yyyy}/{yyyymmdd}/gfs.0p25.{yyyymmddhh}.f{lead:03d}.grib2"
+            ],
             "streams": 16
           }
         ],
@@ -340,6 +355,7 @@
     },
     {
       "id": "gfs-rrfs",
+      "gfs_v17_start": {"row": "gfs", "passthrough": true},
       "aliases": [
         "gfs-pgrb2b",
         "gfs-58"
@@ -448,6 +464,7 @@
     },
     {
       "id": "ifs",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ecmwf",
         "ecmwf-ifs",
@@ -502,7 +519,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "st",
@@ -759,7 +778,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "st",
@@ -876,6 +897,7 @@
     },
     {
       "id": "ifs-gfs-top",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ifs-gfs-lid",
         "ecmwf-gfs-top"
@@ -925,7 +947,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "z"
@@ -1080,7 +1104,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "z"
@@ -1237,6 +1263,7 @@
     },
     {
       "id": "ifs-0p1",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ifs-hres",
         "ecmwf-0p1",
@@ -1288,7 +1315,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "z"
@@ -1341,7 +1370,9 @@
                   "2t",
                   "lsm",
                   "msl",
+                  "rsn",
                   "sd",
+                  "sithick",
                   "skt",
                   "sp",
                   "z"
@@ -1509,7 +1540,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "z"
@@ -1562,7 +1595,9 @@
                     "2t",
                     "lsm",
                     "msl",
+                    "rsn",
                     "sd",
+                    "sithick",
                     "skt",
                     "sp",
                     "z"
@@ -1635,6 +1670,7 @@
     },
     {
       "id": "aifs",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "aifs-single",
         "ecmwf-aifs"
@@ -1965,6 +2001,7 @@
     },
     {
       "id": "aifs-ifs-soil",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "aifs-deep-soil"
       ],
@@ -2386,6 +2423,7 @@
     },
     {
       "id": "ifs-ens",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ecmwf-ens",
         "ens",
@@ -2417,7 +2455,9 @@
               "msl",
               "q",
               "r",
+              "rsn",
               "sd",
+              "sithick",
               "skt",
               "sot",
               "sp",
@@ -2729,6 +2769,7 @@
     },
     {
       "id": "aifs-ens",
+      "gfs_v17_start": {"row": "ecmwf"},
       "aliases": [
         "ecmwf-aifs-ens"
       ],
@@ -3006,6 +3047,7 @@
     },
     {
       "id": "gefs",
+      "gfs_v17_start": {"row": "gefs"},
       "aliases": [
         "gefs-member",
         "ncep-gefs"
@@ -3045,7 +3087,7 @@
               "https://noaa-gefs-pds.s3.amazonaws.com/gefs.{yyyymmdd}/{hh}/atmos/pgrb2ap5/{member_tag}.t{hh}z.pgrb2a.0p50.f{lead:03d}.idx"
             ],
             "select": {
-              "about": "The records Vtable.GFS decodes, by .idx name and level: the same selection as the gfs row, on both halves, so a record NCEP moves between pgrb2a and pgrb2b (the surface height is in pgrb2a at step 0 and in pgrb2b after it) is still taken. Measured on the 2020-09-24 to 2026-10-28 indexes: 33-38 MB of the pair's 100-118 MB per member and lead (pgrb2a 65-66 of 71-85 records, pgrb2b 114-115 of 473-505). A missing .idx moves that half whole from the same address.",
+              "about": "The records Vtable.GFS-hydrometeors.rw decodes, by .idx name and level: the same selection as the gfs row, on both halves, so a record NCEP moves between pgrb2a and pgrb2b (the surface height is in pgrb2a at step 0 and in pgrb2b after it) is still taken. Of the isobaric hydrometeors GEFS v12 publishes only CLMR, its cloud water (pgrb2b, 26 levels 1000-10 mb; no ICMR, RWMR, SNMR or GRLE in pgrb2a, pgrb2b or pgrb2s, read from the 2026-12-08 00Z indexes): the init door hands it to rw_mpas_init --first-guess-hydrometeors as QC. THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.5 known issue): a gefs start carried no cloud, so the first hour cleared and cooled (land 2 m temperature -0.54 K over the first hour against -0.25 K from the gfs start of 4 Dec 2026 00Z). Measured on the 2020-09-24 to 2026-10-28 indexes: 33-38 MB of the pair's 100-118 MB per member and lead (pgrb2a 65-66 of 71-85 records, pgrb2b 114-115 of 473-505). A missing .idx moves that half whole from the same address.",
               "records": [
                 [
                   "TMP|UGRD|VGRD|RH|HGT",
@@ -3074,6 +3116,10 @@
                 [
                   "UGRD|VGRD|PRES|TMP|HGT",
                   "max wind|tropopause"
+                ],
+                [
+                  "CLMR|CLWMR|ICMR|RWMR|SNMR|GRLE",
+                  "[0-9.]+ mb"
                 ]
               ]
             }
@@ -3094,7 +3140,7 @@
               "https://noaa-gefs-pds.s3.amazonaws.com/gefs.{yyyymmdd}/{hh}/atmos/pgrb2bp5/{member_tag}.t{hh}z.pgrb2b.0p50.f{lead:03d}.idx"
             ],
             "select": {
-              "about": "The records Vtable.GFS decodes, by .idx name and level: the same selection as the gfs row, on both halves, so a record NCEP moves between pgrb2a and pgrb2b (the surface height is in pgrb2a at step 0 and in pgrb2b after it) is still taken. Measured on the 2020-09-24 to 2026-10-28 indexes: 33-38 MB of the pair's 100-118 MB per member and lead (pgrb2a 65-66 of 71-85 records, pgrb2b 114-115 of 473-505). A missing .idx moves that half whole from the same address.",
+              "about": "The records Vtable.GFS-hydrometeors.rw decodes, by .idx name and level: the same selection as the gfs row, on both halves, so a record NCEP moves between pgrb2a and pgrb2b (the surface height is in pgrb2a at step 0 and in pgrb2b after it) is still taken. Of the isobaric hydrometeors GEFS v12 publishes only CLMR, its cloud water (pgrb2b, 26 levels 1000-10 mb; no ICMR, RWMR, SNMR or GRLE in pgrb2a, pgrb2b or pgrb2s, read from the 2026-12-08 00Z indexes): the init door hands it to rw_mpas_init --first-guess-hydrometeors as QC. THE BREAKAGE IT PREVENTS (gpuwm-hex 0.7.5 known issue): a gefs start carried no cloud, so the first hour cleared and cooled (land 2 m temperature -0.54 K over the first hour against -0.25 K from the gfs start of 4 Dec 2026 00Z). Measured on the 2020-09-24 to 2026-10-28 indexes: 33-38 MB of the pair's 100-118 MB per member and lead (pgrb2a 65-66 of 71-85 records, pgrb2b 114-115 of 473-505). A missing .idx moves that half whole from the same address.",
               "records": [
                 [
                   "TMP|UGRD|VGRD|RH|HGT",
@@ -3123,6 +3169,10 @@
                 [
                   "UGRD|VGRD|PRES|TMP|HGT",
                   "max wind|tropopause"
+                ],
+                [
+                  "CLMR|CLWMR|ICMR|RWMR|SNMR|GRLE",
+                  "[0-9.]+ mb"
                 ]
               ]
             }
@@ -3131,7 +3181,7 @@
         }
       ],
       "decode": {
-        "vtable": "vtables/Vtable.GFS",
+        "vtable": "vtables/Vtable.GFS-hydrometeors.rw",
         "map_source": "ncep-gefs"
       },
       "vertical": {
@@ -3256,6 +3306,7 @@
     },
     {
       "id": "era5-cds",
+      "gfs_v17_start": {"row": "era5"},
       "aliases": [
         "era5-pl",
         "ecmwf-era5"
@@ -3416,6 +3467,7 @@
     },
     {
       "id": "icon",
+      "gfs_v17_start": {"row": "icon"},
       "aliases": [
         "icon-global",
         "dwd-icon"
@@ -3644,6 +3696,18 @@
           "id": "fr_land",
           "remap": {
             "selector": "2,0,0,1,0,255,0",
+            "method": "nearest"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_SOILTYP.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/SOILTYP/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "soiltyp",
+          "remap": {
+            "selector": "2,3,196,1,0,255,0",
             "method": "nearest"
           },
           "streams": 1
@@ -4029,6 +4093,7 @@
     },
     {
       "id": "icon-eu",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "dwd-icon-eu",
         "icon-europe"
@@ -4654,6 +4719,7 @@
     },
     {
       "id": "icon-d2",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "dwd-icon-d2"
       ],
@@ -5480,6 +5546,7 @@
     },
     {
       "id": "cfs",
+      "gfs_v17_start": {"row": "cfs_gdex"},
       "aliases": [
         "cfsv2",
         "ncep-cfs"
@@ -5498,10 +5565,19 @@
           "role": "primary",
           "transport": "https",
           "filename": "cdas1.t{hh}z.pgrbh00.grib2",
-          "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+          "url": [
+            "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2"
+          ],
           "index": {
             "format": "ncep-idx",
-            "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv",
+            "url": [
+              "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.idx",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.inv",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv"
+            ],
             "select": {
               "records": [
                 [
@@ -5513,12 +5589,20 @@
                   "^(surface|2 m above ground|mean sea level)$"
                 ],
                 [
-                  "^(TMP|SOILW)$",
+                  "^(TMP|SOILW|SOILL)$",
                   ".* m below ground"
                 ],
                 [
                   "^(UGRD|VGRD)$",
                   "^10 m above ground$"
+                ],
+                [
+                  "^O3MR$",
+                  "^[0-9.]+ mb$"
+                ],
+                [
+                  "^(ICETK|CNWAT|SFCR|SOTYP)$",
+                  "^surface$"
                 ]
               ]
             }
@@ -5630,10 +5714,19 @@
           {
             "transport": "https",
             "filename": "cfs-sfc-{yyyymmddhh}.grib2",
-            "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+            "url": [
+              "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2",
+              "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2"
+            ],
             "index": {
               "format": "ncep-idx",
-              "url": "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv",
+              "url": [
+                "https://noaa-cfs-pds.s3.amazonaws.com/cdas.{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.idx",
+                "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.grib2.inv",
+                "https://www.ncei.noaa.gov/oa/prod-cfs-operational-analysis/6-hourly-by-pressure/{yyyy}/{yyyy}{mm}/{yyyymmdd}/cdas1.t{hh}z.pgrbh00.inv"
+              ],
               "select": {
                 "records": [
                   [
@@ -5684,6 +5777,7 @@
     },
     {
       "id": "era5",
+      "gfs_v17_start": {"row": "era5"},
       "engine_source_id": "era5",
       "display_name": "ECMWF ERA5 reanalysis 0.25 degree (keyless Google ARCO, default)",
       "role": "reanalysis",
@@ -6014,6 +6108,7 @@
     },
     {
       "id": "hrrr",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hrrr-conus",
         "ncep-hrrr"
@@ -6042,12 +6137,21 @@
         "nfgsoillevels": 4,
         "use_spechumd": "yes"
       },
+      "forecast": {
+        "max_hours": 48,
+        "interval_hours": 1,
+        "ladders": [
+          {"cycle_hours": [0, 6, 12, 18], "steps": [[48, 1]]},
+          {"cycle_hours": null, "steps": [[18, 1]]}
+        ]
+      },
       "limits": [
         "Covers the CONUS HRRR domain only, so it initialises a limited-area cull (woof hex regional), never a global mesh: a global init from it would have no meteorology outside that domain."
       ]
     },
     {
       "id": "gem-hrdps",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hrdps",
         "eccc-hrdps",
@@ -6109,6 +6213,7 @@
     },
     {
       "id": "gem-rdps",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "rdps",
         "eccc-rdps",
@@ -6152,6 +6257,7 @@
     },
     {
       "id": "rrfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "coverage_label": "RRFS v1's CONUS map",
       "aliases": [
         "rrfs-v1"
@@ -6205,6 +6311,11 @@
           21
         ],
         "basis": "Public ops pressure and surface pair"
+      },
+      "posting": {
+        "cycle_hours": [0, 3, 6, 9, 12, 15, 18, 21],
+        "lag_minutes": 110,
+        "basis": "prslev f000 conus on noaa-rrfs-ops-pds, 48 cycles 2026-12-01..06: median 109-110 min after 00/12Z, 75-81 min after the other cycles (S3 LastModified, read 2026-12-07); the 00/12Z median is the row's lag"
       },
       "forecast": {
         "max_hours": 84,
@@ -6266,7 +6377,97 @@
       ]
     },
     {
+      "id": "rrfs-ens",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
+      "aliases": [
+        "refs",
+        "refs-member",
+        "rrfsens"
+      ],
+      "engine_source_id": "rrfs-ens",
+      "display_name": "RRFS v1 ensemble member (REFS), public 3 km CONUS subset with the deterministic RRFS as companion",
+      "label": "REFS",
+      "role": "ensemble",
+      "license": "US government work, public domain (NODD CC0-1.0)",
+      "coverage": "limited_area",
+      "coverage_label": "RRFS v1's CONUS map",
+      "coverage_window": {
+        "family": "lambert_conformal",
+        "nx": 1799,
+        "ny": 1059,
+        "lat1": 21.138123,
+        "lon1": -122.719528,
+        "dx_m": 3000.0,
+        "truelat1": 38.5,
+        "truelat2": 38.5,
+        "stand_lon": -97.5
+      },
+      "grid": {
+        "family": "lambert_conformal",
+        "resolution_m": 3000,
+        "winds": "grid-relative; rotated to earth-relative by the mapped engine"
+      },
+      "members": {
+        "perturbed": {"first": 1, "last": 5, "tag": "m{member:03d}"}
+      },
+      "intermediate": {
+        "row": "rrfs-ens",
+        "engine_minimum": "3.0.13",
+        "soil_node_depths_cm": [0, 1, 4, 10, 30, 60, 100, 160, 300],
+        "condensate": {
+          "source": null,
+          "companion": "rrfs-ens-member-companion-condensate-grib2-v1"
+        },
+        "about": "A packaged gpuwm source with a declared companion: woof fetch --source rrfs-ens --member mNNN takes the member's thin pressure and surface pair and the deterministic RRFS pair of the same cycle and lead; the mapped engine composes the member's 14 levels from 250 to 1000 hPa under the companion's levels above 250 hPa, with the companion's soil, snow, skin and sea ice, and writes one WPS file per hour on the box. --start-condensate companion passes the condensate profile, which lends the companion's cloud and precipitation to the member."
+      },
+      "cycles": {
+        "first": "2026-09-09T12",
+        "hours": [0, 6, 12, 18],
+        "basis": "S3 census of rrfsens.*, 2026-12-07"
+      },
+      "posting": {
+        "cycle_hours": [0, 6, 12, 18],
+        "lag_minutes": 112,
+        "basis": "a member start needs the member and its companion, the deterministic RRFS of the same cycle, lead and domain; at 00/12Z the companion posts last: S3 Last-Modified of the companion prslev/2dfld f000 on noaa-rrfs-ops-pds, 5-7 Dec 2026 00Z and 12Z, CONUS 109.0-111.4 min, Alaska 109.1-111.3, Hawaii 108.8-111.5, Puerto Rico 108.8-110.9 (members m001/m005 97-105 min), read 2026-12-08; 112 is the latest seen rounded up, the site's figure (CYCLE_RULES)"
+      },
+      "forecast": {
+        "max_hours": 60,
+        "interval_hours": 1,
+        "ladders": [
+          {"cycle_hours": [0, 6, 12, 18], "steps": [[60, 1]]}
+        ]
+      },
+      "boundaries": {
+        "default": "rrfs-ens",
+        "selectable": [
+          "rrfs-ens",
+          "rrfs",
+          "gfs",
+          "gefs",
+          "ifs-ens",
+          "aifs-ens"
+        ]
+      },
+      "vertical": {
+        "coordinate": "14 member levels 250-1000 hPa under 14 companion levels 2-225 hPa, plus surface",
+        "humidity": "SPECHUMD",
+        "height": "GHT"
+      },
+      "first_guess": {
+        "nfglevels": 29,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "limits": [
+        "Members differ only below 250 hPa and at the surface; above 250 hPa, and soil, snow, skin and sea ice, are the deterministic RRFS of the same cycle and lead.",
+        "No published cloud or precipitation: a member starts dry unless --start-condensate companion lends the deterministic run's.",
+        "14 levels between 250 and 1000 hPa (the deterministic has 31).",
+        "CONUS map only; Alaska, Hawaii and Puerto Rico are the rrfs-ens-ak, -hi, -pr rows."
+      ]
+    },
+    {
       "id": "rrfs-gfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "display_name": "RRFS v1 inside CONUS, GFS outside, blended",
       "role": "deterministic",
       "license": "US government work, public domain",
@@ -6280,6 +6481,7 @@
     },
     {
       "id": "hrrr-gfs",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hrrr-blend"
       ],
@@ -6300,6 +6502,7 @@
     },
     {
       "id": "hafs-a",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hfsa"
       ],
@@ -6331,6 +6534,7 @@
     },
     {
       "id": "hafs-b",
+      "gfs_v17_start": {"row": null, "why": "a regional source: it starts no global run"},
       "aliases": [
         "hfsb"
       ],
@@ -6358,6 +6562,373 @@
         "Source parameters require STORM=basin-coded-ID; DOMAIN defaults to parent or accepts storm.",
         "All target cells and interpolation halo must lie inside the finite source footprint at every lead.",
         "Five mass hydrometeors are present; number concentrations are not published. Soil, snow and ice come from declared same-cycle GDAS."
+      ]
+    },
+    {
+      "id": "rrfs-ens-ak",
+      "aliases": [
+        "refs-ak",
+        "rrfsens-ak"
+      ],
+      "engine_source_id": "rrfs-ens-ak",
+      "display_name": "RRFS v1 ensemble member (REFS), public 3 km Alaska subset with the deterministic RRFS of the same domain as companion",
+      "label": "REFS",
+      "role": "ensemble",
+      "license": "US government work, public domain (NODD CC0-1.0)",
+      "coverage": "limited_area",
+      "coverage_label": "RRFS v1's Alaska map",
+      "coverage_window": {
+        "family": "polar_stereographic",
+        "nx": 1649,
+        "ny": 1105,
+        "lat1": 40.53,
+        "lon1": 181.429,
+        "dx_m": 2976.0,
+        "lad": 60.0,
+        "lov": 210.0
+      },
+      "grid": {
+        "family": "polar_stereographic",
+        "resolution_m": 2976,
+        "winds": "grid-relative; rotated to earth-relative by the mapped engine"
+      },
+      "gfs_v17_start": {
+        "row": null,
+        "why": "a regional source: it starts no global run"
+      },
+      "members": {
+        "perturbed": {
+          "first": 1,
+          "last": 5,
+          "tag": "m{member:03d}"
+        }
+      },
+      "intermediate": {
+        "about": "A packaged gpuwm source with a declared companion, as rrfs-ens on RRFS v1's Alaska map: woof fetch --source rrfs-ens-ak --member mNNN takes the member's thin pressure and surface pair and the deterministic RRFS Alaska pair of the same cycle and lead; gpuwm source-intermediate composes them onto the region's box.",
+        "row": "rrfs-ens-ak",
+        "engine_minimum": "3.0.13",
+        "soil_node_depths_cm": [
+          0,
+          1,
+          4,
+          10,
+          30,
+          60,
+          100,
+          160,
+          300
+        ],
+        "condensate": {
+          "source": null,
+          "companion": null
+        }
+      },
+      "cycles": {
+        "first": "2026-09-09T12",
+        "hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "basis": "S3 listing of rrfsens.20260909/12/m001 Alaska objects (06Z absent, 12Z present) and rrfsens.20261206/18/m005 f060, 2026-12-07"
+      },
+      "posting": {
+        "cycle_hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "lag_minutes": 112,
+        "basis": "a member start needs the member and its companion, the deterministic RRFS of the same cycle, lead and domain; at 00/12Z the companion posts last: S3 Last-Modified of the companion prslev/2dfld f000 on noaa-rrfs-ops-pds, 5-7 Dec 2026 00Z and 12Z, CONUS 109.0-111.4 min, Alaska 109.1-111.3, Hawaii 108.8-111.5, Puerto Rico 108.8-110.9 (members m001/m005 97-105 min), read 2026-12-08; 112 is the latest seen rounded up, the site's figure (CYCLE_RULES)"
+      },
+      "forecast": {
+        "max_hours": 60,
+        "interval_hours": 1,
+        "ladders": [
+          {
+            "cycle_hours": [
+              0,
+              6,
+              12,
+              18
+            ],
+            "steps": [
+              [
+                60,
+                1
+              ]
+            ]
+          }
+        ]
+      },
+      "boundaries": {
+        "default": "rrfs-ens-ak",
+        "selectable": [
+          "rrfs-ens-ak",
+          "gfs"
+        ]
+      },
+      "vertical": {
+        "coordinate": "14 member levels 250-1000 hPa under 14 companion levels 2-225 hPa, plus surface",
+        "humidity": "SPECHUMD",
+        "height": "GHT"
+      },
+      "first_guess": {
+        "nfglevels": 29,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "limits": [
+        "Members differ only below 250 hPa and at the surface; above 250 hPa, and soil, snow, skin and sea ice, are the deterministic RRFS Alaska run of the same cycle and lead.",
+        "No published cloud or precipitation: a member starts dry.",
+        "14 levels between 250 and 1000 hPa (the deterministic has 31).",
+        "RRFS v1's Alaska map only (1649 x 1105 at 2976 m); the CONUS members are the rrfs-ens row."
+      ]
+    },
+    {
+      "id": "rrfs-ens-hi",
+      "aliases": [
+        "refs-hi",
+        "rrfsens-hi"
+      ],
+      "engine_source_id": "rrfs-ens-hi",
+      "display_name": "RRFS v1 ensemble member (REFS), public 2.5 km Hawaii subset with the deterministic RRFS of the same domain as companion",
+      "label": "REFS",
+      "role": "ensemble",
+      "license": "US government work, public domain (NODD CC0-1.0)",
+      "coverage": "limited_area",
+      "coverage_label": "RRFS v1's Hawaii map",
+      "coverage_window": {
+        "family": "mercator",
+        "nx": 321,
+        "ny": 225,
+        "lat1": 18.072699,
+        "lon1": 198.474999,
+        "dx_m": 2500.0,
+        "lad": 20.0
+      },
+      "grid": {
+        "family": "mercator",
+        "resolution_m": 2500,
+        "winds": "grid-relative, which on a Mercator grid is earth-relative (the mapped engine's turn is the identity)"
+      },
+      "gfs_v17_start": {
+        "row": null,
+        "why": "a regional source: it starts no global run"
+      },
+      "members": {
+        "perturbed": {
+          "first": 1,
+          "last": 5,
+          "tag": "m{member:03d}"
+        }
+      },
+      "intermediate": {
+        "about": "A packaged gpuwm source with a declared companion, as rrfs-ens on RRFS v1's Hawaii map: woof fetch --source rrfs-ens-hi --member mNNN takes the member's thin pressure and surface pair and the deterministic RRFS Hawaii pair of the same cycle and lead; gpuwm source-intermediate composes them onto the region's box.",
+        "row": "rrfs-ens-hi",
+        "engine_minimum": "3.0.13",
+        "soil_node_depths_cm": [
+          0,
+          1,
+          4,
+          10,
+          30,
+          60,
+          100,
+          160,
+          300
+        ],
+        "condensate": {
+          "source": null,
+          "companion": null
+        }
+      },
+      "cycles": {
+        "first": "2026-09-09T12",
+        "hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "basis": "S3 listing of rrfsens.20260909/12/m001 Hawaii objects (06Z absent, 12Z present) and rrfsens.20261206/18/m005 f060, 2026-12-07"
+      },
+      "posting": {
+        "cycle_hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "lag_minutes": 112,
+        "basis": "a member start needs the member and its companion, the deterministic RRFS of the same cycle, lead and domain; at 00/12Z the companion posts last: S3 Last-Modified of the companion prslev/2dfld f000 on noaa-rrfs-ops-pds, 5-7 Dec 2026 00Z and 12Z, CONUS 109.0-111.4 min, Alaska 109.1-111.3, Hawaii 108.8-111.5, Puerto Rico 108.8-110.9 (members m001/m005 97-105 min), read 2026-12-08; 112 is the latest seen rounded up, the site's figure (CYCLE_RULES)"
+      },
+      "forecast": {
+        "max_hours": 60,
+        "interval_hours": 1,
+        "ladders": [
+          {
+            "cycle_hours": [
+              0,
+              6,
+              12,
+              18
+            ],
+            "steps": [
+              [
+                60,
+                1
+              ]
+            ]
+          }
+        ]
+      },
+      "boundaries": {
+        "default": "rrfs-ens-hi",
+        "selectable": [
+          "rrfs-ens-hi",
+          "gfs"
+        ]
+      },
+      "vertical": {
+        "coordinate": "14 member levels 250-1000 hPa under 14 companion levels 2-225 hPa, plus surface",
+        "humidity": "SPECHUMD",
+        "height": "GHT"
+      },
+      "first_guess": {
+        "nfglevels": 29,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "limits": [
+        "Members differ only below 250 hPa and at the surface; above 250 hPa, and soil, snow, skin and sea ice, are the deterministic RRFS Hawaii run of the same cycle and lead.",
+        "No published cloud or precipitation: a member starts dry.",
+        "14 levels between 250 and 1000 hPa (the deterministic has 31).",
+        "RRFS v1's Hawaii map only (321 x 225 at 2500 m); the CONUS members are the rrfs-ens row."
+      ]
+    },
+    {
+      "id": "rrfs-ens-pr",
+      "aliases": [
+        "refs-pr",
+        "rrfsens-pr"
+      ],
+      "engine_source_id": "rrfs-ens-pr",
+      "display_name": "RRFS v1 ensemble member (REFS), public 2.5 km Puerto Rico subset with the deterministic RRFS of the same domain as companion",
+      "label": "REFS",
+      "role": "ensemble",
+      "license": "US government work, public domain (NODD CC0-1.0)",
+      "coverage": "limited_area",
+      "coverage_label": "RRFS v1's Puerto Rico map",
+      "coverage_window": {
+        "family": "mercator",
+        "nx": 544,
+        "ny": 310,
+        "lat1": 15.0,
+        "lon1": 284.5,
+        "dx_m": 2500.0,
+        "lad": 20.0
+      },
+      "grid": {
+        "family": "mercator",
+        "resolution_m": 2500,
+        "winds": "grid-relative, which on a Mercator grid is earth-relative (the mapped engine's turn is the identity)"
+      },
+      "gfs_v17_start": {
+        "row": null,
+        "why": "a regional source: it starts no global run"
+      },
+      "members": {
+        "perturbed": {
+          "first": 1,
+          "last": 5,
+          "tag": "m{member:03d}"
+        }
+      },
+      "intermediate": {
+        "about": "A packaged gpuwm source with a declared companion, as rrfs-ens on RRFS v1's Puerto Rico map: woof fetch --source rrfs-ens-pr --member mNNN takes the member's thin pressure and surface pair and the deterministic RRFS Puerto Rico pair of the same cycle and lead; gpuwm source-intermediate composes them onto the region's box.",
+        "row": "rrfs-ens-pr",
+        "engine_minimum": "3.0.13",
+        "soil_node_depths_cm": [
+          0,
+          1,
+          4,
+          10,
+          30,
+          60,
+          100,
+          160,
+          300
+        ],
+        "condensate": {
+          "source": null,
+          "companion": null
+        }
+      },
+      "cycles": {
+        "first": "2026-09-09T12",
+        "hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "basis": "S3 listing of rrfsens.20260909/12/m001 Puerto Rico objects (06Z absent, 12Z present) and rrfsens.20261206/18/m005 f060, 2026-12-07"
+      },
+      "posting": {
+        "cycle_hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "lag_minutes": 112,
+        "basis": "a member start needs the member and its companion, the deterministic RRFS of the same cycle, lead and domain; at 00/12Z the companion posts last: S3 Last-Modified of the companion prslev/2dfld f000 on noaa-rrfs-ops-pds, 5-7 Dec 2026 00Z and 12Z, CONUS 109.0-111.4 min, Alaska 109.1-111.3, Hawaii 108.8-111.5, Puerto Rico 108.8-110.9 (members m001/m005 97-105 min), read 2026-12-08; 112 is the latest seen rounded up, the site's figure (CYCLE_RULES)"
+      },
+      "forecast": {
+        "max_hours": 60,
+        "interval_hours": 1,
+        "ladders": [
+          {
+            "cycle_hours": [
+              0,
+              6,
+              12,
+              18
+            ],
+            "steps": [
+              [
+                60,
+                1
+              ]
+            ]
+          }
+        ]
+      },
+      "boundaries": {
+        "default": "rrfs-ens-pr",
+        "selectable": [
+          "rrfs-ens-pr",
+          "gfs"
+        ]
+      },
+      "vertical": {
+        "coordinate": "14 member levels 250-1000 hPa under 14 companion levels 2-225 hPa, plus surface",
+        "humidity": "SPECHUMD",
+        "height": "GHT"
+      },
+      "first_guess": {
+        "nfglevels": 29,
+        "nfgsoillevels": 4,
+        "use_spechumd": "yes"
+      },
+      "limits": [
+        "Members differ only below 250 hPa and at the surface; above 250 hPa, and soil, snow, skin and sea ice, are the deterministic RRFS Puerto Rico run of the same cycle and lead.",
+        "No published cloud or precipitation: a member starts dry.",
+        "14 levels between 250 and 1000 hPa (the deterministic has 31).",
+        "RRFS v1's Puerto Rico map only (544 x 310 at 2500 m); the CONUS members are the rrfs-ens row."
       ]
     }
   ]

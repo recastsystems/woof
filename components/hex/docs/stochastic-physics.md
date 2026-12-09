@@ -118,6 +118,12 @@ admits `--stochastic`, `--sppt` and `--skeb`.
   sets one SPPT scale: amplitude 0.8, 450 km, 6 h, smooth bound, surface
   limit, taper 15-27 km, update every step. SKEB is off.
   `do_sppt = .true.` in that deck runs exactly those values.
+  On every RRFS suite row (`mpasphys_rrfs` and its re-pins; `hrrrv5` runs on
+  `mpasphys_rrfs_44c0849`) they are also the base that `--sppt`, `--skeb` and
+  an ensemble's default resolve from: `--stochastic` JSON and a namelist's
+  `&nam_stochy` values still win, key by key. The forecast door resolves the
+  run's configuration once, before the card is asked, so the memory price and
+  the runtime both use it. The WOOF-ArWen route and the MPAS-A rows have no base.
 
 ## Cost
 

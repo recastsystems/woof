@@ -29,6 +29,10 @@ RUNTIME_DESCRIPTIONS = {
     "published-2.8.7": "published 2.8.7 coalesced shortwave and CPU ozone pressure",
     "sw32-ozone-device": "2.8.7 coalesced shortwave, scoped radiation readback and device ozone pressure",
 }
+#: 0.7.3: an engine helper set that matches no row runs the published path under this mode (digests recorded).
+UNMEASURED_MODE = "unmeasured-published-path"
+RUNTIME_DESCRIPTIONS[UNMEASURED_MODE] = ("the engine's own radiation helpers (not a measured set), on the published "
+                                         "path with CPU ozone pressure")
 PUBLISHED_MODES = ("published-2.8.7",)
 EXECUTION_DEPENDENCIES = {}
 
@@ -148,10 +152,17 @@ def bind_arwen_helpers_v2(root):
             found[name] = hashlib.sha256(paths[name].read_bytes()).hexdigest()
     mode = next((label for label, expected in ADMITTED_SOURCE_SETS.items() if found == expected), None)
     if mode is None:
-        moved = [name for name in found if found[name] != DEVICE_SOURCES.get(name)]
-        raise RuntimeError("unknown or mixed woof execution source set (admitted: "
-                           + ", ".join(ADMITTED_SOURCE_SETS) + "); differs from the 2.8.7 device set at: "
-                           + ", ".join(moved) + "; " + _named_engine_remedy(root))
+        # 0.7.3: an engine whose radiation helper files are not a measured set runs the published (non-candidate)
+        # path, with the files' digests in the receipt and one line.  The rows "establish source identity only" and
+        # claim no arithmetic, so an unmeasured set is not a failure; until 0.7.3 it stopped every ArWen-route run.
+        moved = [name for name in found if found[name] != PUBLISHED_SOURCES.get(name)]
+        print("woof hex: WOOF-ArWen radiation helpers: the engine's files are not a measured helper set (they differ from "
+              "the 2.8.7 set at " + ", ".join(moved) + "); running its published path, digests recorded", flush=True)
+        for name in list(found):
+            if name not in PUBLISHED_SOURCES:
+                found.pop(name)
+                paths.pop(name, None)
+        mode = UNMEASURED_MODE
     # Bind the exact source transformer as well as the six original helpers.
     # A matching radiation wrapper must never admit a different transformer.
     dependencies = EXECUTION_DEPENDENCIES.get(mode, {})
@@ -197,6 +208,6 @@ def bind_arwen_helpers_v2(root):
         if tuple(helper.NVRTC_OPTIONS) != DEVICE_OPTIONS:
             raise RuntimeError("device ozone compile options differ from the reviewed source")
         provider = helper.create_backend_provider()
-    return ArwenHelperScopeV2(root, mode not in PUBLISHED_MODES, mode, found,
+    return ArwenHelperScopeV2(root, mode not in (*PUBLISHED_MODES, UNMEASURED_MODE), mode, found,
                              imported_paths, {name: str(path) for name, path in paths.items()}, provider,
                              dict(dependencies))

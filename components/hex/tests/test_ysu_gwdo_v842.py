@@ -296,3 +296,58 @@ def test_native_prepared_ghosts_do_not_enter_physical_driver_views():
     for name in (*port.LAYER_INPUTS, 'pres2_hydd_p', *port.STATIC_INPUTS):
         np.testing.assert_array_equal(result[name].view(np.uint32), arrays[name].view(np.uint32))
         assert np.shares_memory(result[name], prepared[name] if name in port.LAYER_INPUTS[:-2] else arrays[name])
+
+
+def sector_boundary_columns(nlev=55, ncol=8192, seed=172):
+    """Columns whose low-level wind lies within a few ULPs of a wind-sector boundary of bl_gwdo.F90:338.
+
+    The angle picks one of eight sectors with NINT(fdir*wdir), so on a boundary the last bit of
+    atan2(ubar,vbar) picks the orographic statistics of the whole column. Winds are vertically
+    uniform so ubar/vbar sit next to the chosen pair; each column gets its own ULP jitter."""
+    arrays = synthetic_columns(nlev, ncol, seed)
+    rng = np.random.default_rng(seed)
+    angle = -np.pi + (rng.integers(0, 8, ncol) + 0.5) * np.pi / 4
+    speed = rng.uniform(2, 40, ncol)
+    u = (speed * np.sin(angle)).astype(np.float32)
+    v = (speed * np.cos(angle)).astype(np.float32)
+    u = (u.view(np.int32) + rng.integers(-48, 49, ncol).astype(np.int32)).view(np.float32)
+    v = (v.view(np.int32) + rng.integers(-48, 49, ncol).astype(np.int32)).view(np.float32)
+    arrays['u_p'][:, 64:] = u[None, 64:]
+    arrays['v_p'][:, 64:] = v[None, 64:]
+    arrays['var2d'][64:] = rng.uniform(100, 1000, ncol - 64).astype(np.float32)
+    return {k: np.ascontiguousarray(a) for k, a in arrays.items()}
+
+
+@pytest.mark.gpu
+def test_strict_sector_angle_is_the_reference_hosts_atan2f(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: strict YSU drag took its sector angle from td_atan2f, glibc 2.39's classic
+    atan2f. The pinned MPAS-A v8.4.2 reference links atan2f@GLIBC_2.43, CORE-MATH's correctly rounded one,
+    which differs by one ULP on 7,049,140 of 40,000,016 probe pairs (tools/strict_seed_columns/atan2f_cr_probe.py). On a
+    sector boundary that ULP picks other orographic statistics and every drag word of the column differs.
+    Strict numerics now takes cm_atan2f; this test finds boundary columns where the two angles pick
+    different sectors and holds the strict kernel to the pristine Fortran oracle on all of them."""
+    import cupy as cp
+    from cupy.cuda.compiler import compile_using_nvrtc
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, "_mode", "strict")
+    nlev, dt, length = 55, 360, 60000
+    arrays = sector_boundary_columns(nlev)
+    expected = native_oracle(arrays, dt, length)
+    resident = {k: cp.asarray(v) for k, v in arrays.items()}
+    strict = port.run_bl_ysu_gwdo_cuda_v842(dt_seconds=dt, config_len_disp=length, **resident)
+    for name, want in expected.items():
+        got = strict[name].get().view(np.uint32)
+        assert np.array_equal(got, want.view(np.uint32)), (name, int(np.count_nonzero(got != want.view(np.uint32))))
+    # The earlier strict kernel: the fast text (td_atan2f) under the strict options.
+    binary, _ = compile_using_nvrtc(port.kernel_source(nlev, numerics='fast'), numerics.options(port.COMPILE_OPTIONS),
+                                    filename='ysu_gwdo_td.cu', cache_in_memory=True)
+    module = cp.cuda.function.Module()
+    module.load(binary.encode() if isinstance(binary, str) else binary)
+    monkeypatch.setattr(port, '_module', lambda *a, **k: module)
+    classic = port.run_bl_ysu_gwdo_cuda_v842(dt_seconds=dt, config_len_disp=length, **resident)
+    flipped = set()
+    for name, want in expected.items():
+        old = classic[name].get().view(np.uint32)
+        flipped.update(int(c) for c in np.argwhere(old != want.view(np.uint32))[:, -1])
+    # The columns exercise the breakage: the classic angle picks another sector in some of them.
+    assert flipped, 'no sector-boundary column separated the two atan2f; widen the jitter'

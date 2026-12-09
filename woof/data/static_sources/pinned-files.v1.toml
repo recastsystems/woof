@@ -1,0 +1,56 @@
+# Large first-use files the engine downloads by itself, each pinned to exact
+# bytes, with every place known to serve those bytes.
+#
+# Read by gpuwm/pinned_fetch.py, the one fetcher for these files: it tries
+# the copies named in GPUWM_STATIC_MIRRORS first, then the sources below in
+# order, reads each over many ranged streams, resumes a stopped download
+# (from any source, since all serve the same bytes), and uses a file only
+# when its size and SHA-256 match the row.  A new mirror is a new
+# [[file.source]] line here, never new code.  A source must not need a
+# login or a key.
+#
+# Keys:
+#   id          the row's name (the land-cover row's id is its
+#               landcover_source id)
+#   file_name   the file's name in the cache
+#   bytes, sha256, md5
+#               the pin; md5 is the publisher's own checksum where it
+#               gives one, kept so the file can be checked against the
+#               publisher's page
+#   licence     the data's licence, and why a mirror may carry it
+#   [[file.source]]
+#     url       where the bytes are served
+#     streams   ranged streams this host is asked for at once (default:
+#               the engine's 16, under the box-wide connection cap)
+#     note      what this source is
+
+schema = "gpuwm-pinned-files-v1"
+
+[[file]]
+id = "cglc-modis-lcz"
+describes = "CGLC-MODIS-LCZ 100 m global land cover (2018), the default land cover of [static.highres]"
+file_name = "CGLC_MODIS_LCZ.tif"
+bytes = 2281913068
+sha256 = "4f8ea602a84ffc45ce82ee61d55970da22323618f9e8ece3b15c91de91942b01"
+md5 = "a757712949c23e5a3967aec69529a19e"
+licence = "CC BY 4.0 (doi:10.5281/zenodo.7670653): a mirror may carry it with the attribution"
+
+[[file.source]]
+url = "https://zenodo.org/records/7670653/files/CGLC_MODIS_LCZ.tif?download=1"
+# The publisher.  On 3 Dec 2026 it served one stream at about 4 MB/s to a
+# rented machine, refused a 16-stream fetch, and answered a second rented
+# machine with HTTP 403 ("unusual traffic").  Four streams keeps it polite.
+streams = 4
+note = "the publisher (Zenodo record 7670653)"
+
+[[file.source]]
+url = "https://zenodo.org/api/records/7670653/files/CGLC_MODIS_LCZ.tif/content"
+streams = 4
+note = "the publisher's file API: the same bytes by another path on the same host"
+
+[[file.source]]
+url = "https://huggingface.co/datasets/deepguess/wps-geog-arwen/resolve/main/cglc_modis_lcz/CGLC_MODIS_LCZ.tif"
+# The project's own WPS_GEOG mirror (docs/public/DATA.md).  The file is not
+# published there yet: publishing it is a public act that waits for a yes.
+# Until then this source answers 404 and the fetcher moves on.
+note = "the project's geography mirror (Hugging Face CDN)"

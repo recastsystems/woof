@@ -8,6 +8,11 @@
    "sources": "tools/rrfs_mynn_v61_replay/edmf-sources.json"
   },
   {
+   "python": "src/hexcore/mpasphys/rrfs/mynn_fast_v611.py",
+   "release": "NCAR/MYNN-EDMF v6.1.1 2b2da61b05a8",
+   "sources": "tools/rrfs_mynn_v61_replay/edmf-sources.json"
+  },
+  {
    "python": "src/hexcore/mpasphys/rrfs/bl_mynnedmf_v611.py",
    "release": "ufs-community/MPAS-Model noaa/develop de016e0ff43f",
    "files": {

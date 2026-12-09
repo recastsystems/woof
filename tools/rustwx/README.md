@@ -9,7 +9,8 @@ ensemble/probabilistic families) -- composite/1 km reflectivity,
 2 m temperature/dewpoint/RH (each with 10 m wind variants), MSLP +
 10 m winds, precipitable water, low/middle/high cloud cover, the
 200/250/300/500/700/850 mb chart families (height, temperature,
-dewpoint, RH, absolute vorticity, each with winds), SB/ML/MU CAPE and
+dewpoint, RH, absolute vorticity, each with winds), the 600 mb
+temperature/height/winds map, SB/ML/MU CAPE and
 CIN, 0-1/0-3 km SRH, 0-1/0-6 km bulk shear, fixed-layer STP, the
 heavy ECAPE family (`--heavy`), total QPF, and the multi-hour
 windowed accumulations (run-total QPF, UH/wind maxima, 24/48 h

@@ -692,6 +692,9 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
                         backend_restart=(None if moving_weights is not None
                                          else moving_resume["backends"][tables.index]),
                         backend_initializer=(initialize_moving_backend if moving_weights is not None else None))
+                # gfs_v17: this class's host reads its own columns of the start (woof.hex.gfs_v17_lts).
+                from woof.hex import gfs_v17_lts
+                gfs_v17_lts.register_class(host, local_host, tables.layout)
                 stack = proof._construct_device_stack(
                     host=local_host, cache=cache, arwen_checkout=arwen_checkout,
                     backend_builder=forecast._backend_builder(host, arwen_checkout),
@@ -725,6 +728,10 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             stacks.append(stack)
             areas.append(area[tables.layout.cell_l2g.astype(np.int64)])
         mapped_physics_cache.clear()
+        # gfs_v17: the whole mesh's step-1 interface pressure and cell areas for every class host.
+        from woof.hex import gfs_v17_lts
+        gfs_v17_lts.register_whole_mesh(stacks, layouts, area, scalar_names=host["scalar_names"],
+                                        first_step=start_step == 0 and moving_resume is None)
         shared_cache = KernelCache(capability=capability, cache_dir=str(Path(cache_root) / "fullstep-lts"))
         active = FullStepLtsActive(plan, [stack["driver"] for stack in stacks], base_dt=base_dt,
                                    kernel_cache=shared_cache, area_cell=areas, dzw=dzw)
@@ -1537,6 +1544,9 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                                     backend, moving_resume, moving_weights, tables.layout, base_dt=base_dt,
                                     rate=tables.rate, mapped_cache=mapped_physics_cache, target_mesh=mesh)
                         moving_kwargs = dict(backend_initializer=initialize_moving_backend)
+                    # gfs_v17: this block's host reads its own columns of the start (woof.hex.gfs_v17_lts).
+                    from woof.hex import gfs_v17_lts
+                    gfs_v17_lts.register_class(host, local_host, tables.layout)
                     stack = proof._construct_device_stack(
                         host=local_host, cache=cache, arwen_checkout=arwen_checkout,
                         backend_builder=forecast._backend_builder(host, arwen_checkout),
@@ -1577,6 +1587,11 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
                 with cp.cuda.Device(device):
                     construct(rank)
         mapped_physics_cache.clear()
+        # gfs_v17: the whole mesh's step-1 interface pressure and cell areas for every block host.
+        from woof.hex import gfs_v17_lts
+        by_gid = sorted(bplan.blocks, key=lambda b: b.gid)
+        gfs_v17_lts.register_whole_mesh(stacks, [b.layout for b in by_gid], area, scalar_names=host["scalar_names"],
+                                        first_step=moving_resume is None, devices=[b.device for b in by_gid])
         active = FullStepLtsMulti(bplan, [stack["driver"] for stack in stacks], base_dt=base_dt,
                                   kernel_caches=lane_caches, area_cell=areas, dzw=dzw)
         if same_partition:

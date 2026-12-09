@@ -3,7 +3,7 @@
   "source_bucket": "https://noaa-nws-global-pds.s3.amazonaws.com",
   "gfs_fix_version": "20220805",
   "cache_subpath": "gfs_v17",
-  "note": "All GFS v17 NOAA fix files (17 RRTMGP/CO2/solar/GOCART-optics files, 2 photochemistry forcing .f77 files, and 12 monthly MERRA-2 aerosol climatology files) live in the fetched tier so gpuwm and gpuwm-data wheels stay under PyPI's 100 MB cap and redistribute no NOAA fix files. Staged on demand into <GPUWM_CACHE_DIR or ~/.cache/gpuwm>/gfs_v17/.",
+  "note": "All GFS v17 NOAA fix files (17 RRTMGP/CO2/solar/GOCART-optics files, 2 photochemistry forcing .f77 files, and 12 monthly MERRA-2 aerosol climatology files) live in the fetched tier so gpuwm and gpuwm-data wheels stay under PyPI's 100 MB cap and redistribute no NOAA fix files. Staged on demand into <GPUWM_CACHE_DIR or ~/.cache/gpuwm>/gfs_v17/. The CO2 history tables of 1957-2019 (co2_by_year_files) are fetched only for a run whose year needs one: the one table of that year.",
   "env_vars": {
     "data_dir": "GPUWM_GFS_RADIATION_DATA",
     "photochem_dir": "GPUWM_GFS_PHOTOCHEM_DIR",
@@ -39,7 +39,9 @@
       10,
       11,
       12
-    ]
+    ],
+    "co2_by_year_files": 63,
+    "co2_by_year_bytes": 1542492
   },
   "wheel_files": [],
   "radiation_files": [
@@ -430,6 +432,764 @@
       "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m12.nc",
       "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m12.nc",
       "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    }
+  ],
+  "co2_by_year_files": [
+    {
+      "runtime_name": "co2historicaldata_1957.txt",
+      "aliases": [
+        "global_co2historicaldata_1957.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "9b1f73189c1068fea90cf845143c76302e863da153671c09b87a7461d52c4ef4",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1957.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1957.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1958.txt",
+      "aliases": [
+        "global_co2historicaldata_1958.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "339c4ecfd8ae9711b5e03e66aea60884b069437ea2afd14f2ff4432cb343fc7b",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1958.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1958.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1959.txt",
+      "aliases": [
+        "global_co2historicaldata_1959.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "2cee9ddcbddb92b176c1604da25e268f93a1842c40fba953aff4912b1843fba7",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1959.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1959.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1960.txt",
+      "aliases": [
+        "global_co2historicaldata_1960.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "3af6c42d532bfc205d97a0610081c1d575af7441724843eb3b62426a64389c62",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1960.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1960.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1961.txt",
+      "aliases": [
+        "global_co2historicaldata_1961.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "843870185afc82e4c9be33917c7e2a108689c038b0525b79d33303342fd64af5",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1961.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1961.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1962.txt",
+      "aliases": [
+        "global_co2historicaldata_1962.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "018121b3e09975a99b773c1b14b7e7474f114df9271d1ebd8b5f22edd5f674e0",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1962.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1962.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1963.txt",
+      "aliases": [
+        "global_co2historicaldata_1963.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "c9808e0c85f2dc2984b4c26162cd62e708765df08aff529a690146c9410067f5",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1963.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1963.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1964.txt",
+      "aliases": [
+        "global_co2historicaldata_1964.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "49749741bd3b36f6a5868fd205935f8b66b8360c25355957f19f6591b79d7e63",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1964.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1964.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1965.txt",
+      "aliases": [
+        "global_co2historicaldata_1965.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "499516e06a80e36d4c027da42e45da023f3a01bb938005473069a3f47635d63e",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1965.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1965.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1966.txt",
+      "aliases": [
+        "global_co2historicaldata_1966.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "419e6ffd0808bf2e7dae51deee720cf6f26f202a6b0945a880eb2852d00c4fb8",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1966.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1966.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1967.txt",
+      "aliases": [
+        "global_co2historicaldata_1967.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "d905a743f1ae3671c399d8da55654ca362e07bfdfb0064f651b97152ef721009",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1967.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1967.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1968.txt",
+      "aliases": [
+        "global_co2historicaldata_1968.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "c459f0a3903ed39da81737f9428b098459d3018d53c1125e644d0f7ed073e4b4",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1968.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1968.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1969.txt",
+      "aliases": [
+        "global_co2historicaldata_1969.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "a0aae2ebf2012069147327af03db9986780b0321e4c8c69c9bdf6ac2a7f8179f",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1969.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1969.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1970.txt",
+      "aliases": [
+        "global_co2historicaldata_1970.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "fc363495044b0392ecd9d972aea2e03ef33b75f4403f33c11448d3f1dbac44e2",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1970.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1970.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1971.txt",
+      "aliases": [
+        "global_co2historicaldata_1971.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "f2a68836585ee57c07afa7928c614534fee772691c20b2614bcd3654fd914e6d",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1971.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1971.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1972.txt",
+      "aliases": [
+        "global_co2historicaldata_1972.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "b7e28250ab7e7f5e855069d3a1c715e9e4ce17780e20ca371fffa125d9a1df3b",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1972.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1972.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1973.txt",
+      "aliases": [
+        "global_co2historicaldata_1973.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "2599f9ad8e3cfc605ff1fadb1531a958c2bd5d418e69d8a60adf4b3d32d60c17",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1973.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1973.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1974.txt",
+      "aliases": [
+        "global_co2historicaldata_1974.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "21929d58dc57c68ada620a0edef79b6e58b559e903f7cb2bc9dae1637ee5a795",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1974.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1974.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1975.txt",
+      "aliases": [
+        "global_co2historicaldata_1975.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "e7505b21df363bee4753a339cd53f07a807853cee29545a2dc4ae4fad24afcf6",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1975.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1975.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1976.txt",
+      "aliases": [
+        "global_co2historicaldata_1976.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "8a456ebdbd2f8a05132c0f29aa229c79e9a4df01b03231c974d8f46a0a59f0d6",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1976.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1976.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1977.txt",
+      "aliases": [
+        "global_co2historicaldata_1977.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "d8144d29f84dd1f89e9fdae8c781c8a20f903b6b1ac8a5bf23567cf7e634fbec",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1977.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1977.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1978.txt",
+      "aliases": [
+        "global_co2historicaldata_1978.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "544cc8ead4ab75931a2f3b8b49c0104cf5c0dedde21d97bfc1ce2e48803b5821",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1978.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1978.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1979.txt",
+      "aliases": [
+        "global_co2historicaldata_1979.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "18b2caf7ddff72623edf2661c25750ef8dce2d99cc7606c6a5060c21cb06b1c7",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1979.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1979.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1980.txt",
+      "aliases": [
+        "global_co2historicaldata_1980.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "76f48fdb2fcdbbae005019e0d3a6ad0af67f3602c56922780aac08e6e05e1e03",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1980.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1980.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1981.txt",
+      "aliases": [
+        "global_co2historicaldata_1981.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "308ad448ef0e9cb1975b8eb62ea0fa66f7aefc21ae0e9332a7ba7a4bf241f0e9",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1981.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1981.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1982.txt",
+      "aliases": [
+        "global_co2historicaldata_1982.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "07996f51a15ed4b2a6b2b43d0ba88c64f34697c8fb72aebb120d3fbf198555ed",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1982.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1982.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1983.txt",
+      "aliases": [
+        "global_co2historicaldata_1983.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "e4271af8f13be73c82b6e07e9d1e06bfa4e0b386bef69b8da502e4ac70ae0306",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1983.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1983.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1984.txt",
+      "aliases": [
+        "global_co2historicaldata_1984.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "b42565add93e8d375a48c7e900bf9024b8b13c806792c5279df88b15c6f50b8b",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1984.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1984.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1985.txt",
+      "aliases": [
+        "global_co2historicaldata_1985.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "f3f52d30913c06f6ac063298d722a870f3e163f5dd3801acceed062068e39c57",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1985.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1985.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1986.txt",
+      "aliases": [
+        "global_co2historicaldata_1986.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "f4bdbe466f3b995de43f092b8cdf5ef4b61d24861850904acf97125a2f826fad",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1986.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1986.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1987.txt",
+      "aliases": [
+        "global_co2historicaldata_1987.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "5d1b264a793d216178ce39977c447dfad0cf11d7b2463fe97aee41da7a37b6a6",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1987.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1987.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1988.txt",
+      "aliases": [
+        "global_co2historicaldata_1988.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "25f22bfa37ab5ee685dd1b8e1a1abd92242db04ec80da155ac74f44ef5362eb9",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1988.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1988.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1989.txt",
+      "aliases": [
+        "global_co2historicaldata_1989.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "ee63bc081e8fea1bfe13942b5a535a3f9482433de32b00d0089517fe077079e8",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1989.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1989.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1990.txt",
+      "aliases": [
+        "global_co2historicaldata_1990.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "5ad2ad999580c5835f886a1df585b8434dfcd84bc4973a11496b97ca6cb19d0a",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1990.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1990.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1991.txt",
+      "aliases": [
+        "global_co2historicaldata_1991.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "f76f153ce69dcd8409627ab4d911dfa23d289ea45430c3b3a160523eff5d54a7",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1991.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1991.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1992.txt",
+      "aliases": [
+        "global_co2historicaldata_1992.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "3ba3deb7105fd7580316e7c429fbab6ad951e92906e0c0ba88ff5271f9577d48",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1992.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1992.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1993.txt",
+      "aliases": [
+        "global_co2historicaldata_1993.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "88fcee543a6ad7687f0397d38f47eb365ba04c16f0761c0ad98aff3542f291a2",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1993.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1993.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1994.txt",
+      "aliases": [
+        "global_co2historicaldata_1994.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "899b69f40559131187fbf40bbe5967edb5af671a3a50b8b1538726089bf94f8c",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1994.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1994.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1995.txt",
+      "aliases": [
+        "global_co2historicaldata_1995.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "6a7b42b8c46c5a3334228670043ac2a82e545156553e611d14ce397ba39dd4b8",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1995.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1995.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1996.txt",
+      "aliases": [
+        "global_co2historicaldata_1996.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "88c4d480fdf08300f87705b3d411d871bb2477add484df42ffda2034067723e6",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1996.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1996.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1997.txt",
+      "aliases": [
+        "global_co2historicaldata_1997.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "1c0ce2a38c1df5809eb864d0da358c5e053a1d02992a967e169a560b8bce666a",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1997.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1997.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1998.txt",
+      "aliases": [
+        "global_co2historicaldata_1998.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "c29b2da95214edc236afa0b8962f5183042b4726de2758858e7a1ce9be312eb7",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1998.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1998.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_1999.txt",
+      "aliases": [
+        "global_co2historicaldata_1999.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "d29c68ca2534e8411b203044e5a4a3a5940810bb0dc4858bf60874d887cb8b94",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_1999.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_1999.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2000.txt",
+      "aliases": [
+        "global_co2historicaldata_2000.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "c7e86e19a43d5e4d55f7e84360d5d93ea68a271fa291604e4ddf4c8391fd0c7f",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2000.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2000.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2001.txt",
+      "aliases": [
+        "global_co2historicaldata_2001.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "a412a221367439361e29fc00e83d535fc825f9742e4a00a125b7c84d54347784",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2001.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2001.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2002.txt",
+      "aliases": [
+        "global_co2historicaldata_2002.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "ac6aa4cf249bc0c490b4c17df84a3be8a9a41dc3a2e79c4bd8e5e251f781558a",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2002.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2002.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2003.txt",
+      "aliases": [
+        "global_co2historicaldata_2003.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "cf080471c04d0b99d1375f99a4d04b3e36d4acf57a0255d5398a4b3794d00b26",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2003.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2003.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2004.txt",
+      "aliases": [
+        "global_co2historicaldata_2004.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "73776c6ad28346fbcd676320fadbf7506262b70dc7f42c16a378b3834c0397e8",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2004.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2004.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2005.txt",
+      "aliases": [
+        "global_co2historicaldata_2005.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "1270738aef29fddc1aa3bb0a2eb88499dc13b0ba0c1442140b6e685a1c15834e",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2005.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2005.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2006.txt",
+      "aliases": [
+        "global_co2historicaldata_2006.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "b09238de8eadbbd98b6fb03067df4063eea4a3cadcb7a259484bb4f398168613",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2006.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2006.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2007.txt",
+      "aliases": [
+        "global_co2historicaldata_2007.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "819cc066921ef3d00b303778325bcf6467e22888b8449c4b38c6955bb79d99fc",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2007.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2007.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2008.txt",
+      "aliases": [
+        "global_co2historicaldata_2008.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "3fe83eb0dbbafb8b7713e549dbfa2b203e0f703e00e1947bb1e6571dc7fe38d3",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2008.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2008.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2009.txt",
+      "aliases": [
+        "global_co2historicaldata_2009.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "e7453ee2b45e7baa8baeb25f746eeb7069a776002f954852847c2398176babd8",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2009.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2009.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2010.txt",
+      "aliases": [
+        "global_co2historicaldata_2010.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "434056db72d182b079f75b6e7a6b95f14cad0312ec8d77439257c1bd55b9bcbc",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2010.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2010.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2011.txt",
+      "aliases": [
+        "global_co2historicaldata_2011.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "dba3a5c585c5d95a02005ba8fdbb1b57ced501012010a629728bced6105e7ac6",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2011.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2011.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2012.txt",
+      "aliases": [
+        "global_co2historicaldata_2012.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "49597d0d4baee0e01d018dea8733293279afb45f859b1978ae7c2ba070e302f3",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2012.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2012.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2013.txt",
+      "aliases": [
+        "global_co2historicaldata_2013.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "eb31ea69d39ff277e5b6c9be8ffb66489738a9ae4385dd966d37ec598b5a7dc3",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2013.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2013.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2014.txt",
+      "aliases": [
+        "global_co2historicaldata_2014.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "6325a78a72459f1e4a05baad58eb270d3c0ba0b6795d77ea5e6dc99286971e64",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2014.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2014.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2015.txt",
+      "aliases": [
+        "global_co2historicaldata_2015.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "9409982b44708b1b791ecf418562617c0f22b0c549f9e1e74b67acbad2c30bc7",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2015.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2015.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2016.txt",
+      "aliases": [
+        "global_co2historicaldata_2016.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "e95a102aac7303c08c8bbfa9b56990fff706612ca4a375cb5c544258e953a0e2",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2016.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2016.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2017.txt",
+      "aliases": [
+        "global_co2historicaldata_2017.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "1ea29540464878139559744d9cdba8695a9898c4235f9a7bc6831aa37a820df1",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2017.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2017.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2018.txt",
+      "aliases": [
+        "global_co2historicaldata_2018.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "5f7700a273a267392bfe894eb1076ccc52dede42f753c59832c5be878581ecde",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2018.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2018.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2019.txt",
+      "aliases": [
+        "global_co2historicaldata_2019.txt"
+      ],
+      "tier": "fetched-by-year",
+      "bytes": 24484,
+      "sha256": "d9ede0a73bbc04d09c5e9aa1b9129e0cd1ddf39ae56ba64d5b1d2cee5cd3c49d",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2019.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2019.txt",
+      "license": "NOAA/NCEP fix file, US government work"
     }
   ]
 }

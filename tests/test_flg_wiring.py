@@ -70,7 +70,11 @@ def test_classic_default_kernel_sources_and_options_are_unchanged():
                   'gsfcgce','gsfcgce_refl','gbmpbl','eeps','mrf',
                   'sbu_ylin','sbu_ylin_edge','wdm5','wdm7','wdm7_refl','sstskin',
                   # The lightning lane changed its fast FMA policy.
-                  'lightning'}
+                  'lightning',
+                  # The strict classic Thompson unit calls glibc's FMA powf
+                  # (exact/3.0.13, b64262be94); its own source pin and
+                  # tests/test_strict_wrf461_seeds_20240521.py hold it.
+                  'thompson_classic'}
     candidate_paths = subprocess.check_output(
         ['git', 'ls-tree', '--name-only', '4123f1916e3:woof/core/kernels'], text=True).splitlines()
     for name in candidate_paths:

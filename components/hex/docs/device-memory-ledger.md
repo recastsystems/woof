@@ -1,5 +1,9 @@
 # Device memory ledger, where the CUDA port's VRAM goes
 
+For a regional domain across cards, see [capacity planning by card](manual/04-meshes-and-static.md#46-capacity-planning-by-card)
+and the [Kentucky regional measurements](benchmark-ledger.md#kentucky-regional-scaling-and-capacity).
+The live gate checks the local layout and available memory on each selected card.
+
 > ## EVERY ROW ON THIS PAGE IS RETIRED: read this first
 >
 > **The account of record is not a line in cell count and is not on this

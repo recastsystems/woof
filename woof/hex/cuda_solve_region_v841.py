@@ -39,6 +39,8 @@ import weakref
 
 import numpy as np
 
+from . import numerics
+
 MODULE_KEY = "hexcore.cuda_solve_region_v841"
 
 #: The names this translation unit defines, in order.
@@ -606,8 +608,13 @@ class SolveRegionKernels:
 
         if not entries:
             return
-        from .turbo_controls import fwd_speed_enabled as _fwd_speed_scrub
-        if _fwd_speed_scrub():
+        from .turbo_controls import fwd_speed_enabled, inline_scrub_enabled
+        forward_speed = fwd_speed_enabled()
+        if inline_scrub_enabled() and not numerics.is_strict():
+            from .cuda_solve_region_fast_v841 import scrub_columns_inline_batch
+            if scrub_columns_inline_batch(self._cache, entries, split_batches=forward_speed):
+                return
+        elif forward_speed:
             from .cuda_solve_region_fast_v841 import scrub_columns_inline
             scrub_columns_inline(self._cache, entries)
             return

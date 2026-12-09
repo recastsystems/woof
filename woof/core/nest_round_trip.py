@@ -83,7 +83,7 @@ def couple_round_trip(state, run, targets=None) -> None:
     msfu = state.msfu if has_msf else None
     msfv = state.msfv if has_msf else None
     half = [a for a in targets if a not in ("u", "v", "w", "php")]
-    nz = int(state.thp.shape[-3])
+    nz = int(state.c1h.shape[-1])
 
     for k0 in range(0, nz + 1, _LEVEL_BLOCK):
         k1 = min(nz + 1, k0 + _LEVEL_BLOCK)

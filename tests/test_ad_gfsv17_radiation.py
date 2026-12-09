@@ -55,14 +55,6 @@ def _cols(ncol=None):
     return o, sel, cols, idate4, jdate8
 
 
-
-def _data():
-    """The verified RRTMGP folder, as the suite's binding passes it (gfs_v17_bind) and as
-    tests/test_gfs_radiation.py does: since the release kit the tables are a fetched tier and the packaged
-    rrtmgp/gfs_v17 folder holds none of them, so a default-constructed GfsRadiation finds no pinned table."""
-    from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
-    return ensure_radiation_data_dir()
-
 OUT = ("htrlw", "htrsw", "flwu", "flwd", "fswu", "fswd", "sfcdlw", "sfcdsw", "sfcnsw", "nirbm", "nirdf", "visbm",
        "visdf", "topflw_up", "topfsw_up")
 
@@ -76,10 +68,10 @@ def test_twin_replays_the_forward_and_its_tangent_matches_finite_differences():
     o, sel, cols, idate4, jdate8 = _cols()
     L = cols["prsl"].shape[0]
     cols = {k: cp.asarray(v) for k, v in cols.items()}
-    fwd = gr.GfsRadiation(nlay=L, precision="double", data_dir=_data())
+    fwd = gr.GfsRadiation(nlay=L, precision="double")
     ts = fwd.time_scalars(idate4, jdate8, float(o["sec"]), float(o["dt"]))
     base = fwd.run(cols, ts, o["cells"][sel], int(o["nmesh"]))
-    tl = tw.GfsRadiationTwin(nlay=L, mode="tl", data_dir=_data())
+    tl = tw.GfsRadiationTwin(nlay=L, mode="tl")
     rng = np.random.default_rng(7)
     dx = {"tgrs": cp.asarray(rng.standard_normal(cols["tgrs"].shape)),
           "q": cp.asarray(rng.standard_normal(cols["q"].shape)) * 0.1 * cols["q"]}
@@ -107,8 +99,8 @@ def test_adjoint_is_the_transpose_of_the_tangent():
     o, sel, cols, idate4, jdate8 = _cols(16)
     L = cols["prsl"].shape[0]
     cols = {k: cp.asarray(v) for k, v in cols.items()}
-    tl = tw.GfsRadiationTwin(nlay=L, mode="tl", data_dir=_data())
-    ad = tw.GfsRadiationTwin(nlay=L, mode="ad", data_dir=_data())
+    tl = tw.GfsRadiationTwin(nlay=L, mode="tl")
+    ad = tw.GfsRadiationTwin(nlay=L, mode="ad")
     ts = tl.time_scalars(idate4, jdate8, float(o["sec"]), float(o["dt"]))
     rng = np.random.default_rng(11)
     dx = {k: cp.asarray(rng.standard_normal(cols[k].shape)) * (1.0 if k in ("tgrs", "tsfc") else 0.1 * cp.abs(cols[k]))
@@ -170,8 +162,8 @@ def test_ad_tape_under_100mb_and_clear_sky_false_and_aerosols():
     o, sel, cols, idate4, jdate8 = _cols(16)
     L = cols["prsl"].shape[0]
     cols = {k: cp.asarray(v) for k, v in cols.items()}
-    tl = tw.GfsRadiationTwin(nlay=L, mode="tl", data_dir=_data())
-    ad = tw.GfsRadiationTwin(nlay=L, mode="ad", data_dir=_data())
+    tl = tw.GfsRadiationTwin(nlay=L, mode="tl")
+    ad = tw.GfsRadiationTwin(nlay=L, mode="ad")
     assert ad.tape_bytes < 100_000_000, ad.tape_bytes
     ts = tl.time_scalars(idate4, jdate8, float(o["sec"]), float(o["dt"]))
     rng = np.random.default_rng(19)
@@ -206,8 +198,8 @@ def test_the_adjoint_with_aerosols_is_the_transpose_and_two_runs_give_the_same_b
     L = cols["prsl"].shape[0]
     nc = cols["tsfc"].size
     cols = {k: cp.asarray(v) for k, v in cols.items()}
-    tl = tw.GfsRadiationTwin(nlay=L, mode="tl", data_dir=_data())
-    ad = tw.GfsRadiationTwin(nlay=L, mode="ad", data_dir=_data())
+    tl = tw.GfsRadiationTwin(nlay=L, mode="tl")
+    ad = tw.GfsRadiationTwin(nlay=L, mode="ad")
     ts = tl.time_scalars(idate4, jdate8, float(o["sec"]), float(o["dt"]))
     rng = np.random.default_rng(23)
     aer = _aerosols(cp, rng, L, nc, tl.lw["nbnd"], tl.sw["nbnd"])
@@ -235,7 +227,7 @@ def test_the_adjoint_with_aerosols_is_the_transpose_and_two_runs_give_the_same_b
         rk = float((cp.asnumpy(da[k]) * g[k]).sum())
         assert abs(lk - rk) <= 1e-10 * abs(lk), (k, lk, rk)
     # Compatibility kwarg rev_columns and partial-aerosol gating ({}, LW-only, SW-only + cw_seeds_fn)
-    ad_compat = tw.GfsRadiationTwin(nlay=L, mode="ad", data_dir=_data(), rev_columns=5)
+    ad_compat = tw.GfsRadiationTwin(nlay=L, mode="ad", rev_columns=5)
     _, g_empty = tw.adjoint(ad_compat, cols, ts, o["cells"][sel], int(o["nmesh"]), w, aer={})
     for k in tw.AER:
         assert float(cp.abs(g_empty[k]).max()) == 0.0, f"omitted {k} must stay zero"

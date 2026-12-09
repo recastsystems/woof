@@ -693,6 +693,7 @@ pub fn operational_fill_scale_for_recipe_in(
                 VerticalSelector::IsobaricHpa(250) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
                 VerticalSelector::IsobaricHpa(300) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
                 VerticalSelector::IsobaricHpa(500) => (-50.0, 6.0, 1.0, Some((-40.0, 70.0))),
+                VerticalSelector::IsobaricHpa(600) => (-45.0, 16.0, 1.0, Some((-40.0, 80.0))),
                 VerticalSelector::IsobaricHpa(700) => (-40.0, 26.0, 1.0, Some((-40.0, 90.0))),
                 VerticalSelector::IsobaricHpa(850) => (-40.0, 40.0, 5.0, Some((-40.0, 110.0))),
                 _ => (-50.0, 50.5, 0.5, Some((-40.0, 120.0))),
@@ -1098,6 +1099,12 @@ pub fn operational_contour_layer_for_values(
             vertical: rustwx_core::VerticalSelector::IsobaricHpa(700),
             ..
         } => operational_height_contour_policy(range_step(100.0, 401.0, 6.0)),
+        // 600 hPa stands near 4,200 m: 330-510 dam covers the polar winter to the tropics.
+        FieldSelector {
+            field: CanonicalField::GeopotentialHeight,
+            vertical: rustwx_core::VerticalSelector::IsobaricHpa(600),
+            ..
+        } => operational_height_contour_policy(range_step(330.0, 511.0, 6.0)),
         FieldSelector {
             field: CanonicalField::GeopotentialHeight,
             vertical: rustwx_core::VerticalSelector::IsobaricHpa(850),
@@ -1616,6 +1623,10 @@ pub struct FittedScaleRow {
     pub full_bands: Option<f64>,
     #[serde(default)]
     pub range_snap: Option<f64>,
+    /// The margin, in the ladder's units, the run's held narrow range keeps beyond the 2nd and 98th percentiles of
+    /// the first frame that sets it ([`held_fill_scale`]), so the later frames of the run fall inside it.
+    #[serde(default)]
+    pub hold_pad: Option<f64>,
     /// On the globe's tiles ([`styles_fixed_for_the_run`]), where this row's fixed ladder starts at a pressure level,
     /// keyed by the level in hPa: the same ladder (step, bands and colours) moved there, for every view and hour of
     /// every run. A level without an entry keeps the fixed ladder as it is.
@@ -1871,6 +1882,413 @@ fn nice_step_at_most(x: f64) -> f64 {
         .map(|m| m * base)
         .find(|v| *v <= x * (1.0 + 1e-9))
         .unwrap_or(base)
+}
+
+// ---------------------------------------------------------------------------
+// One colour scale per product and grid for a whole run.
+// ---------------------------------------------------------------------------
+
+/// The folder a run keeps its held colour scales in, by environment: one JSON file per product and grid, written
+/// by the first frame that draws it and read by every later frame, in this process or any other (the frames a
+/// forecast draws as they land, the first-frame render, the end-of-run batch, a retry). `woof render` sets it to
+/// `<run folder>/colour-scales`. Unset, the scales are held for this process only.
+pub const SCALE_HOLD_ENV: &str = "RUSTWX_SCALE_HOLD";
+
+/// Scales a user sets, by environment: `product=MIN:MAX[:STEP]` or `product=standard`, separated by `;`
+/// (`woof render --scale`, `woof go --scale`, `woof downscale --scale`). `all=standard` asks every product for
+/// its standard ladder. Units are the ones the map's colour bar shows.
+pub const SCALES_ENV: &str = "RUSTWX_SCALES";
+
+/// Grids whose longer side is no more than this share one held scale per product for the whole run: the nests and
+/// moving grids a reader loops and compares side by side (and a moving grid, whose corners move every frame, has no
+/// other identity). The 2 m temperature row's `small_grid_km` (a unit test holds them equal).
+pub const SHARED_HOLD_GRID_KM: f64 = 250.0;
+
+/// The scales a run holds, one per key ([`hold_key`]), first frame first.
+///
+/// THE BREAKAGE THIS PREVENTS (a reporter's nested run of the 1 Feb 2026 Florida freeze, 3.0.4, and the 3.0.8
+/// candidate): every frame chose its own 2 m temperature range from its own field, so a loop of a narrow-range
+/// nest switched between the whole -60..120 F ladder and a narrow one (3.0.2 to 3.0.7), or between narrow ranges
+/// (the candidate's 5 F snapping), and one temperature changed colour from frame to frame. A held scale is chosen
+/// once, from the first frame drawn, and every later frame of the run is drawn on it.
+pub struct ScaleHold {
+    dir: Option<std::path::PathBuf>,
+    held: std::sync::Mutex<std::collections::HashMap<String, DiscreteColorScale>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct HeldScaleFile {
+    key: String,
+    scale: DiscreteColorScale,
+}
+
+impl ScaleHold {
+    /// A hold kept in `dir` (shared with every process that names the same folder), or in this process only.
+    pub fn new(dir: Option<std::path::PathBuf>) -> Self {
+        Self { dir, held: std::sync::Mutex::new(std::collections::HashMap::new()) }
+    }
+
+    /// The hold of this process's run: [`SCALE_HOLD_ENV`]'s folder, or this process alone when it is unset.
+    pub fn for_the_run() -> &'static ScaleHold {
+        static HOLD: std::sync::OnceLock<ScaleHold> = std::sync::OnceLock::new();
+        HOLD.get_or_init(|| {
+            ScaleHold::new(
+                std::env::var_os(SCALE_HOLD_ENV)
+                    .filter(|value| !value.is_empty())
+                    .map(std::path::PathBuf::from),
+            )
+        })
+    }
+
+    /// The scale held under `key`, if any frame of the run has set it.
+    pub fn get(&self, key: &str) -> Option<DiscreteColorScale> {
+        let mut held = self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(scale) = held.get(key) {
+            return Some(scale.clone());
+        }
+        let scale = self.dir.as_deref().and_then(|dir| read_held_scale(&held_scale_path(dir, key)))?;
+        held.insert(key.to_string(), scale.clone());
+        Some(scale)
+    }
+
+    /// The scale held under `key`; the first frame to ask sets it with `first`. Another process that set it first
+    /// wins: its file is read and this frame is drawn on its scale.
+    pub fn hold(&self, key: &str, first: impl FnOnce() -> DiscreteColorScale) -> DiscreteColorScale {
+        let mut held = self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(scale) = held.get(key) {
+            return scale.clone();
+        }
+        let scale = match self.dir.as_deref() {
+            Some(dir) => read_or_publish_held_scale(dir, key, first),
+            None => first(),
+        };
+        held.insert(key.to_string(), scale.clone());
+        scale
+    }
+}
+
+/// The file a key is held in: the key with every character outside `[A-Za-z0-9._-]` written as `_`.
+fn held_scale_path(dir: &std::path::Path, key: &str) -> std::path::PathBuf {
+    dir.join(format!("{}.json", file_safe(key)))
+}
+
+fn file_safe(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .collect()
+}
+
+fn read_held_scale(path: &std::path::Path) -> Option<DiscreteColorScale> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let file: HeldScaleFile = serde_json::from_str(&text).ok()?;
+    (file.scale.levels.len() >= 2 && !file.scale.colors.is_empty()).then_some(file.scale)
+}
+
+/// Read the held scale, or set it: written whole to a private file, then linked to its name, which fails if
+/// another process linked first (then that one is read). A reader therefore never sees half a file.
+fn read_or_publish_held_scale(
+    dir: &std::path::Path,
+    key: &str,
+    first: impl FnOnce() -> DiscreteColorScale,
+) -> DiscreteColorScale {
+    let path = held_scale_path(dir, key);
+    if let Some(scale) = read_held_scale(&path) {
+        return scale;
+    }
+    let scale = first();
+    let text = match serde_json::to_string_pretty(&HeldScaleFile { key: key.to_string(), scale: scale.clone() }) {
+        Ok(text) => text,
+        Err(_) => return scale,
+    };
+    let private = dir.join(format!(
+        ".{}.{}-{}.part",
+        file_safe(key),
+        std::process::id(),
+        file_safe(&format!("{:?}", std::thread::current().id()))
+    ));
+    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&private, text.as_bytes()));
+    if let Err(err) = written {
+        eprintln!("rustwx: colour scale {key} is held for this process only: cannot write {}: {err}", dir.display());
+        let _ = std::fs::remove_file(&private);
+        return scale;
+    }
+    let linked = std::fs::hard_link(&private, &path);
+    let _ = std::fs::remove_file(&private);
+    match linked {
+        Ok(()) => scale,
+        Err(_) => read_held_scale(&path).unwrap_or_else(|| {
+            // No link on this file system and no file: claim the name by creating it (a reader that meets it
+            // half-written fails to parse it and computes its own frame's scale).
+            if let Ok(mut file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                use std::io::Write;
+                let _ = file.write_all(text.as_bytes());
+            }
+            read_held_scale(&path).unwrap_or(scale)
+        }),
+    }
+}
+
+/// The hold key of a product on a grid: `<product>.small-grids` for every grid no longer than
+/// [`SHARED_HOLD_GRID_KM`] (one scale for all of them, so the nests' loops compare), otherwise
+/// `<product>.grid-<nx>x<ny>-<lat>-<lon>` from the grid's shape and its first cell with a position.
+pub fn hold_key(slug: &str, lat_deg: &[f32], lon_deg: &[f32], nx: usize, ny: usize, grid_km: Option<f64>) -> String {
+    if grid_km.is_some_and(|km| km.is_finite() && km > 0.0 && km <= SHARED_HOLD_GRID_KM) {
+        return format!("{slug}.small-grids");
+    }
+    let corner = lat_deg
+        .iter()
+        .zip(lon_deg)
+        .find(|(lat, lon)| lat.is_finite() && lon.is_finite())
+        .map(|(lat, lon)| format!("{lat:.2}-{lon:.2}"))
+        .unwrap_or_else(|| "unplaced".to_string());
+    format!("{slug}.grid-{nx}x{ny}-{corner}")
+}
+
+/// The shared key a grid's product takes when its held scale is the narrow one.
+fn narrow_key(slug: &str) -> String {
+    format!("{slug}.small-grids")
+}
+
+/// A fitted fill's scale held for the whole run (the fitted-scale table's rows: 2 m temperature and the isobaric
+/// temperatures), chosen once from the first frame drawn:
+///
+/// - isobaric (`min_bands` 0): the fixed ladder, moved onto the first frame's field when that lies outside it
+///   ([`fit_isobaric_temperature_scale`]), held per grid;
+/// - 2 m temperature on a grid no longer than `small_grid_km`, or on a larger grid whose first frame spans fewer
+///   than `full_bands` bands: one narrow range shared by every such grid of the run ([`run_narrow_scale`]);
+/// - otherwise the fixed ladder (moved onto the field when it lies outside), held per grid.
+///
+/// A later frame whose field leaves the held range takes the end colours under the colour bar's arrows; the colour
+/// bar states the range. Nothing here reads a later frame, so frames drawn as they land need nothing more.
+pub fn held_fill_scale(
+    hold: &ScaleHold,
+    key: &str,
+    slug: &str,
+    scale: DiscreteColorScale,
+    values: &[f32],
+    row: &FittedScaleRow,
+    grid_km: Option<f64>,
+) -> DiscreteColorScale {
+    if !(row.min_bands > 0.0) {
+        return hold.hold(key, || fit_isobaric_temperature_scale(scale, values));
+    }
+    let small_grid = match (grid_km, row.small_grid_km) {
+        (Some(km), Some(limit)) => km.is_finite() && km > 0.0 && km <= limit,
+        _ => false,
+    };
+    if small_grid {
+        return hold.hold(&narrow_key(slug), || run_narrow_scale(scale, values, row));
+    }
+    if let Some(held) = hold.get(key) {
+        return held;
+    }
+    let narrow = field_spread(values).is_some_and(|spread| {
+        let step = scale.levels.get(1).zip(scale.levels.first()).map_or(0.0, |(b, a)| b - a);
+        let full = row.full_bands.filter(|bands| *bands > row.min_bands).unwrap_or(row.min_bands);
+        step > 0.0 && spread < full * step
+    });
+    let first = if narrow {
+        hold.hold(&narrow_key(slug), || run_narrow_scale(scale, values, row))
+    } else {
+        fit_isobaric_temperature_scale(scale, values)
+    };
+    hold.hold(key, || first)
+}
+
+/// The 2nd to 98th percentile spread of a field (None under 16 finite values).
+fn field_spread(values: &[f32]) -> Option<f64> {
+    let (low, high) = field_percentiles(values)?;
+    Some(high - low)
+}
+
+fn field_percentiles(values: &[f32]) -> Option<(f64, f64)> {
+    let mut finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.len() < 16 {
+        return None;
+    }
+    let mut quantile = |q: f64| {
+        let index = ((finite.len() - 1) as f64 * q).round() as usize;
+        let (_, value, _) = finite.select_nth_unstable_by(index, |a, b| a.total_cmp(b));
+        f64::from(*value)
+    };
+    Some((quantile(0.02), quantile(0.98)))
+}
+
+/// The narrow range a run holds, from its first frame: the 2nd percentile less the row's `hold_pad`, rounded down,
+/// to the 98th plus the pad, rounded up, to whole `range_snap`s; cut in bands of about a 60th of it on a 1-2-5 step
+/// no finer than `min_step` and no coarser than the fixed ladder's (1 F bands for 2 m temperature); arrows at both
+/// ends. The pad is what the run may cool or warm by without the map leaving the range, since nothing later is
+/// known when the first frame is drawn: with 30 F a first frame spanning 8 F gets a range of about 75 F, 2.4 times
+/// the fixed ladder's colour per degree, and the 1 Feb 2026 Florida freeze's 1 km nest (52.7-61.5 F at the start,
+/// 21.2-43.0 F at dawn, a 45 F fall through the night) stays inside it. A 10 F pad (the first build of this rule)
+/// put most of that night under the range's cold end. A range as wide as the fixed ladder is the fixed ladder.
+pub fn run_narrow_scale(scale: DiscreteColorScale, values: &[f32], row: &FittedScaleRow) -> DiscreteColorScale {
+    let levels = &scale.levels;
+    if levels.len() < 3 {
+        return scale;
+    }
+    let Some((low, high)) = field_percentiles(values) else {
+        return scale;
+    };
+    let step = levels[1] - levels[0];
+    if !(step > 0.0) {
+        return scale;
+    }
+    let (first, last) = (levels[0], levels[levels.len() - 1]);
+    let pad = row.hold_pad.filter(|p| *p >= 0.0 && p.is_finite()).unwrap_or(0.0);
+    let snap = row.range_snap.filter(|s| *s > 0.0 && s.is_finite()).unwrap_or(step);
+    let bottom = ((low - pad) / snap).floor() * snap;
+    let top = (((high + pad) / snap).ceil() * snap).max(bottom + snap);
+    if top - bottom >= last - first {
+        return fit_isobaric_temperature_scale(scale, values);
+    }
+    let min_step = row.min_step.filter(|s| *s > 0.0).unwrap_or(step);
+    let fine = nice_step_at_most((top - bottom) / 60.0).max(min_step).min(step);
+    let mut narrow = cut_ladder(scale, steps_down(bottom, fine), steps_up(top, fine), fine);
+    narrow.extend = ExtendMode::Both;
+    narrow
+}
+
+/// The surface wind's scale held for the whole run, per grid: the fixed ladder when the first frame's strongest wind
+/// lies on it; otherwise the ladder extended past that wind to a whole 20 kt, and 20 kt more for a storm that
+/// strengthens. A later wind above the top takes the top colour under the arrow.
+pub fn held_surface_wind_scale(hold: &ScaleHold, key: &str, scale: DiscreteColorScale, values: &[f32]) -> DiscreteColorScale {
+    hold.hold(key, || {
+        let high = scale.levels.last().copied().unwrap_or(0.0);
+        let peak = values.iter().copied().filter(|x| x.is_finite()).map(f64::from).fold(f64::MIN, f64::max);
+        if !(peak > high) {
+            return fit_surface_wind_scale(scale, values);
+        }
+        fit_surface_wind_scale(scale, &[((peak / 20.0).ceil() * 20.0 + 20.0) as f32])
+    })
+}
+
+/// A scale a user set for one product (`--scale product=...`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum UserScale {
+    /// The product's standard ladder: nothing fitted to a frame, nothing held.
+    Standard,
+    /// A fixed range in the colour bar's units, cut in bands of `step` (None: about 20 bands on a 1-2-5 step).
+    Range { min: f64, max: f64, step: Option<f64> },
+}
+
+/// Parse [`SCALES_ENV`]'s value: `product=MIN:MAX[:STEP]` or `product=standard`, separated by `;`. A malformed term
+/// is refused by name.
+pub fn parse_user_scales(text: &str) -> Result<Vec<(String, UserScale)>, String> {
+    let mut scales: Vec<(String, UserScale)> = Vec::new();
+    for term in text.split(';').map(str::trim).filter(|term| !term.is_empty()) {
+        let Some((product, value)) = term.split_once('=') else {
+            return Err(format!("{term:?} is not product=MIN:MAX[:STEP] or product=standard"));
+        };
+        let (product, value) = (product.trim(), value.trim());
+        if product.is_empty()
+            || !product.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':' | '/'))
+        {
+            return Err(format!("{term:?}: {product:?} is not a product name"));
+        }
+        let scale = if value.eq_ignore_ascii_case("standard") {
+            UserScale::Standard
+        } else {
+            if product == "all" {
+                return Err(format!("{term:?}: all takes only `standard` (products have different units)"));
+            }
+            let parts: Vec<&str> = value.split(':').map(str::trim).collect();
+            if !(2..=3).contains(&parts.len()) {
+                return Err(format!("{term:?}: {value:?} is not MIN:MAX, MIN:MAX:STEP or standard"));
+            }
+            let number = |text: &str, what: &str| -> Result<f64, String> {
+                text.parse::<f64>()
+                    .ok()
+                    .filter(|x| x.is_finite())
+                    .ok_or_else(|| format!("{term:?}: the {what} {text:?} is not a number"))
+            };
+            let (min, max) = (number(parts[0], "minimum")?, number(parts[1], "maximum")?);
+            if !(max > min) {
+                return Err(format!("{term:?}: the maximum {max} is not above the minimum {min}"));
+            }
+            let step = match parts.get(2) {
+                Some(text) => {
+                    let step = number(text, "step")?;
+                    if !(step > 0.0) {
+                        return Err(format!("{term:?}: the step {step} is not positive"));
+                    }
+                    let bands = (max - min) / step;
+                    if bands > 1000.0 + 1e-9 {
+                        return Err(format!("{term:?}: a step of {step} cuts {bands:.0} bands; at most 1000"));
+                    }
+                    if bands < 1.0 - 1e-9 {
+                        return Err(format!("{term:?}: the step {step} is wider than the range {min}..{max}"));
+                    }
+                    Some(step)
+                }
+                None => None,
+            };
+            UserScale::Range { min, max, step }
+        };
+        if scales.iter().any(|(name, _)| name == product) {
+            return Err(format!("{product:?} is given more than one scale"));
+        }
+        scales.push((product.to_string(), scale));
+    }
+    Ok(scales)
+}
+
+fn user_scales_from_env() -> &'static Result<Vec<(String, UserScale)>, String> {
+    static SCALES: std::sync::OnceLock<Result<Vec<(String, UserScale)>, String>> = std::sync::OnceLock::new();
+    SCALES.get_or_init(|| match std::env::var(SCALES_ENV) {
+        Ok(text) => parse_user_scales(&text),
+        Err(std::env::VarError::NotPresent) => Ok(Vec::new()),
+        Err(std::env::VarError::NotUnicode(_)) => Err("the value is not UTF-8".to_string()),
+    })
+}
+
+/// [`SCALES_ENV`]'s refusal, if its value is malformed (a door checks this before it draws anything).
+pub fn user_scales_error() -> Option<String> {
+    user_scales_from_env().as_ref().err().map(|err| format!("{SCALES_ENV}: {err}"))
+}
+
+/// The scale the user set for `slug` (its own term, else `all=standard`), if any.
+pub fn user_scale_for(slug: &str) -> Option<UserScale> {
+    let scales = user_scales_from_env().as_ref().ok()?;
+    scales
+        .iter()
+        .find(|(name, _)| name == slug)
+        .or_else(|| scales.iter().find(|(name, _)| name == "all"))
+        .map(|(_, scale)| scale.clone())
+}
+
+/// `scale`'s colours over the user's range: `min..=max` in bands of the step (or about 20 on a 1-2-5 step), the
+/// colours resampled from the ladder's own, cold end to warm end, arrows at both ends; a mask below the range's
+/// bottom is dropped.
+pub fn user_range_scale(scale: DiscreteColorScale, min: f64, max: f64, step: Option<f64>) -> DiscreteColorScale {
+    let step = step.unwrap_or_else(|| {
+        let nice = nice_step_at_most((max - min) / 20.0);
+        if nice > 0.0 { nice } else { max - min }
+    });
+    let count = ((max - min) / step - 1e-9).ceil().max(1.0) as usize;
+    let decimals = (-step.log10()).ceil().clamp(0.0, 12.0) as i32;
+    let unit = 10f64.powi(decimals);
+    let levels: Vec<f64> = (0..=count)
+        .map(|i| (((min + i as f64 * step).min(max)) * unit).round() / unit)
+        .collect();
+    let extra = scale.colors.len().saturating_sub(scale.levels.len().saturating_sub(1));
+    let colors = resampled_palette(&scale.colors, levels.len() - 1 + extra);
+    DiscreteColorScale {
+        levels,
+        colors,
+        extend: ExtendMode::Both,
+        mask_below: scale.mask_below.filter(|mask| *mask > min),
+    }
+}
+
+/// Apply the user's scale for `slug` to a request about to be drawn (nothing when none is set). Every map door
+/// calls this before it saves, so the option reaches every product.
+pub fn apply_user_scale(slug: &str, request: &mut MapRenderRequest) {
+    if let Some(UserScale::Range { min, max, step }) = user_scale_for(slug) {
+        let scale = request.scale.resolved_discrete();
+        request.scale = ColorScale::Discrete(user_range_scale(scale, min, max, step));
+        request.cbar_tick_step = None;
+    }
 }
 
 /// Keep strong surface winds visible instead of saturating the 60 kt bar.
@@ -3164,5 +3582,245 @@ mod olr_scale_tests {
             let ColorScale::Discrete(scale) = operational_fill_scale_for_recipe(recipe, selector) else { panic!("{slug}") };
             assert_eq!(scale.levels, preset.scale().levels, "{slug}");
         }
+    }
+}
+
+#[cfg(test)]
+mod held_scale_tests {
+    use super::*;
+
+    fn ladder(slug: &str, selector: FieldSelector) -> DiscreteColorScale {
+        let recipe = rustwx_models::plot_recipe(slug).unwrap();
+        match operational_fill_scale_for_recipe(recipe, selector) {
+            ColorScale::Discrete(scale) => scale,
+            _ => panic!("discrete"),
+        }
+    }
+
+    fn ladder_2m() -> DiscreteColorScale {
+        ladder("2m_temperature", FieldSelector::height_agl(CanonicalField::Temperature, 2))
+    }
+
+    fn row_2m() -> &'static FittedScaleRow {
+        fitted_scale_row(FieldSelector::height_agl(CanonicalField::Temperature, 2)).expect("a 2 m row")
+    }
+
+    /// 1001 values whose 2nd and 98th percentiles are `p2` and `p98`.
+    fn frame(p2: f32, p98: f32) -> Vec<f32> {
+        let (middle, spread) = ((p2 + p98) * 0.5, p98 - p2);
+        let full = spread / 0.96;
+        (0..=1000).map(|i| middle - full * 0.5 + full * i as f32 / 1000.0).collect()
+    }
+
+    fn ends(scale: &DiscreteColorScale) -> (f64, f64) {
+        (scale.levels[0], *scale.levels.last().unwrap())
+    }
+
+    fn private_folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rustwx-held-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// A 333 m nest's 2 m temperature through a freeze night and the next morning, F (2nd, 98th percentile): the
+    /// spread narrows under 6 F overnight and the field cools 20 F, then warms; the shape of the reporter's loop.
+    const FREEZE_333M: [(f32, f32); 16] = [(47.0, 55.0), (45.5, 52.5), (43.0, 50.0), (41.0, 47.5), (39.0, 44.5),
+        (37.5, 42.0), (36.0, 40.5), (35.0, 39.5), (34.0, 38.6), (33.2, 37.9), (33.0, 37.4), (33.5, 38.2), (34.8, 39.6),
+        (35.4, 40.6), (36.1, 41.0), (37.0, 41.4)];
+
+    #[test]
+    fn the_frame_by_frame_rule_changes_the_freeze_loops_scale() {
+        // The defect: the per-frame rule (3.0.2 to the 3.0.8 candidate, fit_scale_to_field_on) changes the scale
+        // of this loop frame after frame.
+        let fixed = ladder_2m();
+        let ranges: Vec<(f64, f64)> = FREEZE_333M.iter()
+            .map(|&(p2, p98)| ends(&fit_scale_to_field_on(fixed.clone(), &frame(p2, p98), row_2m(), Some(40.0))))
+            .collect();
+        let changes = ranges.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!(changes >= 5, "the per-frame rule changed {changes} times: {ranges:?}");
+    }
+
+    #[test]
+    fn a_runs_freeze_loop_keeps_one_2m_scale() {
+        let fixed = ladder_2m();
+        let hold = ScaleHold::new(None);
+        let scales: Vec<DiscreteColorScale> = FREEZE_333M.iter()
+            .map(|&(p2, p98)| held_fill_scale(&hold, "2m_temperature.small-grids", "2m_temperature", fixed.clone(),
+                                              &frame(p2, p98), row_2m(), Some(40.0)))
+            .collect();
+        assert!(scales.windows(2).all(|w| w[0] == w[1]), "the held scale changed");
+        // Chosen from the first frame (47-55 F) with 30 F beyond each end, on whole 5 F: 15..85 F in 1 F bands,
+        // arrows at both ends; every later frame lies inside it.
+        assert_eq!(ends(&scales[0]), (15.0, 85.0));
+        assert_eq!(scales[0].levels[1] - scales[0].levels[0], 1.0);
+        assert_eq!(scales[0].extend, ExtendMode::Both);
+        assert_eq!(scales[0].colors.first(), fixed.colors.first());
+        assert_eq!(scales[0].colors.last(), fixed.colors.last());
+    }
+
+    /// The 1 km nest (222 x 174 km) of a 12-3-1 km run of the 1 Feb 2026 Florida freeze from HRRR's 31 Jan 18Z
+    /// cycle: 2 m temperature (2nd, 98th percentile, F) every hour from 18Z to 18Z, read from the run's own frames.
+    const FLORIDA_FREEZE_D03: [(f32, f32); 25] = [(52.67, 61.45), (53.08, 61.71), (52.05, 61.68), (49.01, 61.39),
+        (46.16, 60.16), (41.45, 58.9), (37.79, 56.39), (35.03, 53.76), (32.55, 50.87), (30.59, 47.51), (28.79, 45.31),
+        (27.38, 43.94), (26.33, 43.11), (25.14, 43.07), (23.99, 43.48), (23.03, 43.34), (22.32, 43.1), (21.74, 42.96),
+        (21.16, 43.0), (23.11, 43.35), (25.91, 43.63), (28.52, 43.87), (31.7, 43.98), (34.69, 43.9), (36.93, 43.97)];
+
+    #[test]
+    fn the_florida_freeze_nest_keeps_one_scale_that_holds_its_whole_night() {
+        let fixed = ladder_2m();
+        // The per-frame rule (3.0.8 candidate) changed this loop's range at most hours.
+        let ranges: Vec<(f64, f64)> = FLORIDA_FREEZE_D03.iter()
+            .map(|&(p2, p98)| ends(&fit_scale_to_field_on(fixed.clone(), &frame(p2, p98), row_2m(), Some(222.0))))
+            .collect();
+        assert!(ranges.windows(2).filter(|w| w[0] != w[1]).count() >= 10, "{ranges:?}");
+        let hold = ScaleHold::new(None);
+        let held: Vec<DiscreteColorScale> = FLORIDA_FREEZE_D03.iter()
+            .map(|&(p2, p98)| held_fill_scale(&hold, "k", "2m_temperature", fixed.clone(), &frame(p2, p98), row_2m(), Some(222.0)))
+            .collect();
+        assert!(held.windows(2).all(|w| w[0] == w[1]));
+        let (lo, hi) = ends(&held[0]);
+        assert_eq!((lo, hi), (20.0, 95.0));
+        for (p2, p98) in FLORIDA_FREEZE_D03 {
+            assert!(f64::from(p2) >= lo && f64::from(p98) <= hi, "{p2}..{p98} leaves {lo}..{hi}");
+        }
+    }
+
+    #[test]
+    fn the_live_gates_grids_keep_one_scale() {
+        // Frames of the loops the candidate's own test allowed one change on.
+        const D02: [(f32, f32); 3] = [(69.47, 75.98), (68.53, 74.07), (68.32, 73.37)];
+        const D03: [(f32, f32); 3] = [(71.71, 73.42), (69.00, 71.74), (69.27, 70.40)];
+        let fixed = ladder_2m();
+        let hold = ScaleHold::new(None);
+        let mut seen = Vec::new();
+        for (km, frames) in [(137.0, D02), (36.5, D03)] {
+            for (p2, p98) in frames {
+                seen.push(held_fill_scale(&hold, "k", "2m_temperature", fixed.clone(), &frame(p2, p98), row_2m(), Some(km)));
+            }
+        }
+        // Both nests share the one narrow range the first frame set, so their loops compare colour for colour.
+        assert!(seen.windows(2).all(|w| w[0] == w[1]));
+        assert_eq!(ends(&seen[0]), (35.0, 110.0));
+    }
+
+    #[test]
+    fn a_large_grid_with_a_wide_field_keeps_the_fixed_ladder_byte_for_byte_all_run() {
+        let fixed = ladder_2m();
+        let hold = ScaleHold::new(None);
+        for (p2, p98) in [(40.0, 70.0), (50.0, 56.0), (30.0, 33.0)] {
+            let held = held_fill_scale(&hold, "2m_temperature.grid-a", "2m_temperature", fixed.clone(),
+                                       &frame(p2, p98), row_2m(), Some(612.0));
+            assert_eq!(held, fixed, "a later narrow frame left the fixed ladder");
+        }
+    }
+
+    #[test]
+    fn a_large_grid_whose_first_frame_is_narrow_takes_the_runs_narrow_range() {
+        let fixed = ladder_2m();
+        let hold = ScaleHold::new(None);
+        let nest = held_fill_scale(&hold, "x.small-grids", "2m_temperature", fixed.clone(), &frame(80.0, 84.0), row_2m(), Some(40.0));
+        let ocean = held_fill_scale(&hold, "2m_temperature.grid-b", "2m_temperature", fixed.clone(), &frame(79.0, 85.0), row_2m(), Some(900.0));
+        let later = held_fill_scale(&hold, "2m_temperature.grid-b", "2m_temperature", fixed.clone(), &frame(60.0, 90.0), row_2m(), Some(900.0));
+        assert_eq!(ocean, nest);
+        assert_eq!(later, nest);
+    }
+
+    #[test]
+    fn an_isobaric_temperature_is_held_per_grid() {
+        let selector = FieldSelector::isobaric(CanonicalField::Temperature, 300);
+        let fixed = ladder("300mb_temperature_height_winds", selector);
+        let row = fitted_scale_row(selector).unwrap();
+        let hold = ScaleHold::new(None);
+        let tropical: Vec<f32> = (0..1000).map(|i| -33.0 + 9.0 * i as f32 / 999.0).collect();
+        let first = held_fill_scale(&hold, "300.grid", "300mb_temperature_height_winds", fixed.clone(), &tropical, row, Some(900.0));
+        assert_ne!(first, fixed);
+        let midlatitude: Vec<f32> = (0..1000).map(|i| -55.0 + 10.0 * i as f32 / 999.0).collect();
+        let later = held_fill_scale(&hold, "300.grid", "300mb_temperature_height_winds", fixed, &midlatitude, row, Some(900.0));
+        assert_eq!(later, first);
+    }
+
+    #[test]
+    fn the_surface_wind_is_held_from_its_first_frame() {
+        let recipe = rustwx_models::plot_recipe("10m_wind_speed_and_direction").unwrap();
+        let selector = FieldSelector::height_agl(CanonicalField::WindSpeed, 10);
+        let ColorScale::Discrete(fixed) = operational_fill_scale_for_recipe(recipe, selector) else { panic!() };
+        let hold = ScaleHold::new(None);
+        // An ordinary run: the fixed ladder, kept when a later frame blows past its top.
+        assert_eq!(held_surface_wind_scale(&hold, "calm", fixed.clone(), &[5.0, 30.0]), fixed);
+        assert_eq!(held_surface_wind_scale(&hold, "calm", fixed.clone(), &[5.0, 95.0]), fixed);
+        // A run that starts in a storm: extended past its first frame's 85 kt to 100, and 20 kt more (120).
+        let storm = held_surface_wind_scale(&hold, "storm", fixed.clone(), &[5.0, 85.0]);
+        assert_eq!(*storm.levels.last().unwrap(), 120.0);
+        assert_eq!(held_surface_wind_scale(&hold, "storm", fixed, &[5.0, 140.0]), storm);
+    }
+
+    #[test]
+    fn a_hold_folder_gives_every_process_the_first_frames_scale() {
+        let dir = private_folder("shared");
+        let fixed = ladder_2m();
+        let first = ScaleHold::new(Some(dir.clone()));
+        let set = first.hold("2m_temperature.small-grids", || run_narrow_scale(fixed.clone(), &frame(47.0, 55.0), row_2m()));
+        // A second process (a later frame drawn as it lands, the end-of-run batch) reads it, whatever its frame.
+        let later = ScaleHold::new(Some(dir.clone()));
+        let read = later.hold("2m_temperature.small-grids", || run_narrow_scale(fixed.clone(), &frame(33.0, 37.0), row_2m()));
+        assert_eq!(read, set);
+        assert!(dir.join("2m_temperature.small-grids.json").is_file());
+        // Concurrent first frames agree on one scale and leave no private files behind.
+        let race = private_folder("race");
+        let scales: Vec<DiscreteColorScale> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8).map(|i| {
+                let (race, fixed) = (race.clone(), fixed.clone());
+                scope.spawn(move || ScaleHold::new(Some(race)).hold("k", || {
+                    run_narrow_scale(fixed, &frame(30.0 + 3.0 * i as f32, 36.0 + 3.0 * i as f32), row_2m())
+                }))
+            }).collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(scales.windows(2).all(|w| w[0] == w[1]));
+        let left: Vec<String> = std::fs::read_dir(&race).unwrap().filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["k.json".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&race);
+    }
+
+    #[test]
+    fn hold_keys_share_small_grids_and_separate_large_ones() {
+        let lat = [27.5f32, 27.6, 27.5, 27.6];
+        let lon = [-80.9f32, -80.9, -80.8, -80.8];
+        assert_eq!(hold_key("2m_temperature", &lat, &lon, 2, 2, Some(36.0)), "2m_temperature.small-grids");
+        assert_eq!(hold_key("2m_temperature", &lat, &lon, 2, 2, Some(612.0)), "2m_temperature.grid-2x2-27.50--80.90");
+        assert_eq!(SHARED_HOLD_GRID_KM, row_2m().small_grid_km.unwrap());
+        assert_eq!(row_2m().hold_pad, Some(30.0));
+    }
+
+    #[test]
+    fn user_scales_parse_and_refuse_by_name() {
+        assert_eq!(parse_user_scales("2m_temperature=30:60").unwrap(),
+                   vec![("2m_temperature".to_string(), UserScale::Range { min: 30.0, max: 60.0, step: None })]);
+        assert_eq!(parse_user_scales(" 2m_temperature=-10:20:2 ; 2m_dewpoint=standard ;all=standard").unwrap().len(), 3);
+        for (bad, says) in [("2m_temperature", "is not product="), ("2m_temperature=30", "is not MIN:MAX"),
+                            ("2m_temperature=60:30", "is not above"), ("2m_temperature=a:30", "the minimum \"a\""),
+                            ("2m_temperature=30:60:0", "is not positive"), ("2m_temperature=30:60:50", "wider than"),
+                            ("2m_temperature=0:100:0.01", "at most 1000"), ("all=0:10", "all takes only"),
+                            ("=0:10", "is not a product name"), ("t=1:2;t=standard", "more than one")] {
+            let err = parse_user_scales(bad).unwrap_err();
+            assert!(err.contains(says), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_user_range_recolours_the_ladder_over_it() {
+        let fixed = ladder_2m();
+        let user = user_range_scale(fixed.clone(), 30.0, 60.0, None);
+        assert_eq!(ends(&user), (30.0, 60.0));
+        assert_eq!(user.levels.len(), 31);
+        assert_eq!(user.colors.len(), 30);
+        assert_eq!(user.extend, ExtendMode::Both);
+        assert_eq!(user.colors.first(), fixed.colors.first());
+        assert_eq!(user.colors.last(), fixed.colors.last());
+        let stepped = user_range_scale(fixed, 35.0, 41.0, Some(0.5));
+        assert_eq!(stepped.levels.len(), 13);
+        assert_eq!(stepped.levels[1], 35.5);
     }
 }

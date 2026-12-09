@@ -48,6 +48,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -1287,15 +1288,60 @@ def _run(command: list[str], *, log_prefix: str,
     )
 
 
+#: Renderer passes (rw_wrfbatch) this process may run at once; ``None`` sets no bound (one render command).
+#: The products door sets it for its views (``renderer_slots``).  THE BREAKAGE THIS PREVENTS (hex 0.7.6 walk,
+#: a test host, 31 GB host, 8 Dec 2026): rw_wrfbatch plans on three quarters of the host's available memory per
+#: process (its frame budget takes no flag), and the products stage ran three views' renderers side by side, so
+#: together they planned on 2.25 times the host; the kernel killed two (9.6 and 11.7 GB anonymous) and the stage
+#: exited 1 with the europe view failed.  The conversions are bounded separately (auto_frame_jobs) and stay parallel.
+_RENDERER_GATE: threading.BoundedSemaphore | None = None
+
+
+@contextlib.contextmanager
+def renderer_slots(count: int):
+    """At most ``count`` renderer passes at once in this process while the block runs (the views' threads share it)."""
+
+    global _RENDERER_GATE
+    previous = _RENDERER_GATE
+    _RENDERER_GATE = threading.BoundedSemaphore(max(1, int(count)))
+    try:
+        yield
+    finally:
+        _RENDERER_GATE = previous
+
+
+def exit_words(returncode: int, stderr: str | None = None) -> str:
+    """A failed child's exit in words: a signal by name (SIGKILL named as the out-of-memory killer's signal), with the
+    child's last stderr line.  THE BREAKAGE THIS PREVENTS (hex 0.7.6 walk, 8 Dec 2026): a renderer killed for memory
+    was reported by the last line it had written ("raster fills on selected GPU device 0 ... RUSTWX_RASTER_DEVICE=cpu
+    keeps them on the CPU"), which pointed the user at the GPU raster path instead of the host's memory."""
+
+    tail = [line for line in (stderr or "").splitlines() if line.strip()]
+    last = f"; its last line: {tail[-1].strip()}" if tail else ""
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        if name == "SIGKILL":
+            return (f"killed by SIGKILL: the host most likely ran out of memory (the kernel's out-of-memory killer "
+                    f"sends SIGKILL); draw fewer views side by side (--jobs 1) or free host memory{last}")
+        return f"killed by {name}{last}"
+    return tail[-1] if tail else f"exit {returncode}"
+
+
 def _run_renderer(command: list[str], *, log_prefix: str,
                   env: dict[str, str] | None) -> subprocess.CompletedProcess:
     """A renderer call.  ``env`` carries the basemap root; ``None`` (a
     caller that resolved none, as the unit tests of one stage do) leaves
-    the renderer to its own search."""
+    the renderer to its own search.  Inside ``renderer_slots`` it waits for
+    a slot."""
 
-    if env is None:
-        return _run(command, log_prefix=log_prefix)
-    return _run(command, log_prefix=log_prefix, env=env)
+    gate = _RENDERER_GATE
+    with (gate if gate is not None else contextlib.nullcontext()):
+        if env is None:
+            return _run(command, log_prefix=log_prefix)
+        return _run(command, log_prefix=log_prefix, env=env)
 
 
 def door_run_start(histories: list[Path], given: str | None) -> str | None:
@@ -1694,6 +1740,21 @@ def checked_diagnostics_pairing(report: dict, pairing: dict) -> dict:
     return record
 
 
+class RendererLacksProduct(RenderDoorError):
+    """The installed renderer has no recipe of this slug (``rw_wrfbatch`` refused it by name before reading input).
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 known-issue folds, 8 Dec 2026): the products door adds the 600 hPa
+    map to a view whose ground reaches 3,000 m (REGIME_PRODUCTS, render-anywhere item 29), and every global view
+    qualifies, but the engine's own renderer through 3.0.13 had no ``600mb_temperature_height_winds`` recipe (3.0.14
+    draws it): the catalog step exited on "unknown product" and a plain gfs_v17 global run lost its global maps.  A standard set names such
+    a member unavailable, as it names one the history cannot draw; a slug the user asked for by name still refuses.
+    """
+
+    def __init__(self, slug: str):
+        self.slug = slug
+        super().__init__(f"the installed renderer has no {slug!r} product (rw_wrfbatch: unknown product)")
+
+
 def list_catalog(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path,
                  heavy: bool, store: Path | None = None,
                  products: str | None = None, env: dict[str, str] | None = None,
@@ -1739,11 +1800,14 @@ def list_catalog(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path
         command.append(str(wrfout))
     result = _run_renderer(command, log_prefix="CATALOG", env=env)
     if result.returncode != 0:
+        unknown = re.search(r"unknown product '([^']+)'", (result.stderr or "") + (result.stdout or ""))
+        if unknown is not None:
+            raise RendererLacksProduct(unknown.group(1))
         tail = [line for line in (result.stderr or "").splitlines()
                 if line.strip()]
         raise RenderDoorError(
             f"rw_wrfbatch --list-products exited {result.returncode} on "
-            f"{wrfout}: {tail[-1] if tail else 'no stderr'}"
+            f"{wrfout}: {exit_words(result.returncode, result.stderr) if result.returncode < 0 or tail else 'no stderr'}"
         )
     rows: dict[str, tuple[str, str, str]] = {}
     summary = ""
@@ -2114,10 +2178,8 @@ def render_frame(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path
     for line in (result.stderr or "").splitlines():
         if line.startswith("FAILED "):
             failed.append(line[len("FAILED "):])
-    if result.returncode != 0 and not failed:
-        tail = [line for line in (result.stderr or "").splitlines()
-                if line.strip()]
-        failed.append(tail[-1] if tail else f"exit {result.returncode}")
+    if result.returncode < 0 or (result.returncode != 0 and not failed):
+        failed.append(exit_words(result.returncode, result.stderr))
     return rendered, skipped, failed, [str(part) for part in command]
 
 
@@ -2591,8 +2653,22 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     print(f"GRATICULE {graticule if graticule else 'none'}", flush=True)
     if getattr(args, "overlays", None):
         overlays_path = merge_overlays(overlays_path, Path(args.overlays), Path(scratch))
+    not_offered: dict[str, str] = {}
+
+    def offered_catalog(*a, **k):
+        # A standard set drops a member the installed renderer does not know and asks again (RendererLacksProduct).
+        while True:
+            try:
+                return list_catalog(*a, **{**k, "products": args.products})
+            except RendererLacksProduct as lack:
+                asked = [t.strip() for t in (args.products or "").split(",") if t.strip()]
+                if not getattr(args, "standard_set", False) or lack.slug not in asked or len(asked) < 2:
+                    raise
+                not_offered[lack.slug] = "not in this renderer's product list (the installed woof draws no such map)"
+                args.products = ",".join(t for t in asked if t != lack.slug)
+
     if leads is not None:
-        rows, catalog_summary, catalog_invocation = list_catalog(
+        rows, catalog_summary, catalog_invocation = offered_catalog(
             renderer_exe, series_outputs, scratch=scratch, heavy=args.heavy,
             store=Path(scratch) / f"store-{SERIES_TAG}",
             products=args.products, env=renderer_env, import_jobs=import_jobs, saved_import=saved_import)
@@ -2607,7 +2683,7 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
             break
         signature = tuple(meta.get("absent_wrf_fields", []))
         if signature not in catalogs:
-            rows, catalog_summary, catalog_invocation = list_catalog(
+            rows, catalog_summary, catalog_invocation = offered_catalog(
                 renderer_exe, Path(meta["output"]), scratch=scratch,
                 heavy=args.heavy, store=Path(scratch) / f"store-{index:03d}",
                 products=args.products, env=renderer_env)
@@ -2620,6 +2696,9 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
 
     unavailable: dict[str, str] = {}
     products_effective = args.products
+    for token, reason in not_offered.items():
+        unavailable[token] = reason
+        print(f"UNAVAILABLE {token} {reason}", flush=True)
     if getattr(args, "standard_set", False):
         # A standard set is a GROUP the door owns, like the renderer's own
         # 'all': it expands to the members this history can draw, and every

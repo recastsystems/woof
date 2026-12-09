@@ -95,8 +95,10 @@ producer end to end on the region they cut: case 7 on the cut (its fork static b
 geography) and case 9 boundaries from the source's hourly (GFS) or 3-hourly (IFS) leads. Both doors
 take the same shapes: `--point LAT,LON --radius-km R`, `--ellipse LAT,LON,A_KM,B_KM[,AZIMUTH]` and
 `--shape FILE` (a polygon, lat-lon box or cap Shape row, or GeoJSON; `country --polygon` as before).
-A region larger than one card runs on several with `--samehost-devices 0,1,2,3` (one rank per card;
-the region's partition is built from its own grid).
+Use `--devices` to split the region into one rank per selected card
+on the same host. The region's partition is built from its own grid and
+each selected card must pass admission. See the
+[regional walkthrough](hex-point-hrrr.md#run-one-regional-domain-across-cards-on-one-host-experimental).
 
 ## Source pin selection
 

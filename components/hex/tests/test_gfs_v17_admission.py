@@ -3,8 +3,12 @@
 THE BREAKAGE THIS PREVENTS (woof hex 0.7.0 with gfs_v17, 1 Dec 2026): with no rows of its own a 60 km 55-level gfs_v17
 run was priced from the general curve (14,000.8 MiB required in the door's own receipts), so a 32 GB card was admitted
 for the default binary64 state, whose run holds 37,713 MiB.  Now that card is refused by name, the refusal names the
-switch that runs there (WOOF_GFS_V17_FP32_POOL=1), the binary32 state is admitted on it, and so is every shape that
-completed on it; tempo_edmf's prices do not move.
+switch that runs there (WOOF_GFS_V17_FP32_POOL=1) on a larger card, and tempo_edmf's prices do not move.
+
+THE BREAKAGE THE 60 km BINARY32 FLOOR PREVENTS (woof hex 0.7.5 user run, 4 Dec 2026): the binary32 state at 60 km had
+been admitted on a 32 GB card from four runs of 1 Dec, made before the scalar sub-steps of 0.7.4; a plain 6 h run from
+GFS 4 Dec 00Z sub-stepped its scalars and ran out of card memory there twice, part-way through.  It is refused before
+the start now.
 """
 from __future__ import annotations
 
@@ -36,8 +40,10 @@ def test_every_row_covers_its_peak_and_each_key_has_rows():
     rows = [peak for peak in da.ARWEN_ROUTE_RUN_PEAKS if str(peak.suite).startswith("gfs_v17")]
     assert {peak.suite for peak in rows} == {"gfs_v17", "gfs_v17:binary32"}
     for peak in rows:
-        assert peak.route == "arwen" and peak.ranks == 1 and not peak.ngw and not peak.lower_bound
+        assert peak.route == "arwen" and peak.ranks == 1 and not peak.ngw
         assert da.arwen_suite_curve_mib(peak.cells, peak.levels, peak.suite) >= peak.peak_mib - 1e-6
+        if peak.lower_bound:      # a run that ran out of memory: a floor, never a point of the line
+            continue
         fixed, slope = da.arwen_column_level_line(peak.suite)
         assert slope > 0 and fixed + slope * peak.levels * peak.cells >= peak.peak_mib - 1e-6
         for word in ("RTX", "GeForce", "B200", "B300", "H100", "H200", "A100", "box ", "lane"):
@@ -55,14 +61,18 @@ def test_60km_default_state_is_refused_on_a_32gb_card_naming_the_switch():
     assert f"{POOL}=1" in str(refused.value) and "gfs_v17 on one card" in str(refused.value)
 
 
-def test_60km_binary32_state_is_admitted_on_the_32gb_card_it_ran_on(monkeypatch):
+def test_60km_binary32_state_is_refused_on_a_32gb_card_before_the_start_and_admitted_on_a_96gb_card(monkeypatch):
     monkeypatch.setenv(POOL, "1")
     verdict = _verdict(C60, 55, FREE32, TOTAL32)
-    assert verdict.admitted and verdict.suite_runs["suite"] == "gfs_v17:binary32"
-    assert verdict.required_bytes >= 28_847.0 * MIB
-    assert "switch" not in verdict.suite_runs
+    assert not verdict.admitted and verdict.suite_runs["suite"] == "gfs_v17:binary32"
+    assert verdict.required_bytes >= 31_940.0 * 1.10 * MIB - MIB          # over the floor of the runs that ran out
+    assert "ran out of memory holding 31,940 MiB" in verdict.suite_runs["runs"]
+    with pytest.raises(fd.ForecastDoorRefusal) as refused:
+        fd.require_admitted(verdict)
+    assert "Forecast has not started" in str(refused.value)
+    assert _verdict(C60, 55, FREE96, TOTAL96).admitted
     monkeypatch.setenv("WOOF_HEX_NUMERICS", "strict")   # the engine runs the binary32 state in fast numerics only
-    assert not _verdict(C60, 55, FREE32, TOTAL32).admitted
+    assert _verdict(C60, 55, FREE96, TOTAL96).suite_runs["suite"] == "gfs_v17"      # priced as the default state
 
 
 def test_127_levels_120km_fits_the_32gb_card_and_60km_a_96gb_card():
@@ -72,21 +82,24 @@ def test_127_levels_120km_fits_the_32gb_card_and_60km_a_96gb_card():
     assert big.admitted and big.required_bytes >= 74_342.0 * 1.10 * MIB - MIB
 
 
-def test_60km_binary32_state_is_admitted_on_an_idle_32gb_card_a_fraction_under_the_old_reading(monkeypatch):
-    # 0.7.0 asked for exactly the 31,642.6 MiB the runs' card showed; idle cards read a fraction of a MiB under it.
+def test_60km_binary32_state_is_refused_on_an_idle_32gb_card_even_with_no_margin(monkeypatch):
+    # The 1 Dec card-fit row (30,548 MiB) is gone: a smaller --memory-margin cannot let the shape back onto that card.
+    # The only binary32 row that bounds 60 km now is the 30 km run's (one 96 GB card), which asks far more than 32 GB.
     monkeypatch.setenv(POOL, "1")
-    for free_mib in (31_642.5, 31_642.55, 30_548.0):
-        assert _verdict(C60, 55, int(free_mib * MIB), TOTAL32).admitted, free_mib
-    assert not _verdict(C60, 55, int(30_547.0 * MIB), TOTAL32).admitted
+    fit = da.arwen_card_fit(C60, 55, "gfs_v17:binary32")
+    assert fit is None or fit.free_mib > 32_607
+    for free_mib in (31_642.5, 31_642.6, 32_149.8):
+        assert not _verdict(C60, 55, int(free_mib * MIB), TOTAL32).admitted, free_mib
+    assert da.arwen_suite_floor_bytes(C60, 55, "gfs_v17:binary32", run_margin=0.0) >= 31_940.0 * MIB
 
 
 def test_a_card_fit_only_caps_its_own_shape():
-    at = da.arwen_suite_floor_bytes(C60, 55, "gfs_v17:binary32")
-    assert abs(at - int(30_548.0 * MIB)) <= MIB                       # the runs' largest whole-card peak
-    curve = da.arwen_suite_curve_mib(C60, 55, "gfs_v17:binary32")
+    at = da.arwen_suite_floor_bytes(C120, 127, "gfs_v17")
+    assert abs(at - int(31_642.6 * MIB)) <= MIB                       # the 120 km 127-level day's free reading
+    curve = da.arwen_suite_curve_mib(C120, 127, "gfs_v17")
     assert int(round(curve * 1.10 * MIB)) > at                       # the margin alone would refuse that card
-    other = da.arwen_suite_floor_bytes(C60, 59, "gfs_v17:binary32")
-    assert other >= da.arwen_suite_curve_mib(C60, 59, "gfs_v17:binary32") * 1.10 * MIB - MIB
+    other = da.arwen_suite_floor_bytes(C120, 55, "gfs_v17")
+    assert other >= da.arwen_suite_curve_mib(C120, 55, "gfs_v17") * 1.10 * MIB - MIB
 
 
 def test_tempo_edmf_prices_do_not_move():
@@ -156,3 +169,15 @@ def test_the_same_host_refusal_carries_the_switch_words():
     source = inspect.getsource(driver)
     refusal = source[source.index("device memory admission refused"):]
     assert "arwen_shared_card_switch_words(local" in refusal[:3000]
+
+
+def test_120km_binary32_state_fits_a_shared_24gb_card(monkeypatch):
+    """A fresh install of 0.7.5 on a 24 GB card: 120 km with the binary32 state was priced at 18,521.8 MiB free and
+    refused with 16,285.6 MiB free, a run that holds 11,734 to 11,920 MiB (the 5 Dec plain 6 h runs)."""
+    monkeypatch.setenv(POOL, "1")
+    fit = da.arwen_card_fit(C120, 55, "gfs_v17:binary32")
+    assert fit is not None and fit.free_mib == pytest.approx(11_920.0 * 1.10)
+    verdict = _verdict(C120, 55, int(16_285.6 * MIB), int(24_100.7 * MIB))
+    assert verdict.admitted and verdict.required_bytes <= 13_112.0 * MIB + MIB
+    assert not _verdict(C120, 55, int(12_000.0 * MIB), int(24_100.7 * MIB)).admitted
+

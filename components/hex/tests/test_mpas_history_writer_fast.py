@@ -210,9 +210,21 @@ def _stream_fixture(stream, packages):
 def bridge():
     if not os.environ.get('WOOF_HEX_RW_MPAS_STREAM'):
         try:
-            rv._bridge()
+            found = rv._bridge()
         except Exception:
             pytest.skip('real rw_mpas_stream artifact not supplied')
+        # These tests need the build this release pins (ordered metadata). A tree checkout (the public CI's editable
+        # install) bundles no helper, so the lookup reaches the engine's own older build, which refuses the ordered
+        # request: that is the test host's bridge, not a defect of the writer. The wheel bundles the pinned build.
+        import hashlib
+        import json
+        from pathlib import Path
+        pins = json.loads((Path(rv.__file__).parent / 'data' / 'engine-bridges.json').read_text())
+        want = pins['bridges']['rw_mpas_stream']['sha256']
+        have = hashlib.sha256(Path(found).read_bytes()).hexdigest()
+        if have != want:
+            pytest.skip(f'the rw_mpas_stream found ({found}, sha256 {have[:12]}) is not the build this release pins '
+                        f'({want[:12]}); set WOOF_HEX_RW_MPAS_STREAM to the pinned build to run')
 
 
 @pytest.mark.parametrize('compressed', [True, False])

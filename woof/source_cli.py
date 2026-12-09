@@ -2549,26 +2549,26 @@ def _apply_configuration_preprocess_default(args: argparse.Namespace) -> None:
 
 
 def _apply_configuration_statics_default(args: argparse.Namespace) -> None:
-    """Seal the statics that the configured following nests require."""
+    """Seal the statics that moving and dormant nests require."""
     if getattr(args, "statics_corridor", None) is not None:
         return
     path = getattr(args, "experiment_config", None)
     if path is None:
         return
     from woof.experiment import load_experiment
+    from woof.static.corridor import configured_statics_corridor
     try:
         experiment = load_experiment(path)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         # Preserve the preparation route's own configuration diagnostics.
         return
-    if (experiment.relocation.follow is not None
-            or any(domain.follow is not None for domain in experiment.domains)):
-        args.statics_corridor = "all"
-        print("prep: sealing statics corridors required by the configured "
-              "following nests (--statics-corridor).", file=sys.stderr)
+    args.statics_corridor = configured_statics_corridor(experiment)
+    if args.statics_corridor is not None:
+        print(f"prep: sealing nest statics corridors for "
+              f"--statics-corridor {args.statics_corridor}.", file=sys.stderr)
 
 
-def _stage_configuration_wif(args: argparse.Namespace) -> None:
+def _stage_configuration_wif(args: argparse.Namespace) -> str | None:
     """Stage the mp=28 WIF aerosol climatology a configured domain needs.
 
     THE BREAKAGE THIS PREVENTS (box L, 2026-10-24): a convection-permitting
@@ -2581,13 +2581,15 @@ def _stage_configuration_wif(args: argparse.Namespace) -> None:
     runs, and a staged, valid copy costs one hash.  A named file or root, a
     synthetic or analyzed aerosol source, and `[fetch] wif = false` are left
     as they are (``woof.preparation_assets.wif_fetch_domains``).  A failed
-    acquisition is left to the preparation's own refusal, which names the
-    ways out.
+    acquisition is returned as the refusal, said before any input is read
+    (it was left to the preparation's own refusal, after decoding);
+    ``woof.preparation_assets.wif_staging_refusal`` names the breakage, the
+    command and the offline ways in.
     """
     path = getattr(args, "experiment_config", None)
     source = getattr(args, "source", None)
     if path is None or source is None:
-        return
+        return None
     import tomllib
     from woof.config_authority import read_config_authority
     from woof.experiment import load_experiment
@@ -2598,17 +2600,24 @@ def _stage_configuration_wif(args: argparse.Namespace) -> None:
         tables = tomllib.loads(
             read_config_authority(path).payload.decode("utf-8-sig"))
     except (OSError, ValueError, TypeError, KeyError, RuntimeError):
-        return
+        return None
     hints = {**(tables.get("fetch") or {}), "source": source}
     domains = wif_fetch_domains(experiment, hints)
     if not domains:
-        return
-    from woof.table_assets import stage_wif_dataset
+        return None
+    from woof.ingest import wif_climatology
+    from woof.ingest.wif_dataset import resolve_wif_data_root
+    from woof.preparation_assets import wif_staging_refusal
 
     labels = ", ".join(f"d{int(d):02d}" for d in domains)
     print(f"prep: staging the WIF aerosol climatology mp_physics=28 needs "
           f"on {labels}", file=sys.stderr)
-    stage_wif_dataset()
+    root = resolve_wif_data_root()
+    # `woof fetch-tables --wif`'s own staging (verified in place when it
+    # is already there), through the one seam every run door downloads by.
+    if wif_climatology._download_wif_dataset(root) != 0:
+        return wif_staging_refusal(domains, root)
+    return None
 
 
 def _experiment_coverage_refusal(args: argparse.Namespace,
@@ -3649,10 +3658,13 @@ def _dispatch(args: argparse.Namespace, *,
     try:
         _apply_configuration_preprocess_default(args)
         _apply_configuration_statics_default(args)
-        _stage_configuration_wif(args)
+        aerosol_refusal = _stage_configuration_wif(args)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"Cannot resolve preprocessing from --experiment-config: {error}",
               file=sys.stderr)
+        return EXIT_CONFIG
+    if aerosol_refusal is not None:
+        print(f"prep: {aerosol_refusal}", file=sys.stderr)
         return EXIT_CONFIG
 
     uncovered = _experiment_coverage_refusal(args, adapter)

@@ -518,7 +518,7 @@ def physics_inventory(numerics=None, *, mynn_math_source=None):
     # MPAS and RRFS standard vertical grids, with production workspace storage.
     for levels in (55, 59):
         for native_dx in (False, True):
-            rows.append({**recipe({"source": ysu_gwdo.kernel_source(levels, native_dx),
+            rows.append({**recipe({"source": ysu_gwdo.kernel_source(levels, native_dx, numerics=numerics),
                                    "options": list(_hex_numerics.options(ysu_gwdo.COMPILE_OPTIONS, numerics=numerics)),
                                    "cache_in_memory": True,
                                    "route": "direct-nvrtc", "filename": "ysu_gwdo_v842.cu"}),

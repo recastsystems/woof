@@ -627,7 +627,7 @@ __device__ __forceinline__ void acoustic_column_fused_body(
         if (k >= 1) {
             if (k >= k_dss_min) {
                 const float dss_k = dss[i];
-                if (dss_k != 0.0f) {
+                if (k_dss_min < 0 || dss_k != 0.0f) {
                     const int im = C2(k - 1, cell, ncells);
                     const float delta_saved = mpas_sub(rw_save[i], rw[i]);
                     const float zz_int = mpas_add(mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im]));
@@ -1245,8 +1245,27 @@ def _get_arg_ring(cp: Any, dev: int, stream_ptr: int) -> _ArgUploadRing:
     return ring
 
 
-def _fused_column_enabled() -> bool:
-    return os.environ.get("WOOF_HEX_FAST_AC_FUSED_COL", "1").strip() != "0"
+def _fused_column_enabled(*, one_card_regional: bool = False) -> bool:
+    """Whether the acoustic substep runs the fused rs/ts + column-solve kernel.
+
+    ``WOOF_HEX_FAST_AC_FUSED_COL`` set to anything decides (``0`` off, otherwise on). Unset, the fused kernel
+    runs everywhere except a limited-area run on one card: there the unfused pair (rs/ts, then the column
+    solve, with the 59-level split solve where it applies) is the default, because it measured faster on the
+    hrrrv5 3 km la3km-cull case (59,419 cells x 59 levels) on an sm_120 card (RESULT of the
+    hrrrv5-3km-speed-072 package, woof hex 0.7.2). Global runs and multi-card regional runs keep the fused
+    default, which is what they were measured with.
+    """
+    text = os.environ.get("WOOF_HEX_FAST_AC_FUSED_COL")
+    if text is not None and text.strip() != "":
+        return text.strip() != "0"
+    return not one_card_regional
+
+
+def _l59_split_enabled(nlev: int, use_fused_col: bool) -> bool:
+    """The 59-level split column solve replaces the generic unfused solve (``WOOF_HEX_ACOUSTIC_L59_SPLIT=0`` off)."""
+    if use_fused_col or int(nlev) != L59_NLEV:
+        return False
+    return os.environ.get("WOOF_HEX_ACOUSTIC_L59_SPLIT", "1").strip() != "0"
 
 
 def _acoustic_graph_enabled(cp: Any, kernel_cache: Any | None) -> bool:
@@ -1689,7 +1708,10 @@ def advance_acoustic_stage_fast_v841(
     ru_avg = cp.empty((nlev, nedges), dtype=cp.float32) if write_avg else dummy_f32
     ww_avg = cp.empty((nlev + 1, ncells), dtype=cp.float32) if write_avg else dummy_f32
 
-    use_fused_col = _fused_column_enabled()
+    use_fused_col = _fused_column_enabled(
+        one_card_regional=(spec_zone_mask_cell is not None and halo_exchange is None)
+    )
+    use_l59_split = _l59_split_enabled(nlev, use_fused_col)
     dts_f = np.float32(dts)
     dc_f = np.float32(damp_coeff)
     lpt_e = 7 if nlev >= 7 else nlev
@@ -1808,8 +1830,14 @@ def advance_acoustic_stage_fast_v841(
     else:
         k_col_fused = None
         k_rs_ts = _get_kernel("acoustic_rs_ts_fast_v841", kernel_cache)
-        k_col = _get_kernel("acoustic_column_solve_smem_v841", kernel_cache)
+        k_col = None if use_l59_split else _get_kernel("acoustic_column_solve_smem_v841", kernel_cache)
         rsts = cp.empty((nlev, ncells, 2), dtype=cp.float32)
+    k_col_l59_s1 = k_col_l59_sn = None
+    l59_smem_bytes = L59_K_SPLIT * block_col * 4
+    if use_l59_split:
+        suffix = "avg" if write_avg else "noavg"
+        k_col_l59_s1 = _get_l59_kernel(f"acoustic_column_solve_l59_s1_{suffix}", kernel_cache)
+        k_col_l59_sn = _get_l59_kernel(f"acoustic_column_solve_l59_sn_{suffix}", kernel_cache)
 
     edge_part = (
         _get_verified_edge_partition(halo_exchange, mesh, nedges)
@@ -2049,7 +2077,8 @@ def advance_acoustic_stage_fast_v841(
                     shared_mem=smem_bytes,
                 )
             else:
-                assert k_rs_ts is not None and k_col is not None and rsts is not None
+                assert k_rs_ts is not None and rsts is not None
+                assert (k_col is not None) or (k_col_l59_s1 is not None and k_col_l59_sn is not None)
                 _launch_1d(
                     k_rs_ts, ncells * nchunks_c,
                     (
@@ -2063,24 +2092,44 @@ def advance_acoustic_stage_fast_v841(
                         rsts, np.int32(lpt_c),
                     ),
                 )
-                k_col(
-                    (grid_col,), (block_col,),
-                    (
-                        np.int32(nlev), np.int32(ncells), np.int32(step),
-                        np.int32(write_avg), np.int32(k_dss_min), dts_f,
-                        forcing.zz, forcing.rho_zz, fzm, fzp, rdzw, forcing.dss,
-                        forcing.w, forcing.rw, forcing.rw_save, forcing.tend_rw,
-                        rsts,
-                        coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
-                        coefficients.cofwt, coefficients.cofrz,
-                        coefficients.a_tri, coefficients.alpha_tri, coefficients.gamma_tri,
-                        context.etp, context.etm, context.ewp, context.ewm,
-                        rt_in, np.int32(has_spec_cell), np.int32(eff_cells_solve),
-                        spec_cell_arr, forcing.tend_rho, forcing.tend_rt,
-                        rw_p, rho_pp, rt_out, ww_avg,
-                    ),
-                    shared_mem=smem_bytes,
-                )
+                if use_l59_split:
+                    (k_col_l59_s1 if step == 1 else k_col_l59_sn)(
+                        (grid_col,), (block_col,),
+                        (
+                            np.int32(ncells), np.int32(k_dss_min), dts_f,
+                            forcing.zz, forcing.rho_zz, fzm, fzp, rdzw, forcing.dss,
+                            forcing.w, forcing.rw, forcing.rw_save, forcing.tend_rw,
+                            rsts,
+                            coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
+                            coefficients.cofwt, coefficients.cofrz,
+                            coefficients.a_tri, coefficients.alpha_tri, coefficients.gamma_tri,
+                            context.etp, context.etm, context.ewp, context.ewm,
+                            rt_in, np.int32(has_spec_cell), np.int32(eff_cells_solve),
+                            spec_cell_arr, forcing.tend_rho, forcing.tend_rt,
+                            rw_p, rho_pp, rt_out, ww_avg,
+                        ),
+                        shared_mem=l59_smem_bytes,
+                    )
+                else:
+                    assert k_col is not None and rsts is not None
+                    k_col(
+                        (grid_col,), (block_col,),
+                        (
+                            np.int32(nlev), np.int32(ncells), np.int32(step),
+                            np.int32(write_avg), np.int32(k_dss_min), dts_f,
+                            forcing.zz, forcing.rho_zz, fzm, fzp, rdzw, forcing.dss,
+                            forcing.w, forcing.rw, forcing.rw_save, forcing.tend_rw,
+                            rsts,
+                            coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
+                            coefficients.cofwt, coefficients.cofrz,
+                            coefficients.a_tri, coefficients.alpha_tri, coefficients.gamma_tri,
+                            context.etp, context.etm, context.ewp, context.ewm,
+                            rt_in, np.int32(has_spec_cell), np.int32(eff_cells_solve),
+                            spec_cell_arr, forcing.tend_rho, forcing.tend_rt,
+                            rw_p, rho_pp, rt_out, ww_avg,
+                        ),
+                        shared_mem=smem_bytes,
+                    )
             if step >= 2:
                 rt_cur, rt_prev = rt_out, rt_in
                 rt_cur_is_b = 1 - rt_cur_is_b
@@ -2326,6 +2375,276 @@ def _get_coeffs_kernel(name: str, kernel_cache: Any | None) -> Any:
     if k is None:
         k = cache.raw_kernel(name, _FAST_ACOUSTIC_COEFFS_SOURCE, module_key=COEFFS_FAST_MODULE_KEY)
         _FAST_AC_KERNELS[key] = k
+    return k
+
+
+# The 59-level split column solve (fast mode, unfused acoustic path, nlev == 59 only). The same arithmetic as
+# acoustic_column_solve_smem_v841, in the same order, with the level count fixed at compile time: levels 0..41 of
+# the forward sweep live in shared memory and levels 42..58 in registers (42 x 64 x 4 B of shared memory per block
+# instead of 60 x 64 x 4 B), step 1 and the stage-3 average are template arguments, and the stage-3 w average is
+# written in one pass during the back substitution ((ww_in + ewm*rw_old) + ewp*rw_new, the generic kernel's order).
+L59_NLEV = 59
+L59_K_SPLIT = 42
+L59_SPLIT_MODULE_KEY = "hexcore.cuda_acoustic_fast_v841.l59_split.v2"
+
+_FAST_ACOUSTIC_L59_SPLIT_SOURCE = CUDA_FTZ_HELPERS + r"""
+#define C2(k,c,nc) ((k)*(nc) + (c))
+
+template<bool STEP1, bool WRITE_AVG>
+__device__ __forceinline__ void acoustic_column_solve_l59_impl(
+    const int ncells, const int k_dss_min, const float dts,
+    const float * __restrict__ zz,
+    const float * __restrict__ rho_zz,
+    const float * __restrict__ fzm,
+    const float * __restrict__ fzp,
+    const float * __restrict__ rdzw,
+    const float * __restrict__ dss,
+    const float * __restrict__ w,
+    const float * __restrict__ rw,
+    const float * __restrict__ rw_save,
+    const float * __restrict__ tend_rw,
+    const float2 * __restrict__ rsts,
+    const float * __restrict__ cofwr,
+    const float * __restrict__ cofwz,
+    const float * __restrict__ coftz,
+    const float * __restrict__ cofwt,
+    const float * __restrict__ cofrz,
+    const float * __restrict__ a_tri,
+    const float * __restrict__ alpha_tri,
+    const float * __restrict__ gamma_tri,
+    const float * __restrict__ etp,
+    const float * __restrict__ etm,
+    const float * __restrict__ ewp,
+    const float * __restrict__ ewm,
+    const float * __restrict__ rtheta_pp_in,
+    const int has_spec_cell,
+    const int n_cells_solve,
+    const float * __restrict__ spec_zone_mask_cell,
+    const float * __restrict__ tend_rho,
+    const float * __restrict__ tend_rt,
+    float * __restrict__ rw_p,
+    float * __restrict__ rho_pp,
+    float * __restrict__ rtheta_pp_out,
+    float * __restrict__ ww_avg)
+{
+    constexpr int NLEV = 59;
+    constexpr int K_SPLIT = 42;
+    extern __shared__ float s_rwp[];
+    const int tid = threadIdx.x;
+    const int bdim = blockDim.x;
+    const int cell = blockIdx.x * bdim + tid;
+    if (cell >= ncells) return;
+
+    const float dts2 = mpas_mul(dts, dts);
+    if (cell >= n_cells_solve) {
+        if (STEP1) {
+            rw_p[C2(NLEV, cell, ncells)] = 0.0f;
+            if (WRITE_AVG) ww_avg[C2(NLEV, cell, ncells)] = 0.0f;
+        }
+        for (int k = 0; k < NLEV; ++k) {
+            const int i = C2(k, cell, ncells);
+            rho_pp[i] = 0.0f;
+            rtheta_pp_out[i] = 0.0f;
+            rw_p[i] = 0.0f;
+            if (WRITE_AVG) ww_avg[i] = 0.0f;
+        }
+        return;
+    }
+    if (has_spec_cell && spec_zone_mask_cell[cell] != 0.0f) {
+        if (STEP1) {
+            rw_p[C2(NLEV, cell, ncells)] = 0.0f;
+            if (WRITE_AVG) ww_avg[C2(NLEV, cell, ncells)] = 0.0f;
+        }
+        for (int k = 0; k < NLEV; ++k) {
+            const int i = C2(k, cell, ncells);
+            const float rp0 = STEP1 ? 0.0f : rho_pp[i];
+            const float rt0 = STEP1 ? 0.0f : rtheta_pp_in[i];
+            const float rw0 = STEP1 ? 0.0f : rw_p[i];
+            rho_pp[i] = mpas_add(rp0, mpas_mul(dts, tend_rho[i]));
+            rtheta_pp_out[i] = mpas_add(rt0, mpas_mul(dts, tend_rt[i]));
+            const float rw_new = mpas_add(rw0, mpas_mul(dts, tend_rw[i]));
+            rw_p[i] = rw_new;
+            if (WRITE_AVG) {
+                const float ww0 = STEP1 ? 0.0f : ww_avg[i];
+                ww_avg[i] = mpas_add(ww0, mpas_mul(ewp[k], rw_new));
+            }
+        }
+        return;
+    }
+    if (STEP1) {
+        rw_p[C2(NLEV, cell, ncells)] = 0.0f;
+        if (WRITE_AVG) {
+            ww_avg[C2(0, cell, ncells)] = 0.0f;
+            ww_avg[C2(NLEV, cell, ncells)] = 0.0f;
+        }
+    }
+
+    float rwp_prev = STEP1 ? 0.0f : rw_p[C2(0, cell, ncells)];
+    s_rwp[tid] = rwp_prev;
+
+    const float2 rsts0 = rsts[C2(0, cell, ncells)];
+    float rs_prev = rsts0.x;
+    float ts_prev = rsts0.y;
+    float rp_prev = STEP1 ? 0.0f : rho_pp[C2(0, cell, ncells)];
+    float rt_prev = STEP1 ? 0.0f : rtheta_pp_in[C2(0, cell, ncells)];
+    float zz_prev = zz[C2(0, cell, ncells)];
+    float cofwt_prev = cofwt[C2(0, cell, ncells)];
+
+    float rwp_hi[NLEV - K_SPLIT];
+
+    // Forward sweep. The step-1 operands are the generic kernel's zeros, kept in its expression order, so the
+    // words match acoustic_column_solve_smem_v841 exactly.
+#define L59_FORWARD_BODY(STORE)                                                                       \
+        const int i = C2(k, cell, ncells);                                                            \
+        const float cur_rw = STEP1 ? 0.0f : rw_p[i];                                                  \
+        const float2 rsts_k = rsts[i];                                                                \
+        const float rs_k = rsts_k.x;                                                                  \
+        const float ts_k = rsts_k.y;                                                                  \
+        const float rp_k = STEP1 ? 0.0f : rho_pp[i];                                                  \
+        const float rt_k = STEP1 ? 0.0f : rtheta_pp_in[i];                                            \
+        const float zz_k = zz[i];                                                                     \
+        const float cofwt_k = cofwt[i];                                                               \
+        const float etp_k = etp[k], etp_m = etp[k - 1];                                               \
+        const float etm_k = etm[k], etm_m = etm[k - 1];                                               \
+        const float theta_imp = mpas_sub(                                                             \
+            mpas_mul(mpas_mul(etp_k, zz_k), ts_k),                                                    \
+            mpas_mul(mpas_mul(etp_m, zz_prev), ts_prev));                                             \
+        const float theta_exp = mpas_sub(                                                             \
+            mpas_mul(mpas_mul(etm_k, zz_k), rt_k),                                                    \
+            mpas_mul(mpas_mul(etm_m, zz_prev), rt_prev));                                             \
+        const float dens_imp = mpas_add(mpas_mul(etp_k, rs_k), mpas_mul(etp_m, rs_prev));             \
+        const float dens_exp = mpas_add(mpas_mul(etm_k, rp_k), mpas_mul(etm_m, rp_prev));             \
+        const float heat_up = mpas_add(mpas_mul(etp_k, ts_k), mpas_mul(etm_k, rt_k));                 \
+        const float heat_lo = mpas_add(mpas_mul(etp_m, ts_prev), mpas_mul(etm_m, rt_prev));           \
+        float inner = mpas_sub(tend_rw[i], mpas_mul(cofwz[i], mpas_add(theta_imp, theta_exp)));       \
+        inner = mpas_sub(inner, mpas_mul(cofwr[i], mpas_add(dens_imp, dens_exp)));                    \
+        inner = mpas_add(inner, mpas_mul(cofwt_k, heat_up));                                          \
+        inner = mpas_add(inner, mpas_mul(cofwt_prev, heat_lo));                                       \
+        const float rhs = mpas_add(cur_rw, mpas_mul(dts, inner));                                     \
+        const float fwd = mpas_mul(mpas_sub(rhs, mpas_mul(mpas_mul(dts2, a_tri[i]), rwp_prev)), alpha_tri[i]); \
+        STORE;                                                                                        \
+        rwp_prev = fwd;                                                                               \
+        rs_prev = rs_k; ts_prev = ts_k;                                                               \
+        rp_prev = rp_k; rt_prev = rt_k;                                                               \
+        zz_prev = zz_k; cofwt_prev = cofwt_k;
+
+    for (int k = 1; k < K_SPLIT; ++k) {
+        L59_FORWARD_BODY(s_rwp[k * bdim + tid] = fwd)
+    }
+    #pragma unroll
+    for (int k = K_SPLIT; k < NLEV; ++k) {
+        L59_FORWARD_BODY(rwp_hi[k - K_SPLIT] = fwd)
+    }
+#undef L59_FORWARD_BODY
+
+    float rwp_undamp_above = STEP1 ? 0.0f : rw_p[C2(NLEV, cell, ncells)];
+    float rw_damp_above = rwp_undamp_above;
+    float coftz_above = coftz[C2(NLEV, cell, ncells)];
+    float ewp_above = ewp[NLEV];
+
+    // Back substitution, levels 58..1 with the damping and the one-pass stage-3 average, level 0 without.
+#define L59_BACK_BODY(LOAD)                                                                           \
+        const int i = C2(k, cell, ncells);                                                            \
+        const float rwp_undamp = mpas_sub(LOAD, mpas_mul(gamma_tri[i], rwp_undamp_above));            \
+        float rw_final = rwp_undamp;                                                                  \
+        if (k >= 1) {                                                                                 \
+            if (k >= k_dss_min) {                                                                     \
+                const float dss_k = dss[i];                                                           \
+                if (dss_k != 0.0f) {                                                                  \
+                    const int im = C2(k - 1, cell, ncells);                                           \
+                    const float delta_saved = mpas_sub(rw_save[i], rw[i]);                            \
+                    const float zz_int = mpas_add(mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im])); \
+                    const float rho_int = mpas_add(mpas_mul(fzm[k], rho_zz[i]), mpas_mul(fzp[k], rho_zz[im])); \
+                    float val = mpas_add(rwp_undamp, delta_saved);                                    \
+                    val = mpas_sub(val, mpas_mul(mpas_mul(mpas_mul(mpas_mul(dts, dss_k), zz_int), rho_int), w[i])); \
+                    val = mpas_div(val, mpas_add(1.0f, mpas_mul(dts, dss_k)));                        \
+                    rw_final = mpas_sub(val, delta_saved);                                            \
+                }                                                                                     \
+            }                                                                                         \
+            if (WRITE_AVG) {                                                                          \
+                const float cur_rw_b = STEP1 ? 0.0f : rw_p[i];                                        \
+                const float ww_in = STEP1 ? 0.0f : ww_avg[i];                                         \
+                ww_avg[i] = mpas_add(mpas_add(ww_in, mpas_mul(ewm[k], cur_rw_b)), mpas_mul(ewp[k], rw_final)); \
+            }                                                                                         \
+        }                                                                                             \
+        rw_p[i] = rw_final;                                                                           \
+        const float coftz_cur = coftz[i];                                                             \
+        const float ewp_cur = ewp[k];                                                                 \
+        const float2 rsts_i = rsts[i];                                                                \
+        rho_pp[i] = mpas_sub(rsts_i.x, mpas_mul(mpas_mul(dts, cofrz[k]),                              \
+            mpas_sub(mpas_mul(ewp_above, rw_damp_above), mpas_mul(ewp_cur, rw_final))));              \
+        rtheta_pp_out[i] = mpas_sub(rsts_i.y, mpas_mul(mpas_mul(dts, rdzw[k]),                        \
+            mpas_sub(mpas_mul(mpas_mul(ewp_above, coftz_above), rw_damp_above),                       \
+                     mpas_mul(mpas_mul(ewp_cur, coftz_cur), rw_final))));                             \
+        rwp_undamp_above = rwp_undamp;                                                                \
+        rw_damp_above = rw_final;                                                                     \
+        coftz_above = coftz_cur;                                                                      \
+        ewp_above = ewp_cur;
+
+    #pragma unroll
+    for (int k = NLEV - 1; k >= K_SPLIT; --k) {
+        L59_BACK_BODY(rwp_hi[k - K_SPLIT])
+    }
+    for (int k = K_SPLIT - 1; k >= 0; --k) {
+        L59_BACK_BODY(s_rwp[k * bdim + tid])
+    }
+#undef L59_BACK_BODY
+}
+
+#define L59_ARGS \
+    const int ncells, const int k_dss_min, const float dts, \
+    const float * __restrict__ zz, const float * __restrict__ rho_zz, \
+    const float * __restrict__ fzm, const float * __restrict__ fzp, \
+    const float * __restrict__ rdzw, const float * __restrict__ dss, \
+    const float * __restrict__ w, const float * __restrict__ rw, \
+    const float * __restrict__ rw_save, const float * __restrict__ tend_rw, \
+    const float2 * __restrict__ rsts, const float * __restrict__ cofwr, \
+    const float * __restrict__ cofwz, const float * __restrict__ coftz, \
+    const float * __restrict__ cofwt, const float * __restrict__ cofrz, \
+    const float * __restrict__ a_tri, const float * __restrict__ alpha_tri, \
+    const float * __restrict__ gamma_tri, const float * __restrict__ etp, \
+    const float * __restrict__ etm, const float * __restrict__ ewp, \
+    const float * __restrict__ ewm, const float * __restrict__ rtheta_pp_in, \
+    const int has_spec_cell, const int n_cells_solve, \
+    const float * __restrict__ spec_zone_mask_cell, \
+    const float * __restrict__ tend_rho, const float * __restrict__ tend_rt, \
+    float * __restrict__ rw_p, float * __restrict__ rho_pp, \
+    float * __restrict__ rtheta_pp_out, float * __restrict__ ww_avg
+
+#define L59_CALL \
+    ncells, k_dss_min, dts, zz, rho_zz, fzm, fzp, rdzw, dss, w, rw, rw_save, tend_rw, \
+    rsts, cofwr, cofwz, coftz, cofwt, cofrz, a_tri, alpha_tri, gamma_tri, etp, etm, ewp, ewm, \
+    rtheta_pp_in, has_spec_cell, n_cells_solve, spec_zone_mask_cell, tend_rho, tend_rt, \
+    rw_p, rho_pp, rtheta_pp_out, ww_avg
+
+extern "C" __global__ __launch_bounds__(64, 8) void acoustic_column_solve_l59_s1_noavg(L59_ARGS) {
+    acoustic_column_solve_l59_impl<true, false>(L59_CALL);
+}
+extern "C" __global__ __launch_bounds__(64, 8) void acoustic_column_solve_l59_s1_avg(L59_ARGS) {
+    acoustic_column_solve_l59_impl<true, true>(L59_CALL);
+}
+extern "C" __global__ __launch_bounds__(64, 8) void acoustic_column_solve_l59_sn_noavg(L59_ARGS) {
+    acoustic_column_solve_l59_impl<false, false>(L59_CALL);
+}
+extern "C" __global__ __launch_bounds__(64, 8) void acoustic_column_solve_l59_sn_avg(L59_ARGS) {
+    acoustic_column_solve_l59_impl<false, true>(L59_CALL);
+}
+"""
+
+
+def _get_l59_kernel(name: str, kernel_cache: Any | None) -> Any:
+    cache = _base._CACHE if kernel_cache is None else kernel_cache
+    if cache is None:
+        from .cuda_backend.runtime import KernelCache
+        cache = _base._CACHE = KernelCache()
+    key = (id(cache), L59_SPLIT_MODULE_KEY, name)
+    k = _FAST_AC_KERNELS.get(key)
+    if k is None:
+        with _COMPILE_LOCK:
+            k = _FAST_AC_KERNELS.get(key)
+            if k is None:
+                k = cache.raw_kernel(name, _FAST_ACOUSTIC_L59_SPLIT_SOURCE, module_key=L59_SPLIT_MODULE_KEY)
+                _FAST_AC_KERNELS[key] = k
     return k
 
 

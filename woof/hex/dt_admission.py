@@ -1067,23 +1067,9 @@ def schedule_receipt(
     steps = int(run_steps)
     if steps < 1:
         raise DtAdmissionError("run_steps must be at least one step")
-    accumulated = 0.0
-    for step in range(1, steps + 1):
-        accumulated += dt
-        if accumulated != step * dt:
-            raise DtAdmissionError(
-                f"clock closure fails at dt={dt:g} s: after {step} steps the "
-                f"accumulated model clock is {accumulated!r} but the exact "
-                f"endpoint is {step * dt!r}.  The runners compare exactly "
-                f"these two numbers every step -- the driver advances "
-                f"state.time_seconds by adding config_dt, and the step gate "
-                f"(run_cuda_v841_full_physics_x4.py: 'if "
-                f"float(driver.atmosphere.state.time_seconds) != step * "
-                f"DT_SECONDS') multiplies -- so this dt would die mid-run on "
-                f"float accumulation alone, at whatever step the two first "
-                f"disagree.  Choose a timestep whose multiples are exact in "
-                f"binary64"
-            )
+    # 0.7.3: no clock-closure refusal.  It guarded only the drivers' own exact float compare of the summed clock with
+    # step * dt; those compares now allow a few ulps (clock_at_step), so a decimal dt (7.2, 4.8, 3.6 s: MPAS's 6 s per
+    # km below 2 km) runs.  The history timestamps come from step * dt either way.
     history_stride_seconds = stepra * dt
 
     return {
@@ -1151,7 +1137,7 @@ def schedule_receipt(
         },
         "clock_closure": {
             "run_steps": steps,
-            "exact_binary64_multiples": True,
+            "exact_binary64_multiples": _exact_multiples(dt, steps),
             "run_seconds": steps * dt,
             "history_stride_seconds": history_stride_seconds,
         },
@@ -1270,21 +1256,30 @@ def require_cadences(
     steps = int(clock_steps) if clock_steps is not None else min(
         100_000, max(1, int(round(86_400.0 / dt)))
     )
-    accumulated = 0.0
-    for step in range(1, steps + 1):
-        accumulated += dt
-        if accumulated != step * dt:
-            raise DtAdmissionError(
-                f"clock closure fails at dt={dt:g} s: after {step} steps the "
-                f"accumulated model clock is {accumulated!r} but the exact "
-                f"endpoint is {step * dt!r}.  The driver advances "
-                f"state.time_seconds by adding config_dt and the step gate "
-                f"compares it with step * dt, so this run would stop at step "
-                f"{step}.  Choose a timestep whose multiples are exact in "
-                f"binary64 (a whole number of seconds always is)"
-            )
+    # 0.7.3: the clock-closure refusal is gone (see clock_at_step); the drivers' step gates allow a few ulps.
     return {"stepra": stepra, "stepbl": stepbl, "stepcu": stepcu,
             "clock_steps_checked": steps}
+
+
+def _exact_multiples(dt: float, steps: int) -> bool:
+    """Whether every multiple of ``dt`` up to ``steps`` is exact in binary64: recorded, no longer required."""
+    accumulated = 0.0
+    for step in range(1, int(steps) + 1):
+        accumulated += dt
+        if accumulated != step * dt:
+            return False
+    return True
+
+
+def clock_at_step(time_seconds: float, step: int, dt: float) -> bool:
+    """Whether a driver's summed clock is at ``step`` steps of ``dt``, to within the rounding of the sum (0.7.3).
+
+    The drivers advance ``state.time_seconds`` by adding ``dt``; after N additions it differs from ``step * dt`` by
+    at most about N ulps.  A tolerance of 1e-9 of the time (far below any step) accepts that and still catches a clock
+    off by a step.  Until 0.7.3 the compare was exact, and a timestep whose multiples are not exact in binary64 was
+    refused at the door to protect it."""
+    target = float(step) * float(dt)
+    return abs(float(time_seconds) - target) <= 1.0e-9 * max(1.0, abs(target))
 
 
 #: The exact string a caller must supply to run at an UNANCHORED timestep.
@@ -1519,6 +1514,7 @@ def require_step_clock_coherence(
 
 
 __all__ = [
+    "clock_at_step",
     "ADMITTED_TIMESTEPS",
     "CANDIDATE_MINT_AUTHORIZATION",
     "DtAdmissionError",

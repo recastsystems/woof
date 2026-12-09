@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// RRFS UPP-set extras: the derived fields of NOAA's rrfs_mpas_postcntrl_L60
-// field list that the WOOF post (rw-post Groups A to E) does not already
-// compute.  One thread per column (or per grid point for the stencil), no
-// atomics, no shared-memory reductions, fixed iteration counts.
+// RRFS field-set extras: the derived fields of the RRFS v2 field set
+// (profiles/rrfs_mpas_postcntrl_L60.json) that the WOOF post (rw-post Groups
+// A to E) does not already compute.  One thread per column (or per grid
+// point for the stencil), no atomics, no shared-memory reductions, fixed
+// iteration counts.
 //
-// Clean room.  NOAA's UPP (NOAA-EMC/UPP) is LGPL-3.0 and is NOT read or
-// ported here; only the field list (names, levels, GRIB2 identities) of the
-// rrfs-workflow control file is used, and every method below is written from
-// the published source it cites:
+// Each method below is written from the published source it cites; the
+// record identities (parameter, level, statistic) follow NCEP's GRIB2
+// tables (WMO-No. 306 code tables 4.1, 4.2, 4.5 and NCEP's local entries):
 //
 // - Parcel thermodynamics (LCL, theta-e, pseudoadiabat, virtual buoyancy):
 //   the rw-post Group C helpers (severe_c.cu, included below), from Bolton,
@@ -143,6 +143,61 @@ using namespace rrfs_c;
 #define O_COUNT   35
 
 #define NANV __longlong_as_double(0x7ff8000000000000LL)
+
+// The effective inflow layer's test of one level's parcel (Thompson et al. 2007: CAPE >= 100 J/kg and CIN >= -250
+// J/kg, both as severe_c.cu lift() gives them), with lift()'s arithmetic step for step, stopping as soon as the parcel
+// is known to fail. Below the LFC the negative area only grows (every segment's neg is <= 0), and the CIN the LFC
+// fixes is that area plus at most one more negative segment, so RD x neg_below < -250 already decides "fails"; past
+// the LFC the CIN is fixed. A later NaN could only make lift()'s answer "fails" too, so the result is lift()'s, bit
+// for bit, for every column. Breakage it prevents: the search lifted a full column from every level in the lowest
+// 300 hPa (about 25 lifts a column in fp64) and was most of the column kernel's 9-13 s an hour on the 3 km CONUS nest,
+// time the model's rank on the same card loses.
+__device__ bool lift_inflow_good(const Col& col, double p_o, double t_o, double r_o, double tv_env_o) {
+    r_o = fmin_(fmax_(r_o, R_FLOOR_), rsat(t_o, p_o));
+    double t_l, p_lcl;
+    lcl_tp(p_o, t_o, r_o, &t_l, &p_lcl);
+    double th_o = theta_(t_o, p_o);
+    double ln_te = wm_ln(theta_e(t_o, p_o, r_o, t_l));
+    Acc acc = {false, 0.0, 0.0, 0.0, 0.0};
+    double p_prev = p_o;
+    double x_prev = wm_ln(p_o);
+    double b_prev = tv_(t_o, r_o) - tv_env_o;
+    double tve_prev = tv_env_o;
+    double t_moist = t_l;
+    for (int k = 0; k < col.nz; ++k) {
+        double pk = col.P(k);
+        if (pk >= p_prev) continue;
+        double xk = wm_ln(pk);
+        double tve_k = col.tv_env(k);
+        if (p_lcl < p_prev && p_lcl > pk) {
+            double xl = wm_ln(p_lcl);
+            double tve_l = tve_prev + (tve_k - tve_prev) * (x_prev - xl) / (x_prev - xk);
+            double b_l = tv_(t_l, r_o) - tve_l;
+            acc_add(acc, x_prev, b_prev, xl, b_l, p_prev <= p_lcl);
+            if (RD_ * (acc.lfc ? acc.cin : acc.neg_below) < -250.0) return false;
+            p_prev = p_lcl;
+            x_prev = xl;
+            b_prev = b_l;
+        }
+        double tvp;
+        if (pk >= p_lcl) {
+            tvp = tv_(t_from_theta(th_o, pk), r_o);
+        } else {
+            t_moist = pseudoadiabat_t(ln_te, pk, t_moist);
+            tvp = tv_(t_moist, rsat(t_moist, pk));
+        }
+        double b_k = tvp - tve_k;
+        acc_add(acc, x_prev, b_prev, xk, b_k, p_prev <= p_lcl);
+        if (RD_ * (acc.lfc ? acc.cin : acc.neg_below) < -250.0) return false;
+        p_prev = pk;
+        x_prev = xk;
+        b_prev = b_k;
+        tve_prev = tve_k;
+    }
+    double cape = acc.lfc ? RD_ * acc.cape : 0.0;
+    double cin = acc.lfc ? RD_ * acc.cin : 0.0;
+    return cape >= 100.0 && cin >= -250.0;
+}
 #define ECHO_TOP_DBZ 18.3
 #define VIL_CAP_DBZ 56.0
 
@@ -383,9 +438,7 @@ extern "C" __global__ void rrfs_upp_column_v1(
         int kb = -1, kt = -1;
         for (int k = 0; k < nz; ++k) {
             if (col.P(k) < psfc - 30000.0) break;
-            double cape, cin;
-            lift(col, col.P(k), col.T(k), col.R(k), col.tv_env(k), &cape, &cin);
-            bool good = cape >= 100.0 && cin >= -250.0;
+            bool good = lift_inflow_good(col, col.P(k), col.T(k), col.R(k), col.tv_env(k));
             if (kb < 0) {
                 if (good) { kb = k; kt = k; }
             } else if (good) {

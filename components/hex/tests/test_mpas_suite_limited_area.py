@@ -5,6 +5,7 @@ with ``--physics-suite convection_permitting`` built the global dycore on a cull
 ("cells_on_edge contains a missing or out-of-range cell").  These tests fail on rel/hex-0.4.4 222d6e2c.
 """
 from types import SimpleNamespace
+from weakref import ref
 
 import numpy as np
 import pytest
@@ -27,6 +28,29 @@ def test_no_lbc_dir_leaves_a_global_run_unchanged():
     assert bind_limited_area(_arguments(), text) == text
 
 
+def test_boundary_releases_the_initial_atmosphere_on_commit():
+    from woof.hex.mpasphys.runtime_v842 import _commit_dycore_atmosphere
+
+    geometry = {name: object() for name in ('mesh', 'vertical', 'reference', 'terrain')}
+    initial_state = np.empty((2, 3), dtype=np.float32)
+    initial_saved = np.empty_like(initial_state)
+    state_ref, saved_ref = ref(initial_state), ref(initial_saved)
+    initial = SimpleNamespace(**geometry, state=initial_state, saved=initial_saved)
+    boundary = SimpleNamespace(atmosphere=initial)
+    dycore = SimpleNamespace(atmosphere=initial, regional_v841=boundary)
+    next_atmosphere = SimpleNamespace(
+        **geometry, state=np.empty_like(initial_state), saved=np.empty_like(initial_saved),
+    )
+    del initial, initial_state, initial_saved
+
+    _commit_dycore_atmosphere(dycore, next_atmosphere)
+
+    assert dycore.atmosphere is boundary.atmosphere is next_atmosphere
+    assert state_ref() is None and saved_ref() is None
+    for name, value in geometry.items():
+        assert getattr(boundary.atmosphere, name) is value
+
+
 def test_namelist_limited_area_without_series_is_refused():
     with pytest.raises(ValueError, match='needs its lateral-boundary series'):
         bind_limited_area(_arguments(), "&limited_area\nconfig_apply_lbcs=.true.\n/\n")
@@ -34,11 +58,15 @@ def test_namelist_limited_area_without_series_is_refused():
 
 @pytest.mark.parametrize('extra, named', [
     (dict(iau_window_seconds=3600.0, samehost_devices='0,1'), 'IAU on more than one card'),
-    (dict(chemistry_config='chem.json'), 'chemistry'),
 ])
 def test_combinations_the_regional_dycore_does_not_carry_are_refused_by_name(tmp_path, extra, named):
     with pytest.raises(ValueError, match=named):
         bind_limited_area(_arguments(tmp_path, **extra), '')
+
+
+def test_limited_area_takes_chemistry(tmp_path):
+    # 0.7.4: its tracer rows take zero (clean-air) inflow at the lateral boundary (chem_transport.mark_zero_inflow)
+    bind_limited_area(_arguments(tmp_path, chemistry_config='chem.json'), '')
 
 
 def test_limited_area_takes_stochastic_physics(tmp_path):
@@ -140,7 +168,7 @@ def test_projection_geometry_names_the_garbage_cell():
     fields = {'cellsOnEdge': cells_on_edge, 'east': vectors, 'north': vectors + 1,
               'edgeNormalVectors': np.ones((3, n_edges), np.float32)}
     provider = SimpleNamespace(cp=cp, field=lambda pool, name: cp.asarray(fields[name]),
-                               session=SimpleNamespace(layout=SimpleNamespace(
+                               session=SimpleNamespace(native=SimpleNamespace(), layout=SimpleNamespace(
                                    dimensions={'nCellsSolve': n_cells, 'nEdgesSolve': n_edges})))
     geometry = regional_physics_geometry(provider)
     assert geometry.n_cells == n_cells + 1 and geometry.regional_garbage_cell == n_cells
@@ -165,6 +193,39 @@ def test_lb1_boundary_forcing_columns_follow_the_mode(monkeypatch):
     closed = ResidentNativeCoupling.__new__(ResidentNativeCoupling)
     closed.session = coupling.session
     assert closed.boundary_forcing_columns() is None
+
+
+def test_lb1_samehost_boundary_indices_are_reused_and_write_the_same_words(monkeypatch):
+    from woof.hex.mpasphys.runtime_v842 import ResidentNativeCoupling
+
+    scans = []
+
+    def scan(mask):
+        scans.append(mask)
+        return np.flatnonzero(mask)
+
+    coupling = ResidentNativeCoupling.__new__(ResidentNativeCoupling)
+    coupling.cp = SimpleNamespace(flatnonzero=scan)
+    coupling.dycore = SimpleNamespace(halo_exchanger_v841=None)
+    boundary = np.array([False, True, False, True, False])
+    monkeypatch.delenv('WOOF_HEX_CACHE_BOUNDARY_FORCING_INDICES', raising=False)
+    assert coupling.boundary_forcing_selector(boundary) is boundary
+    monkeypatch.setenv('WOOF_HEX_CACHE_BOUNDARY_FORCING_INDICES', '1')
+    assert coupling.boundary_forcing_selector(boundary) is boundary
+    coupling.dycore.halo_exchanger_v841 = object()
+
+    original = np.arange(10, dtype=np.float32).reshape(2, 5)
+    original[0, 0] = np.float32(-0.0)
+    expected = original.copy()
+    expected[:, boundary] = 0
+    result = original.copy()
+    indices = coupling.boundary_forcing_selector(boundary)
+    result[:, indices] = 0
+    np.testing.assert_array_equal(result.view(np.uint32), expected.view(np.uint32))
+    assert coupling.boundary_forcing_selector(boundary) is indices
+    assert len(scans) == 1
+    np.testing.assert_array_equal(coupling.boundary_forcing_selector(~boundary), [0, 2, 4])
+    assert len(scans) == 2
 
 
 def test_stored_zero_neighbours_become_the_garbage_element():

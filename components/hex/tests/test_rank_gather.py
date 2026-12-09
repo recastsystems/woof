@@ -88,6 +88,39 @@ def test_the_writer_makes_one_map_per_rank_with_the_ownership_and_every_copy(tmp
         assert m["global_plan"]["plan_sha256"] == "ab"
 
 
+def test_repeated_boundary_address_remains_addressable_without_double_counting():
+    views, owners = _views_and_owners()
+    maps = rg.from_views(views, owners)   # both steps use the same physical words
+    term = [[10, 2, 1.0]]  # cell 2, owned by rank 0 and a halo on rank 1
+    local = _planted()
+    expected = _hand_sum(local)
+    for step in [0, 12, None]:
+        assert [rg.cut_terms(term, m, True, step=step) for m in maps] == [[[100, 2, 1.0]], []]
+        assert [rg.cut_terms(term, m, False, step=step) for m in maps] == [[[100, 2, 1.0]], [[101, 3, 1.0]]]
+        gathered, _ = rg.gather_allocs(maps, [10, 11], lambda r, a: local[r, a], {10: 17, 11: 16}, step=step)
+        for alloc, want in expected.items():
+            np.testing.assert_array_equal(gathered[alloc], want)
+
+
+def test_rank_mapping_follows_relocated_local_copy_at_repeated_global_address(tmp_path):
+    views, owners = _views_and_owners()
+    for rank, rv in enumerate(views["ranks"]):
+        initial = rv["boundaries"]["0"]
+        field = {**initial["fields.A"], "rank": _view(800 + rank, 0, [2, 5])}
+        rv["boundaries"]["12"] = {**initial, "fields.A": field}
+    maps = rg.from_views(views, owners)
+    term = [[10, 2, 1.0]]
+    assert [rg.cut_terms(term, m, True, step=12) for m in maps] == [[[800, 2, 1.0]], []]
+    assert [rg.cut_terms(term, m, False, step=12) for m in maps] == [[[800, 2, 1.0]], [[801, 3, 1.0]]]
+    for rank, gmap in enumerate(maps):
+        rank_dir = tmp_path / f"rank-{rank}"
+        rg.save(gmap, rank_dir)
+        (rank_dir / "plan.json").write_text("{}")
+        boundaries = json.loads(rg.write_rank_alloc_map(rank_dir).read_text())["boundaries"]
+        assert boundaries["1"]["fields.A"]["allocation"] == 100 + rank
+        assert boundaries["13"]["fields.A"]["allocation"] == 800 + rank
+
+
 def test_a_planted_rank_gradient_gathers_to_the_global_order_word_for_word_halo_summed(tmp_path):
     maps = _maps(tmp_path)
     local = _planted()
@@ -287,7 +320,7 @@ def test_the_storm_box_rank_package_must_be_given_or_pinned(storm, tmp_path):
     with pytest.raises(d.AdDoorError, match=r"ranks/hrrrv5-q3.96.38278.n40.60w91.30-r2/storm-r2 is not in the files.*"
                                             r"--rank-plans PREFIX"):
         _ctx(["--cards", "0,1", "--out", str(tmp_path / "o")])
-    with pytest.raises(d.AdDoorError, match="this row splits over at most 8"):
+    with pytest.raises(d.AdDoorError, match="no 16-rank plan package for this row"):
         _ctx(["--cards", ",".join(str(i) for i in range(16)), "--rank-plans", str(tmp_path / "pk"),
               "--out", str(tmp_path / "o")])
     storm["total"]["1"] = 32607   # a 32 GB card does not hold a storm-box rank

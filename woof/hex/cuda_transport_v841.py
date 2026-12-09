@@ -1320,6 +1320,40 @@ extern "C" __global__ void fct_finish_hoist_v841(
 }
 """
 
+_REGIONAL_RESIDUAL_CUDA = _v823._CUDA_SOURCE + r"""
+extern "C" __global__ void fct_edge_residual_regional_inplace_v841(
+    const int ntracers, const int nlev, const int ncells, const int nedges,
+    const float dt,
+    const float * __restrict__ source_old,
+    const float * __restrict__ velocity,
+    const float * __restrict__ dv_edge,
+    const int * __restrict__ cells_on_edge,
+    const int * __restrict__ bdy_mask_edge,
+    float * __restrict__ high_flux_and_residual,
+    float * __restrict__ upwind_flux)
+{
+    const int edge = blockDim.x * blockIdx.x + threadIdx.x;
+    if (edge >= nedges) return;
+    const int k = blockIdx.y;
+    const int c0 = cells_on_edge[2 * edge];
+    const int c1 = cells_on_edge[2 * edge + 1];
+    const float vel = velocity[E2(k, edge, nedges)];
+    const float vp = plus(vel), vm = minus(vel);
+    const float dv_dt = mpas_mul(dv_edge[edge], dt);
+    const int mask = bdy_mask_edge[edge];
+    const unsigned int keep = (mask == 4 || mask == 5) ? 0u : ~0u;
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = QE3(tracer, k, edge, nlev, nedges);
+        const float upwind = mpas_mul(dv_dt,
+            mpas_add(mpas_mul(vp, source_old[Q3(tracer, k, c0, nlev, ncells)]),
+                     mpas_mul(vm, source_old[Q3(tracer, k, c1, nlev, ncells)])));
+        upwind_flux[index] = upwind;
+        const float residual = mpas_sub(mpas_mul(dt, high_flux_and_residual[index]), upwind);
+        high_flux_and_residual[index] = __uint_as_float(__float_as_uint(residual) & keep);
+    }
+}
+"""
+
 _CACHE: Any | None = None
 _KERNELS: dict[tuple[Any, str] | tuple[Any, str, tuple], Any] = {}
 
@@ -1350,6 +1384,9 @@ def _kernel(name: str, kernel_cache: Any | None = None, dimensions=()) -> Any:
             from .cuda_shape import resolve
             kernel = resolve(selected, name, _CUDA_SOURCE,
                              "hexcore.cuda_transport_v841", dimensions)
+        elif name == "fct_edge_residual_regional_inplace_v841":
+            kernel = selected.raw_kernel(name, _REGIONAL_RESIDUAL_CUDA,
+                                         module_key="hexcore.fct_regional_residual_v841")
         else:
             kernel = selected.raw_kernel(
                 name, _CUDA_SOURCE, module_key="hexcore.cuda_transport_v841")
@@ -1464,6 +1501,10 @@ def _launch(
     threads = 128
     if name in _EDGE_PER_THREAD:
         count = int(count) // int(arguments[0])
+    elif name == "fct_edge_residual_regional_inplace_v841":
+        levels, edges = int(arguments[1]), int(arguments[3])
+        _kernel(name, kernel_cache)(((edges + threads - 1) // threads, levels), (threads,), arguments)
+        return
     dimensions = tuple(zip(("ntracers", "nlev", "ncells", "nedges", "width"), arguments[:5])) if name == "transport_edge_values_hoist_v841" else ()
     _kernel(name, kernel_cache, dimensions)(
         ((int(count) + threads - 1) // threads,), (threads,), arguments
@@ -2255,14 +2296,29 @@ def _monotonic_species_pass(
         ), kernel_cache,
     )
     del high_vertical
+    if config_apply_lbcs:
+        if bdy_mask_cell is None or bdy_mask_edge is None:
+            raise ValueError("regional FCT requires both boundary masks")
+        bdy_mask_cell = _v823._i32(bdy_mask_cell)
+        bdy_mask_edge = _v823._i32(bdy_mask_edge)
+        if tuple(bdy_mask_cell.shape) != (ncells,) or tuple(bdy_mask_edge.shape) != (nedges,):
+            raise ValueError("regional FCT masks must include every pool element")
+    # Each edge element has one reader and writer. Reuse its high-order flux
+    # buffer and apply the boundary mask here. The comparison path retains
+    # the original flux for the reference launch.
+    fused_boundary = (_fct_hoist and config_apply_lbcs and halo_exchange is None
+                      and int(os.environ.get("WOOF_HEX_EDGE_HOIST_CHECK", "0") or 0) <= 0)
     upwind = cp.empty_like(high_edge)
-    horizontal_residual = cp.empty_like(high_edge)
+    horizontal_residual = high_edge if fused_boundary else cp.empty_like(high_edge)
     residual_inputs = (
         np.int32(ntracers), np.int32(nlev), np.int32(ncells),
         np.int32(nedges), np.float32(dt), source_old, velocity, dv,
         cells_on_edge, high_edge,
     )
-    if _fct_hoist:
+    if fused_boundary:
+        _launch("fct_edge_residual_regional_inplace_v841", nlev * nedges,
+                (*residual_inputs[:-1], bdy_mask_edge, horizontal_residual, upwind), kernel_cache)
+    elif _fct_hoist:
         _launch_checked("fct_edge_residual_hoist_v841", nlev * nedges,
                         "fct_edge_residual_v841", nedges, residual_inputs,
                         (upwind, horizontal_residual), kernel_cache)
@@ -2273,13 +2329,7 @@ def _monotonic_species_pass(
     else:
         _launch("fct_edge_residual_v841", nedges, (*residual_inputs, upwind, horizontal_residual), kernel_cache)
     del high_edge, source_old, residual_inputs
-    if config_apply_lbcs:
-        if bdy_mask_cell is None or bdy_mask_edge is None:
-            raise ValueError("regional FCT requires both boundary masks")
-        bdy_mask_cell = _v823._i32(bdy_mask_cell)
-        bdy_mask_edge = _v823._i32(bdy_mask_edge)
-        if tuple(bdy_mask_cell.shape) != (ncells,) or tuple(bdy_mask_edge.shape) != (nedges,):
-            raise ValueError("regional FCT masks must include every pool element")
+    if config_apply_lbcs and not fused_boundary:
         _launch("fct_boundary_residual_v841", ntracers * nlev * nedges,
             (np.int32(ntracers), np.int32(nlev), np.int32(nedges),
              bdy_mask_edge, horizontal_residual), kernel_cache)

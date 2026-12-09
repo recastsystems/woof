@@ -48,9 +48,9 @@ def test_engine_with_the_inner_step_retires_the_cap():
 def test_older_engine_still_takes_the_cap():
     capped = microphysics_step_cap(MESH, TEMPO, radiation_seconds=3600.0, engine=frozenset(), table=load_table())
     assert capped["dt_seconds"] == 150.0 and capped["source"] == "physics cap"
-    with pytest.raises(GlobalDoorError, match="mp_tempo on the WOOF-ArWen route at a 600 s step"):
-        microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, TEMPO, radiation_seconds=3600.0,
-                              engine=frozenset(), table=load_table())
+    # 0.7.4: an explicit longer step runs sub-stepped, with one line (it was refused)
+    assert microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, TEMPO, radiation_seconds=3600.0,
+                              engine=frozenset(), table=load_table())["microphysics_cap_explicit"]
 
 
 @pytest.mark.parametrize("dt,calls", [(151.0, 1), (300.0, 1), (360.0, 1), (449.0, 1), (450.0, 2), (600.0, 2),
@@ -162,9 +162,9 @@ def test_gfs_v17_takes_its_own_step_and_tempo_edmf_keeps_the_cap(engine):
                                  long_default=False)
     assert kept["dt_seconds"] == 150.0 and kept["source"] == "physics cap"
     if not engine:
-        with pytest.raises(GlobalDoorError, match="at a 360 s step"):
-            microphysics_step_cap({"dt_seconds": 360.0, "source": "explicit"}, TEMPO,
-                                  radiation_seconds=3600.0, table=table, engine=engine, long_default=False)
+        # 0.7.4: an explicit longer step runs sub-stepped, with one line (it was refused)
+        assert microphysics_step_cap({"dt_seconds": 360.0, "source": "explicit"}, TEMPO,
+                                  radiation_seconds=3600.0, table=table, engine=engine, long_default=False)["microphysics_cap_explicit"]
 
 
 def test_the_column_suite_refusal_says_what_the_door_does_with_a_long_step():
@@ -179,6 +179,6 @@ def test_the_column_suite_refusal_says_what_the_door_does_with_a_long_step():
     capped = microphysics_step_cap({"dt_seconds": 360.0, "source": "mesh"}, selectors, radiation_seconds=1800.0,
                                    engine=frozenset(), long_default=False)
     assert capped["dt_seconds"] == 150.0 and capped["source"] == "physics cap"
-    with pytest.raises(GlobalDoorError, match="lacks tempo-arwen-column-long-step-v1"):
-        microphysics_step_cap({"dt_seconds": 360.0, "source": "--dt"}, selectors, radiation_seconds=1800.0,
-                              engine=frozenset(), long_default=False)
+    # 0.7.4: an explicit longer step runs sub-stepped, with one line (it was refused)
+    assert microphysics_step_cap({"dt_seconds": 360.0, "source": "--dt"}, selectors, radiation_seconds=1800.0,
+                              engine=frozenset(), long_default=False)["microphysics_cap_explicit"]

@@ -166,12 +166,23 @@ def test_pinned_tile_prices_its_window_and_only_excess_over_reserved_radiation()
     for fp,exp in zip(fps,(small,large)):
         assert fp.classic_call_bytes(cells) == call_workspace_bytes(
             window_columns,cfg.nz,10000,exp.column_chunk)
+    # RRTM longwave with Dudhia shortwave (1/1) makes no RRTMGP call, so no
+    # RRTMGP transient is reserved and the classic call is charged in full
+    # (3.0.10 HiresW fix; on 3.0.9 the 2.74 GiB RRTMGP reserve absorbed it).
     base = replace(fps[0],classic_lw_context=None)
-    assert fps[0].vram_bytes(cells,2) == base.vram_bytes(cells,2)
-    assert fps[1].classic_call_bytes(cells)*autoplan.VRAM_SAFETY > base.radiation_transient_bytes
-    extra = fps[1].classic_call_bytes(cells)*autoplan.VRAM_SAFETY-base.radiation_transient_bytes
-    assert fps[1].vram_bytes(cells,2) == base.vram_bytes(cells,2)+extra
-    assert fps[1].vram_bytes(cells,3) == base.vram_bytes(cells,3)+extra
+    assert not fps[0].rrtmgp and base.radiation_transient_bytes == 0
+    for fp in fps:
+        for nb in (2, 3):
+            assert fp.vram_bytes(cells,nb) == base.vram_bytes(cells,nb)+fp.classic_call_bytes(cells)*autoplan.VRAM_SAFETY
+    # Where an RRTMGP stream is present the reserve stands, and a pinned tile
+    # prices only the classic call's excess over it.
+    g = [replace(fp, rrtmgp=True) for fp in fps]
+    gbase = replace(g[0],classic_lw_context=None)
+    assert g[0].vram_bytes(cells,2) == gbase.vram_bytes(cells,2)
+    assert g[1].classic_call_bytes(cells)*autoplan.VRAM_SAFETY > gbase.radiation_transient_bytes
+    extra = g[1].classic_call_bytes(cells)*autoplan.VRAM_SAFETY-gbase.radiation_transient_bytes
+    assert g[1].vram_bytes(cells,2) == gbase.vram_bytes(cells,2)+extra
+    assert g[1].vram_bytes(cells,3) == gbase.vram_bytes(cells,3)+extra
     expected = int(fps[1].vram_bytes(cells,2))
     actual = streaming.streamed_envelope(cfg,large.tiles,decision=decision)
     assert actual.vram_bytes == expected

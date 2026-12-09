@@ -1400,17 +1400,18 @@ extern "C" __global__ void fast_fct_vertical_low_order_ad(
     for (int k = 0; k < nlev; ++k) grho_col[k] = ((g_t)0.0);
     for (int k = 0; k <= nlev; ++k) gvvel_col[k] = ((g_t)0.0);
 
+    const bool need_scale = (gy_si != nullptr || gy_so != nullptr);
     for (int tr = 0; tr < ntracers; ++tr) {
         g_t vr_d[MAX_FAST_NLEV + 1];
         g_t g_vr[MAX_FAST_NLEV + 1], g_so[MAX_FAST_NLEV];
         for (int k = 0; k <= nlev; ++k) {
             int qi = qi3_2(tr, k, cell, nlev, ncells);
             g_vr[k] = gy_vres ? gy_vres[qi] : ((g_t)0.0);
-            if (fwd_vres == nullptr) {
+            if (need_scale && fwd_vres == nullptr) {
                 vr_d[k] = dt * (g_t)high_vert[qi];
             }
         }
-        if (fwd_vres == nullptr) {
+        if (need_scale && fwd_vres == nullptr) {
             for (int k = 1; k < nlev; ++k) {
                 g_t v = (g_t)vvel[c2(k, cell, ncells)];
                 g_t fl = dt * (((v > ((g_t)0.0)) ? v : ((g_t)0.0)) * (g_t)source_old[q3_2(tr, k - 1, cell, nlev, ncells)]
@@ -1425,6 +1426,7 @@ extern "C" __global__ void fast_fct_vertical_low_order_ad(
             g_so[k]     += gm * (g_t)rho_old[c2(k, cell, ncells)];
             grho_col[k] += gm * (g_t)source_old[q];
 
+            if (!need_scale) continue;
             float rdz_f = rdzw[k];
             g_t mrdz = -(g_t)rdz_f;
             g_t gsi = gy_si ? gy_si[q] : ((g_t)0.0);

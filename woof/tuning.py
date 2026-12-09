@@ -42,15 +42,15 @@ def numerical(binary, operation, value):
 
 
 def validate_spec(spec):
-    if spec.get("product") not in PRODUCTS:
-        raise ValueError("tuning applies to city or research products; a reference-code product cannot change physics")
+    if not isinstance(spec.get("product"), str) or not spec.get("product"):
+        raise ValueError("a tuning spec names the product it tunes")
     train, hold = spec["train_days"], spec["heldout_days"]
     if len(train) < 2 or len(hold) < 2 or len(set(train + hold)) != len(train + hold):
         raise ValueError("training and held-out days must be disjoint, unique, and contain at least two days each")
     for day in train + hold:
         datetime.strptime(day, "%Y-%m-%d")
-    if not 16 <= spec["member_count"] <= 24:
-        raise ValueError("the first-round recipe requires 16 to 24 settings including controls")
+    if type(spec["member_count"]) is not int or spec["member_count"] < 4:
+        raise ValueError("a tuning round needs at least 4 settings (the controls plus one candidate)")
     if spec.get("hours") != 24 or spec.get("cycle_hour") != 0:
         raise ValueError("this recipe scores a complete, observed UTC day using f01 to f24 of a 00 UTC start")
     names = [row["name"] for row in spec["parameter_space"]]

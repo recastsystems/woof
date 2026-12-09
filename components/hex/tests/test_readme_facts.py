@@ -62,14 +62,14 @@ def test_the_long_description_has_no_relative_links():
     assert pinned == {("recastsystems", f"v{VERSION}")}, pinned
 
 
-def test_the_cu13_extra_cannot_resolve_an_nvrtc_without_a_pack():
-    """A pack is bound to its NVRTC library bytes, so the ceiling is the newest pack's exact version: a
-    ``<13.(N+1)`` cap would let a later 13.N patch release resolve and miss the pack (0.4.12's 13.5.37)."""
+def test_the_cu13_extra_sets_no_nvrtc_ceiling_of_its_own():
+    """0.7.3: no hex-side NVRTC ceiling (it was the newest pack's exact version).  An NVRTC newer than every pack
+    compiles its kernels on first use, a slower first run, not a failure; the engine's own extra, pulled with the
+    same name, still bounds the pair's CUDA stack."""
     extra = DECLARATION["project"]["optional-dependencies"]["gpu-cu13"]
-    caps = [re.search(r"<=(13\.\d+\.\d+)", r) for r in extra if r.startswith("nvidia-cuda-nvrtc")]
-    assert caps and caps[0], f"gpu-cu13 must cap NVRTC at the newest pinned CUDA 13 pack: {extra}"
-    newest = max((row for version, _, row in _packs() if version[0] == 13), key=lambda row: tuple(row["compiler"]["nvrtc"]))
-    assert newest["compiler"]["nvrtc_package"] == f"nvidia-cuda-nvrtc=={caps[0].group(1)}", (newest["compiler"], extra)
+    nvrtc = [r for r in extra if r.startswith("nvidia-cuda-nvrtc")]
+    assert nvrtc and "<" not in nvrtc[0], extra
+    assert "recast-woof[gpu-cu13]" in extra
 
 
 def test_each_gpu_extra_pulls_the_engine_extra_of_the_same_name():
@@ -186,3 +186,18 @@ def test_the_source_package_carries_the_changelog_this_file_reads():
     manifest = (ROOT / "MANIFEST.in").read_text(encoding="utf-8").splitlines()
     assert "include CHANGELOG.md" in manifest
     assert (ROOT / "CHANGELOG.md").is_file()
+
+
+def _as_front_page(text):
+    """The long description with its pinned links written relative to the repository root, as the front page has them."""
+    text = re.sub(r"https://github\.com/recastsystems/gpuwm-hex/blob/v[^/]+/tree/", "tree/", text)
+    return re.sub(r"https://raw\.githubusercontent\.com/recastsystems/gpuwm-hex/v[^/]+/tree/", "tree/", text)
+
+
+def test_the_repository_front_page_is_the_long_description():
+    """THE BREAKAGE (0.7.6 walk, 2026-12-08): two commits edited only tree/README.md, so the GitHub front page lacked
+    the REFS start, the regional ensemble, the exact-mode fix, the 24 GB forward-speed route and the coupled-ocean
+    guide that the PyPI page carried.  The front page is the long description with relative links."""
+    if not FRONT.is_file():
+        pytest.skip("the repository front page is not part of an installed or sdist tree")
+    assert FRONT.read_text(encoding="utf-8") == _as_front_page(README.read_text(encoding="utf-8"))

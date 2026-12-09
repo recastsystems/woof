@@ -58,24 +58,64 @@ LAKE_HISTORY = {
 LAKE_TEMPERATURES = ("T_LAKE_SFC", "T_GRND2D")
 
 
-def lake_history_fields(fields) -> dict:
-    """The :data:`LAKE_HISTORY` fields from the persisted lake storage."""
-    import cupy as cp
+def layer_sum(xp, terms):
+    """Sum ``terms`` (float32 planes) in one fixed order of float32 additions.
+
+    The order is the one the axis-0 ``cupy.sum(..., dtype=float32)`` that
+    computed LAKE_ICE_THICKNESS up to 3.0.14 used: a 512-thread block gives
+    each output ``512 // stride`` lanes, ``stride`` being the largest power
+    of two not above ``max(32, 512 // layers)``; lane ``k`` adds layers
+    ``k, k + lanes, ...`` to 0 in turn, and the lanes then fold in halves.
+    Written out so the host frame of a split run (``tilestream.output``)
+    adds the same words in the same order as the resident device frame, and
+    the two agree to the bit (tests/test_lake_history.py holds this order
+    equal to that ``cupy.sum`` on the card).
+    """
+    n = len(terms)
+    stride = 1 << (max(32, 512 // max(n, 1)).bit_length() - 1)
+    lanes = 512 // stride
+    zero = xp.float32(0)
+    acc = [None] * lanes
+    for lane in range(min(lanes, n)):
+        total = zero + terms[lane]
+        for k in range(lane + lanes, n, lanes):
+            total = total + terms[k]
+        acc[lane] = total
+    width = lanes // 2
+    while width >= 1:
+        for lane in range(width):
+            low, high = acc[lane], acc[lane + width]
+            if low is None:                 # lower lanes fill first
+                continue
+            acc[lane] = low + (zero if high is None else high)
+        width //= 2
+    return acc[0]
+
+
+def lake_history_fields(fields, xp=None) -> dict:
+    """The :data:`LAKE_HISTORY` fields from the persisted lake storage.
+
+    ``xp`` is the array module: cupy (the default) for a resident state's
+    device fields, numpy for a split run's host store
+    (``tilestream.output.StoreFrame``), which publishes the same bytes.
+    """
+    if xp is None:
+        import cupy as xp
 
     state = _layout_offsets(LAKE_STATE_LAYOUT)
     static = _layout_offsets(LAKE_STATIC_LAYOUT)
     columns = fields["lake_columns"]
     geometry = fields["lake_static"]
-    lake = cp.asarray(fields["lakemask"]) == 1
-    zero = cp.float32(0)
+    lake = xp.asarray(fields["lakemask"]) == 1
+    zero = xp.float32(0)
 
     def word(store, offsets, name, level=0):
         return store[offsets[name][0] + level]
 
     at, size = state["lake_icefrac3d"]
     dz_at, _ = static["dz_lake3d"]
-    thickness = cp.sum(columns[at:at + size] * geometry[dz_at:dz_at + size],
-                       axis=0, dtype=cp.float32)
+    product = columns[at:at + size] * geometry[dz_at:dz_at + size]
+    thickness = layer_sum(xp, [product[k] for k in range(size)])
     values = {
         "LAKE_ICEFRAC": word(columns, state, "lake_icefrac3d"),
         "LAKE_ICE_THICKNESS": thickness,
@@ -87,8 +127,8 @@ def lake_history_fields(fields) -> dict:
     }
     # A temperature outside a lake is not 0 K: it is missing (NaN), so a map's
     # scale is the lakes' own.  Ice, depth and snow are 0 there.
-    missing = cp.float32(cp.nan)
-    return {name: cp.where(lake, value, missing if name in LAKE_TEMPERATURES else zero).astype(cp.float32)
+    missing = xp.float32(xp.nan)
+    return {name: xp.where(lake, value, missing if name in LAKE_TEMPERATURES else zero).astype(xp.float32)
             for name, value in values.items()}
 
 #: 8-byte arena slots one lake column thread holds at most; must equal

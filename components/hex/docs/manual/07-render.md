@@ -45,7 +45,14 @@ instead of clobbering the first.
    nearest-neighbour resample weights for the render window
    (`--window focus|global`), and writes one wrfout-shaped netCDF frame
    per history file plus a JSON receipt with the mesh, weights and
-   per-frame output digests.
+   per-frame output digests. Each field is written in the unit the WRF
+   variable it stands for carries. Where the model writes another unit the
+   converter scales it: the RUC land model's run-total snowfall depth
+   (`snowfallac`, metres of snow in an RRFS-MPAS history although its
+   Registry labels it mm) becomes `SNOWFALLAC` in mm, the unit WRF's RUC
+   and the `snowfall_window` maps use. Before woof hex 0.7.6 it went
+   through unscaled, and every hrrrv5 `snowfall_window` map read "No
+   snowfall accumulated in this window" on a run where snow fell.
 2. **`rw_wrfbatch`** imports each frame and draws the products.
    Availability is the renderer's own product catalog proven against the
    stored fields of the real import, never guessed from filenames. A

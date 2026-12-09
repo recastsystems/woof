@@ -13,6 +13,17 @@ file, as do `woof/core/kernels/gf.cu`, `woof/core/kernels/glibc_flt32.cuh`,
 `tools/gf_wrf461_oracle/gf_host_parity.py`, `docs/public/PHYSICS.md` and
 `docs/manual/03-physics.md`.
 
+**Strict replay.** Under `GPUWM_WRF_EXACT=1` (strict numerics against a
+stock WRF build) `gfd_pdf_normalizer` uses the stock operation sequence in
+`gf_wrf_normalization.cuh`: `Gamma(alpha + beta)` and `Gamma(alpha)` as glibc
+2.39 `tgammaf` returns them, and the compile-time-folded `Gamma(beta)`. That is
+the only way a free-running strict forecast reproduces WRF's words: with the
+correctly rounded words, strict A071 left stock WRF 4.6.1 at its first step
+(RAINC 6.06679e-05 against 5.3209358e-05 at (j, i) = (4, 4)); with the stock
+sequence it is 0 differing words of 654,871,971 over the 241-frame hour. The
+default build compiles the other arm and keeps the correctly rounded gamma
+this file describes.
+
 **One paragraph.** WRF's `get_zu_zd_pdf_fim` normalises the beta-function
 mass-flux shape with `fzu = gamma(alpha+beta)/(gamma(alpha)*gamma(beta))`, and
 gfortran binds the F2008 `gamma()` intrinsic to glibc's `tgammaf`. glibc's

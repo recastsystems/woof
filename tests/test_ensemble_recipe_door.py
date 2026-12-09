@@ -1956,3 +1956,74 @@ def test_disk_admission_prices_the_hydro_preparation_before_building_it(tmp_path
     refusal = recipe_door.disk_refusal(plans, case_root=tmp_path / "out", request=request)
     assert refusal is not None and "hydro preparation about 5.0 GiB" in refusal
     assert "Refused before the first download and before the hydro preparation" in refusal
+
+
+def test_roster_review_loads_the_roster_config_once_and_each_document_once(tmp_path, monkeypatch):
+    """Breakage it prevents: `woof ensemble --members 1000 --dry-run` took 10 min of one core
+    (3.0.13, 8 Dec 2026).  The review loaded the config, whose [ensemble] table carries the whole
+    roster, once per member, rebuilt the acquisition set once per member, and loaded and
+    chain-reviewed every byte-identical member document again; each is linear in members, so the
+    review was quadratic.  The plans stay what a per-member load gives."""
+    from woof import experiment as experiment_module, regional_preparation
+    from woof.ensemble.door import request_for_config
+    from woof.ensemble.member_variants import preparation_binding_parts, preparation_binding_key
+    from woof.ensemble.recipes import SourceRecipe
+
+    config = _roster_case(tmp_path)
+    request = request_for_config(config)
+    real_load = experiment_module.load_experiment
+    loads = []
+
+    def counted_load(path):
+        loads.append(Path(path).resolve())
+        return real_load(path)
+
+    monkeypatch.setattr(experiment_module, "load_experiment", counted_load)
+    real_acquisitions = SourceRecipe.acquisitions
+    acquisitions = []
+
+    def counted_acquisitions(self):
+        acquisitions.append(1)
+        return real_acquisitions(self)
+
+    monkeypatch.setattr(SourceRecipe, "acquisitions", counted_acquisitions)
+    reviews = []
+    real_reviews = regional_preparation.preparation_chain_reviews
+
+    def counted_reviews():
+        return {chain: (None if review is None else
+                        (lambda *a, _r=review, **k: (reviews.append(a[0]), _r(*a, **k))[1]))
+                for chain, review in real_reviews().items()}
+
+    monkeypatch.setattr(regional_preparation, "preparation_chain_reviews", counted_reviews)
+    raw = tomllib.loads(config.read_text(encoding="utf-8"))
+    recipe = recipe_door.plan_recipe(request, raw, real_load(config))
+    plans = recipe_door.review_members(
+        raw, config, config.with_name(config.stem + ".namelist.wps"), recipe,
+        scratch=tmp_path / "review")
+    documents = {Path(plan.config).read_text(encoding="utf-8") for plan in plans}
+    assert len(plans) == 10 and len(documents) == 2
+    assert loads.count(config.resolve()) == 1
+    # One load by the member's configuration and one by its chain's review, per document.
+    assert len([path for path in loads if path != config.resolve()]) <= 2 * len(documents)
+    assert len(reviews) <= len(documents)
+    assert len(acquisitions) <= 1
+    for plan in plans:
+        document = tomllib.loads(Path(plan.config).read_text(encoding="utf-8"))
+        alone = real_load(plan.config)
+        assert repr(alone) == repr(plan.experiment)
+        binding = preparation_binding_parts(plan.member.trajectory.identity, document, experiment=alone)
+        assert (plan.preparation_key, plan.source_key, plan.physics_tail) == (
+            binding.key, binding.source_key, binding.physics_tail)
+        assert plan.memory_key == preparation_binding_key(
+            plan.member.trajectory.source,
+            {key: value for key, value in document.items() if key != "fetch"}, experiment=alone)
+
+
+def test_member_load_naming_its_folder_is_not_shared(tmp_path):
+    """A member experiment that carries its own folder's path (a relative file the loader
+    anchored there) would hand one member's path to another; it is loaded per member."""
+    folder = tmp_path / "member-007"
+    named = SimpleNamespace(table=str(folder / "farms.txt"))
+    assert recipe_door._names_folder(named, folder)
+    assert not recipe_door._names_folder(SimpleNamespace(table="/elsewhere/farms.txt"), folder)

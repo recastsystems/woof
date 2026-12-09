@@ -1,134 +1,207 @@
-# GPU forecast benchmarks
+# Speed benchmarks: the recipe
 
-The global benchmarks use the 21 May 2024 00 UTC cycle and hourly history output. The regional case covers southern California on 30 November 2026 at 12 UTC. Cold runs start with empty kernel caches. Warm runs repeat the forecast with those caches populated.
+Each speed row is a plain `woof hex` command on a fresh install, followed by `woof hex bench report`, which
+reads the finished run's own files and prints seconds per forecast hour by the row's statistic. The report runs
+nothing and changes no forecast. Earlier measurements, with their receipts, are in the
+[benchmark ledger](benchmark-ledger.md).
 
-Experimental fast mode (`GPUWM_FWD_SPEED=1`) uses binary32 GFS physics state, faster physics and dynamics kernels, and a faster history writer. The binary32 pool can also run by itself with the speed switch off. In the experimental 60 km comparison the root-mean-square difference from default at hour 24 was 0.19 m/s in the eastward 10 m wind and 8.5 Pa in surface pressure. Accumulated convective rain differed by 0.26 mm at hour 6 and 1.32 mm at hour 24. On the 30 km two-card build at hour 6, the RMS differences were 0.070 m/s in eastward 10 m wind and 3.25 Pa in surface pressure. On the 3 km regional mesh with hex revision 07bbe6e98, the RMS potential-temperature difference at hour 1 was 0.0076 K. [Field comparison](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/field-differences.json)
-
-Every timing in the tables comes from an untraced run on reserved cards. In the ledger, SHARED-CARD also covers submissions whose reservation could not be verified. Blank cells have no qualifying measurement. The default and fast columns report mean seconds per forecast hour over the stated window. The day projection multiplies the hourly statistic by 24 and converts to minutes. Step sums exclude startup and file writing. Hourly publication intervals include writing. Both output clocks start at command launch. Historical runs used final file modification times as a proxy for completion. New runs observe writer closes and atomic renames. If a file arrives from outside the watched directory or by a hard link, its publication time supplies the output clock and its close time stays empty. The regional runs include history, diagnostics and the vertical grid. Peak memory is sampled once per second on each card from launch to the last output; later samples are recorded but not required.
-
-## gfs_v17 at 60 km
-
-A ratio requires both modes on the same engine and hex revisions. The 127-level run has a finite-output receipt and no qualifying timing. The archived pool-only timings used shared allocations. [127-level release receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/global-60-l127.json) · [Earlier 127-level run](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/submitted-60-l127.json) · [Binary32 pool receipt](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/global-60-pool-straight.json)
-
-x1.163842, 163,842 cells, 55 levels, 360 s step. The runs used NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB each).
-
-| Cache | Levels | Configuration | Cards | Forecast hours | Default s/h | Fast s/h | Default / fast | Hex revision | Receipts |
-|---|---|---|---|---|---|---|---|---|---|
-| cold | 55 | standard | 1 | 2–24 | 7.26 |  |  | 0037af998 | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/global-60-cold.json) |
-| warm | 55 | standard | 1 | 2–24 | 6.74 |  |  | 0037af998 | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/global-60-warm.json) |
-| cold | 55 | standard | 1 | 2–24 | 6.85 | 3.15 | 2.17× | 4aae3584d | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-def-cold.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-fwd-cold.json) |
-| warm | 55 | standard | 1 | 2–24 | 6.67 | 3.13 | 2.13× | 4aae3584d | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-def-warm.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-fwd-warm.json) |
-| cold | 55 | standard | 1 | 2–24 |  | 3.29 |  | d21609d25 | [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-on-cold.json) |
-| warm | 55 | standard | 1 | 2–24 |  | 3.22 |  | d21609d25 | [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-on-warm.json) |
-
-| Mode | Cache | Run length (h) | State | First output (s) | Last output (s) | Steady min/day | Peak MiB per card | Hex revision |
-|---|---|---|---|---|---|---|---|---|
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/global-60-cold.json) | cold | 24 | binary64 | 494.5 | 673.1 | 2.9 | 43,165 | 0037af998 |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/global-60-warm.json) | warm | 24 | binary64 | 183.5 | 347.6 | 2.7 | 38,921 | 0037af998 |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-def-cold.json) | cold | 24 | binary64 | 456.8 | 623.8 | 2.74 | 40,209 | 4aae3584d |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-fwd-cold.json) | cold | 24 | binary32 | 433.1 | 510.8 | 1.26 | 43,831 | 4aae3584d |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-def-warm.json) | warm | 24 | binary64 | 175.7 | 338.1 | 2.67 | 38,889 | 4aae3584d |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-b60-fwd-warm.json) | warm | 24 | binary32 | 106.1 | 183.7 | 1.25 | 44,025 | 4aae3584d |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-on-cold.json) | cold | 24 | binary32 | 449.9 | 531.9 | 1.32 | 44,025 | d21609d25 |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-60-on-warm.json) | warm | 24 | binary32 | 110.1 | 190.2 | 1.29 | 44,025 | d21609d25 |
-
-The partition proof includes checkpoint and boundary checks. A reused cache has an unknown warm-up history. Rates are medians of complete hourly step sums after the first integrated hour in each invocation.
-
-| Hex revision | Ranks / cards | Run | Cache | Hours | Median s/h | Peak MiB per card |
-|---|---|---|---|---|---|---|
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p3o.json) | 3 / 1 | checkpoint proof | reused | 2 | 14.93 | 72,581 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p4o.json) | 4 / 1 | checkpoint proof | reused | 2 | 16.18 | 83,067 |
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-0037af9-p2s.json) | 2 / 1 | checkpoint proof | reused | 2 | 15.71 | 60,772 |
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-0037af9-p3o.json) | 3 / 1 | checkpoint proof | reused | 2 | 16.85 | 72,791 |
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-0037af9-p4o.json) | 4 / 1 | checkpoint proof | reused | 2 | 16.68 | 82,885 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p2s-repeat.json) | 2 / 1 | checkpoint proof | reused | 2 | 17.96 | 60,926 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p3o-repeat.json) | 3 / 1 | checkpoint proof | reused | 2 | 13.68 | 72,737 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p3s-repeat.json) | 3 / 3 | checkpoint proof | reused | 2 | 9.57 | 24,241 / 24,740 / 24,848 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p4o-repeat.json) | 4 / 1 | checkpoint proof | reused | 2 | 16.36 | 83,277 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-60-793ae77-p4s-repeat.json) | 4 / 4 | checkpoint proof | reused | 2 | 9.67 | 19,967 / 21,102 / 20,482 / 20,516 |
-
-## gfs_v17 at 30 km
-
-The two-card comparison uses the shape-enabled build recorded in both receipts. Each ratio divides the default mean hourly step sum by the fast mean over the same forecast hours.
-
-x1.655362, 655,362 cells, 55 levels, 180 s step. The runs used NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB each).
-
-| Cache | Levels | Configuration | Cards | Forecast hours | Default s/h | Fast s/h | Default / fast | Hex revision | Receipts |
-|---|---|---|---|---|---|---|---|---|---|
-| warm | 55 | standard | 2 | 2–6 | 26.24 | 16.48 | 1.59× | 4aae3584d | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-b30-def-warm.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-b30-fwd-warm.json) |
-| cold | 55 | standard | 2 | 2 | 26.91 | 16.44 | 1.64× | 4aae3584d | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30-off.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30-on.json) |
-| cold | 55 | standard | 2 | 2–6 | 26.82 | 16.42 | 1.63× | 4aae3584d | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30b-off.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30b-on.json) |
-
-| Mode | Cache | Run length (h) | State | First output (s) | Last output (s) | Steady min/day | Peak MiB per card | Hex revision |
-|---|---|---|---|---|---|---|---|---|
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-b30-def-warm.json) | warm | 6 | binary64 | 242.9 | 429.2 | 10.5 | 71,521 / 82,670 | 4aae3584d |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-b30-fwd-warm.json) | warm | 6 | binary32 | 203.1 | 324.5 | 6.59 | 63,879 / 64,474 | 4aae3584d |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30-off.json) | cold | 2 | binary64 | 579.3 | 663.3 | 10.77 | 83,479 / 83,472 | 4aae3584d |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30-on.json) | cold | 2 | binary32 | 556.9 | 610.5 | 6.58 | 64,231 / 64,826 | 4aae3584d |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30b-off.json) | cold | 6 | binary64 | 597.3 | 791.3 | 10.73 | 83,183 / 82,798 | 4aae3584d |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-m30b-on.json) | cold | 6 | binary32 | 593.6 | 715.5 | 6.57 | 64,231 / 64,476 | 4aae3584d |
-
-The partition proof includes checkpoint and boundary checks. A reused cache has an unknown warm-up history. Rates are medians of complete hourly step sums after the first integrated hour in each invocation.
-
-| Hex revision | Ranks / cards | Run | Cache | Hours | Median s/h | Peak MiB per card |
-|---|---|---|---|---|---|---|
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-0037af9-q2s.json) | 2 / 2 | checkpoint proof | reused | 2–6 | 29.61 | 83,481 / 82,712 |
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-0037af9-q3n.json) | 3 / 3 | checkpoint proof | reused | 2–6 | 19.64 | 59,813 / 61,464 / 59,742 |
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-0037af9-q3nr.json) | 3 / 3 | checkpoint resume | reused | 5–6 | 19.96 | 60,483 / 61,530 / 60,246 |
-| [0037af998](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-0037af9-q4h.json) | 4 / 2 | checkpoint proof | reused | 2–6 | 30.68 | 90,680 / 90,477 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-793ae77-q2r-repeat.json) | 2 / 2 | checkpoint resume | reused | 5–6 | 28.76 | 84,067 / 83,922 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-793ae77-q2s-repeat.json) | 2 / 2 | checkpoint proof | reused | 2–6 | 28.74 | 83,137 / 83,324 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-793ae77-q3n-repeat.json) | 3 / 3 | checkpoint proof | reused | 2–6 | 19.58 | 60,005 / 60,222 / 59,824 |
-| [793ae772a](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/partition-30-793ae77-q3nr-repeat.json) | 3 / 3 | checkpoint resume | reused | 5–6 | 19.93 | 60,107 / 61,722 / 60,126 |
-
-## gfs_v17 at 15 km
-
-The runs in the tables use the binary32 pool (`WOOF_GFS_V17_FP32_POOL=1`) with the speed switch off. Their forecast files were not kept, so they have no non-finite count.
-
-The requested four-card mesh has 2,621,442 cells, 55 levels and a 90 s step. The submitted warm runs used the binary32 pool on four 96 GB cards. Their run receipts omit the allocation grant and installed revisions. The binary64 default arm exited before writing a forecast. Fast mode at 15 km is not part of 0.7.0. [Pool only](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/m15-base-fp32pool-warm.json) · [Fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/m15-cand-fast-warm.json) · [Default refusal](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/m15-cand-off-refusal.json)
-
-x1.2621442, 2,621,442 cells, 55 levels, 90 s step. The runs used NVIDIA RTX PRO 6000 Blackwell Server Edition cards (102.64 GB each).
-
-| Cache | Levels | Configuration | Cards | Forecast hours | Default s/h | Fast s/h | Default / fast | Hex revision | Receipts |
-|---|---|---|---|---|---|---|---|---|---|
-| cold | 55 | pool only | 4 | 2–3 | 103.78 |  |  | e652bf183 | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-15-pool-1-cold.json) |
-| cold | 55 | pool only | 4 | 2–3 | 103.49 |  |  | e652bf183 | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-15-pool-2-cold.json) |
-
-| Mode | Cache | Run length (h) | State | First output (s) | Last output (s) | Steady min/day | Peak MiB per card | Hex revision |
-|---|---|---|---|---|---|---|---|---|
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-15-pool-1-cold.json) | cold | 3 | binary32 | 950.23 | 1,299.46 | 41.51 | 96,713 / 96,666 / 95,262 / 95,886 | e652bf183 |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-15-pool-2-cold.json) | cold | 3 | binary32 | 915.7 | 1,276.11 | 41.4 | 96,905 / 96,658 / 96,218 / 96,552 | e652bf183 |
-
-## hrrrv5 at 3 km
-
-The runs of hex revisions 07bbe6e98 and 4aae3584d are one-hour forecasts. They give output clocks and peak memory. A steady rate requires a second forecast hour. The runs of hex revision e652bf183 are 3-hour forecasts. Their rates are mean hourly history publication intervals, so they include writing. Their inputs were prepared from the same GFS cycle with `woof hex regional --point 34.0,-118.3 --fine-dx-m 3000 --background-km 96 --radius-km 324 --source gfs --cycle 2026-11-30T12 --hours 3 --forecast-arg=--physics-suite=hrrrv5 --skip forecast --skip products`. Fast mode admits this mesh on one card from hex revision 07bbe6e98. During the 07bbe6e98 runs, the host processors also served a four-card job on other cards.
-
-q3.96.59419.n34.00w118.30, 59,419 cells, 59 levels, 15 s step. Card models are listed in the individual receipts.
-
-| Cache | Levels | Configuration | Cards | Forecast hours | Default s/h | Fast s/h | Default / fast | Hex revision | Receipts |
-|---|---|---|---|---|---|---|---|---|---|
-| cold | 59 | standard | 1 | 2–3 | 33.43 | 24.45 | 1.37× | e652bf183 | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-def-cold.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-fwd-cold.json) |
-| warm | 59 | standard | 1 | 2–3 | 33.17 | 24.39 | 1.36× | e652bf183 | [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-def-warm.json) / [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-fwd-warm.json) |
-
-| Mode | Cache | Run length (h) | State | First output (s) | Last output (s) | Steady min/day | Peak MiB per card | Hex revision |
-|---|---|---|---|---|---|---|---|---|
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-3-b3-def-cold.json) | cold | 1 | suite default (fast numerics) | 92.5 | 143.2 |  | 16,527 | 4aae3584d |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-3-b3-def-warm.json) | warm | 1 | suite default (fast numerics) | 14.9 | 49.2 |  | 16,521 | 4aae3584d |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-3-v2-def-cold.json) | cold | 1 | suite default (fast numerics) | 133.9 | 174.6 |  | 16,521 | 07bbe6e98 |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-3-v2-fwd-cold.json) | cold | 1 | fast mode (fast numerics) | 80.2 | 104.5 |  | 22,723 | 07bbe6e98 |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-3-v2-def-warm.json) | warm | 1 | suite default (fast numerics) | 24 | 66.6 |  | 16,527 | 07bbe6e98 |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-3-v2-fwd-warm.json) | warm | 1 | fast mode (fast numerics) | 15.2 | 41.1 |  | 22,723 | 07bbe6e98 |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-def-cold.json) | cold | 3 | suite default (fast numerics) | 74.34 | 174.94 | 13.37 | 17,767 | e652bf183 |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-fwd-cold.json) | cold | 3 | fast mode (fast numerics) | 79.36 | 152.74 | 9.78 | 22,795 | e652bf183 |
-| [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-def-warm.json) | warm | 3 | suite default (fast numerics) | 13.79 | 113.86 | 13.27 | 17,989 | e652bf183 |
-| [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/release-3-fwd-warm.json) | warm | 3 | fast mode (fast numerics) | 14.18 | 87.63 | 9.76 | 22,791 | e652bf183 |
-
-## Repeat a run
-
-From the hex distribution source directory, use the forecast environment built from the two revisions in the receipt. Set `BENCH_LEASE` to the allocation name, `BENCH_POOL` to the exclusive GPU pool runner, `BENCH_GEOG` to the staged geography directory, and `BENCH_ENGINE_SOURCE` and `BENCH_HEX_SOURCE` to the matching source checkouts. Point `WOOF_HEX_GLOBAL_CACHE` at the populated mesh and static cache. This example measures two forecast days of computation in two separate 24-hour invocations, one cold and one warm.
+## Install
 
 ```sh
-python3 tools/bench/run_row.py --km 60 --hours 24 --mode fast --host-mib 48000 --out results/60-fast
+python3 -m venv hex && . hex/bin/activate
+pip install "recast-woof[gpu-cu13]"            # multi-card rows: "recast-woof[gpu-cu13,nccl-cu13]"
+woof fetch-geog --datasets mesh --root GEOG  # WPS geography for the mesh and static stages
+woof hex physics-resources fetch             # physics tables
+woof hex doctor                              # every check should pass
 ```
 
-The runner writes a command log, file events, per-card telemetry, receipts and run rows. Use a fresh output directory per pair. Copy the emitted receipts into `benchmarks/receipts/` and append the entries from `rows.json` to the ledger’s `runs` array. For the regional deck, set `BENCH_REGIONAL` to its input directory. Run `python3 tools/bench/run_row.py --help` for the deck layout and rank options. Regenerate this page with `python3 tools/bench/render_benchmarks.py`. [Machine-readable measurements](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/gfs-v17-and-hrrrv5.v1.json)
+`GEOG` is any directory; the regional commands take it as `--geog GEOG`. The `woof` engine is a dependency of
+`woof hex` and comes with it.
+
+## The three statistics
+
+| Statistic | What it times | Read from |
+|---|---|---|
+| `single-card` | warm mean of the `dycore-and-post-transport` plus `outer-physics` stage walls over steps 6 to N, times 3600/dt | `native-runtime-timings.json` |
+| `regional` | wall time from the start of the first step of forecast hour 2 to the end of the last `publish-and-streams` stage, divided by (whole hours run - 1): hour 1 to the end, history writes included | `forecast/native-runtime-timings.json` |
+| `global` | (rank-0 `forecast.integrate` mark at step HOURS x n minus the mark at step n) / (HOURS - 1), n = 3600/dt steps an hour: hours 2 to HOURS, history writes inside the span included | `forecast/timeline.jsonl` |
+
+```sh
+woof hex bench report RUN_DIR [--statistic single-card|regional|global] [--dt SECONDS] [--hours H] [--json]
+```
+
+Without `--statistic` the report takes `single-card` for a one-card run and otherwise the run's kind
+(`global-plan.json` or `regional-plan.json` in the work directory). It prints the inputs it read: the file, the
+step range, dt, cards, mesh cells, levels, suite and the package versions the run recorded. `--json` prints the
+same as one JSON object. It refuses by name when a run lacks what the statistic needs: too few steps, no second
+forecast hour, no history publish, no timings or timeline file, or no recorded time step (give `--dt`).
+
+## Single-card rows
+
+One card per row. Inputs come from the doors' own CPU stages; the forecast is then run with
+`woof hex forecast ... --out RUN` and reported with
+`woof hex bench report RUN --statistic single-card --dt DT`.
+
+**Global exact rows** (cycle 2024-05-21T00 is an example; any public GFS cycle works). Prepare once per mesh:
+
+```sh
+woof hex global --row global-60km --cycle 2024-05-21T00 --hours 24 --history-every-minutes 360 \
+  --skip forecast --skip products --skip export --skip score --work-dir PREP60
+```
+
+This fetches the MPAS x1.163842 mesh archive, builds the static file and the initial state from the public GFS
+0.25 degree analysis. The mesh and static land in `~/.cache/gpuwm-hex/global/meshes/x1.163842/`; the init is
+`PREP60/init/init.nc`. Then:
+
+```sh
+M=~/.cache/gpuwm-hex/global/meshes/x1.163842
+woof hex forecast --grid $M/x1.163842.grid.nc --static $M/x1.163842.native.static.nc --init PREP60/init/init.nc \
+  --physics-suite convection_permitting --physics-mode exact --numerics fast \
+  --hours 12 --dt 360 --history-every-minutes 360 --no-products --no-store --out RUN
+woof hex bench report RUN --statistic single-card --dt 360
+```
+
+The 120 km row uses `--row global-120km`, mesh x1.40962, `--hours 24 --dt 600`; the 30 km row uses
+`--row global-30km`, mesh x1.655362, `--hours 6 --dt 180`. The fast-mode rows add `GPUWM_FWD_SPEED=1` in the
+environment of the forecast command. The strict row replaces `--numerics fast` with `--numerics strict`.
+
+**Regional 3 km hrrrv5, 480 km disk** (120,315 cells, 59 levels):
+
+```sh
+woof hex regional --point 36.0,-97.5 --fine-dx-m 3000 --radius-km 480 --background-km 12 --source gfs \
+  --cycle 2026-10-31T12 --hours 2 --history-every-minutes 60 --geog GEOG --work-dir PREP480 \
+  --forecast-arg=--physics-suite=hrrrv5 --skip forecast --skip products --skip analysis
+woof hex forecast --grid PREP480/.../*-cull.grid.nc --static PREP480/.../*rrfs-static.nc --init PREP480/.../init.nc \
+  --lbc-dir PREP480/.../ --physics-suite hrrrv5 --numerics fast --hours 2 --dt 20 --history-every-minutes 60 \
+  --no-products --no-store --out RUN
+woof hex bench report RUN --statistic single-card --dt 20
+```
+
+The prepare step fetches the public GFS 0.25 degree files for hours 0 to 2 and builds the mesh, static file,
+init and boundaries in `PREP480`; the forecast takes the culled grid (`*-cull.grid.nc`), the RRFS static
+(`*rrfs-static.nc`), `init.nc` and the directory of `lbc.*.nc` files from it.
+
+Measured on one NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB) with gpuwm 3.0.12, from 0.7.6
+release-candidate builds (commit named per row), seconds per forecast hour by `single-card`:
+
+| Row | s/fh | Build |
+|---|---:|---|
+| 120 km x1.40962, convection_permitting exact, fast numerics, 24 h | 1.117 | 3f509314 |
+| same, strict numerics | 4.266 | 5027af2f |
+| 60 km x1.163842 exact, fast numerics, 12 h | 6.140 | 3f509314 |
+| same, `GPUWM_FWD_SPEED=1` | 4.842 | 3f509314 |
+| 30 km x1.655362 exact, 6 h | 42.164 | 5027af2f |
+| 3 km hrrrv5 480 km disk, default, 2 h | 45.133 to 46.438 (three runs) | 049740cc |
+| same, `GPUWM_FWD_SPEED=1` | 31.607 | 3f509314 |
+
+## Regional 3 km hrrrv5 on several cards: the 1100 km disk
+
+558,999 cells, 59 levels, dt 18 s chosen by the door. Prepare once, then run the forecast stage on N cards:
+
+```sh
+woof hex regional --point 36.0,-97.5 --radius-km 1100 --fine-dx-m 3000 --background-km 12 --source gfs \
+  --cycle 2026-10-31T12 --hours 2 --history-every-minutes 60 --geog GEOG --work-dir R \
+  --forecast-arg=--physics-suite=hrrrv5 --skip forecast --skip products --skip analysis
+woof hex regional --point 36.0,-97.5 --radius-km 1100 --fine-dx-m 3000 --background-km 12 --source gfs \
+  --cycle 2026-10-31T12 --hours 2 --history-every-minutes 60 --geog GEOG --work-dir R \
+  --forecast-arg=--physics-suite=hrrrv5 --stage forecast --no-products --samehost-devices 0,1
+woof hex bench report R --statistic regional
+```
+
+`--samehost-devices` lists the cards (`0,1` for two, `0,1,2,3` for four); a one-card row leaves it out. Fast-mode rows set
+`GPUWM_FWD_SPEED=1` for the forecast stage. The prepare step fetches the public GFS 0.25 degree files for the
+cycle and builds the mesh, static, init and boundaries in `R`.
+
+Measured on NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB) with gpuwm 3.0.12, from 0.7.6
+release-candidate builds, seconds per forecast hour by `regional` (hour 1 to 2, history write included):
+
+| Cards | Mode | s/fh | Build |
+|---:|---|---:|---|
+| 1 | default | 249.3 | f52e38d0 |
+| 2 | default | 125.83 | f52e38d0 |
+| 4 | default | 67.93 | f52e38d0 |
+| 2 | `GPUWM_FWD_SPEED=1` | 94.0 | 3f509314 |
+| 4 | `GPUWM_FWD_SPEED=1` | 52.73 | 3f509314 |
+| 8 | default and fast | measured in the benchmark campaign | |
+
+## Regional 3 km hrrrv5, the door's CONUS box, 8 cards
+
+2,295,995 cells, 59 levels, dt 18 s. The same two commands as the 1100 km disk with the mesh option
+`--shape conus-box.json` in place of `--point 36.0,-97.5 --radius-km 1100`, where `conus-box.json` holds
+`{"kind": "lat_lon_box", "lat_deg": [22, 50], "lon_deg": [-125, -67]}`, and `--samehost-devices 0,1,2,3,4,5,6,7`.
+Report with `woof hex bench report R --statistic regional`. Measured in the benchmark campaign on 0.7.6; no
+number yet.
+
+## Regional 3 km hrrrv5 on the public conus3km mesh, 8 cards
+
+The conus3km mesh is the public 3 km limited-area mesh of source profile `rrfs-v2`: 2,341,818 cells, 59 levels,
+dt 20 s, boundary zone of 7 cells. It is the forecast door's registered mesh row `conus3km`. Two commands, in
+order.
+
+1. Fetch and prepare (CPU; the cycle is `YYYYMMDDHH` at 00, 06, 12 or 18 UTC):
+
+   ```sh
+   python -m woof.hex.preset_prepare --source-profile rrfs-v2 --physics-suite hrrrv5 --mesh conus3km \
+     --cycle 2026103112 --hours 3 --out PREP
+   ```
+
+   It downloads four mesh files from
+   `https://noaa-gsl-experimental-pds.s3.amazonaws.com/fix_rrfs2/v2.1.4-3.4/main/`, each checked against the byte
+   count and S3 ETag its source profile records (21,026,041,076 bytes together):
+
+   | Saved as | Key | Bytes |
+   |---|---|---:|
+   | `PREP/grid.nc` | `meshes/conus3km.20251017/conus3km.grid.nc` | 2,587,577,704 |
+   | `PREP/static.nc` | `meshes/conus3km.20251017/conus3km.static.nc` | 4,086,429,764 |
+   | `PREP/conus3km.ugwp_oro_data.nc` | `meshes/conus3km.20251017/conus3km.ugwp_oro_data.nc` | 187,358,952 |
+   | `PREP/invariant_L60_GFS.nc` | `meshes/conus3km.20260319/conus3km.invariant.nc_L60_GFS` | 14,164,674,656 |
+
+   It then fetches the public GFS 0.25 degree full files for each boundary time, builds the intermediates, runs
+   `woof hex init` (vertical grid from the invariant file) and `woof hex lbc`, and writes `PREP/init.nc`,
+   `PREP/lbc/` and `PREP/prepared.json`. The step has no dry-run option; it refuses a cycle that is not at six
+   hours and an `--hours` that is not a positive multiple of 3, and it refuses to write into a directory that
+   already holds `prepared.json`.
+
+   Boundaries are 3-hourly: the preparation source (`gfs-public-quarter-degree`) records `interval_hours` 3 and
+   the step has no interval option, so hourly boundaries are not reachable from the 0.7.6 wheel.
+
+2. Forecast on 8 cards:
+
+   ```sh
+   woof hex forecast --mesh conus3km --grid PREP/grid.nc --static PREP/static.nc --init PREP/init.nc \
+     --lbc-dir PREP/lbc --invariant PREP/invariant_L60_GFS.nc --physics-suite hrrrv5 --dt 20 --hours 2 \
+     --history-every-minutes 60 --devices 0,1,2,3,4,5,6,7 --no-products --no-store --out RUN
+   woof hex bench report RUN --statistic regional
+   ```
+
+   `--invariant` is needed: the mesh row looks for `conus3km.invariant.nc_L60_GFS` beside the grid, and the
+   prepare step saves the file as `invariant_L60_GFS.nc`. `--mesh conus3km` pins the grid and static files by
+   byte count and SHA-256.
+
+Cards and memory: the row runs on 8 NVIDIA RTX PRO 6000 Blackwell Server Edition cards (96 GB each) on one host.
+The forecast door's admission check states the free memory each card needs before the run starts. Host memory
+and the seconds per forecast hour of this row on 0.7.6 are measured in the benchmark campaign; no number yet.
+
+## gfs_v17 global on 8 cards
+
+```sh
+for stage in mesh static init; do
+  woof hex global --row global-60km --source gfs --cycle 2024-05-21T00 --forecast-arg=--physics-suite=gfs_v17 \
+    --work-dir W --hours 4 --history-every-minutes 60 --geog GEOG --stage $stage
+done
+woof hex global --row global-60km --cycle 2024-05-21T00 --forecast-arg=--physics-suite=gfs_v17 --work-dir W \
+  --hours 4 --history-every-minutes 60 --devices 0,1,2,3,4,5,6,7 --stage forecast
+woof hex bench report W --statistic global
+```
+
+The 30 km row uses `--row global-30km`; the 127-level rows add `--vertical-spec gfs-v17-l127`. The static and
+init stages fetch the MPAS mesh archive and the public GFS 0.25 degree analysis for the cycle. Fast-mode rows set
+`GPUWM_FWD_SPEED=1` for the forecast stage. The rows at 60, 30 and 24 km, 55 and 127 levels, default and fast,
+are measured in the benchmark campaign on 0.7.6; no number yet.
+
+## Repository tools
+
+`tools/bench/run_row.py` and `tools/bench/render_benchmarks.py` ship in the source distribution. They are
+repository tools: `run_row.py` needs clean git checkouts of both source trees, a card-pool runner and a staged
+geography directory, and it times a different case and statistic from the rows above. The
+[benchmark ledger](benchmark-ledger.md) says how to use them.

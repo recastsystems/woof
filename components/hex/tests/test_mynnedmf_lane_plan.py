@@ -8,6 +8,9 @@ different word (a recurrence read before its predecessor is written, a carried s
 import sys
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 HERE = Path(__file__).with_name("rrfs_mynnedmf")
 sys.path.insert(0, str(HERE))
 
@@ -213,3 +216,140 @@ def test_dispatch_preserves_small_shape_and_strict_throughput(monkeypatch):
         assert edmf.lanes_per_column(kernels, 30016) == large_width
     monkeypatch.setenv('WOOF_HEX_MYNNEDMF_LANES', '4')
     assert edmf.lanes_per_column(kernels, 30016) == 4
+
+
+@pytest.mark.parametrize("lane_width", [1, 4, 16])
+@pytest.mark.parametrize("batch_columns,ncols", [(147, 89), (147, 311), (160, 482)])
+def test_bounded_mynn_arena_preserves_slot_history(monkeypatch, lane_width, batch_columns, ncols):
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+
+    # Exercise partially populated tiles, several logical batches and the
+    # final partial batch. Old slot values deliberately affect the result.
+    stride = 8
+    tile_columns = 32 // lane_width
+    maximum_bytes = 2 * tile_columns * stride
+    monkeypatch.setattr(edmf, "RESIDENT_ARENA_BYTES", maximum_bytes)
+    result = np.full(ncols, -1, dtype=np.int32)
+
+    def emulate(grid, block, args):
+        first, count, workspace, workspace_stride, output = args
+        assert grid == ((count * lane_width + 31) // 32,)
+        assert block == (32,)
+        assert workspace.nbytes == maximum_bytes
+        words = workspace.view(np.int64)
+        assert workspace_stride == stride
+        for slot, column in enumerate(range(first, first + count)):
+            assert output[column] == -1
+            output[column] = words[slot]
+            words[slot] = column + 1
+
+    edmf._launch_arena_batches(np, emulate, (), result, ncols, batch_columns, lane_width, stride)
+    expected = np.maximum(0, np.arange(ncols) - batch_columns + 1)
+    np.testing.assert_array_equal(result, expected)
+
+
+def _device(free, total):
+    from types import SimpleNamespace
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+    return edmf.card_memory(SimpleNamespace(cuda=SimpleNamespace(runtime=SimpleNamespace(memGetInfo=lambda: (free, total)))))
+
+
+def test_mynn_arena_with_room_launches_once_per_batch_as_073(monkeypatch):
+    """THE REGRESSION THIS CATCHES (0.7.4-0.7.6): the 512 MiB bound on every call split each MYNN batch into about
+    four launches (3 km hrrrv5 r480: 17.6 launches a step instead of 4.9, the kernel 48.2 ms a step instead of 35.4,
+    the forecast 5.5-5.8 % slower than 0.7.3). On a card with room the whole batch arena is kept and each batch is one
+    launch, as 0.7.3 launched it; the slot history (the words) is the same as the bounded launches'."""
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+
+    monkeypatch.delenv('WOOF_HEX_MYNNEDMF_RESIDENT_MB', raising=False)
+    gib = 1 << 30
+    stride, lane_width, batch_columns, ncols = 89_000, 4, 24_096, 120_315
+    tile_columns = 32 // lane_width
+    batch_bytes = (batch_columns + tile_columns - 1) // tile_columns * tile_columns * stride
+    assert batch_bytes > edmf.RESIDENT_ARENA_BYTES
+    resident = edmf.resident_arena_bytes(batch_bytes, _device(free=70 * gib, total=96 * gib))
+    assert resident == batch_bytes
+    launches = []
+
+    def record(grid, block, args):
+        launches.append((int(args[0]), int(args[1]), args[2].nbytes))
+
+    class Host:
+        uint8 = np.uint8
+
+        @staticmethod
+        def zeros(n, dtype):
+            # the arena's size only: its words are checked by the slot-history test below
+            return _Sized(n)
+
+    class _Sized:
+        def __init__(self, n):
+            self.nbytes = n
+
+        def fill(self, value):
+            raise AssertionError('one slice per batch: the whole arena is never re-zeroed')
+
+    edmf._launch_arena_batches(Host, record, (), None, ncols, batch_columns, lane_width, stride, resident)
+    assert [(first, count) for first, count, _ in launches] == [
+        (first, min(batch_columns, ncols - first)) for first in range(0, ncols, batch_columns)]
+    assert {nbytes for *_, nbytes in launches} == {batch_bytes}
+
+
+def test_mynn_arena_keeps_the_bound_on_a_full_card_and_obeys_the_switch(monkeypatch):
+    """The 512 MiB bound stays where it saves memory: a card on which less than a quarter would stay free after the
+    whole batch arena (ranks or members priced on the bounded peak). WOOF_HEX_MYNNEDMF_RESIDENT_MB sets it."""
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+
+    monkeypatch.delenv('WOOF_HEX_MYNNEDMF_RESIDENT_MB', raising=False)
+    gib = 1 << 30
+    batch = 2 * gib
+    assert edmf.resident_arena_bytes(batch, _device(free=20 * gib, total=96 * gib)) == edmf.RESIDENT_ARENA_BYTES
+    assert edmf.resident_arena_bytes(batch, _device(free=26 * gib, total=96 * gib)) == batch
+    assert edmf.resident_arena_bytes(256 << 20, _device(free=1 * gib, total=96 * gib)) == 256 << 20
+    assert edmf.resident_arena_bytes(batch, None) == edmf.RESIDENT_ARENA_BYTES  # no device query: the bound
+    monkeypatch.setenv('WOOF_HEX_MYNNEDMF_RESIDENT_MB', '0')
+    assert edmf.resident_arena_bytes(batch, _device(free=1 * gib, total=96 * gib)) == batch
+    monkeypatch.setenv('WOOF_HEX_MYNNEDMF_RESIDENT_MB', '512')
+    assert edmf.resident_arena_bytes(batch, _device(free=90 * gib, total=96 * gib)) == 512 << 20
+    monkeypatch.setenv('WOOF_HEX_MYNNEDMF_RESIDENT_MB', '-1')
+    with pytest.raises(ValueError, match='WOOF_HEX_MYNNEDMF_RESIDENT_MB'):
+        edmf.resident_arena_bytes(batch, _device(free=90 * gib, total=96 * gib))
+
+
+@pytest.mark.parametrize("lane_width", [1, 4, 16])
+@pytest.mark.parametrize("batch_columns,ncols", [(147, 89), (147, 311), (160, 482)])
+def test_whole_batch_arena_has_the_bounded_slot_history(lane_width, batch_columns, ncols):
+    """Same words: the whole-arena launches give every slot the column sequence the bounded launches give it."""
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+
+    stride = 8
+    tile_columns = 32 // lane_width
+
+    def run(resident):
+        result = np.full(ncols, -1, dtype=np.int32)
+
+        def emulate(grid, block, args):
+            first, count, workspace, workspace_stride, output = args
+            words = workspace.view(np.int64)
+            for slot, column in enumerate(range(first, first + count)):
+                assert output[column] == -1
+                output[column] = words[slot]
+                words[slot] = column + 1
+
+        edmf._launch_arena_batches(np, emulate, (), result, ncols, batch_columns, lane_width, stride, resident)
+        return result
+
+    whole = (min(ncols, batch_columns) + tile_columns - 1) // tile_columns * tile_columns * stride
+    np.testing.assert_array_equal(run(whole), run(2 * tile_columns * stride))
+    np.testing.assert_array_equal(run(whole), np.maximum(0, np.arange(ncols) - batch_columns + 1))
+
+
+def test_batch_columns_read_the_callers_memory_reading(monkeypatch):
+    """One device memory query a MYNN call: automatic_batch_columns takes the reading the call already holds."""
+    from woof.hex.mpasphys.rrfs import bl_mynnedmf_v611 as edmf
+
+    monkeypatch.delenv("WOOF_HEX_MYNNEDMF_ARENA_MB", raising=False)
+    monkeypatch.setattr(edmf, "card_memory", lambda cp=None: (_ for _ in ()).throw(AssertionError("queried again")))
+    gib = 1 << 30
+    assert edmf.automatic_batch_columns(120_315, 89_000, (70 * gib, 96 * gib)) == (2 * gib // 89_000) // 32 * 32
+    assert edmf.automatic_batch_columns(120_315, 89_000, (4 * gib, 96 * gib)) == (gib // 89_000) // 32 * 32

@@ -46,7 +46,7 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from .partition_samehost_transport_v841 import (SameHostTransport, SameHostTransportError,
+from .partition_samehost_transport_v841 import (_ROUND_PENDING, SameHostTransport, SameHostTransportError,
                                                 exchange_timing_requested)
 
 __all__ = ["ProcessHaloTransport"]
@@ -350,8 +350,16 @@ class ProcessHaloTransport(SameHostTransport):
         with xp.cuda.Device(self.device):
             self._kernel = xp.RawKernel(_byte_copy_source(), "halo_copy_bytes")
             self._word_kernel = xp.RawKernel(_word_copy_source(), "halo_copy_words_2d")
+            self._ptr_byte_kernel = xp.RawKernel(_ptr_byte_copy_source(), "halo_copy_bytes_ptr")
+            self._ptr_word_kernel = xp.RawKernel(_ptr_word_copy_source(), "halo_copy_words_nd_ptr")
+            self._serial_peer_kernel = xp.RawKernel(_serial_peer_copy_source(), "halo_copy_bytes_serial_peer")
             self._kernel.compile()
             self._word_kernel.compile()
+            self._ptr_byte_kernel.compile()
+            self._ptr_word_kernel.compile()
+            self._serial_peer_kernel.compile()
+            from .partition_samehost_transport_v841 import _query_sm_count
+            self._sm_counts = {int(self.device): _query_sm_count(xp, int(self.device))}
             self._copy_stream = xp.cuda.Stream(non_blocking=True)
             self._stage_streams = {peer: xp.cuda.Stream(non_blocking=True) for peer in neighbours}
             # WOOF_HEX_HALO_PARALLEL_RECV (speed_words, off: every receive copy queued on the one copy stream): each
@@ -402,6 +410,8 @@ class ProcessHaloTransport(SameHostTransport):
             "completed_rounds": 0, "pack_launches": 0, "unpack_launches": 0, "descriptor_uploads": 0,
             "dimension_uploads": 0, "descriptor_cache_hits": 0, "descriptor_cache_misses": 0,
             "descriptor_cache_evictions": 0, "descriptor_cache_retired": 0,
+            "template_cache_hits": 0, "template_cache_misses": 0, "template_uploads": 0,
+            "word_kernel_launches": 0, "byte_kernel_launches": 0,
             "serial_unpack_batches": 0, "serial_unpack_launches": 0,
             "header_wait_seconds": 0.0, "headers_sent": 0, "headers_received": 0, "round_checks": 0,
             "shared_buffers": 0, "shared_buffer_bytes": 0,
@@ -558,14 +568,19 @@ class ProcessHaloTransport(SameHostTransport):
                         if route.mode == "p2p":
                             self._announced.add((peer, schema))
                             self._heard.add((peer, schema))
+                # Reserve this round's owners BEFORE the first enqueue (M7): if anything below raises after a pack,
+                # copy or unpack is queued, the packets, descriptors and live fields stay referenced until close()
+                # has drained every stream.  The entry is completed (unpack event, staging events, timing) below.
+                owners = [buffers, buffers.send_batch.descriptor, *buffers.send_batch.owners]
+                copied = []
+                retained_entry = [_ROUND_PENDING, owners, fields, None, copied]
+                self._retained.append(retained_entry)
                 # The next pack into these send packets waits for the copies out of them in the previous round.
                 for event in getattr(buffers, "process_copied", ()):
                     stream.wait_event(event)
                 self._copy_packets(fields, buffers.send.values(), buffers.send_batch, scatter=False, stream=stream)
                 produced = xp.cuda.Event(disable_timing=True)
                 produced.record(stream)
-                owners = [buffers, buffers.send_batch.descriptor, *buffers.send_batch.owners]
-                copied = []
                 for peer, packet in buffers.send.items():
                     size = int(packet.buffer.nbytes)
                     route = schema_routes.get(peer)
@@ -720,6 +735,10 @@ class ProcessHaloTransport(SameHostTransport):
                     unpacked.record(copy)
                     if self._recv_streams is not None:
                         buffers.process_unpacked = unpacked
+                # The round's entry (reserved before the first enqueue) now waits on the unpack event; owners and
+                # live fields stay referenced through interior_work, so a callback exception cannot free them (M7).
+                retained_entry[0] = unpacked
+                retained_entry[4] = tuple(copied)
                 if interior_work is not None:
                     # Pack is ordered before the caller's work; the unpack runs on the copy stream.
                     interior_work()
@@ -734,9 +753,9 @@ class ProcessHaloTransport(SameHostTransport):
                     timing = (str(tag).split(":", 1)[0], receive_start, unpacked, wait_start, wait_end)
                 # Descriptors and packet buffers stay referenced until both unpack and local staging have completed;
                 # the fields only when the fence does not order their reuse (fields_released_after_fence).
-                self._retained.append(
-                    (unpacked, owners, () if self.release_fields_after_fence else fields, timing, tuple(copied))
-                )
+                if self.release_fields_after_fence:
+                    retained_entry[2] = ()
+                retained_entry[3] = timing
                 with self._stats_lock:
                     self.stats["rounds"] += 1
                     self.stats["bytes"] += sent
@@ -877,6 +896,7 @@ class ProcessHaloTransport(SameHostTransport):
                 )
             return
         close_error: BaseException | None = None
+        drained = False
         try:
             if p2p is not None:
                 eff_timeout = self.timeout if timeout is None else float(timeout)
@@ -924,6 +944,7 @@ class ProcessHaloTransport(SameHostTransport):
                         self._error = SameHostTransportError(str(err))
             if self._error is None:
                 self.synchronize(timeout=timeout)
+                drained = True
                 # This rank's rounds are all on the shared buffers and its flags are final.  Publish the final
                 # round, then release the flags the neighbours' cards wait on (every round this rank served is
                 # already below them), so a neighbour that queued more rounds than this rank reaches its own close
@@ -932,11 +953,31 @@ class ProcessHaloTransport(SameHostTransport):
                 self._release_neighbours()
                 self._round_check.close()
                 self.stats["round_checks"] = self._round_check.comparisons
+            else:
+                # On error, abort() has already released local wait flags.  Releasing the neighbours' flags and
+                # draining are separate steps: a failure to release them must not skip the drain (M7), and the
+                # shared host memory is unregistered below only once every transport stream has drained.
+                # The transport already failed with its own error, so these are recorded, not raised over it.
+                try:
+                    self._release_neighbours()
+                except Exception as release_err:
+                    self.stats["close_release_error"] = repr(release_err)
+                try:
+                    self.synchronize(timeout=timeout)
+                    drained = True
+                except Exception as drain_err:
+                    self.stats["close_drain_error"] = repr(drain_err)
         finally:
             self._closed = True
-            for share in (*self._send_host.values(), *self._recv_host.values(),
-                          *(flags["share"] for flags in self._flags.values())):
-                share.release()
+            shares = (*self._send_host.values(), *self._recv_host.values(),
+                      *(flags["share"] for flags in self._flags.values()))
+            if drained:
+                for share in shares:
+                    share.release()
+            else:
+                # A copy or flag wait may still be queued against these pages: leave them registered and mapped
+                # (the process's context teardown reclaims them) rather than unregister under in-flight DMA (M7).
+                self.stats["undrained_shares_kept"] = len(shares)
             for sock in self._sockets.values():
                 try:
                     sock.close()
@@ -1047,3 +1088,19 @@ def _byte_copy_source() -> str:
 def _word_copy_source() -> str:
     from . import partition_samehost_transport_v841 as base
     return base._WORD_COPY_2D
+
+
+def _ptr_byte_copy_source() -> str:
+    from . import partition_samehost_transport_v841 as base
+    return base._BYTE_COPY_PTR
+
+
+def _ptr_word_copy_source() -> str:
+    from . import partition_samehost_transport_v841 as base
+    return base._WORD_COPY_ND_PTR
+
+
+
+def _serial_peer_copy_source() -> str:
+    from . import partition_samehost_transport_v841 as base
+    return base._BYTE_COPY_SERIAL_PEER

@@ -77,6 +77,8 @@ def test_the_shipped_pins_say_what_they_hold():
                           # the storm row's optional drag image (its notice and licence beside it) and its next kernel set
                           "latest/aux/ugwp.dad.sm_120.cubin", "latest/aux/ugwp.dad.sm_120.NOTICE.txt",
                           "latest/aux/LICENSE-UGWP-Apache-2.0.txt", "latest/kset/storm-bs5-lean2-astra2-dyn6/",
+                          # 0.7.4: that set with the Grell-Freitas rows (--cumulus cu_grell_freitas)
+                          "latest/kset/storm-bs5-lean2-astra2-dyn6-gf/",
                           # 0.7.0: the taped TEMPO image with the boundary-layer subgrid radii, notice and licence beside it
                           "latest/aux/split2-f08.cubin", "latest/aux/split2-f08.NOTICE.txt",
                           "latest/aux/split2-f08.LICENSE-Apache-2.0.txt",

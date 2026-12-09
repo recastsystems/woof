@@ -6,7 +6,7 @@ from tools.battery.wheel_size import MAX_BYTES
 def test_cut_uses_the_same_limit_and_refusal(tmp_path):
     from tools.release.cut.packages import refuse_oversize, size_limit
     assert size_limit() == MAX_BYTES
-    with pytest.raises(SystemExit, match="oversize.whl is 100000001 bytes"):
+    with pytest.raises(SystemExit, match=f"oversize.whl is {MAX_BYTES + 1} bytes"):
         refuse_oversize([{"path": str(tmp_path / "oversize.whl"), "bytes": MAX_BYTES + 1}], MAX_BYTES)
 
 

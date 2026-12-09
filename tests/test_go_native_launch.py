@@ -405,7 +405,7 @@ def test_failed_native_stage_reports_action_and_keeps_details(
 def allow_launch_resources(monkeypatch):
     from types import SimpleNamespace
     from woof import doctor
-    monkeypatch.setattr(doctor, "_cuda_headers_check", lambda **kwargs: SimpleNamespace(status="verified"))
+    monkeypatch.setattr(doctor, "_cuda_headers_check", lambda **kwargs: SimpleNamespace(status="verified", brief=None, detail=""))
     monkeypatch.setattr(go_cli, "memory_gate", lambda *a, **k: {
         "verdict": "fits", "refuse": False, "warn": False})
     monkeypatch.setattr(go_cli, "geography_refusal", lambda *a, **_: None)

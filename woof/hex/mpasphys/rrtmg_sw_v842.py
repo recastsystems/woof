@@ -11,6 +11,7 @@ This module compiles its own source and options, leaving the legacy backend
 untouched. Source comparison is recorded in the lane source-diff receipt.
 """
 from __future__ import annotations
+from woof.hex import physics_training_smooth as _smooth
 from woof.hex.device_memory_release import shared_card_memory
 
 
@@ -35,9 +36,10 @@ COMPILE_OPTIONS = ("-std=c++17", "--ftz=false", "--fmad=false",
 
 
 # MPAS mpas_atmphys_rrtmg_swinit.F:70-1194, complete native SW table input.
-def load_shortwave_resources(packet, device):
+def load_shortwave_resources(packet, device, *, engine_class=None):
     """Load a pinned table packet through Rust into this slot's CUDA engine."""
     import hashlib
+    import os
     from pathlib import Path
     import tempfile
     paths = {}
@@ -54,8 +56,18 @@ def load_shortwave_resources(packet, device):
     cache = Path(packet["cache_root"]).resolve()
     cache.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="rrtmg-sw-", dir=cache)) / "decoded"
-    return MPASShortwave.from_mpas_data(paths["data"], decoder=paths["decoder"],
-                                      decoded_directory=directory)
+    if engine_class is None:
+        engine_class = MPASShortwave
+    engine = engine_class.from_mpas_data(paths["data"], decoder=paths["decoder"],
+                                        decoded_directory=directory)
+    if os.environ.get("WOOF_HEX_RRTMG_SW_HOST_TABLE") == "1":
+        from .. import time_ledger
+        from ..pinned_array import PinnedDeviceArray
+
+        engine._host_tab = PinnedDeviceArray(engine.tab_gpu)
+        engine.tab_gpu = None
+        time_ledger.emit("prep.native.rrtmg_host.sw", attrs={"host_bytes": engine._host_tab.nbytes})
+    return engine
 
 
 # MPAS mpas_atmphys_driver_radiation_sw.F:355-624,874-948.
@@ -73,8 +85,8 @@ def bind_native_pools(provider, call):
     sounding["cldfra3d"] = diag["cldfrac"][:nl]
     diagnosed = call.options["config_microp_re"] and call.options["config_microp_scheme"] in (
         "mp_thompson", "mp_thompson_aerosols", "mp_wsm6")
-    for name in ("re_cloud", "re_ice", "re_snow"):
-        sounding[name] = diag[name][:nl] if diagnosed else provider.cp.zeros_like(sounding["p3d"])
+    if diagnosed:
+        sounding.update((name, diag[name][:nl]) for name in ("re_cloud", "re_ice", "re_snow"))
     sounding.update(p8w=prepared["pres2_hyd_p"][:nl + 1], t8w=prepared["t2_p"][:nl + 1])
     scalars, constants = provider["scalar_state"], provider["constants"]
     # MPAS mpas_atmphys_manager.F:28-30, exported through native table ABI.
@@ -112,7 +124,7 @@ def shortwave_slot(call):
     engine = pools["rrtmg_sw_engine"]
     sounding = pools["radiation_sw_input"]
     diag, sfc, mesh = (pools[n] for n in ("diag_physics", "sfc_input", "mesh"))
-    fields = {n: sounding[n][:, :nc] for n in FIELD_NAMES}
+    fields = {n: sounding[n][:, :nc] for n in FIELD_NAMES if n in sounding}
     surface = {"albedo": diag["sfc_albedo"][:nc], "tsk": sfc["skintemp"][:nc]}
     surface.update({n: sfc[n][:nc] for n in ("snow", "xice", "xland")})
     options = dict(sounding["controls"])
@@ -213,6 +225,7 @@ class MPASShortwave(CudaSW):
         record_module("woof.hex.mpasphys.rrtmg_sw_v842:rrtmg_sw", source=code,
                       options=self._shape_options, module=self.module)
         self.tab_gpu = cp.asarray(packed)
+        self._host_tab = None
         if plans is not None:
             self._initialize_raw(raw_coefficients, plans)
         self.ngb_gpu = cp.asarray(np.asarray(self.tab.ngb, dtype=np.int32))
@@ -317,12 +330,12 @@ class MPASShortwave(CudaSW):
                      (self.tab_gpu[static_start:exp_start],))
         launch("mpas_sw_exp_table", 10001, (self.tab_gpu[exp_start:],))
 
-    def _array(self, name, value, shape, dtype=None):
+    def _array(self, name, value, shape, dtype=None, *, contiguous=True):
         cp = self.cp
         dtype = cp.float32 if dtype is None else dtype
         if not isinstance(value, cp.ndarray) or value.dtype != dtype or value.shape != shape:
             raise ValueError(f"{name}: expected device {dtype} array with shape {shape}")
-        return cp.ascontiguousarray(value)
+        return cp.ascontiguousarray(value) if contiguous else value
 
     def _launch(self, name, count, args):
         if count:
@@ -605,12 +618,13 @@ class MPASShortwave(CudaSW):
         cp = self.cp
         nc, nz = fields["p3d"].shape
         nl = nz + 1
-        f = cp.stack([self._array(n, fields[n], (nc, nz)) for n in FIELD_NAMES])
+        f = cp.empty((len(FIELD_NAMES), nc, nz), dtype=cp.float32)
+        cp.stack([self._array(name, fields[name], (nc, nz), contiguous=False)
+                  for name in FIELD_NAMES], out=f)
         s = cp.stack([self._array(n, surface[n], (nc,)) for n in SURFACE_NAMES])
         if consume_fields:
-            # The caller hands over its transposed copies (radiation_sw_from_MPAS): once stacked they are
-            # not read again, so they are not held through the sunlit batches (global16 hex-fit16
-            # 2026-11-06: 309 MiB at x1.163842, held at the run's live peak). Same words, shorter lifetime.
+            # The caller hands over the sounding. The per-field views are
+            # finished once the prep kernel's input is packed.
             fields.clear()
         p8w = self._array("p8w", p8w, (nc, nz + 1))
         t8w = self._array("t8w", t8w, (nc, nz + 1))
@@ -675,11 +689,17 @@ class MPASShortwave(CudaSW):
             # same verdicts in the same order (woof.core.deferred_device_checks). THE BREAKAGE
             # THIS PREVENTS: each chunk's guard reads were full stream syncs (G2).
             from woof.core.deferred_device_checks import deferred as _deferred_guards
+            engine = self
+            if self._host_tab is not None:
+                from copy import copy
+
+                engine = copy(self)
+                engine.tab_gpu = self._host_tab.upload()
             with _deferred_guards():
-                self._sunlit_batches(day, nd, width, layers, interfaces, height, s, sources, nz, nl,
-                                     cldovrlp, idcor, julday, cloudflag, iceflag, solcon,
-                                     cosine, column_chunk, profiles, direct, heat, mcica_seed)
-            del sources
+                engine._sunlit_batches(day, nd, width, layers, interfaces, height, s, sources, nz, nl,
+                                       cldovrlp, idcor, julday, cloudflag, iceflag, solcon,
+                                       cosine, column_chunk, profiles, direct, heat, mcica_seed)
+            del engine, sources
             # The batched chain's workspace is used on radiation calls only;
             # hand it back so it is not held through the steps in between
             # (engine CudaSW.release_scratch; every take slot is written
@@ -698,6 +718,8 @@ class MPASShortwave(CudaSW):
                         profiles, direct, heat, mcica_seed=None):
         """MPAS module_ra_rrtmg_sw.F:10026-10664: the sunlit wrapper batches of rrtmg_swrad."""
         cp = self.cp
+        smooth = _smooth.current()
+        training_group = smooth.radiation_call("sw", nz) if smooth is not None and 1 <= cldovrlp <= 5 else None
         for first in range(0, nd, width):
             cols = day[first:first + width]
             n = int(cols.size)
@@ -707,6 +729,9 @@ class MPASShortwave(CudaSW):
                                     cp.ascontiguousarray(height[cols]),
                                     cp.ascontiguousarray(s[0, cols]),
                                     None if mcica_seed is None else mcica_seed.take(cols))
+            if training_group is not None:
+                smooth.radiation(cp, "sw", tuple(m[:4]), (l[9], l[10], l[11]), cols,
+                                 group=training_group, fraction=l[8])
             optics = None
             if sources is not None:
                 # MPAS module_ra_rrtmg_sw.F:10562-10572 copies only model
@@ -741,6 +766,9 @@ class MPASShortwave(CudaSW):
             del cols, l, it, m, optics, albedo, out
 
     # MPAS module_ra_rrtmg_sw.F:9625-9649, Earth/Sun orbital factor.
+        if training_group is not None:
+            training_group.finish()
+
     def earth_sun(self, idn):
         out = self.cp.empty(1, dtype=self.cp.float32)
         self._launch("mpas_sw_earth_sun", 1, (np.int32(idn), out))
@@ -855,14 +883,14 @@ class MPASShortwave(CudaSW):
         cp = self.cp
         nc = int(lat_cell.size)
         degrad = np.float32(options["degrad"])
-        converted = {n: cp.ascontiguousarray(a.T) for n, a in fields.items()}
+        converted = {n: a.T for n, a in fields.items()}
         surfaces = dict(surface)
         surfaces["xlat"] = cp.ascontiguousarray(lat_cell / degrad)
         surfaces["xlong"] = cp.ascontiguousarray(lon_cell / degrad)
         diagnosed = config_microp_re and microp_scheme in ("mp_thompson", "mp_thompson_aerosols", "mp_wsm6")
         if not diagnosed:
-            for name in ("re_cloud", "re_ice", "re_snow"):
-                converted[name] = cp.zeros_like(converted["p3d"])
+            radius = cp.broadcast_to(cp.zeros((), dtype=cp.float32), converted["p3d"].shape)
+            converted.update(dict.fromkeys(("re_cloud", "re_ice", "re_snow"), radius))
         if microp_scheme == "mp_thompson_aerosols":
             if nwfa is None or nifa is None or ht is None or aerosol_qv is None:
                 raise ValueError("MPAS Thompson aerosol driver requires nwfa, nifa, unmodified qv_p and zgrid surface height")

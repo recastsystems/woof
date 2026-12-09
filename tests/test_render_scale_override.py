@@ -43,5 +43,20 @@ def test_rows_reach_the_environment_and_a_ladder_file_is_made_absolute(tmp_path,
 
 
 def test_the_renderer_contract_names_the_new_flags():
+    assert ("\tgpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder\t"
+            in rustwx.RENDERER_ABI_MARKER)
     assert rustwx.RENDERER_ABI_MARKER.endswith(
-        "\tgpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder")
+        "\tgpuwm-rw-wrfbatch-observed-radar-v1\t--radar-volumes\t"
+        "obs_radar_lowest_tilt\tobs_radar_composite")
+
+
+def test_radar_volumes_reach_the_environment_as_absolute_paths(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "radar").mkdir()
+    args = _parse("--products", "var:obs_radar_composite", "--radar-volumes", "radar",
+                  "--radar-volumes", "a.gz;b.gz")
+    assert args.radar_volumes == ["radar", "a.gz;b.gz"]
+    env = rustwx.radar_volumes_env(args.radar_volumes)
+    assert env[rustwx.RADAR_VOLUMES_ENV] == ";".join(
+        str((tmp_path / name).resolve()) for name in ("radar", "a.gz", "b.gz"))
+    assert rustwx.radar_volumes_env(None) == {}

@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 import multiprocessing
 import os
 from woof.hex import card_queue
@@ -1502,7 +1503,15 @@ def _initialize_worker(bundle, ledger):
     _BUNDLE, _LEDGER = bundle, ledger
 
 
+def _is_out_of_memory(error) -> bool:
+    text = f"{type(error).__name__} {error}".lower().replace(" ", "").replace("_", "")
+    return "outofmemory" in text or "memoryallocation" in text
+
+
 def _worker(deck_name):
+    """One deck on the card. Returns (record, capability, memory): memory names the card's free bytes when the deck
+    started and the bytes it held; a deck that runs out of card memory returns record None and the error, so the
+    caller can run it again alone."""
     deck = next(deck for deck in DECKS if deck.name == deck_name)
     attrs = {"deck": deck.name, "kernels": list(deck.kernels)}
     _emit("prep.deck", "begin", attrs)
@@ -1511,14 +1520,58 @@ def _worker(deck_name):
         import cupy as cp
         capability = require_cuda(min_compute=(12, 0))
         _BUNDLE.cp = cp
-        return _run_deck(deck, _BUNDLE, KernelCache(capability=capability)), capability
+        free_at_start, total = (int(v) for v in cp.cuda.runtime.memGetInfo())
+        try:
+            record = _run_deck(deck, _BUNDLE, KernelCache(capability=capability))
+        except Exception as error:
+            if not _is_out_of_memory(error):
+                raise
+            return None, capability, {"deck": deck.name, "free_at_start": free_at_start, "total": total,
+                                      "out_of_memory": f"{type(error).__name__}: {error}"}
+        cp.cuda.Device().synchronize()
+        free_at_end = int(cp.cuda.runtime.memGetInfo()[0])
+        held = max(free_at_start - free_at_end, int(cp.get_default_memory_pool().total_bytes()))
+        return record, capability, {"deck": deck.name, "free_at_start": free_at_start, "total": total, "held": held}
     finally:
         _emit("prep.deck", "end", attrs)
 
 
+def _pool(bundle, ledger, method, workers, names):
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context(method),
+            initializer=_initialize_worker, initargs=(bundle, ledger)) as pool:
+        return list(pool.map(_worker, names))
+
+
+def _run_sized(bundle, ledger, method, names):
+    """How many decks share the card is read from the card (``--workers 0``, the default). The first deck runs alone;
+    the bytes it held, a quarter more for each process's own context and pool slack, price the others against the free
+    memory it saw. A deck that runs out of card memory beside others runs again alone. Until 0.7.4 eight decks always
+    started at once, and a CONUS 3 km cull (2,295,995 cells) ran out of a 96 GB card's memory."""
+    done = {names[0]: _pool(bundle, ledger, method, 1, names[:1])[0]}
+    rest, workers = names[1:], 1
+    if rest and done[names[0]][0] is not None:
+        memory = done[names[0]][2]
+        per = memory["held"] + memory["held"] // 4
+        workers = max(1, min(len(rest), memory["free_at_start"] // per if per > 0 else len(rest)))
+        print(f"contract: {workers} deck process(es) at once: the first deck held {memory['held'] / 2**30:.1f} GiB of "
+              f"the {memory['free_at_start'] / 2**30:.1f} GiB free", flush=True)
+        try:
+            done.update(zip(rest, _pool(bundle, ledger, method, workers, rest)))
+        except BrokenProcessPool as error:
+            print(f"contract: a deck process ended ({error}); the unfinished decks run one at a time", flush=True)
+        again = [name for name in rest if name not in done or (workers > 1 and done[name][0] is None)]
+        if again:
+            print(f"contract: {', '.join(again)} run again, each alone on the card", flush=True)
+        for name in again:
+            done[name] = _pool(bundle, ledger, method, 1, [name])[0]
+    return [done[name] for name in names if name in done], workers
+
+
 def run_selected(bundle, selected, workers, ledger):
-    if workers < 1:
-        raise ValueError("--workers must be positive")
+    """Run the selected decks; returns (records, capability, deck processes at once). ``workers`` 0 sizes the count by
+    the card's free memory (``_run_sized``); a positive count is used as given."""
+    if workers < 0:
+        raise ValueError("--workers must be 0 (sized by the card's free memory) or positive")
     if not selected:
         raise ValueError("no contract decks selected")
     _emit("prep.references", "begin", {})
@@ -1529,15 +1582,19 @@ def run_selected(bundle, selected, workers, ledger):
     # No CUDA API has run in the parent. Linux fork shares the prepared bundle;
     # spawn transports the same bundle on platforms without fork.
     method = "fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn"
+    names = [deck.name for deck in selected]
     if workers == 1:
         _initialize_worker(bundle, ledger)
-        results = [_worker(deck.name) for deck in selected]
+        results = [_worker(name) for name in names]
+    elif workers > 1:
+        workers = min(workers, len(names))
+        results = _pool(bundle, ledger, method, workers, names)
     else:
-        with ProcessPoolExecutor(max_workers=min(workers, len(selected)),
-                mp_context=multiprocessing.get_context(method),
-                initializer=_initialize_worker, initargs=(bundle, ledger)) as pool:
-            results = list(pool.map(_worker, (deck.name for deck in selected)))
-    return [record for record, _ in results], results[0][1]
+        results, workers = _run_sized(bundle, ledger, method, names)
+    for record, _, memory in results:
+        if record is None:
+            raise RuntimeError(f"contract deck {memory['deck']} ran out of card memory: {memory['out_of_memory']}")
+    return [record for record, _, _ in results], results[0][1], workers
 
 
 def main() -> int:
@@ -1549,8 +1606,9 @@ def main() -> int:
     parser.add_argument("--lbc-dir", default=None)
     parser.add_argument("--out", required=True)
     parser.add_argument("--decks", default=None)
-    parser.add_argument("--workers", type=int, default=8,
-                        help="independent deck processes (default: 8)")
+    parser.add_argument("--workers", type=int, default=0,
+                        help="deck processes at once (default 0: as many as the card's free memory holds, "
+                             "priced by the first deck)")
     parser.add_argument("--host-reference-dir", type=Path,
                         help="verified CPU references prepared outside the card hold")
     parser.add_argument("--prepare-host-only", action="store_true",
@@ -1635,7 +1693,7 @@ def main() -> int:
     if args.host_reference_dir is not None:
         from .contract_host_snapshot import load
         load(bundle, selected, args.host_reference_dir)
-    records, capability = run_selected(bundle, selected, args.workers, _LEDGER)
+    records, capability, workers_used = run_selected(bundle, selected, args.workers, _LEDGER)
     covered: set[str] = set()
     for deck in selected:
         covered.update(deck.kernels)
@@ -1657,7 +1715,7 @@ def main() -> int:
     receipt = {
         "schema": "mpas-port.cuda-regional-contract/v1",
         "wall_seconds": round(time.perf_counter() - started, 3),
-        "workers": min(args.workers, len(selected)),
+        "workers": workers_used,
         # The ledger block.  Flat, at the top level, and named for what it
         # asserts rather than for where it came from: these are the fields
         # regional_admission reads when a cull presents its own deck instead

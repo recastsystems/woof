@@ -834,6 +834,13 @@ def apply_to_experiment(text: str, request: Mapping[str, Any], *, load: bool = T
     known = _run_fields()
     full = {key: value for key, value in settings.items() if key in known and value is not None}
     changed = _changed(base, settings)
+    # A cumulus the request chooses is written where the file's grids state
+    # one, even when the base suite already runs it: a 3 km file's base is
+    # the storm-scale suite, whose cumulus is off, so "cumulus off" was no
+    # change from the base and the root's own cu_physics = 1 kept running.
+    chosen = request.get("choices") or {}
+    if "cumulus" in chosen or "cu_physics" in (request.get("settings") or {}):
+        changed.update({key: full[key] for key in _NEST_CUMULUS if key in full})
     document = tomllib.loads(text)
     shared = document.get("shared") or {}
     tables = document.get("domain") or []

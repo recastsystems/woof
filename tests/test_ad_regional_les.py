@@ -177,29 +177,22 @@ def test_the_les_family_names_where_it_was_proven_and_refuses_elsewhere(monkeypa
     monkeypatch.setattr(kernels, "card_arch", no_card)
     assert session.require_proven_families(reg_cfg) is None
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
-    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
-    assert session.require_proven_families(les_cfg) == "sm_89"        # runs and warns since 3.0.10
+    kernels._UNMEASURED_NOTED.clear()
+    assert session.require_proven_families(les_cfg) == "sm_89"
     assert session.require_proven_families(les_cfg, allow_unproven_arch=True) == "sm_89"
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
     assert session.require_proven_families(les_cfg) == "sm_120"
-    # a CUDA major its gates did not pass under on this architecture is refused by name as well
+    # a CUDA major its gates did not pass under on this architecture is one line as well
     monkeypatch.setattr(proven, "nvrtc_major", lambda: 12)
-    with pytest.raises(kernels.UnprovenArchitecture, match=r"large-eddy.*CUDA 13.*CUDA 12"):
-        session.require_proven_families(les_cfg)
+    assert session.require_proven_families(les_cfg) == "sm_120"
     assert session.require_proven_families(les_cfg, allow_unproven_arch=True) == "sm_120"
 
 
-def test_the_doors_build_the_case_on_an_unchecked_architecture(monkeypatch):
-    """3.0.9 refused the case before building it; since 3.0.10 the door goes on to build it."""
+def test_the_doors_do_not_refuse_an_unmeasured_architecture(monkeypatch):
     from woof.ad import kernels
-    from woof.ad.regional import cases as C, door, gates, proven, session
+    from woof.ad.regional import cases as C, door, gates, proven
     monkeypatch.setattr(proven, "proven_on", lambda fam: ("sm_120",) if fam == "les" else ())
     monkeypatch.setattr(proven, "proven_with", lambda fam, arch: None)
-    # The door attaches the recorder before it builds the case. The real attach() refuses a process that has already
-    # loaded kernels (any earlier GPU test in the same pytest process) and, in a fresh one, would leave a recorder
-    # attached for every later test; this test is about the architecture check, so attach is recorded, not run.
-    attached = []
-    monkeypatch.setattr(session, "attach", lambda **k: attached.append(k))
 
     class Built(Exception):
         pass
@@ -209,11 +202,13 @@ def test_the_doors_build_the_case_on_an_unchecked_architecture(monkeypatch):
     monkeypatch.setattr(C, "build_case", built)
     monkeypatch.setattr(gates, "_adjoint_test", built)
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
-    with pytest.raises(Built):
-        door.sensitivity("les48-smag-thompson", 1, "w")
-    assert attached == [{"allow_unproven_arch": False}]
-    with pytest.raises(Built):
-        gates.adjoint_test("les48-smag-kessler", (1,))
+    # Past the architecture each door goes on to build its case (or, on a
+    # CPU-only host, to ask the card): anything but the architecture refusal.
+    for call in (lambda: door.sensitivity("les48-smag-thompson", 1, "w"),
+                 lambda: gates.adjoint_test("les48-smag-kessler", (1,))):
+        with pytest.raises(Exception) as caught:
+            call()
+        assert not isinstance(caught.value, kernels.UnprovenArchitecture), caught.value
     with pytest.raises(ValueError, match="no large-eddy stabiliser"):
         door.sensitivity("les48-smag-thompson", 1, "w", sgs_k_scale=2)
 
@@ -337,10 +332,11 @@ def test_the_one_step_rule_does_not_judge_a_failure_the_limiter_makes_on_a_large
     assert sorted(zip(*np.nonzero(m))) == [(0, 3), (2, 0), (2, 4), (3, 3)]
 
 
-def test_rain_water_with_kessler_is_refused_by_name_as_seed_and_response(monkeypatch):
-    # Breakage it prevents: a rain-water gradient handed out with Kessler while one step of it reads a steady 2 to 5 %
-    # off finite differences on clean columns (les.RAIN_WATER_REASON); the rest of the Kessler configuration runs,
-    # the door refuses a qr measure before the 400-step spin-up is built, and the gates measure it (rain_water="allow").
+def test_rain_water_with_kessler_runs_with_one_line_and_can_still_be_refused(monkeypatch, capsys):
+    # One step of the Kessler qr gradient reads 2 to 5 % off finite differences on clean columns with no
+    # consistent sign while every kernel passes its own check (les.RAIN_WATER_REASON): the same kind and size of
+    # gap the TKE and Thompson cloud-water rows ship with.  It runs by default with one line quoting the
+    # measurement; rain_water="refuse" still refuses it by name.
     import inspect
     from woof.ad.regional import cases as C, door, gates, session
     from woof.ad.regional.suite import RefusedOption
@@ -350,18 +346,22 @@ def test_rain_water_with_kessler_is_refused_by_name_as_seed_and_response(monkeyp
     les.refuse_les_seeds({"u": 1, "thp": 1}, rain_water="refuse")
     g = {"u": 1, "qr": 2}
     assert les.les_responses(g, tke="allow", rain_water="refuse") == {"qr": les.RAIN_WATER_REASON} and sorted(g) == ["u"]
-    assert inspect.signature(session.Adjoint).parameters["rain_water"].default == "refuse"
+    assert inspect.signature(session.Adjoint).parameters["rain_water"].default == "allow"
     assert 'rain_water="allow"' in inspect.getsource(gates._adj)
-    # the one-step gate names the Kessler qr row refused by name, as the regional REFUSED_BY_NAME rows are
     assert "les.RAIN_WATER_REASON" in inspect.getsource(gates._g3_clean)
-    # only Kessler's large-eddy rows apply it (the session sets rain_water to "allow" elsewhere)
     assert "int(getattr(cfg, \"mp_physics\", 0)) == 1" in inspect.getsource(session.Adjoint.__init__)
 
+    class Built(Exception):
+        pass
+
     def built(*a, **k):
-        raise AssertionError("the case was built before rain water was refused")
+        raise Built()
     monkeypatch.setattr(C, "build_case", built)
-    with pytest.raises(RefusedOption, match="rain water"):
+    les._RAIN_NOTED.clear()
+    with pytest.raises(Exception) as caught:
         door.sensitivity("les48-tke-kessler", 1, "qr")
+    assert not isinstance(caught.value, RefusedOption), caught.value
+    assert "rain water (qr) with Kessler" in capsys.readouterr().err
 
 def test_les_responses_are_weighted_by_the_stored_total_field():
     import types

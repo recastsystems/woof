@@ -342,11 +342,17 @@ RESOLVED: dict[str, tuple[str, str]] = {
     # face cache moved both launchers 89 lines down; the registry now cites
     # :1579 and :1677.  Anchors unchanged.)
     # (3.0.9 opt-in speed fold: five lines added above both launchers; the
-    # registry now cites :1584 and :1682.  Anchors unchanged.)
-    "woof/core/dycore.py:1584": (
+    # registry now cites :1585 and :1683 after the 3.0.11 refusal fold.  Anchors unchanged.)
+    # (3.0.12 fold: the merged dycore changes moved both launchers eight lines down;
+    # the registry now cites :1593 and :1691.  Anchors unchanged.)
+    # (3.0.13 merge: the merged dycore changes moved both launchers nine lines down;
+    # the registry now cites :1602 and :1700.  Anchors unchanged.)
+    # (3.0.14 fold N1: the eager deformation launcher above them moved both launchers down;
+    # the registry now cites :1627 and :1724.  Anchors unchanged.)
+    "woof/core/dycore.py:1627": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=2:"),
-    "woof/core/dycore.py:1682": (
+    "woof/core/dycore.py:1724": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=3:"),
 }

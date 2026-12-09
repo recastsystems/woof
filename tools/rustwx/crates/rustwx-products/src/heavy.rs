@@ -194,7 +194,7 @@ pub fn render_heavy_map_group(
             family_slug,
             field.artifact_slug()
         ));
-        let request = build_weather_map_request(
+        let mut request = build_weather_map_request(
             grid,
             projected,
             field,
@@ -203,6 +203,8 @@ pub fn render_heavy_map_group(
             Some(subtitle_left.to_string()),
             subtitle_right(field),
         )?;
+        // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+        crate::plot_design::apply_user_scale(field.artifact_slug(), &mut request);
         render_ms += save_png_profile(&request, &output_path)?.total_ms;
         outputs.push(HeavyRenderedArtifact {
             product: field.artifact_slug().to_string(),

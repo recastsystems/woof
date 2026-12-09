@@ -194,9 +194,11 @@ def test_the_card_table_prices_on_the_limited_area_row_with_the_models_own_margi
     assert small["budget_basis"] == "--vram-gib"
 
 
-def test_an_unmeasured_card_is_refused_by_name() -> None:
+def test_an_unmeasured_card_is_priced_as_derived_and_an_unknown_spelling_is_refused() -> None:
+    # 0.7.4: a card with no measured row is priced from its published properties (DERIVED_CARDS); it was refused
+    assert mesh_point.resolve_card("a100")["admission_card"] == "a100-80gb"
     with pytest.raises(PointPlanRefusal) as refusal:
-        mesh_point.resolve_card("h100")
+        mesh_point.resolve_card("not-a-card")
     assert "not a card this plan can price" in str(refusal.value)
     assert mesh_point.resolve_card("10gb")["generator_card"] is None
 

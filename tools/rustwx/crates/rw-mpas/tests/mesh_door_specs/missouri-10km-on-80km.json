@@ -1,0 +1,18 @@
+{
+  "background_km": 80.0,
+  "name": "ask 10000m cap at 38.5000N -93.0000E on 80km",
+  "regions": [
+    {
+      "shape": {
+        "center_deg": [
+          38.5,
+          -93.0
+        ],
+        "kind": "cap",
+        "radius_km": 800.0
+      },
+      "spacing_km": 10.0,
+      "transition_km": 180.0
+    }
+  ]
+}

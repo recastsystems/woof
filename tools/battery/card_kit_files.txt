@@ -1,0 +1,16 @@
+# The test files a run on rented cards takes: the split-run, nesting, stage-exchange, radiation-halo, seam and
+# Noah-MP graph tests that need one or more real cards, and the free-threaded interpreter tests (one of them starts
+# a two-card split).  tools/battery/pack_card_tests.py packs these with every helper and manifest they reach that
+# an installed package does not carry; `--check` fails naming a missing one.
+tests/test_stage_exchange_gpu.py
+tests/test_ranked_nesting_gpu.py
+tests/test_ranked_radiation_halo_gpu.py
+tests/test_ranked_health_ledger_gpu.py
+tests/test_noahmp_cuda_graph.py
+tests/test_noahmp_runtime.py
+tests/test_lbc_weights_pinned_upload_gpu.py
+tests/test_ranked_located_refresh_gpu.py
+tests/test_ranked_live_dt_no_sync_gpu.py
+tests/test_seam_band_table_reuse_gpu.py
+tests/test_free_threading.py
+tests/test_multicard_async_health_cfl_gpu.py

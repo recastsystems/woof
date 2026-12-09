@@ -94,6 +94,24 @@ def test_the_rank_gate_admits_the_60km_globe_on_a_16_gb_card(monkeypatch, tmp_pa
     assert written["required_bytes"]["0"] == record["required_bytes"][0]
 
 
-def test_the_rank_gate_still_refuses_with_a_footprint_option(monkeypatch, tmp_path):
-    with pytest.raises(ValueError, match="card 0 needs"):
-        ma.admit(_door(monkeypatch, tmp_path, physics_namelist="namelist.atmosphere"))
+def test_the_rank_gate_runs_with_a_footprint_option_on_one_line(monkeypatch, tmp_path, capsys):
+    """0.7.3: a footprint option takes the legacy (unmeasured) row, whose price above the free memory is a line,
+    not a refusal (two such prices of record refused runs that fit)."""
+    record = ma.admit(_door(monkeypatch, tmp_path, physics_namelist="namelist.atmosphere"))
+    assert record["card_pricing"][0]["row"] == "legacy per-card row"
+    assert "from an unmeasured row" in capsys.readouterr().out
+
+
+def test_the_rank_gate_prices_one_context_s_stochastic_arrays(monkeypatch, tmp_path):
+    """THE BREAKAGE (2026-12-07): a one-member run with and without --sppt
+    --skeb wrote the same required_bytes; the stochastic arrays (4.2 GB at 2.2 M cells) went unpriced here."""
+    from woof.hex.forecast_door import stochastic_array_bytes
+
+    plain = ma.admit(_door(monkeypatch, tmp_path / "plain"))
+    options = json.dumps({"sppt": True, "skeb": True})
+    armed = ma.admit(_door(monkeypatch, tmp_path / "armed", stochastic=options))
+    extra = stochastic_array_bytes(CELLS60, options, levels=LEVELS)
+    assert extra > 0 and armed["required_bytes"][0] == plain["required_bytes"][0] + extra
+    # off is off: an explicit disabled block prices nothing
+    off = ma.admit(_door(monkeypatch, tmp_path / "off", stochastic=json.dumps({"sppt": False, "skeb": False})))
+    assert off["required_bytes"][0] == plain["required_bytes"][0]

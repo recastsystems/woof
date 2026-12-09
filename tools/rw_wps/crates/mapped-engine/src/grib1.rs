@@ -32,6 +32,7 @@ use grib_core::grib1::{Grib1File, Grib1Message, GridType};
 use ndarray::{ArrayD, IxDyn};
 
 use crate::grib::{embedded_valid_time, GribRecord};
+use crate::model::GridDeclaration;
 use crate::refusal::{decode_failed, python_bytes_repr, Result};
 
 /// Scanning-mode bit 3: adjacent points in the j direction are consecutive.
@@ -115,6 +116,10 @@ pub fn validate_grib1_envelopes(bytes: &[u8], label: &str) -> Result<usize> {
 struct FileGrid {
     nx: usize,
     ny: usize,
+    /// The published message shape; larger than `nx` x `ny` only when the
+    /// mapping declares the first `nx` x `ny` points of a Lambert grid.
+    full_nx: usize,
+    full_ny: usize,
     latitude: Vec<f64>,
     longitude: Vec<f64>,
     fingerprint: String,
@@ -154,8 +159,166 @@ fn latlon_shape_and_scan(message: &Grib1Message, subject: &str) -> Result<(usize
     }
 }
 
+/// A message's `(ny, nx, scan)` on the grid the mapping declares: a
+/// regular latitude/longitude grid (type 0) when it declares none, or a
+/// Lambert conformal grid (type 3) when it declares `lambert_conformal`.
+fn shape_and_scan(
+    message: &Grib1Message,
+    subject: &str,
+    declaration: &GridDeclaration,
+) -> Result<(usize, usize, u8)> {
+    if !declaration.is_lambert() {
+        return latlon_shape_and_scan(message, subject);
+    }
+    match message.gds.as_ref().map(|gds| &gds.grid_type) {
+        Some(GridType::LambertConformal {
+            nx,
+            ny,
+            scanning_mode,
+            ..
+        }) => Ok((*nx as usize, *ny as usize, *scanning_mode)),
+        _ => Err(decode_failed(format!(
+            "the mapping declares a lambert_conformal source grid, which \
+             requires GRIB1 grid type 3; {subject} is not on one"
+        ))),
+    }
+}
+
+/// WMO GRIB1 table 2 vector components: u (33) and v (34) of the wind.
+const WMO_WIND_COMPONENTS: [u8; 2] = [33, 34];
+
+/// A wind component's basis (resolution flag bit 0x08: grid-relative) is
+/// the one the mapping declares.  THE BREAKAGE THIS PREVENTS: NARR's u/v
+/// are earth-relative (flag 0x00) on a Lambert grid where grid-relative
+/// winds are common; read under the other basis every wind would be
+/// turned by up to about 50 degrees at the grid's edges.
+fn require_declared_wind_basis(
+    message: &Grib1Message,
+    subject: &str,
+    declaration: &GridDeclaration,
+) -> Result<()> {
+    if !declaration.is_lambert() || !WMO_WIND_COMPONENTS.contains(&message.pds.parameter) {
+        return Ok(());
+    }
+    let Some(GridType::LambertConformal { resolution_flags, .. }) =
+        message.gds.as_ref().map(|gds| &gds.grid_type)
+    else {
+        return Ok(());
+    };
+    let grid_relative = resolution_flags & 0x08 != 0;
+    if grid_relative != declaration.rotates_winds() {
+        return Err(crate::refusal::grid_mismatch(format!(
+            "{subject} is a wind component whose basis is {}, but the mapping              declares {}",
+            if grid_relative { "grid relative" } else { "earth relative" },
+            declaration.wind_basis
+        )));
+    }
+    Ok(())
+}
+
+/// Longitudes compared on the circle: GRIB1 writes -145.5 where the
+/// declaration (GRIB2's vocabulary) writes 214.5.
+fn same_longitude(a: f64, b: f64, tolerance: f64) -> bool {
+    let difference = (a - b).rem_euclid(360.0);
+    difference <= tolerance || 360.0 - difference <= tolerance
+}
+
+/// The declared Lambert grid, checked against the GRIB1 grid description
+/// (type 3) of the grid-defining message, number by number.
+///
+/// GRIB1 stores angles in millidegrees, so angles compare at 1e-3 degree;
+/// lengths are whole metres in both editions and compare at 0.5 m.  THE
+/// BREAKAGE THIS PREVENTS: NARR (AWIPS grid 221) and RAP awip32 share one
+/// declared grid; a GRIB1 object on any other Lambert grid would otherwise
+/// be placed on the declared one and every value would land in the wrong
+/// place without a word.
+fn require_declared_lambert(
+    message: &Grib1Message,
+    subject: &str,
+    declaration: &GridDeclaration,
+) -> Result<()> {
+    let parameters = declaration
+        .parameters
+        .as_ref()
+        .expect("lambert declarations carry parameters");
+    let Some(GridType::LambertConformal {
+        nx,
+        ny,
+        la1,
+        lo1,
+        resolution_flags,
+        lov,
+        dx,
+        dy,
+        scanning_mode,
+        latin1,
+        latin2,
+        ..
+    }) = message.gds.as_ref().map(|gds| &gds.grid_type)
+    else {
+        return Err(decode_failed(format!(
+            "{subject} is not on a Lambert conformal GRIB1 grid (type 3)"
+        )));
+    };
+    let mut mismatched: Vec<String> = Vec::new();
+    let angle = 1.0e-3;
+    let first_point_published = declaration
+        .published_first_points
+        .iter()
+        .any(|&(lat, lon)| (lat - la1).abs() <= angle && same_longitude(lon, *lo1, angle));
+    if !first_point_published {
+        if (la1 - parameters.lat1).abs() > angle {
+            mismatched.push(format!("lat1: declared {}, observed {la1}", parameters.lat1));
+        }
+        if !same_longitude(*lo1, parameters.lon1, angle) {
+            mismatched.push(format!("lon1: declared {}, observed {lo1}", parameters.lon1));
+        }
+    }
+    if !same_longitude(*lov, parameters.lov, angle) {
+        mismatched.push(format!("lov: declared {}, observed {lov}", parameters.lov));
+    }
+    for (key, observed, declared) in [
+        ("latin1", *latin1, parameters.latin1),
+        ("latin2", *latin2, parameters.latin2),
+    ] {
+        if (observed - declared).abs() > angle {
+            mismatched.push(format!("{key}: declared {declared}, observed {observed}"));
+        }
+    }
+    for (key, observed, declared) in [("dx_m", *dx, parameters.dx_m), ("dy_m", *dy, parameters.dy_m)] {
+        if (observed - declared).abs() > 0.5 {
+            mismatched.push(format!("{key}: declared {declared}, observed {observed}"));
+        }
+    }
+    // The declared grid may be the first nx x ny points of the published
+    // one (same first point, same projection): NARR publishes AWIPS grid
+    // 221 whole but holds data only in its first 338 x 246 points, so its
+    // profile declares that part and the reader keeps only it.
+    if parameters.nx < 1 || i64::from(*nx) < parameters.nx {
+        mismatched.push(format!("nx: declared {}, observed {nx}", parameters.nx));
+    }
+    if parameters.ny < 1 || i64::from(*ny) < parameters.ny {
+        mismatched.push(format!("ny: declared {}, observed {ny}", parameters.ny));
+    }
+    if *scanning_mode != 0x40 {
+        mismatched.push(format!("scan mode: declared 0x40, observed 0x{scanning_mode:02x}"));
+    }
+    // The wind basis is a property of the vector records, checked on each
+    // of them (`require_declared_wind_basis`): a fixed-field file with no
+    // winds says nothing about it, whatever its flag octet holds.
+    let _ = resolution_flags;
+    if !mismatched.is_empty() {
+        mismatched.sort();
+        return Err(crate::refusal::grid_mismatch(format!(
+            "{subject} is not on the declared lambert_conformal grid; {}",
+            mismatched.join("; ")
+        )));
+    }
+    Ok(())
+}
+
 /// `grib1_bridge::run`'s grid preamble.
-fn file_grid(file: &Grib1File, source: &str) -> Result<FileGrid> {
+fn file_grid(file: &Grib1File, source: &str, declaration: &GridDeclaration) -> Result<FileGrid> {
     // The LARGEST message defines the object's grid.  A concatenated CDO
     // object carries one-point control records; letting the first message
     // define the axes would let one of those redefine the whole file.
@@ -173,12 +336,31 @@ fn file_grid(file: &Grib1File, source: &str) -> Result<FileGrid> {
             primary.indicator.edition
         )));
     }
-    let (nx, ny, scan_mode) = latlon_shape_and_scan(primary, &subject)?;
+    let (nx, ny, scan_mode) = shape_and_scan(primary, &subject, declaration)?;
     if scan_mode & SCAN_J_CONSECUTIVE != 0 {
         return Err(decode_failed(format!(
             "GRIB1 j-consecutive scanning is unsupported; {subject} carries \
              scan mode 0x{scan_mode:02x}"
         )));
+    }
+    if declaration.is_lambert() {
+        // The projected (y, x) axes of the declared grid, exactly as the
+        // GRIB2 Lambert path takes them, so a GRIB1 and a GRIB2 product on
+        // one grid (NARR and RAP awip32) land on the same canonical axes.
+        require_declared_lambert(primary, &subject, declaration)?;
+        let (latitude, longitude) = declaration
+            .projected_axes()
+            .expect("projected declarations carry parameters");
+        let fingerprint = grid_fingerprint(&latitude, &longitude);
+        return Ok(FileGrid {
+            nx: longitude.len(),
+            ny: latitude.len(),
+            full_nx: nx,
+            full_ny: ny,
+            latitude,
+            longitude,
+            fingerprint,
+        });
     }
     let coordinates = primary.latlons().map_err(|error| {
         decode_failed(format!(
@@ -213,6 +395,8 @@ fn file_grid(file: &Grib1File, source: &str) -> Result<FileGrid> {
     Ok(FileGrid {
         nx,
         ny,
+        full_nx: nx,
+        full_ny: ny,
         latitude,
         longitude,
         fingerprint,
@@ -240,6 +424,16 @@ fn grid_fingerprint(latitude: &[f64], longitude: &[f64]) -> String {
 /// filtered it, so a control record that does not decode refuses the
 /// object rather than being quietly discarded with the rest.
 pub fn grib1_records(payload: &[u8], source: &str) -> Result<(usize, Vec<GribRecord>)> {
+    grib1_records_on(payload, source, &GridDeclaration::regular())
+}
+
+/// [`grib1_records`] on the grid the mapping declares: a regular
+/// latitude/longitude grid, or a Lambert conformal one (NARR, grid 221).
+pub fn grib1_records_on(
+    payload: &[u8],
+    source: &str,
+    declaration: &GridDeclaration,
+) -> Result<(usize, Vec<GribRecord>)> {
     let messages = validate_grib1_envelopes(payload, source)?;
     let file = Grib1File::from_bytes(payload).map_err(|error| {
         decode_failed(format!("GRIB1 parse failed for {source}: {error}"))
@@ -249,7 +443,7 @@ pub fn grib1_records(payload: &[u8], source: &str) -> Result<(usize, Vec<GribRec
             "GRIB1 input {source} contains no parsed fields"
         )));
     }
-    let grid = file_grid(&file, source)?;
+    let grid = file_grid(&file, source, declaration)?;
     // Message decode is pure per-message work over disjoint byte ranges,
     // so the messages of one object are independent.  Pre-assigned slots
     // drained in document order (`crate::threads`), so the record vector
@@ -259,7 +453,7 @@ pub fn grib1_records(payload: &[u8], source: &str) -> Result<(usize, Vec<GribRec
         file.messages
             .par_iter()
             .enumerate()
-            .map(|(index, message)| grib1_record(message, index, source, &grid))
+            .map(|(index, message)| grib1_record(message, index, source, &grid, declaration))
             .collect()
     });
     let records = crate::threads::in_order(slots)?
@@ -275,6 +469,7 @@ fn grib1_record(
     index: usize,
     source: &str,
     grid: &FileGrid,
+    declaration: &GridDeclaration,
 ) -> Result<Option<GribRecord>> {
     let subject = format!("GRIB1 message {index} in {source}");
     if message.indicator.edition != 1 {
@@ -283,7 +478,7 @@ fn grib1_record(
             message.indicator.edition
         )));
     }
-    let (nx, ny, scan_mode) = latlon_shape_and_scan(message, &subject)?;
+    let (nx, ny, scan_mode) = shape_and_scan(message, &subject, declaration)?;
     if scan_mode & SCAN_J_CONSECUTIVE != 0 {
         return Err(decode_failed(format!(
             "GRIB1 j-consecutive scanning is unsupported; {subject} carries \
@@ -299,10 +494,11 @@ fn grib1_record(
             values.len()
         )));
     }
-    if (ny, nx) != (grid.ny, grid.nx) {
+    if (ny, nx) != (grid.full_ny, grid.full_nx) {
         // A control record.  See the module header: silent by design.
         return Ok(None);
     }
+    require_declared_wind_basis(message, &subject, declaration)?;
     let pds = &message.pds;
     let reference = NaiveDate::from_ymd_opt(pds.year(), u32::from(pds.month), u32::from(pds.day))
         .and_then(|date| date.and_hms_opt(u32::from(pds.hour), u32::from(pds.minute), 0))
@@ -319,6 +515,17 @@ fn grib1_record(
         })?;
     let valid_time: NaiveDateTime =
         embedded_valid_time(reference, pds.time_unit, i64::from(pds.p1), 1)?;
+    // The declared first grid.ny x grid.nx points of a larger published
+    // Lambert grid (rows are +j, so the first rows are the southern ones).
+    let (ny, nx, values) = if (grid.ny, grid.nx) == (ny, nx) {
+        (ny, nx, values)
+    } else {
+        let mut kept = Vec::with_capacity(grid.ny * grid.nx);
+        for row in 0..grid.ny {
+            kept.extend_from_slice(&values[row * nx..row * nx + grid.nx]);
+        }
+        (grid.ny, grid.nx, kept)
+    };
     let array = ArrayD::from_shape_vec(IxDyn(&[ny, nx]), values).map_err(|error| {
         decode_failed(format!("{subject} does not fill its grid: {error}"))
     })?;
@@ -529,6 +736,68 @@ mod tests {
         message.extend_from_slice(b"7777");
         assert_eq!(message.len(), total, "the encoder must fill its envelope");
         message
+    }
+
+    /// The same message on a Lambert conformal grid (GRIB1 type 3): the
+    /// 32-octet latitude/longitude GDS swapped for the 42-octet type-3 one,
+    /// on AWIPS grid 221's numbers (NARR, RAP awip32) cut to `ni` x `nj`.
+    fn encode_lambert(spec: &MessageSpec, dx_m: u32, resolution_flags: u8) -> Vec<u8> {
+        let plain = encode(spec);
+        let mut gds = Vec::new();
+        push_u24(&mut gds, 42);
+        gds.push(0); // NV
+        gds.push(255); // PV/PL location
+        gds.push(3); // Lambert conformal
+        gds.push((spec.ni >> 8) as u8);
+        gds.push(spec.ni as u8);
+        gds.push((spec.nj >> 8) as u8);
+        gds.push(spec.nj as u8);
+        push_signed_24(&mut gds, 1_000); // La1 1.000 N
+        push_signed_24(&mut gds, -145_500); // Lo1 145.500 W (214.5 E)
+        gds.push(resolution_flags);
+        push_signed_24(&mut gds, -107_000); // LoV 107 W (253 E)
+        push_u24(&mut gds, dx_m);
+        push_u24(&mut gds, dx_m);
+        gds.push(0); // projection centre: north pole
+        gds.push(0x40); // scan: +i, +j, i consecutive
+        push_signed_24(&mut gds, 50_000); // Latin1
+        push_signed_24(&mut gds, 50_000); // Latin2
+        push_signed_24(&mut gds, -90_000); // southern pole latitude
+        push_signed_24(&mut gds, 0); // southern pole longitude
+        gds.extend_from_slice(&[0u8; 2]); // reserved, to the 42-octet length
+        assert_eq!(gds.len(), 42);
+        let mut message = Vec::new();
+        message.extend_from_slice(&plain[..36]);
+        message.extend_from_slice(&gds);
+        message.extend_from_slice(&plain[68..]);
+        let total = message.len() as u32;
+        message[4] = (total >> 16) as u8;
+        message[5] = (total >> 8) as u8;
+        message[6] = total as u8;
+        message
+    }
+
+    fn grid_221(ni: u16, nj: u16, wind_basis: &str) -> GridDeclaration {
+        GridDeclaration {
+            family: crate::model::GRID_FAMILY_LAMBERT,
+            wind_basis: wind_basis.to_owned(),
+            parameters: Some(crate::model::LambertParameters {
+                latin1: 50.0,
+                latin2: 50.0,
+                lov: 253.0,
+                lat1: 1.0,
+                lon1: 214.5,
+                dx_m: 32463.0,
+                dy_m: 32463.0,
+                nx: i64::from(ni),
+                ny: i64::from(nj),
+                earth_radius_m: 6371229.0,
+                shape_of_earth: 6,
+            }),
+            rotated: None,
+            same_grid_pairing: None,
+            published_first_points: Vec::new(),
+        }
     }
 
     fn object(specs: &[MessageSpec]) -> Vec<u8> {
@@ -794,5 +1063,68 @@ mod tests {
         let third = 1.0f64 / 3.0;
         assert_ne!(bridge_rendered(third), third);
         assert_eq!(bridge_rendered(third), 0.333333333333333f64);
+    }
+
+    #[test]
+    fn a_lambert_grib1_object_takes_the_declared_projected_axes() {
+        let mut temperature = spec(3, 2);
+        temperature.parameter = 11;
+        let bytes = encode_lambert(&temperature, 32463, 0x00);
+        let declaration = grid_221(3, 2, "earth_relative");
+        let (messages, records) = grib1_records_on(&bytes, "narr.grb", &declaration).unwrap();
+        assert_eq!((messages, records.len()), (1, 1));
+        let (y, x) = declaration.projected_axes().unwrap();
+        assert_eq!(records[0].latitude, y);
+        assert_eq!(records[0].longitude, x);
+        assert_eq!(records[0].values.shape(), &[2, 3]);
+    }
+
+    #[test]
+    fn a_lambert_grib1_object_on_another_grid_is_refused_by_number() {
+        let bytes = encode_lambert(&spec(3, 2), 12191, 0x00);
+        let refusal = grib1_records_on(&bytes, "other.grb", &grid_221(3, 2, "earth_relative"))
+            .unwrap_err();
+        assert_eq!(refusal.class, crate::refusal::class::GRID_MISMATCH);
+        assert!(refusal.message.contains("dx_m: declared 32463"), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_wind_on_the_other_basis_is_refused_and_a_scalar_is_not_checked() {
+        // NARR: earth-relative winds (flag 0x00).  Declared grid-relative,
+        // the wind is refused; a temperature on the same grid is not a
+        // vector and carries no basis.
+        let mut wind = spec(3, 2);
+        wind.parameter = 33;
+        let bytes = encode_lambert(&wind, 32463, 0x00);
+        let refusal = grib1_records_on(&bytes, "narr.grb", &grid_221(3, 2, "grid_relative_with_rotation"))
+            .unwrap_err();
+        assert!(refusal.message.contains("wind component"), "{}", refusal.message);
+        let mut fixed = spec(3, 2);
+        fixed.parameter = 7;
+        let bytes = encode_lambert(&fixed, 32463, 0x08);
+        assert!(grib1_records_on(&bytes, "rr-fixed.grb", &grid_221(3, 2, "earth_relative")).is_ok());
+    }
+
+    #[test]
+    fn a_lambert_object_under_a_regular_mapping_is_refused_as_before() {
+        let bytes = encode_lambert(&spec(3, 2), 32463, 0x00);
+        let refusal = grib1_records(&bytes, "narr.grb").unwrap_err();
+        assert!(refusal.message.contains("grid definition type 0 only"), "{}", refusal.message);
+    }
+
+    #[test]
+    fn a_declared_first_part_of_a_larger_lambert_grid_is_cut_out() {
+        let mut temperature = spec(3, 2);
+        temperature.parameter = 11;
+        temperature.packed = vec![1, 2, 3, 4, 5, 6];
+        let bytes = encode_lambert(&temperature, 32463, 0x00);
+        let declaration = grid_221(2, 1, "earth_relative");
+        let (_messages, records) = grib1_records_on(&bytes, "narr.grb", &declaration).unwrap();
+        assert_eq!(records[0].values.shape(), &[1, 2]);
+        assert_eq!(records[0].values.iter().copied().collect::<Vec<f64>>(), vec![1.0, 2.0]);
+        // Larger than the published grid is refused, not padded.
+        let refusal = grib1_records_on(&bytes, "narr.grb", &grid_221(4, 2, "earth_relative"))
+            .unwrap_err();
+        assert!(refusal.message.contains("nx: declared 4"), "{}", refusal.message);
     }
 }

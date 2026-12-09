@@ -131,34 +131,39 @@ def test_every_selftest_kernel_names_the_architectures_it_was_proven_on():
             assert set(manifest_proven_on(e["stem"], k)) == SELFTEST_PROVEN_ARCHS, e
 
 
-def test_an_unchecked_architecture_loads_and_warns_once(monkeypatch, caplog):
-    """3.0.9 refused it by name; since 3.0.10 it loads, one warning line says so, and the flag silences it."""
-    import logging
+def test_an_unmeasured_architecture_runs_with_one_line(monkeypatch, capsys):
     from woof.ad import kernels, reach
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_86")
-    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
     monkeypatch.setattr(reach, "_card_present", lambda: True)
+    kernels._UNMEASURED_NOTED.clear()
     m, k = reach.offered()[0]
-    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
-        assert reach.load(m, k).stem == m
-        assert reach.load(m, k).stem == m
-    lines = [r.getMessage() for r in caplog.records if r.name == "woof.ad.kernels"]
-    assert len(lines) == 1 and "checked on sm_89, sm_120 only; this card is sm_86" in lines[0], lines
-    caplog.clear()
-    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
-    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
-        assert reach.load(m, k, allow_unproven_arch=True).stem == m
-    assert not [r for r in caplog.records if r.name == "woof.ad.kernels"]
+    assert reach.load(m, k).stem == m
+    err = capsys.readouterr().err
+    assert f"{m}:{k}: card architecture sm_86 is not among the measured ones (sm_89, sm_120)" in err
+    assert "woof adjoint-test CASE" in err
+    assert reach.load(m, k, allow_unproven_arch=True).stem == m
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
     assert reach.load(m, k).stem == m
 
 
-def test_the_command_takes_the_flag_as_a_warning_switch():
+def test_the_command_prints_the_architecture_and_runs_on_an_unmeasured_one(monkeypatch, capsys):
     import argparse
+    from woof.ad import kernels
     from woof.ad.cli import register_cli
+    monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
+    kernels._UNMEASURED_NOTED.clear()
     p = argparse.ArgumentParser()
     register_cli(p.add_subparsers())
-    assert not p.parse_args(["adjoint-test", "--kernels"]).allow_unproven_arch
+    for extra in ([], ["--reach"]):
+        args = p.parse_args(["adjoint-test", "--kernels", *extra])
+        try:
+            args.func(args)
+        except Exception as error:  # past the architecture a CPU-only host has no card
+            assert not isinstance(error, kernels.UnprovenArchitecture), error
+        captured = capsys.readouterr()
+        assert "card architecture sm_75" in captured.out
+        assert "REFUSED" not in captured.out, captured.out
+        assert "not among the measured ones" in captured.err or extra
     assert p.parse_args(["adjoint-test", "--kernels", "--allow-unproven-arch"]).allow_unproven_arch
 
 

@@ -152,16 +152,10 @@ def plan_args(tmp_path, *extra):
     ("--physics-suite", "arwen_mpas_column", "--forecast-arg=--fullstep-local-timestep",
      "--forecast-arg=--fullstep-lts-mode=shadow"),
 ])
-def test_the_plan_refuses_a_broken_install_before_any_preparation(tmp_path, monkeypatch, tampered, extra):
-    from woof.hex.swath import sizing
-    monkeypatch.setattr("woof.hex.engines.resolve", lambda *a: Path("/engine"))
-    monkeypatch.setattr(sizing, "dry_run", lambda *a, **k: pytest.fail("the plan sized a run it could not start"))
-    monkeypatch.setattr(card_fit, "run_stage", lambda *a, **k: pytest.fail("the plan prepared a run it could not start"))
-    monkeypatch.setattr(card_fit, "start_stage", lambda *a, **k: pytest.fail("the plan fetched for a run it could not start"))
-    with pytest.raises(MpasPortError, match=r"native driver source [0-9a-f]{64} changed") as refused:
-        mesh_plan_door.run_global_mesh(plan_args(tmp_path, *extra))
-    assert str(tampered) in str(refused.value) and "Nothing was prepared" in str(refused.value)
-    assert not (tmp_path / "run").exists()
+def test_the_plan_runs_an_edited_install_with_one_line(tmp_path, monkeypatch, tampered, extra, capsys):
+    """0.7.4: an edited driver source is a line, not a refusal (a whole-file hash moved on any comment)."""
+    assert shadow.installed_driver_refusal() is None
+    assert "differs from the driver source the observer was audited against" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("extra", [
@@ -199,29 +193,19 @@ def _grid(path, spacings):
     return path
 
 
-def test_the_forecast_door_refuses_before_its_preparation(tmp_path, tampered):
+def test_the_forecast_door_runs_an_edited_install(tmp_path, tampered):
+    """0.7.4: the LTS doors read the pin as a line; an edited install is no longer refused before its preparation."""
     from woof.hex import forecast_door
     from woof.hex.fullstep_lts_dispatch import shadow_start_refusal
     graded = _grid(tmp_path / "graded.nc", [60000.0, 60000.0, 240000.0, 240000.0])
-    uniform = _grid(tmp_path / "uniform.nc", [60000.0, 61000.0, 60500.0, 60000.0])
     run = dict(fullstep_local_timestep=True, fullstep_lts_mode=None, fullstep_lts_max_rate=None,
                fullstep_lts_buffer_rings=None, local_timestep=False, samehost_devices=None, init=None)
-    # The MPAS suite route: its LTS refusal is read before the admission, the step binding and the preparation.
-    said = forecast_door.mpas_suite_lts_refusal(SimpleNamespace(**run, grid=str(graded)), environ={})
-    assert said is not None and "native driver source" in said and str(tampered) in said
-    assert forecast_door.mpas_suite_lts_refusal(SimpleNamespace(**run, grid=str(uniform)), environ={}) is None
-    assert forecast_door.mpas_suite_lts_refusal(SimpleNamespace(**dict(run, fullstep_lts_mode="active"),
-                                                                grid=str(graded)), environ={}) is None
-    # The ArWen route's request (resolve_request) reads the same helper with the request's grid.
-    assert "native driver source" in shadow_start_refusal(grid=graded)
-    assert shadow_start_refusal(grid=uniform) is None
-    assert shadow_start_refusal(mode="active", grid=graded) is None
-    text = (SRC / "forecast_door.py").read_text(encoding="utf-8")
-    assert text.count("shadow_start_refusal(") == 2
+    assert forecast_door.mpas_suite_lts_refusal(SimpleNamespace(**run, grid=str(graded)), environ={}) is None
+    assert shadow_start_refusal(grid=graded) is None
 
 
-def test_the_forecast_start_check_stays(tmp_path):
-    # The observer still refuses a driver whose class comes from a source that is not the audited one.
+def test_the_forecast_start_check_is_a_line(tmp_path, capsys):
+    # 0.7.4: the observer says a driver class from another source in one line and goes on (it was refused).
     import importlib.util
     module_path = tmp_path / "edited_driver.py"
     module_path.write_text("class Driver:\n    cp = None\n")
@@ -230,7 +214,8 @@ def test_the_forecast_start_check_stays(tmp_path):
     sys.modules["edited_driver"] = module
     try:
         spec.loader.exec_module(module)
-        with pytest.raises(ValueError, match=r"native driver source [0-9a-f]{64} changed"):
+        with pytest.raises(AttributeError):   # the fake driver has no atmosphere: the check itself passed
             shadow.FullStepShadow(module.Driver(), dt=225.0, global_cell_ids=[1])
+        assert "native driver source" in capsys.readouterr().out
     finally:
         sys.modules.pop("edited_driver", None)

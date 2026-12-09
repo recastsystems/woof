@@ -49,8 +49,9 @@ def attach_lake_mask(backend, mesh, *, local_timestep=False):
     driver = getattr(getattr(backend, '_seam', None), '_driver', None)
     if getattr(driver, 'tc_surface', None) is None:
         return None
-    if local_timestep:
-        raise ValueError('TC lake-mask binding is not qualified for WOOF-ArWen-route local time stepping')
+    # 0.7.3: bound under local time stepping too (it was refused as "not qualified"): the acoustic LTS steps index
+    # lists over the same column pack, and each full-step rate class passes its own prepared mesh, in its own cell
+    # order, so the mask below is laid in the order of the pack it is bound to.
     import numpy as np
     import cupy as cp
     mask = mesh.arrays.get('tc_lakemask')

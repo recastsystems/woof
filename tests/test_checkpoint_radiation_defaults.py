@@ -7,7 +7,7 @@ import pytest
 
 from woof.io import restart
 from test_radiation_driver_identity import OPTIONS, _experiment
-from test_checkpoint_config_echo import _checkpoint_state
+from test_checkpoint_config_echo import _checkpoint_state, staged_fork_tables  # noqa: F401 (autouse)
 from test_restart import _cfg, _fill_serialized
 
 

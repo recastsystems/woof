@@ -868,14 +868,18 @@ class CudaRRFSDycoreDriver(CudaDryDycoreDriver):
             # Only cached_v survives this stage's diagnostic solve inputs.
             self._rrfs_scalar_rho_edge=diagnostics.h_edge
             diagnostics = None
+            from .cuda_regional_forecast_v841 import fast_regional_acoustic_enabled
+
+            use_prepared_reference = fast_regional_acoustic_enabled(self)
             for small_step in range(1, stage.acoustic_steps + 1):
                 # native mpas_atm_time_integration.F:3959 / :3968 -- the damping
                 # reference is zeroed on the first sub-step and otherwise holds
                 # rtheta_pp as it stood BEFORE this sub-step's advance.
-                rtheta_pp_old = self.horizontal.capture_rtheta_pp_old(
-                    acoustic.rtheta_pp,
-                    small_step=small_step,
-                )
+                if not use_prepared_reference:
+                    rtheta_pp_old = self.horizontal.capture_rtheta_pp_old(
+                        acoustic.rtheta_pp,
+                        small_step=small_step,
+                    )
                 acoustic = advance_acoustic_step_cuda_rrfs(
                     self.atmosphere.mesh,acoustic,forcing,coefficients,
                     context=self.v841_context,dts=stage.acoustic_timestep,
@@ -885,7 +889,10 @@ class CudaRRFSDycoreDriver(CudaDryDycoreDriver):
                     cell_solve_count=None if self.regional_v841 is None else self.regional_v841.n_cells_solve,
                     spec_zone_mask_cell=None if self.regional_v841 is None else self.regional_v841.spec_zone_mask_cell,
                     spec_zone_mask_edge=None if self.regional_v841 is None else self.regional_v841.spec_zone_mask_edge,
-                    in_place=True,kernel_cache=self.cache)
+                    in_place=True,kernel_cache=self.cache,
+                    fused_column=use_prepared_reference)
+                if use_prepared_reference:
+                    rtheta_pp_old = acoustic.rtheta_pp_old
                 interior_mask = getattr(self.halo_exchanger_v841, "interior_edge_mask", None)
                 if self.halo_exchanger_v841 is not None:
                     # Round C: between the advance and the damping, because the

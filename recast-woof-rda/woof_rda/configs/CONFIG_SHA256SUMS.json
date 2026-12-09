@@ -1,0 +1,8 @@
+{
+  "schema": "woof-rda-config-lock/v1",
+  "configs": {
+    "4dvar_hrrr_2026-12-07.yaml": "0d73253e5f7b6426ee69da8ce7074ab9c112bbd69afd38c74d6d003a9db04eb8",
+    "4dvar_rrfs_2026-12-07.yaml": "554b8a9f3f4dd037592cdb9d14d5c5b5acd1ae5a6cfdadf4bf5f0442ce424125",
+    "fast_2026-12-07.yaml": "b00771d00b538f6caa692b18fc563e091d89e9fb5bcb005c1bc850b1ee29d8a1"
+  }
+}

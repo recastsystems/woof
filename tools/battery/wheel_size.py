@@ -8,7 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-MAX_BYTES = 100_000_000
+# PyPI's per-file limit, 104,857,600 B (MAX_FILESIZE = 100 * ONE_MIB in warehouse/constants.py; an upload is
+# refused only above it), from the one place it is declared.
+from tools.verify_release_artifacts import PYPI_FILE_CAP_BYTES as MAX_BYTES
 
 
 def measure(paths, limit=MAX_BYTES):

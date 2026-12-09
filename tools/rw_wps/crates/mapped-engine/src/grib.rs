@@ -785,6 +785,10 @@ pub fn declared_lambert_axes(
 fn declared_template(declaration: &GridDeclaration) -> Option<u16> {
     if declaration.is_lambert() {
         Some(30)
+    } else if declaration.is_polar() {
+        Some(20)
+    } else if declaration.is_mercator() {
+        Some(10)
     } else if declaration.is_rotated() {
         Some(1)
     } else {
@@ -841,6 +845,134 @@ fn require_declared_rotated_grid(
     Ok(())
 }
 
+/// `require_declared_grid` for a declared polar-stereographic grid (GDT
+/// 3.20): every Section 3 number the declaration states, at 1e-6, and the
+/// projection centre on the pole of the declared true latitude.
+fn require_declared_polar_grid(
+    message: &Grib2Message,
+    index: usize,
+    declaration: &GridDeclaration,
+    source: &str,
+) -> Result<()> {
+    let parameters = declaration
+        .parameters
+        .as_ref()
+        .expect("polar declarations carry parameters");
+    let grid = &message.grid;
+    let mut mismatched: Vec<String> = Vec::new();
+    let mut compare_float = |key: &str, observed: f64, declared: f64| {
+        if (observed - declared).abs() > 1e-6 {
+            mismatched.push(format!("{key}: declared {declared}, observed {observed}"));
+        }
+    };
+    if !published_first_point(declaration, grid.lat1, grid.lon1) {
+        compare_float("lat1", grid.lat1, parameters.lat1);
+        compare_float("lon1", grid.lon1, parameters.lon1);
+    }
+    compare_float("dx_m", grid.dx, parameters.dx_m);
+    compare_float("dy_m", grid.dy, parameters.dy_m);
+    compare_float("lad", grid.lad, parameters.latin1);
+    compare_float("lov", grid.lov, parameters.lov);
+    if grid.nx as i64 != parameters.nx {
+        mismatched.push(format!("nx: declared {}, observed {}", parameters.nx, grid.nx));
+    }
+    if grid.ny as i64 != parameters.ny {
+        mismatched.push(format!("ny: declared {}, observed {}", parameters.ny, grid.ny));
+    }
+    if grid.shape_of_earth as i64 != parameters.shape_of_earth {
+        mismatched.push(format!(
+            "shape_of_earth: declared {}, observed {}",
+            parameters.shape_of_earth, grid.shape_of_earth
+        ));
+    }
+    let south = grid.projection_center_flag & 0x80 != 0;
+    if south != (parameters.latin1 < 0.0) {
+        mismatched.push(format!(
+            "projection centre: declared the {} pole, observed the {} pole",
+            if parameters.latin1 < 0.0 { "south" } else { "north" },
+            if south { "south" } else { "north" }
+        ));
+    }
+    if !mismatched.is_empty() {
+        mismatched.sort();
+        return Err(grid_mismatch(format!(
+            "GRIB2 field {index} in {source} is not on the declared \
+             polar_stereographic grid; {}",
+            mismatched.join("; ")
+        )));
+    }
+    Ok(())
+}
+
+/// `require_declared_grid` for a declared Mercator grid (GDT 3.10): every
+/// Section 3 number the declaration states, at 1e-6, the orientation of the
+/// grid at zero, and the published last point (La2/Lo2) where the declared
+/// first point, spacing and true latitude put it
+/// ([`crate::mercator::LAST_POINT_TOLERANCE_DEG`]).
+fn require_declared_mercator_grid(
+    message: &Grib2Message,
+    index: usize,
+    declaration: &GridDeclaration,
+    source: &str,
+) -> Result<()> {
+    let parameters = declaration
+        .parameters
+        .as_ref()
+        .expect("mercator declarations carry parameters");
+    let grid = &message.grid;
+    let mut mismatched: Vec<String> = Vec::new();
+    let mut compare_float = |key: &str, observed: f64, declared: f64| {
+        if (observed - declared).abs() > 1e-6 {
+            mismatched.push(format!("{key}: declared {declared}, observed {observed}"));
+        }
+    };
+    if !published_first_point(declaration, grid.lat1, grid.lon1) {
+        compare_float("lat1", grid.lat1, parameters.lat1);
+        compare_float("lon1", grid.lon1, parameters.lon1);
+    }
+    compare_float("dx_m", grid.dx, parameters.dx_m);
+    compare_float("dy_m", grid.dy, parameters.dy_m);
+    compare_float("lad", grid.lad, parameters.latin1);
+    // grib-core keeps GDT 3.10's orientation of the grid (octets 61-64) in
+    // `rotation_angle`; the declaration states it as `lov`.
+    compare_float("orientation", grid.rotation_angle, parameters.lov);
+    if grid.nx as i64 != parameters.nx {
+        mismatched.push(format!("nx: declared {}, observed {}", parameters.nx, grid.nx));
+    }
+    if grid.ny as i64 != parameters.ny {
+        mismatched.push(format!("ny: declared {}, observed {}", parameters.ny, grid.ny));
+    }
+    if grid.shape_of_earth as i64 != parameters.shape_of_earth {
+        mismatched.push(format!(
+            "shape_of_earth: declared {}, observed {}",
+            parameters.shape_of_earth, grid.shape_of_earth
+        ));
+    }
+    if mismatched.is_empty() {
+        let projection = crate::mercator::MercatorGrid::from_declaration(parameters);
+        let (lat2, lon2) = projection.ij_to_latlon(parameters.nx as f64, parameters.ny as f64);
+        let tolerance = crate::mercator::LAST_POINT_TOLERANCE_DEG;
+        if (lat2 - grid.lat2).abs() > tolerance
+            || crate::lambert::wrap180(lon2 - crate::lambert::wrap180_declared(grid.lon2)).abs() > tolerance
+        {
+            mismatched.push(format!(
+                "last point: the declaration places it at ({lat2:.6}, {lon2:.6}), \
+                 Section 3 publishes ({}, {})",
+                grid.lat2, grid.lon2
+            ));
+        }
+    }
+    if !mismatched.is_empty() {
+        mismatched.sort();
+        return Err(grid_mismatch(format!(
+            "GRIB2 field {index} in {source} is not on the declared \
+             mercator grid; {}",
+            mismatched.join("; ")
+        )));
+    }
+    Ok(())
+}
+
 /// `mapped_source._require_declared_grib2_grid`.
 fn require_declared_grid(
     message: &Grib2Message,
@@ -850,6 +982,14 @@ fn require_declared_grid(
 ) -> Result<()> {
     if declaration.is_rotated() {
         require_declared_rotated_grid(message, index, declaration, source)?;
+        return require_declared_wind_basis(message, index, declaration, source);
+    }
+    if declaration.is_polar() {
+        require_declared_polar_grid(message, index, declaration, source)?;
+        return require_declared_wind_basis(message, index, declaration, source);
+    }
+    if declaration.is_mercator() {
+        require_declared_mercator_grid(message, index, declaration, source)?;
         return require_declared_wind_basis(message, index, declaration, source);
     }
     let parameters = declaration
@@ -1302,6 +1442,133 @@ mod tests {
             assert!(!published_first_point(&declaration, 21.138, 237.280472));
             assert!(!published_first_point(&declaration, 21.139, 237.28));
             assert!(!published_first_point(&declaration, 21.138, 237.281));
+        }
+    }
+
+    /// The packaged RRFS member mappings of the three further domains, each
+    /// checked against a real record of its own domain (the 2026-12-07 00Z
+    /// f000 land mask, cut whole from the deterministic 2dfld file NOAA
+    /// posts on noaa-rrfs-ops-pds): Section 3 passes the declared grid and
+    /// wind basis, the canonical axes have the declared shape, the values
+    /// unpack and are a land mask, and a grid one cell off is refused.
+    #[test]
+    fn the_rrfs_domain_mappings_read_their_own_real_section3() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (text, fixture, template) in [
+            (
+                include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json"),
+                "tests/fixtures/rrfs-2p5km-hi-landmask-20261207t00z-f000.grib2",
+                10,
+            ),
+            (
+                include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json"),
+                "tests/fixtures/rrfs-2p5km-pr-landmask-20261207t00z-f000.grib2",
+                10,
+            ),
+            (
+                include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json"),
+                "tests/fixtures/rrfs-3km-ak-landmask-20261207t00z-f000.grib2",
+                20,
+            ),
+            (
+                include_str!("../../../../../woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json"),
+                "tests/fixtures/rrfs-2p5km-pr-landmask-20261207t00z-f000.grib2",
+                10,
+            ),
+        ] {
+            let bytes = text.as_bytes().to_vec();
+            let mapping = crate::model::Mapping {
+                sha256: crate::digest::bytes_sha256(&bytes),
+                doc: Node::parse(&bytes).unwrap(),
+                path: "<packaged>".to_owned(),
+            };
+            let declaration = mapping.grid_declaration().unwrap();
+            let path = root.join(fixture);
+            let file = Grib2File::from_path(path.to_str().unwrap()).unwrap();
+            assert_eq!(file.messages.len(), 1, "{fixture}");
+            let message = &file.messages[0];
+            assert_eq!(message.grid.template, template, "{fixture}");
+            require_declared_grid(message, 0, &declaration, fixture).unwrap();
+            let (y, x) = declared_lambert_axes(message, 0, &declaration, fixture).unwrap();
+            let parameters = declaration.parameters.clone().unwrap();
+            assert_eq!((y.len() as i64, x.len() as i64), (parameters.ny, parameters.nx), "{fixture}");
+            let values = unpack_message(message).unwrap();
+            assert_eq!(values.len() as i64, parameters.nx * parameters.ny, "{fixture}");
+            let land = values.iter().filter(|value| **value > 0.5).count();
+            assert!(values.iter().all(|value| *value == 0.0 || *value == 1.0), "{fixture}");
+            assert!(land > 0 && land < values.len(), "{fixture}: {land} land cells");
+            // One cell off in the first point is a different grid.
+            let mut shifted = declaration.clone();
+            shifted.parameters.as_mut().unwrap().lat1 += 0.03;
+            let refused = require_declared_grid(message, 0, &shifted, fixture).unwrap_err().to_string();
+            assert!(refused.contains("is not on the declared"), "{refused}");
+        }
+    }
+
+    /// A Mercator record whose published last point is not where the
+    /// declaration puts it (a producer on another sphere or another
+    /// projection convention) is refused, though every stated number
+    /// matches.
+    #[test]
+    fn a_mercator_record_whose_last_point_disagrees_is_refused() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json");
+        let bytes = text.as_bytes().to_vec();
+        let mapping = crate::model::Mapping {
+            sha256: crate::digest::bytes_sha256(&bytes),
+            doc: Node::parse(&bytes).unwrap(),
+            path: "<packaged>".to_owned(),
+        };
+        let declaration = mapping.grid_declaration().unwrap();
+        let path = root.join("tests/fixtures/rrfs-2p5km-hi-landmask-20261207t00z-f000.grib2");
+        let mut file = Grib2File::from_path(path.to_str().unwrap()).unwrap();
+        let message = &mut file.messages[0];
+        message.grid.lat2 += 0.05;
+        let refused = require_declared_grid(message, 0, &declaration, "fixture").unwrap_err().to_string();
+        assert!(refused.contains("last point"), "{refused}");
+    }
+
+    /// A Mercator record whose grid is turned (GDT 3.10 octets 61-64, the
+    /// orientation of the grid, not 0) is refused: WPS's Mercator draws only
+    /// an i axis along the equator, so a turned record would put every value
+    /// somewhere its bytes are not.  Every other Section 3 number matches.
+    #[test]
+    fn a_mercator_record_whose_grid_is_turned_is_refused() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json");
+        let bytes = text.as_bytes().to_vec();
+        let mapping = crate::model::Mapping {
+            sha256: crate::digest::bytes_sha256(&bytes),
+            doc: Node::parse(&bytes).unwrap(),
+            path: "<packaged>".to_owned(),
+        };
+        let declaration = mapping.grid_declaration().unwrap();
+        let path = root.join("tests/fixtures/rrfs-2p5km-pr-landmask-20261207t00z-f000.grib2");
+        let mut file = Grib2File::from_path(path.to_str().unwrap()).unwrap();
+        let message = &mut file.messages[0];
+        assert_eq!(message.grid.rotation_angle, 0.0, "the real record states orientation 0");
+        require_declared_grid(message, 0, &declaration, "fixture").unwrap();
+        message.grid.rotation_angle = 5.0;
+        let refused = require_declared_grid(message, 0, &declaration, "fixture").unwrap_err().to_string();
+        assert!(refused.contains("orientation: declared 0, observed 5"), "{refused}");
+    }
+
+    /// A mercator declaration with two spacings or a turned i axis is not a
+    /// grid the WPS transcription can draw, and the mapping is refused.
+    #[test]
+    fn a_mercator_declaration_the_transcription_cannot_draw_is_refused() {
+        let text = include_str!("../../../../../woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json");
+        for (key, value) in [("dy_m", "2600.0"), ("lov", "5.0"), ("latin2", "21.0")] {
+            let mut doc: serde_json::Value = serde_json::from_str(text).unwrap();
+            doc["grid"]["parameters"][key] = serde_json::from_str(value).unwrap();
+            let bytes = serde_json::to_vec(&doc).unwrap();
+            let mapping = crate::model::Mapping {
+                sha256: crate::digest::bytes_sha256(&bytes),
+                doc: Node::parse(&bytes).unwrap(),
+                path: "<test>".to_owned(),
+            };
+            let refused = mapping.grid_declaration().unwrap_err().to_string();
+            assert!(refused.contains("a mercator grid declares"), "{key}: {refused}");
         }
     }
 

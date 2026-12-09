@@ -143,7 +143,7 @@ def test_kf_kmax_is_only_a_refusal_ceiling():
     from woof.core.kf import _KMAX, VERTICAL_LEVEL_BOUNDS
 
     src = _source()
-    assert VERTICAL_LEVEL_BOUNDS == (8, _KMAX)
+    assert VERTICAL_LEVEL_BOUNDS == (8, None)  # deeper columns raise KF_KMAX
     assert _define("KF_KMAX") == _KMAX
     uses = [ln.strip() for ln in src.split("\n")
             if re.search(r"(?<![A-Z_])KF_KMAX(?![A-Z_])", ln)

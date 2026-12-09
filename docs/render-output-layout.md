@@ -320,6 +320,12 @@ is never swept, and a later run removes only a store a finished run
 marked.  A failed stage's partial delivery is left alone: it is the
 evidence of what failed.
 
+Beside the products, a run folder holds `colour-scales/`: one small JSON
+file per map product and grid whose colour scale follows its field (2 m
+temperature on a nest, for one), written by the first frame drawn and read
+by every later one, so a loop keeps one scale
+([colour-scales.md](colour-scales.md)).
+
 ## Which products a render actually asks for
 
 `--products` names a request; the catalog decides what of it this store

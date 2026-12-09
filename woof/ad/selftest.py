@@ -456,8 +456,8 @@ def run(*, states: str = "shipped", grid: int = 24, forecast_steps: int = 30, wi
     """Run every gate; returns the receipt (``passed`` says whether all held).
 
     A kernel whose MANIFEST.json entry does not list this card's architecture in
-    "proven_on" is refused by name (:class:`woof.ad.kernels.UnprovenArchitecture`)
-    unless ``allow_unproven_arch``."""
+    "proven_on" is named in one log line and checked here: this run is its check
+    on this card."""
     from woof.ad.kernels import manifest_proven_on, refuse_wrf_exact, require_proven
     refuse_wrf_exact()      # before any forecast is run for states
     proven = {f"{m}:{k}": manifest_proven_on(m, k) for m, k in SELFTEST_KERNELS}

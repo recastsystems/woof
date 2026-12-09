@@ -668,14 +668,23 @@ def _registration(child_dc: DomainConfig, parent_node: DomainNode,
 
 
 def _reconstruction_sint(source, reg, *, window=None, device_windows=False):
-    """Upload only exact host donors when reconstructing a device window."""
-    if device_windows and isinstance(source, np.ndarray):
+    """Stage only exact donors when the reconstruction runs on another card."""
+    if device_windows:
         import cupy as cp
+        host = isinstance(source, np.ndarray)
+        if not host and source.device.id == cp.cuda.runtime.getDevice():
+            return sint(source, reg, preparation=True,
+                        **({} if window is None else {"window": window}))
         from woof.core.nest_interp import window_registration
         if window is None:
             window = (slice(0, reg.nyc), slice(0, reg.nxc))
         cropped, donor = window_registration(reg, window)
-        payload = cp.asarray(np.ascontiguousarray(source[(...,)+donor]))
+        if host:
+            payload = np.ascontiguousarray(source[(...,)+donor])
+        else:
+            with source.device:
+                payload = source[(...,)+donor].get()
+        payload = cp.asarray(payload)
         return sint(payload, cropped, preparation=True)
     return sint(source, reg, preparation=True,
                 **({} if window is None else {"window": window}))

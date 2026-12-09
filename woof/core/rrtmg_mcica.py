@@ -85,6 +85,8 @@ the device section of ``tests/test_rrtmg_mcica.py``.  Kernels live in
 
 from __future__ import annotations
 
+import functools
+
 from woof.core.device_cache import cuda_cache
 
 import numpy as np
@@ -458,6 +460,13 @@ _MCICA_GPU_MODULE = {}
 _MCICA_GPU_KERNELS = {}
 _MCICA_GPU_PREFLIGHTED = set()
 
+#: Kernels of the cloudy-columns route (kernels/rrtmg_mcica_cloudy.cu, compiled
+#: after rrtmg_mcica_wrf.cu in its own module; the module above is unchanged).
+MCICA_CLOUDY_KERNEL_NAMES = ("rmcw_subcol_states_cloudy",
+                             "rmcw_walk_fill_column_cloudy")
+_MCICA_CLOUDY_MODULE = {}
+_MCICA_CLOUDY_KERNELS = {}
+
 
 @cuda_cache(maxsize=None)
 def _mcica_gpu_module():
@@ -502,6 +511,63 @@ def _mcica_gpu_kernel(name):
     if key not in _MCICA_GPU_KERNELS:
         _MCICA_GPU_KERNELS[key] = _mcica_gpu_module().get_function(name)
     return _MCICA_GPU_KERNELS[key]
+
+
+@functools.lru_cache(maxsize=None)
+def _mcica_wrf_source():
+    """rrtmg_mcica_wrf.cu's text, read once per process (one object, so
+    :func:`mcica_cloudy_route` can tell an unedited source by identity on every
+    radiation call without reading the file again)."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "kernels", "rrtmg_mcica_wrf.cu")
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def mcica_cloudy_route():
+    """True when the fused column route may skip clear columns (the default).
+
+    The cloudy kernels carry rrtmg_mcica_wrf.cu's walk as written.  A physics
+    knob that edits that source (rrtmg.overlap_break_fraction rewrites the
+    walk; physics_params.edit_kernel_source) is not carried by them, so with
+    such a knob active the stock kernels run every column, as before.
+    """
+    from woof.physics_params import edit_kernel_source
+    source = _mcica_wrf_source()
+    return edit_kernel_source("rrtmg_mcica_wrf", source) is source
+
+
+def _mcica_cloudy_module():
+    """rrtmg_mcica_wrf.cu followed by rrtmg_mcica_cloudy.cu, one NVRTC unit with
+    the stock module's options; the stock module is compiled and loaded apart."""
+    import cupy as cp
+    device = int(cp.cuda.Device().id)
+    if device not in _MCICA_CLOUDY_MODULE:
+        import os
+        from woof import nvrtc_ptx_cache as _cc
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "kernels", "rrtmg_mcica_cloudy.cu")
+        with open(path, encoding="utf-8") as fh:
+            source = _mcica_wrf_source() + "\n" + fh.read()
+        ptx, _mapping = _cc.compile_using_nvrtc(
+            source, ("-std=c++17", "--ftz=false"), None,
+            "rrtmg_mcica_cloudy.cu")
+        mod = cp.cuda.function.Module()
+        mod.load(ptx.encode() if isinstance(ptx, str) else ptx)
+        from woof.certify.kernel_manifest import record_module
+        record_module("woof.core.rrtmg_mcica:wrf_cloudy", source=source,
+                      options=("-std=c++17", "--ftz=false"), module=None)
+        _MCICA_CLOUDY_MODULE[device] = mod
+    return _MCICA_CLOUDY_MODULE[device]
+
+
+def _mcica_cloudy_kernel(name):
+    import cupy as cp
+    key = (int(cp.cuda.Device().id), name)
+    if key not in _MCICA_CLOUDY_KERNELS:
+        _MCICA_CLOUDY_KERNELS[key] = _mcica_cloudy_module().get_function(name)
+    return _MCICA_CLOUDY_KERNELS[key]
 
 
 def mcica_gpu_preflight(force=False):
@@ -757,8 +823,8 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
                 "MCICA_SUBCOL: KISSVEC SEED GENERATOR REQUIRES PMID FROM "
                 "BOTTOM FOUR LAYERS.")
     # Read now, or once per radiation call (deferred_device_checks).
-    from woof.core.deferred_device_checks import check
-    check((pm0 < pm1).any(), _seed_verdict)
+    from woof.core.deferred_device_checks import any_set, check
+    check(any_set(pm0 < pm1), _seed_verdict)
     del pm0, pm1
 
     srcs = {}
@@ -786,9 +852,19 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
         cp, optrs, sptrs, kinds, clears, band_offsets)
 
     tb = _MCICA_GPU_THREADS
-    if fused:
+    cloudy = fused and mcica_cloudy_route()
+    if cloudy:
+        # Every output holds its clear value before the walk; the cloudy
+        # kernels then skip clear columns and store cloudy cells only (same
+        # bits as the stock pair: kernels/rrtmg_mcica_cloudy.cu says why).
+        for name, _kind, _src, clear in out_specs:
+            outs[name].fill(np.float32(clear))
+        states_k = _mcica_cloudy_kernel("rmcw_subcol_states_cloudy")
+        walk_fill = _mcica_cloudy_kernel("rmcw_walk_fill_column_cloudy")
+    elif fused:
         states_k = _mcica_gpu_kernel("rmcw_subcol_states")
         walk_fill = _mcica_gpu_kernel("rmcw_walk_fill_column")
+    if fused:
         if states is not None:
             if (not isinstance(states, cp.ndarray) or states.dtype != cp.uint32
                     or states.shape != (ncol, ngpt * 4)
@@ -808,13 +884,13 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
                 states_k(((nc + tb - 1) // tb,), (tb,),
                          (np.int32(col0), np.int32(nc), np.int32(nlay),
                           np.int32(ngpt), np.int32(int(permuteseed)), play_d,
-                          states_d))
+                          *((cldf_d,) if cloudy else ()), states_d))
             pairs = ngpt * nc
             walk_fill(((pairs + tb - 1) // tb,), (tb,),
                       (np.int32(ncol), np.int32(col0), np.int32(nc),
                        np.int32(nlay), np.int32(ngpt), states_d, cldf_d,
                        np.int32(nout), outptrs_d, srcptrs_d, kinds_d,
-                       clears_d, bandoff_d))
+                       *(() if cloudy else (clears_d,)), bandoff_d))
             if stage_probe is not None:
                 cp.cuda.runtime.deviceSynchronize()
                 stage_probe(col0, nc)
@@ -920,11 +996,16 @@ def gpu_generate_sw_subcolumns(iplon, ncol, nlay, icld, permuteseed,
         ncol_chunk, _stage_probe, layout, fused, states)
 
 
-def gpu_subcolumn_states(ncol, nlay, ngpt, permuteseed, play):
+def gpu_subcolumn_states(ncol, nlay, ngpt, permuteseed, play, cldfrac=None):
     """Per-subcolumn kissvec stream states of a batch, (ncol, ngpt * 4)
     uint32 on the device (one uint4 per column and subcolumn, the state
     before that subcolumn's first draw), from rmcw_subcol_states.  Feed row
-    slices to the fused generators' ``states=`` for windows of the batch."""
+    slices to the fused generators' ``states=`` for windows of the batch.
+
+    With ``cldfrac`` (the same rows' cloud fractions) and the cloudy route on
+    (:func:`mcica_cloudy_route`), the states of clear columns are not made:
+    their rows are left unwritten, and the fused generators, which take the
+    same route in the same process, never read them."""
     import cupy as cp
     ncol, nlay, ngpt = int(ncol), int(nlay), int(ngpt)
     if nlay < 4:
@@ -933,6 +1014,13 @@ def gpu_subcolumn_states(ncol, nlay, ngpt, permuteseed, play):
     play_d = _mcica_dev_f32(cp, play, (ncol, nlay), "play")
     states = cp.empty((ncol, ngpt * 4), dtype=cp.uint32)
     tb = _MCICA_GPU_THREADS
+    if cldfrac is not None and mcica_cloudy_route():
+        cldf_d = _mcica_dev_f32(cp, cldfrac, (ncol, nlay), "cldfrac")
+        _mcica_cloudy_kernel("rmcw_subcol_states_cloudy")(
+            ((ncol + tb - 1) // tb,), (tb,),
+            (np.int32(0), np.int32(ncol), np.int32(nlay), np.int32(ngpt),
+             np.int32(int(permuteseed)), play_d, cldf_d, states))
+        return states
     _mcica_gpu_kernel("rmcw_subcol_states")(
         ((ncol + tb - 1) // tb,), (tb,),
         (np.int32(0), np.int32(ncol), np.int32(nlay), np.int32(ngpt),

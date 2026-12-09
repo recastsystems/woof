@@ -186,6 +186,7 @@ fn windowed_render_request_uses_modern_map_chrome() {
         lines: Vec::new(),
         polygons: Vec::new(),
         inverse_raster_projection: None,
+        labels: Vec::new(),
     };
 
     let render_request = build_windowed_render_request(
@@ -300,6 +301,7 @@ fn windowed_render_request_carries_the_maps_inverse_raster_projection() {
         lines: Vec::new(),
         polygons: Vec::new(),
         inverse_raster_projection: Some(inverse.clone()),
+        labels: Vec::new(),
     };
 
     let render_request = build_windowed_render_request(
@@ -376,6 +378,7 @@ fn a_locally_imported_windowed_title_names_its_grid() {
         lines: Vec::new(),
         polygons: Vec::new(),
         inverse_raster_projection: None,
+        labels: Vec::new(),
     };
 
     let render_request = build_windowed_render_request(
@@ -455,6 +458,7 @@ fn windowed_render_request_labels_fixed_window_instead_of_requested_end_hour() {
         lines: Vec::new(),
         polygons: Vec::new(),
         inverse_raster_projection: None,
+        labels: Vec::new(),
     };
 
     let render_request = build_windowed_render_request(

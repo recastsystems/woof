@@ -127,6 +127,8 @@ MANIFEST_FILENAME = "ensemble-manifest.json"
 #: 2.8.8 candidate wrote it and this module read only v1, so enprod on such
 #: a run printed a schema warning and then the engine's usage line.
 V2_MANIFEST_SCHEMA = "gpuwm-ensemble-output.v2"
+V3_MANIFEST_SCHEMA = "gpuwm-ensemble-output.v3"
+OUTPUT_MANIFEST_SCHEMAS = (V2_MANIFEST_SCHEMA, V3_MANIFEST_SCHEMA)
 
 #: Top-level keys inspected for the schema string.
 _SCHEMA_KEYS = ("schema", "schema_version", "format", "kind")
@@ -1163,12 +1165,12 @@ def manifest_path(root, domain: str | None = None) -> Path:
     for relative in ("run", "chain/run"):
         forecast = root / relative
         if ((forecast / MANIFEST_FILENAME).is_file()
-                or any(_manifest_schema(path) == V2_MANIFEST_SCHEMA
+                or any(_manifest_schema(path) in OUTPUT_MANIFEST_SCHEMAS
                        for path in forecast.glob(f"*/{MANIFEST_FILENAME}"))):
             return manifest_path(forecast, domain)
     found = sorted(path for path in root.glob(f"*/{MANIFEST_FILENAME}")
                    if path.is_file()
-                   and _manifest_schema(path) == V2_MANIFEST_SCHEMA)
+                   and _manifest_schema(path) in OUTPUT_MANIFEST_SCHEMAS)
     if domain is not None:
         chosen = root / domain / MANIFEST_FILENAME
         if chosen in found:
@@ -1226,7 +1228,7 @@ def load_manifest(root, *, accept_status=DEFAULT_ACCEPT_STATUS,
             f"{type(document).__name__}")
 
     schema = _schema_of(document)
-    if schema == V2_MANIFEST_SCHEMA:
+    if schema in OUTPUT_MANIFEST_SCHEMAS:
         return _load_v2_manifest(path, document)
     if schema is None:
         warn(f"{path.name} declares no schema string; reading it as "
@@ -1464,8 +1466,9 @@ def _load_v2_manifest(path: Path, document: dict) -> EnsembleManifest:
             f"{path}: {len(problems)} problem(s), so this is not the "
             f"{len(order)}-member ensemble the run describes:\n  "
             + "\n  ".join(problems) + remedy)
+    resolved_schema = _schema_of(document) or V2_MANIFEST_SCHEMA
     return EnsembleManifest(
-        root=run_root, schema=V2_MANIFEST_SCHEMA, n_members=len(members),
+        root=run_root, schema=resolved_schema, n_members=len(members),
         members=tuple(members), status=None)
 
 
@@ -3161,7 +3164,7 @@ def register_cli(subparsers) -> None:
 __all__ = [
     "DEFAULT_ACCEPT_STATUS", "DEFAULT_NAN_POLICY", "DEFAULT_PMM_TIE_RULE",
     "EXPERIMENTAL_STAMP", "FIELDS", "MANIFEST_FILENAME", "MANIFEST_SCHEMA",  # noqa: F822 -- module __getattr__
-    "V2_MANIFEST_SCHEMA", "engine_roster", "manifest_path",
+    "V2_MANIFEST_SCHEMA", "V3_MANIFEST_SCHEMA", "OUTPUT_MANIFEST_SCHEMAS", "engine_roster", "manifest_path",
     "experimental_stamp",
     "NAN_POLICIES", "PAINTBALL_PALETTE", "PMM_TIE_RULES", "PRODUCTS",
     "EnsembleManifest", "EnsembleMember", "EnsembleRefusal", "FieldSpec",

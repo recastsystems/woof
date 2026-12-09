@@ -35,8 +35,11 @@ def test_wsm6_vertical_kernel_tiers_cover_80_without_enlarging_z49():
     assert _kernel_capacity(64) == 64
     assert _kernel_capacity(65) == 80
     assert _kernel_capacity(80) == 80
-    with pytest.raises(ValueError, match="2 <= nz <= 80"):
-        _kernel_capacity(81)
+    # Refusal audit, 3 Dec 2026: past 80 the ladder goes on in steps of 16.
+    assert _kernel_capacity(81) == 96
+    assert _kernel_capacity(137) == 144
+    with pytest.raises(ValueError, match="2 <= nz"):
+        _kernel_capacity(1)
 
 
 def test_config_accepts_wsm6_and_validates_hail_mode(tmp_path):

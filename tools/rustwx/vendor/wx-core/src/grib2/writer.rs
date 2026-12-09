@@ -56,11 +56,33 @@ pub enum PackingMethod {
     /// Template 5.3: group packing with first or second spatial differences.
     /// `bits_per_value` controls quantization before differencing (0 = 16).
     ComplexSpatial { bits_per_value: u8, order: u8 },
+    /// Template 5.3 at a fixed precision, the way NCEP's post writes it (g2lib
+    /// `cmplxpack` given its decimal and binary scale factors): values are
+    /// scaled by 10^D, quantized to steps of 2^E and the bit width follows the
+    /// data. A product file that must carry the same precision as an NCEP file
+    /// takes that file's D and E per record.
+    ComplexSpatialScaled { decimal_scale: i16, binary_scale: i16, order: u8 },
     /// Template 5.4: IEEE 754 binary32 values, big-endian (precision code 1).
     /// Lossless for values that are binary32 already: each value's 32 bits
     /// are written as they are, with no scaling or rounding (a binary64
     /// value is narrowed to binary32, so pass binary32 values widened).
     Ieee32,
+}
+
+/// The ensemble part of an ensemble product (product templates 4.2, 4.5,
+/// 4.9 and 4.12).  Without a statistical interval a `Derived` product is
+/// template 4.2 and a `Probability` product is 4.5; with one they are 4.12
+/// and 4.9.  Scaled limits are (scale factor, scaled value) exactly as they
+/// are encoded (value = scaled value / 10^scale factor; sign-magnitude).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EnsembleProduct {
+    /// Derived forecast from all members: Code Table 4.7 (0 = unweighted
+    /// mean, 1 = weighted mean, 4 = spread of all members, ...).
+    Derived { derived_code: u8, members: u8 },
+    /// Probability forecast: Code Table 4.9 probability type (0 = below the
+    /// lower limit, 1 = above the upper limit, 2 = between, 3 = above the
+    /// lower limit, 4 = below the upper limit).
+    Probability { number: u8, total: u8, prob_type: u8, lower: (u8, i32), upper: (u8, i32) },
 }
 
 /// A continuous time interval encoded using product template 4.8.
@@ -100,7 +122,10 @@ pub struct MessageBuilder {
     generating_process_identifier: u8,
     southern_pole: Option<(f64, f64)>,
     interval: Option<StatisticalInterval>,
+    interval_increment: (u8, u32),
+    ensemble: Option<EnsembleProduct>,
     second_surface: Option<(u8, f64)>,
+    surface_scales: (Option<u8>, Option<u8>),
     local_use: Option<Vec<u8>>,
     local_table_version: u8,
     master_table_version: u8,
@@ -131,7 +156,10 @@ impl MessageBuilder {
             generating_process_identifier: 0,
             southern_pole: None,
             interval: None,
+            interval_increment: (255, 0),
+            ensemble: None,
             second_surface: None,
+            surface_scales: (None, None),
             local_use: None,
             local_table_version: 1,
             master_table_version: 35,
@@ -208,8 +236,30 @@ impl MessageBuilder {
     }
 
     /// Set a second fixed surface, defining a vertical layer.
+    /// Make this an ensemble product (templates 4.2/4.5/4.9/4.12).
+    pub fn ensemble(mut self, product: EnsembleProduct) -> Self {
+        self.ensemble = Some(product);
+        self
+    }
+
+    /// Unit (Code Table 4.4) and value of the time increment between
+    /// successive fields of the statistical interval.  The default (255, 0)
+    /// says "not applicable"; NCEP ensemble products write (1, 0).
+    pub fn interval_increment(mut self, unit: u8, value: u32) -> Self {
+        self.interval_increment = (unit, value);
+        self
+    }
+
     pub fn second_surface(mut self, level_type: u8, level_value: f64) -> Self {
         self.second_surface = Some((level_type, level_value));
+        self
+    }
+
+    /// Encode the first and second fixed surfaces with these scale factors
+    /// instead of the smallest exact one (NCEP writes a 0.1 m soil depth as
+    /// 10 x 10^-2). A value that is not exact at the given scale is an error.
+    pub fn surface_scale_factors(mut self, first: Option<u8>, second: Option<u8>) -> Self {
+        self.surface_scales = (first, second);
         self
     }
 
@@ -681,14 +731,23 @@ fn grid_header(grid: &GridDefinition, length: u32) -> Vec<u8> {
 /// 34 bytes total.
 fn encode_section4(msg: &MessageBuilder) -> Result<Vec<u8>, String> {
     let prod = &msg.product;
-    if prod.template != 0 && prod.template != 8 {
+    let template: u16 = match (msg.ensemble, msg.interval.is_some()) {
+        (None, false) => 0,
+        (None, true) => 8,
+        (Some(EnsembleProduct::Derived { .. }), false) => 2,
+        (Some(EnsembleProduct::Derived { .. }), true) => 12,
+        (Some(EnsembleProduct::Probability { .. }), false) => 5,
+        (Some(EnsembleProduct::Probability { .. }), true) => 9,
+    };
+    let allowed: &[u16] = if msg.ensemble.is_some() { &[0, 2, 5, 8, 9, 12] } else { &[0, 8] };
+    if !allowed.contains(&prod.template) {
         return Err(format!(
             "Unsupported product template {} for writing",
             prod.template
         ));
     }
-    if prod.template == 8 && msg.interval.is_none() {
-        return Err("Product template 4.8 requires a statistical interval".into());
+    if (prod.template == 8 || prod.template == 9 || prod.template == 12) && msg.interval.is_none() {
+        return Err(format!("Product template 4.{} requires a statistical interval", prod.template));
     }
     if prod.forecast_time > 0x7fff_ffff {
         return Err("Forecast time exceeds the positive GRIB sign-magnitude range".into());
@@ -720,7 +779,12 @@ fn encode_section4(msg: &MessageBuilder) -> Result<Vec<u8>, String> {
         }
     }
 
-    let section_len: u32 = if msg.interval.is_some() { 58 } else { 34 };
+    let ensemble_len: u32 = match msg.ensemble {
+        None => 0,
+        Some(EnsembleProduct::Derived { .. }) => 2,
+        Some(EnsembleProduct::Probability { .. }) => 13,
+    };
+    let section_len: u32 = 34 + ensemble_len + if msg.interval.is_some() { 24 } else { 0 };
     let mut sec = Vec::with_capacity(section_len as usize);
 
     // Octets 1-4: length
@@ -730,7 +794,7 @@ fn encode_section4(msg: &MessageBuilder) -> Result<Vec<u8>, String> {
     // Octets 6-7: number of coordinate values after template (0)
     sec.extend_from_slice(&0u16.to_be_bytes());
     // Octets 8-9: product definition template number
-    sec.extend_from_slice(&(if msg.interval.is_some() { 8u16 } else { 0u16 }).to_be_bytes());
+    sec.extend_from_slice(&template.to_be_bytes());
 
     // Template 4.0 fields:
     // Octet 10: parameter category
@@ -755,18 +819,40 @@ fn encode_section4(msg: &MessageBuilder) -> Result<Vec<u8>, String> {
     sec.push(prod.level_type);
 
     // Octets 24-28: scale factor and scaled value of first fixed surface
-    let (scale_factor, scaled_value) = encode_level_value(prod.level_value)?;
+    let (scale_factor, scaled_value) = encode_level_value_at(prod.level_value, msg.surface_scales.0)?;
     sec.push(scale_factor);
     sec.extend_from_slice(&scaled_value.to_be_bytes());
 
     // Octet 29: type of second fixed surface (255 = missing)
     if let Some((level_type, value)) = msg.second_surface {
         sec.push(level_type);
-        let (scale_factor, scaled_value) = encode_level_value(value)?;
+        let (scale_factor, scaled_value) = encode_level_value_at(value, msg.surface_scales.1)?;
         sec.push(scale_factor);
         sec.extend_from_slice(&scaled_value.to_be_bytes());
     } else {
         sec.extend_from_slice(&[255; 6]);
+    }
+
+    match msg.ensemble {
+        None => {}
+        Some(EnsembleProduct::Derived { derived_code, members }) => {
+            sec.push(derived_code);
+            sec.push(members);
+        }
+        Some(EnsembleProduct::Probability { number, total, prob_type, lower, upper }) => {
+            sec.push(number);
+            sec.push(total);
+            sec.push(prob_type);
+            for (scale, value) in [lower, upper] {
+                sec.push(scale);
+                let magnitude = value.unsigned_abs();
+                if magnitude > 0x7fff_ffff {
+                    return Err("Probability limit exceeds the sign-magnitude range".into());
+                }
+                let coded = if value < 0 { magnitude | 0x8000_0000 } else { magnitude };
+                sec.extend_from_slice(&coded.to_be_bytes());
+            }
+        }
     }
 
     if let Some(interval) = &msg.interval {
@@ -785,8 +871,8 @@ fn encode_section4(msg: &MessageBuilder) -> Result<Vec<u8>, String> {
         sec.push(2); // fixed reference time, forecast time increments
         sec.push(interval.time_unit);
         sec.extend_from_slice(&interval.length.to_be_bytes());
-        sec.push(255); // increment unit is not applicable to a continuous process
-        sec.extend_from_slice(&0u32.to_be_bytes()); // continuous accumulation/extreme
+        sec.push(msg.interval_increment.0); // 255: increment not applicable to a continuous process
+        sec.extend_from_slice(&msg.interval_increment.1.to_be_bytes()); // 0: continuous accumulation/extreme
     }
 
     debug_assert_eq!(sec.len(), section_len as usize);
@@ -804,6 +890,14 @@ fn encode_data(values: &[f64], packing: &PackingMethod) -> Result<(Vec<u8>, Vec<
             bits_per_value,
             order,
         } => encode_complex_spatial(values, *bits_per_value, *order),
+        PackingMethod::ComplexSpatialScaled {
+            decimal_scale,
+            binary_scale,
+            order,
+        } => {
+            let (reference, ints) = quantize_scaled(values, *decimal_scale, *binary_scale)?;
+            encode_complex_ints(reference, *binary_scale, *decimal_scale, ints, *order)
+        }
         PackingMethod::Ieee32 => Ok(encode_ieee32(values)),
     }
 }
@@ -890,6 +984,48 @@ fn quantize(values: &[f64], bits: u8) -> Result<(f32, i16, u8, Vec<u64>), String
     }
 }
 
+/// Quantize at a fixed precision: Y = (R + X * 2^E) / 10^D. R is the scaled
+/// minimum aligned down to the 2^E step (a binary32 value), so zero stays exact
+/// and no value falls below the reference; the bit width is whatever the scaled
+/// range needs at that precision (up to 32).
+fn quantize_scaled(values: &[f64], decimal: i16, binary: i16) -> Result<(f32, Vec<u64>), String> {
+    if values.is_empty() {
+        return Ok((0.0, Vec::new()));
+    }
+    if values.iter().any(|v| !v.is_finite()) {
+        return Err("Non-finite values must be represented by a bitmap".into());
+    }
+    let dscale = 10f64.powi(decimal as i32);
+    let step = 2f64.powi(binary as i32);
+    if !dscale.is_finite() || dscale == 0.0 || !step.is_finite() || step == 0.0 {
+        return Err("Decimal or binary scale factor is outside the floating-point range".into());
+    }
+    let min = values.iter().copied().fold(f64::INFINITY, f64::min) * dscale;
+    let max = values.iter().copied().fold(f64::NEG_INFINITY, f64::max) * dscale;
+    let mut reference = ((min / step).floor() * step) as f32;
+    if !reference.is_finite() {
+        return Err("Scaled reference exceeds the GRIB binary32 range".into());
+    }
+    // binary32 rounding of a reference wider than 24 significant bits can land above the minimum
+    while reference as f64 > min {
+        reference = if reference > 0.0 {
+            f32::from_bits(reference.to_bits() - 1)
+        } else if reference == 0.0 {
+            -f32::from_bits(1)
+        } else {
+            f32::from_bits(reference.to_bits() + 1)
+        };
+    }
+    if ((max - reference as f64) / step).round() > u32::MAX as f64 {
+        return Err("Scaled range needs more than 32 bits at this precision".into());
+    }
+    let ints = values
+        .iter()
+        .map(|v| ((v * dscale - reference as f64) / step).round() as u64)
+        .collect();
+    Ok((reference, ints))
+}
+
 fn encode_simple_packing(values: &[f64], bits: u8) -> Result<(Vec<u8>, Vec<u8>), String> {
     let (reference, exponent, bits, ints) = quantize(values, bits)?;
     let mut data = vec![0u8; (ints.len() * bits as usize + 7) / 8];
@@ -919,6 +1055,20 @@ fn encode_complex_spatial(
         return Err("Spatial difference order must be 1 or 2".into());
     }
     let (reference, exponent, _, ints) = quantize(values, bits)?;
+    encode_complex_ints(reference, exponent, 0, ints, order)
+}
+
+/// Template 5.3 sections from quantized integers, Y = (R + X * 2^E) / 10^D.
+fn encode_complex_ints(
+    reference: f32,
+    exponent: i16,
+    decimal: i16,
+    ints: Vec<u64>,
+    order: u8,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    if order != 1 && order != 2 {
+        return Err("Spatial difference order must be 1 or 2".into());
+    }
     let order = if ints.len() < 2 { 1 } else { order };
     let mut diffs = vec![0i64; ints.len()];
     for i in order as usize..ints.len() {
@@ -1019,7 +1169,7 @@ fn encode_complex_spatial(
         }
         index += length;
     }
-    let mut sec = encode_section5_simple(reference, exponent, 0, ref_bits, values.len() as u32);
+    let mut sec = encode_section5_simple(reference, exponent, decimal, ref_bits, ints.len() as u32);
     sec[0..4].copy_from_slice(&49u32.to_be_bytes());
     sec[9..11].copy_from_slice(&3u16.to_be_bytes());
     sec.push(1); // general group splitting
@@ -1162,6 +1312,18 @@ fn encode_signed_u16_grib(value: i16) -> [u8; 2] {
 /// smallest scale factor that represents the value exactly.
 fn encode_longitude(value: f64) -> [u8; 4] {
     ((value.rem_euclid(360.0) * 1_000_000.0).round() as u32 % 360_000_000).to_be_bytes()
+}
+
+fn encode_level_value_at(value: f64, scale: Option<u8>) -> Result<(u8, u32), String> {
+    let Some(sf) = scale else {
+        return encode_level_value(value);
+    };
+    let scaled = value * 10.0_f64.powi(sf as i32);
+    let rounded = scaled.round();
+    if !value.is_finite() || value < 0.0 || rounded >= u32::MAX as f64 || (scaled - rounded).abs() > 1e-6 * rounded.max(1.0) {
+        return Err(format!("Fixed surface value {value} is not exact at scale factor {sf}"));
+    }
+    Ok((sf, rounded as u32))
 }
 
 fn encode_level_value(value: f64) -> Result<(u8, u32), String> {
@@ -1338,6 +1500,39 @@ mod tests {
         std::fs::remove_file(output).unwrap();
         std::fs::remove_file(file).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn scaled_complex_packing_keeps_the_given_precision() {
+        // NCEP-style D/E: PRMSL D=2 E=4 (0.16 Pa), APCP D=0 E=-4 (1/16 kg m-2), TMP D=1 E=0 (0.1 K)
+        for (values, d, e) in [
+            (vec![97_744.23, 101_063.5, 102_724.39, 99_000.0], 2i16, 4i16),
+            (vec![0.0, 0.0625, 13.3, 0.01, 0.0], 0, -4),
+            (vec![228.6, 251.0, 271.03, 240.04], 1, 0),
+            (vec![5.0, 5.0, 5.0], 1, 0),
+        ] {
+            let bytes = Grib2Writer::new()
+                .add_message(
+                    MessageBuilder::new(0, values.clone())
+                        .grid(square_grid(values.len() as u32, 1))
+                        .packing(PackingMethod::ComplexSpatialScaled { decimal_scale: d, binary_scale: e, order: 2 }),
+                )
+                .to_bytes()
+                .unwrap();
+            let parsed = Grib2File::from_bytes(&bytes).unwrap();
+            let message = &parsed.messages[0];
+            assert_eq!(message.data_rep.template, 3);
+            assert_eq!(message.data_rep.decimal_scale, d);
+            assert_eq!(message.data_rep.binary_scale, e);
+            let decoded = unpack_message(message).unwrap();
+            let half_step = 2f64.powi(e as i32) / 10f64.powi(d as i32) * 0.5001;
+            for (a, b) in values.iter().zip(&decoded) {
+                assert!((a - b).abs() <= half_step, "{a} vs {b} at D={d} E={e}");
+            }
+            if values.contains(&0.0) {
+                assert!(decoded.contains(&0.0), "zero must stay exact");
+            }
+        }
     }
 
     #[test]

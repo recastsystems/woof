@@ -15,7 +15,7 @@ import multiprocessing
 import time
 
 from woof.kernel_aot import (ARCHITECTURES, Pack, compiler_identity, local_options,
-                              recipe, source_hash)
+                              portable_options, recipe, source_hash)
 from woof.kernel_pack import read, write
 
 _HEADER_SNAPSHOTS = {}
@@ -98,7 +98,10 @@ def compile_entry(row, arch):
     return {**shipped, "arch": arch, "cubin_sha256": hashlib.sha256(blob).hexdigest(),
             "cubin_xz_base64": base64.b64encode(lzma.compress(blob)).decode("ascii"),
             "name_mapping": mapping, "nvrtc_banner": nvrtc_banner(),
-            "effective_compile": {"options": list(options), "filename": filename},
+            # The diagnostic copy of the final options names the site-packages
+            # root by token, as the image inputs do: written raw, it shipped the
+            # build venv's absolute path (a home directory) inside the wheel.
+            "effective_compile": {"options": portable_options(options), "filename": filename},
             "compile_seconds": timing["seconds"]}
 
 

@@ -388,6 +388,27 @@
         "kind": "reject"
       }
     },
+    "relative_humidity_2m": {
+      "selectors": [],
+      "derivation": "relative-humidity-2m-from-dewpoint",
+      "units": {
+        "source": "%",
+        "target": "%"
+      },
+      "source_axes": [
+        "y",
+        "x"
+      ],
+      "target_axes": [
+        "y",
+        "x"
+      ],
+      "location": "surface",
+      "staggering": "none",
+      "missing": {
+        "kind": "reject"
+      }
+    },
     "eastward_wind_10m": {
       "selectors": [
         {
@@ -586,6 +607,12 @@
       "dewpoint": "dewpoint_2m",
       "temperature": "air_temperature_2m",
       "pressure": "surface_pressure"
+    },
+    {
+      "name": "relative-humidity-2m-from-dewpoint",
+      "operation": "relative_humidity_from_dewpoint",
+      "dewpoint": "dewpoint_2m",
+      "temperature": "air_temperature_2m"
     }
   ],
   "target": {

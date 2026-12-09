@@ -759,7 +759,8 @@ def _synthetic_horizontal_snapshot(cp, ny, nx):
     )
 
 
-def test_cpu_real_state_and_lbc_materialization_do_not_call_cuda(monkeypatch):
+@pytest.mark.parametrize("moist", (True, False))
+def test_cpu_real_state_and_lbc_materialization_do_not_call_cuda(monkeypatch, moist):
     """The public CPU preprocessing path must work with no CUDA device.
 
     This pins the production failure found by the genuine GFS d01-d06 gate:
@@ -788,7 +789,7 @@ def test_cpu_real_state_and_lbc_materialization_do_not_call_cuda(monkeypatch):
                 self.target, **options), dtype=np.float32)
 
     class Backend:
-        name = "cpu-test"
+        name = "cpu"
         array_module = np
 
         @staticmethod
@@ -816,7 +817,7 @@ def test_cpu_real_state_and_lbc_materialization_do_not_call_cuda(monkeypatch):
     cfg = RunConfig(
         nx=nx, ny=ny, nz=eta.size - 1, dx=12000.0, dy=12000.0,
         ztop=16000.0, dt=30.0, run_seconds=10800.0,
-        hybrid_opt=2, etac=0.2, moist=True, terrain_opt=1,
+        hybrid_opt=2, etac=0.2, moist=moist, terrain_opt=1,
         base_temp=290.0, specified=True)
     snapshot = _synthetic_horizontal_snapshot(np, ny, nx)
     source_orography = np.linspace(200.0, 800.0, ny * nx).reshape(ny, nx)
@@ -829,7 +830,7 @@ def test_cpu_real_state_and_lbc_materialization_do_not_call_cuda(monkeypatch):
     monkeypatch.setattr(cp, "ones", forbidden)
     monkeypatch.setattr(cp, "asarray", forbidden)
 
-    def initialize():
+    def initialize(experimental_dry=False):
         # The synthetic source column tops at 100 hPa exactly, so the
         # model top is pinned there; the DEFAULT (50 hPa) is pinned by
         # tests/test_ptop_default.py and would sit above this source.
@@ -838,14 +839,30 @@ def test_cpu_real_state_and_lbc_materialization_do_not_call_cuda(monkeypatch):
             make_vertical_coord(
                 cfg.nz, hybrid_opt=2, etac=0.2, eta_levels=eta),
             terrain, source_orography=source_orography, p_top=10000.0,
-            preprocess_backend=Backend(), state_backend="cpu")
+            preprocess_backend=Backend(), state_backend="cpu",
+            experimental_dry=experimental_dry)
 
-    first = initialize()
-    second = initialize()
+    if not moist:
+        with pytest.raises(ValueError, match="real initialization requires cfg.moist=True"):
+            initialize()
+    first = initialize(experimental_dry=not moist)
+    if not moist:
+        snapshot.fields["RH"].fill(100.0)
+        snapshot.fields["D2"].fill(285.0)
+    second = initialize(experimental_dry=not moist)
     for result in (first, second):
         assert isinstance(result.state.u, np.ndarray)
         update_diagnostics(result.state, cfg.hypsometric_opt)
         assert np.isfinite(result.state.p).all()
+        if not moist:
+            assert result.state.qv is None
+            assert np.count_nonzero(result.surface_qv) == 0
+            assert np.count_nonzero(result.integrated_moisture_pressure) == 0
+            np.testing.assert_array_equal(result.total_pressure, result.dry_pressure)
+            assert hydrostatic_residual(result).max() < 2.0e-2
+    if not moist:
+        for name in ("thp", "mup", "php", "u", "v"):
+            np.testing.assert_array_equal(getattr(first.state, name), getattr(second.state, name))
     times = (snapshot.valid_time,
              snapshot.valid_time + timedelta(hours=3))
     boundaries = build_state_lateral_boundaries(

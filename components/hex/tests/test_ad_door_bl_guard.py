@@ -102,8 +102,9 @@ def test_the_route_lays_the_three_images_of_the_kit_over_the_rows_bundle(tmp_pat
         want, _, rel = line.partition("  ")
         assert hashlib.sha256((out / rel).read_bytes()).hexdigest() == want
     (root / spec["images"]["p3/rel.1.cubin"]["path"]).write_bytes(b"other")
-    with pytest.raises(d.AdDoorError, match="is not the build the table pins for --boundary-layer guarded"):
-        d.route_scheme_bundle(ctx, "--boundary-layer", WORD, route)
+    # 0.7.3: a rebuilt image runs, its digest recorded
+    rebuilt = d.route_scheme_bundle(ctx, "--boundary-layer", WORD, route)
+    assert (rebuilt / "p3/rel.1.cubin").read_bytes() == b"other" and ctx.rebuilt_images
 
 
 def test_the_file_is_pinned_and_fetched_only_when_the_word_is_given():

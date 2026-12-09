@@ -27,12 +27,30 @@ class SameHostHaloExchanger(HaloExchanger):
     # (CudaDryDycoreDriver._shares_start_levels).
     start_levels_read_only = True
 
-    def __init__(self, tables: Any, transport: Any, *, expected_sequence=None):
+    def __init__(
+        self,
+        tables: Any,
+        transport: Any,
+        *,
+        expected_sequence=None,
+        skip_d1: bool = False,
+        skip_final_d: bool = False,
+        trim_round_b: bool = False,
+    ):
         self.tables = tables
         self.link = transport
-        self._expected = (expected_round_sequence() if expected_sequence is None
+        self._expected = (expected_round_sequence(skip_d1=skip_d1, skip_final_d=skip_final_d)
+                          if expected_sequence is None
                           else tuple(expected_sequence))
         self.fct_scale_parts = self._expected.count("E")
+        self.skip_d1 = bool(skip_d1)
+        self.skip_final_d = bool(skip_final_d)
+        if self.skip_final_d and "P" not in self._expected:
+            raise ExecutorError(
+                "skip_final_d=True requires Round P in expected_sequence; "
+                "cannot omit final scalar exchange without an immediate Round P"
+            )
+        self.trim_round_b = bool(trim_round_b)
         self._step = None
         self._observed = []
         self.stats = {
@@ -114,10 +132,82 @@ class SameHostHaloExchanger(HaloExchanger):
         if retire is not None:
             retire(self.tables.rank)
 
+    def round_stage_entry(
+        self,
+        state: Any,
+        saved: Any,
+        *,
+        role: str = "full",
+        order: int = 3,
+        keep_theta_m: bool = False,
+        interior_work=None,
+    ) -> None:
+        effective_role = role if self.trim_round_b else "full"
+        fields = self._stage_entry_fields(
+            state, saved, role=effective_role, order=order, keep_theta_m=keep_theta_m
+        )
+        self._round("B", fields, interior_work=interior_work)
+
     def round_acoustic(self, acoustic, *, interior_work=None):
         self._round("C", [("rho_pp", acoustic.rho_pp, "cell"),
                           ("rtheta_pp", acoustic.rtheta_pp, "cell"),
                           ("ru_p", acoustic.ru_p, "edge")], interior_work=interior_work)
+
+    def round_transport(self, scalar_stage: Any, *, interior_work=None) -> None:
+        self._round("D", [("scalars", scalar_stage, "cell")], interior_work=interior_work)
+
+    def round_fct_scale(
+        self,
+        scale_in: Any,
+        scale_out: Any,
+        *,
+        part: int = 0,
+        parts: int = 1,
+        interior_work=None,
+    ) -> None:
+        part, parts = int(part), int(parts)
+        if not 0 <= part < parts:
+            raise ExecutorError(f"round E part {part} of {parts}")
+        if parts > 1 and self.fct_scale_parts and parts != self.fct_scale_parts:
+            raise ExecutorError(
+                f"round E declared parts={parts}, but schedule expects fct_scale_parts={self.fct_scale_parts}"
+            )
+        split = getattr(self, "_fct_split", None)
+        fields = [("scale_in", scale_in, "cell"), ("scale_out", scale_out, "cell")]
+        if part == 0:
+            if split is not None:
+                raise ExecutorError(
+                    f"step {self._step}: round E began again at part {split[0]} of {split[1]}"
+                )
+        else:
+            if split != (part, parts):
+                raise ExecutorError(
+                    f"step {self._step}: round E part {part} of {parts} out of order "
+                    f"(expected {split})"
+                )
+        self._round("E", fields, interior_work=interior_work)
+        self._fct_split = None if part + 1 == parts else (part + 1, parts)
+
+
+#: Why WOOF_HEX_HALO_OPT is refused in woof hex 0.7.4 (Track 17 audit R3, findings open at the fold).
+HALO_OPT_REFUSAL = (
+    "WOOF_HEX_HALO_OPT (Track 17 Round D #1 skip, final Round D skip and Round B trimming) is refused in this "
+    "release: M1, the D #1 skip is admitted from outer_scalar_groups, not from the route the scalar writer resolves, "
+    "so an eligible route can leave halo scalars stale; M2, an unmarked post-transport callback can read the whole "
+    "candidate before Round P while the trimmed final B carried theta_m only; M3, a diagnostic step switches the "
+    "final B from rk3_final to full and StepSlotTransport refuses the changed slot schema. Unset it to run.")
+
+
+def halo_opt_enabled() -> bool:
+    """The Track 17 redundant-exchange and Round B trimming plan: refused by name (HALO_OPT_REFUSAL) when asked for.
+
+    THE BREAKAGE THIS PREVENTS: the three audit findings above each give wrong halo words or a stopped run; the
+    switch is never silently ignored, so a run that asked for it learns why it did not get it."""
+    import os
+    raw = os.environ.get("WOOF_HEX_HALO_OPT", "0").strip().lower()
+    if raw in ("1", "on", "true", "yes"):
+        raise ExecutorError(HALO_OPT_REFUSAL)
+    return False
 
 
 def _bind_rank_thread(cp: Any, device: int) -> None:

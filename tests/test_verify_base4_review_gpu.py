@@ -204,8 +204,8 @@ def test_direct_acoustic_matches_prepared_full_fields(boundary, first_in_loop, m
                               nested=boundary == "nested", emdiv=0.0)
     source = _active_source(module_source("acoustic"), ("-DGPUWM_WRF_EXACT=1",))
     original = acoustic.get_kernel
-    def checked(module, entry):
-        kernel = original(module, entry)
+    def checked(module, entry, *shape):
+        kernel = original(module, entry, *shape)
         signature = re.search(r"void " + entry + r"\(([^)]*)\)", source)
         count = signature[1].count(",") + 1
         def launch(grid, block, args):
@@ -318,5 +318,7 @@ def test_analysis_frame_leaves_no_values_in_the_shared_refl_scratch(monkeypatch)
     monkeypatch.setattr(state_reflectivity, "diagnose", diagnose)
     state = SimpleNamespace(qv=cp.ones((3, 6, 5), cp.float32), scratch=scratch)
     frame = refl.analysis_refl_10cm(state, SimpleNamespace(mp_physics=8))
-    assert bool(cp.all(frame == -35.0))
-    assert not bool(cp.any(slots["refl_10cm"]))
+    from woof.wrf_exact import ENABLED
+    # Under GPUWM_WRF_EXACT=1 frame 0 is WRF's own initial array, all zero (refl.analysis_refl_10cm).
+    assert bool(cp.all(frame == (0.0 if ENABLED else -35.0)))
+    assert "refl_10cm" not in slots or not bool(cp.any(slots["refl_10cm"]))

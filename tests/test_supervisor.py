@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -296,7 +297,29 @@ def test_one_card_cuda_mask_selects_that_card_on_a_multi_gpu_node(
     assert supervisor.select_gpu() == _FOUR_CARDS[expected]
 
 
-@pytest.mark.parametrize("mask", [None, "", "0,1", "7", "GPU-nope", "MIG-x"])
+@pytest.mark.parametrize("mask", [None, ""])
+def test_multi_gpu_node_with_no_card_named_picks_a_free_one(monkeypatch, tmp_path,
+                                                             capsys, mask):
+    # "Ambiguous locking" named no breakage: the run takes the first card whose
+    # lock is free and which no other CUDA process holds, and says which.
+    monkeypatch.setattr(supervisor, "query_gpus", lambda: _FOUR_CARDS)
+    monkeypatch.setenv(supervisor.GPU_LOCK_ROOT_ENV, str(tmp_path / "locks"))
+    monkeypatch.delenv(supervisor.GPU_SLOTS_ENV, raising=False)
+    busy = {_FOUR_CARDS[1].uuid}
+    monkeypatch.setattr(supervisor, "query_compute_processes", lambda uuid: (
+        [GPUProcess(uuid, 4242, "other", 4096, "C")] if uuid in busy else []))
+    if mask is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+    (tmp_path / "locks").mkdir()
+    with supervisor.GPUFileLock(_FOUR_CARDS[0].uuid):
+        chosen = supervisor.select_gpu()
+    assert chosen == _FOUR_CARDS[2]
+    assert f"using card 2 {_FOUR_CARDS[2].uuid}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mask", ["0,1", "7", "GPU-nope", "MIG-x"])
 def test_multi_gpu_node_without_one_named_card_still_refuses(monkeypatch, mask):
     monkeypatch.setattr(supervisor, "query_gpus", lambda: _FOUR_CARDS)
     if mask is None:
@@ -439,6 +462,23 @@ def test_a_reservation_that_does_not_fit_is_refused_with_both_numbers(
     receipt = preflight_exclusive_gpu(
         gpu.uuid, reservation_bytes=30 * 2 ** 30, decide=False)
     assert receipt["verdict"] == "admitted-already-started"
+
+
+def test_shared_ranked_card_defers_admission_to_the_forecast_worker(
+        monkeypatch, warnings_seen):
+    import woof.supervisor as supervisor
+
+    gpu = GPUIdentity("GPU-test", "610.74", "RTX 5090", 0)
+    processes = (GPUProcess(gpu.uuid, 41001, "python.exe", None, "C"),)
+    monkeypatch.setattr(supervisor, "select_gpu", lambda uuid: gpu)
+    monkeypatch.setattr(supervisor, "query_compute_processes", lambda uuid: processes)
+    _priced_device(monkeypatch)
+
+    receipt = preflight_exclusive_gpu(gpu.uuid, ranked_worker=True)
+    assert receipt["verdict"] == "ranked-worker-prices-card"
+    assert receipt["device_free_bytes"] == 28 * 2 ** 30
+    assert receipt["reservation_bytes"] is None
+    assert "forecast worker prices the [devices]" in warnings_seen[0]["action"]
 
 
 def test_nvidia_smi_failure_still_fails_closed_on_a_shared_card(monkeypatch):
@@ -766,6 +806,37 @@ def test_supervise_masks_worker_to_the_selected_physical_uuid(
     assert result.attempts == 1 and result.heartbeat.status == "complete"
     assert len(processes) == 1
     assert processes[0].env["CUDA_VISIBLE_DEVICES"] == "GPU-test"
+
+
+def test_supervise_leases_only_the_ranked_cards_in_the_worker_mask(
+        monkeypatch, tmp_path):
+    config, _, processes = _install_scripted_supervisor(
+        monkeypatch, tmp_path, [[{"status": "complete", "step": 1, "exit": 0}]])
+    config.write_text("[experiment]\nname='fake'\n[devices]\ncount=2\nids=[2,0]\n")
+    cards = tuple(GPUIdentity(f"GPU-{label}", "610.74", "H100", index)
+                  for index, label in enumerate(("a", "b", "c")))
+    monkeypatch.setattr(supervisor, "query_gpus", lambda: cards)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "GPU-a,GPU-c,GPU-b")
+    locked = []
+    probed = []
+
+    def lock(uuid, **kwargs):
+        locked.append(uuid)
+        return nullcontext()
+
+    def preflight(uuid, **kwargs):
+        assert kwargs["ranked_worker"] is True
+        assert kwargs["reservation_bytes"] is None
+        probed.append(uuid)
+
+    monkeypatch.setattr(supervisor, "GPUFileLock", lock)
+    monkeypatch.setattr(supervisor, "preflight_exclusive_gpu", preflight)
+    supervise_experiment(config, tmp_path / "out", poll_seconds=0.05)
+
+    assert locked == ["GPU-a", "GPU-b"]
+    assert probed == ["GPU-b", "GPU-a"]
+    assert processes[0].env["CUDA_VISIBLE_DEVICES"] == "GPU-a,GPU-c,GPU-b"
+    assert processes[0].env["WOOF_GPU_UUID"] == "GPU-b"
 
 
 def test_supervise_passes_one_create_only_captured_config_to_worker(
@@ -1141,7 +1212,11 @@ def test_supervise_monitor_kills_stale_integrating_worker(monkeypatch,
     config, checkpoint, processes = _install_scripted_supervisor(
         monkeypatch, tmp_path, [[
             {"status": "integrating", "step": 2},
+            {"status": "integrating", "step": 3},
+            {"status": "integrating", "step": 4},
+            {"status": "integrating", "step": 5},
         ]], clock_step=61.0)
+    # Three timed steps, then silence: stopped past max(10 x p99, 900 s).
     with pytest.raises(SupervisorError, match="became stale"):
         supervise_experiment(
             config, tmp_path / "out", restart=checkpoint,
@@ -2015,6 +2090,17 @@ def test_the_headline_drops_the_explain_half_and_caps_the_length():
     long = supervisor._capsule_headline(
         {"exception": {"type": "RuntimeError", "message": "x" * 4000}})
     assert len(long) < 300 and long.endswith("...")
+
+
+def test_ranked_refusal_keeps_binding_card_and_fit_advice():
+    from woof.explain import layered
+
+    action = ("woof run cannot admit the split forecast\n"
+              "card 1 needs 81 GiB, largest term d04 resident ranks\n"
+              "fits on 3 cards: --devices 3")
+    capsule = {"exception": {"type": "DevicesRefused",
+                             "message": layered(action, "Budget calculation.")}}
+    assert supervisor._capsule_headline(capsule) == action
 
 
 @pytest.mark.parametrize("root", [

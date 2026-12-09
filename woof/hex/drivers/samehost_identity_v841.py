@@ -30,6 +30,9 @@ _PADDED_CARRIERS = frozenset(
 _EXPECTED_METADATA = (
     "identity/constructor_identity_sha256",
     "identity/n_columns",
+    "surface_updates/identity/cells",
+    "surface_updates/classification/",
+    "surface_updates/physics_classification/",
 )
 #: Backend scalars that count the columns of a rank's own physics state: the gfs_v17 host's checkpoint state
 #: (``woof.core.gfs_v17_host`` and ``gfs_v17_pool_f32`` export_state: its ``ncol`` and the pool's CCPP horizontal
@@ -177,6 +180,12 @@ def _collect(layouts, rank, stack, host_of):
     # stopped the run ("boundary entry paths diverge: only on rank 0 ['__backend__/waves/forcing/psfc', ...]").
     state = dict(stack["backend"].restart_state())
     state.pop("waves", None)
+    if isinstance(state.get("surface_updates"), dict):
+        su = dict(state["surface_updates"])
+        su.pop("coupled_ocean", None)
+        if isinstance(su.get("ocean"), dict) and su["ocean"].get("mode") == "coupled":
+            su.pop("ocean", None)
+        state["surface_updates"] = su
     _walk_leaves("", state, arrays, scalars)
     for path in sorted(arrays):
         host = host_of(arrays[path])

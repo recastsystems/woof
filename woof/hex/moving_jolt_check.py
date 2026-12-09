@@ -508,38 +508,170 @@ def _run_arm(arm: str, family: dict[str, Any], integ: _Integrator, setups: list,
 
 
 def _relative(row: dict[str, Any]) -> float:
-    before = float(row["before"])
-    return abs(float(row["absolute_error"]) / before) if before else abs(float(row["absolute_error"]))
+    if not isinstance(row, dict) or "before" not in row or "absolute_error" not in row:
+        return float("nan")
+    try:
+        before = float(row["before"])
+        err = float(row["absolute_error"])
+    except (TypeError, ValueError, OverflowError):
+        return float("nan")
+    if not (np.isfinite(before) and np.isfinite(err)):
+        return float("nan")
+    return abs(err / before) if before else abs(err)
+
+
+def _strict_max(values, *, non_negative: bool = False) -> float:
+    """Propagate NaN/non-finite (and optionally negative) values instead of masking them."""
+    best = None
+    for v in values:
+        try:
+            fv = float(v)
+        except (TypeError, ValueError, OverflowError):
+            return float("nan")
+        if not np.isfinite(fv) or (non_negative and fv < 0.0):
+            return float("nan")
+        if best is None or fv > best:
+            best = fv
+    return float("nan") if best is None else best
 
 
 def evaluate(results: dict[str, Any], *, limit: float, budget: float) -> dict[str, Any]:
+    reasons: list[str] = []
+    if not isinstance(results, dict) or "fixed" not in results:
+        reasons.append("missing required 'fixed' reference arm")
+    if not isinstance(results, dict) or "balanced" not in results:
+        reasons.append("missing required 'balanced' arm")
+
+    expected_times = [step * 30.0 for step in MOVE_STEPS]
+    expected_tracers = {"passive"}
     metrics = []
     for step in MOVE_STEPS:
         row: dict[str, Any] = dict(move_seconds=step * 30.0)
-        for arm, result in results.items():
-            window = result["rows"][step:step + WINDOW_STEPS]
-            row[arm] = {key: max(x[key] for x in window) for key in ("w", "dpdt")}
-        for arm in results:
+        for arm, result in (results.items() if isinstance(results, dict) else ()):
+            rows_list = result.get("rows") if isinstance(result, dict) else None
+            if not isinstance(rows_list, list):
+                row[arm] = {key: float("nan") for key in ("w", "dpdt")}
+                if arm in ("fixed", "balanced"):
+                    reasons.append(f"{arm} arm missing 'rows' list for move step {step}")
+                continue
+            window = rows_list[step:step + WINDOW_STEPS]
+            if len(window) < WINDOW_STEPS or any(
+                not isinstance(x, dict) or "w" not in x or "dpdt" not in x for x in window
+            ):
+                row[arm] = {key: float("nan") for key in ("w", "dpdt")}
+                if arm in ("fixed", "balanced"):
+                    reasons.append(f"{arm} arm missing or incomplete row metrics in window starting at step {step}")
+            else:
+                row[arm] = {key: _strict_max((x[key] for x in window), non_negative=True) for key in ("w", "dpdt")}
+                if arm in ("fixed", "balanced") and any(not np.isfinite(row[arm][k]) for k in ("w", "dpdt")):
+                    reasons.append(f"{arm} arm has invalid or negative row metrics in window starting at step {step}")
+        fixed_row = row.get("fixed")
+        for arm in (results if isinstance(results, dict) else ()):
             if arm == "fixed":
                 continue
-            ratios = {key: row[arm][key] / row["fixed"][key] for key in ("w", "dpdt")}
+            ratios = {}
+            for key in ("w", "dpdt"):
+                num = row[arm][key]
+                den = fixed_row[key] if fixed_row is not None else float("nan")
+                if not (np.isfinite(num) and np.isfinite(den)) or den <= 0.0:
+                    ratios[key] = float("nan")
+                    if arm == "balanced":
+                        reasons.append(f"{arm} move step {step} invalid {key} jolt ratio (num={num}, den={den})")
+                else:
+                    ratios[key] = num / den
             row[arm]["ratios"] = ratios
-            row[arm]["jolt"] = max(ratios.values())
+            row[arm]["jolt"] = _strict_max(ratios.values())
         metrics.append(row)
+
     verdict: dict[str, Any] = dict(limit=limit, budget=budget)
-    for arm in results:
+    for arm in (results if isinstance(results, dict) else ()):
         if arm == "fixed":
             continue
-        verdict[f"{arm}_worst_jolt"] = max(m[arm]["jolt"] for m in metrics)
-        worst = dict(mass=0.0, theta_mass=0.0, tracer=0.0)
-        for b in results[arm]["budgets"]:
-            worst["mass"] = max(worst["mass"], _relative(b["mass"]))
-            worst["theta_mass"] = max(worst["theta_mass"], _relative(b["theta_mass"]))
-            for tracer in b["tracers"].values():
-                worst["tracer"] = max(worst["tracer"], _relative(tracer))
-        verdict[f"{arm}_worst_conservation"] = worst
-    balanced_ok = "balanced" in results and verdict["balanced_worst_jolt"] <= limit and all(
-        value <= budget for value in verdict["balanced_worst_conservation"].values())
+        verdict[f"{arm}_worst_jolt"] = _strict_max(m[arm]["jolt"] for m in metrics)
+        res_arm = results[arm] if isinstance(results[arm], dict) else {}
+        budgets = res_arm.get("budgets")
+        if not isinstance(budgets, list) or len(budgets) != len(MOVE_STEPS):
+            if arm == "balanced":
+                reasons.append(
+                    f"{arm} arm has {0 if not isinstance(budgets, list) else len(budgets)} move budgets; expected {len(MOVE_STEPS)}"
+                )
+            verdict[f"{arm}_worst_conservation"] = dict(mass=float("nan"), theta_mass=float("nan"), tracer=float("nan"))
+            continue
+
+        # Require every move budget to carry its expected finite timestamp
+        times_ok = True
+        for idx_b, (b, exp_t) in enumerate(zip(budgets, expected_times)):
+            raw_t = b.get("time") if isinstance(b, dict) else None
+            try:
+                t_val = float(raw_t)
+            except (TypeError, ValueError, OverflowError):
+                t_val = float("nan")
+            if raw_t is None or not np.isfinite(t_val) or abs(t_val - exp_t) > 1e-6:
+                times_ok = False
+                if arm == "balanced":
+                    reasons.append(f"{arm} move {idx_b} timestamp {raw_t!r} does not match expected {exp_t:g}")
+        if not times_ok:
+            verdict[f"{arm}_worst_conservation"] = dict(mass=float("nan"), theta_mass=float("nan"), tracer=float("nan"))
+            continue
+
+        mass_vals = [_relative(b.get("mass")) if isinstance(b, dict) else float("nan") for b in budgets]
+        theta_vals = [_relative(b.get("theta_mass")) if isinstance(b, dict) else float("nan") for b in budgets]
+        tracer_vals: list[float] = []
+        tracers_ok = True
+        first_keys: set[str] | None = None
+        for idx_b, b in enumerate(budgets):
+            tracers = b.get("tracers") if isinstance(b, dict) else None
+            if not isinstance(tracers, dict) or len(tracers) == 0:
+                tracers_ok = False
+                if arm == "balanced":
+                    reasons.append(f"{arm} move {idx_b} is missing tracer conservation budgets")
+                continue
+            keys = set(tracers.keys())
+            if not expected_tracers.issubset(keys):
+                tracers_ok = False
+                if arm == "balanced":
+                    reasons.append(
+                        f"{arm} move {idx_b} missing required fixture tracer(s) {sorted(expected_tracers - keys)}"
+                    )
+                continue
+            if first_keys is None:
+                first_keys = keys
+            elif keys != first_keys:
+                tracers_ok = False
+                if arm == "balanced":
+                    reasons.append(
+                        f"{arm} move {idx_b} tracer inventory {sorted(keys)} differs from move 0 {sorted(first_keys)}"
+                    )
+                continue
+            for tracer in tracers.values():
+                tracer_vals.append(_relative(tracer))
+        worst_mass = _strict_max(mass_vals)
+        worst_theta = _strict_max(theta_vals)
+        worst_tracer = float("nan") if not tracers_ok else _strict_max(tracer_vals)
+        verdict[f"{arm}_worst_conservation"] = dict(
+            mass=worst_mass, theta_mass=worst_theta, tracer=worst_tracer
+        )
+        if arm == "balanced":
+            if not np.isfinite(verdict["balanced_worst_jolt"]) or verdict["balanced_worst_jolt"] > limit:
+                reasons.append(f"balanced worst jolt {verdict['balanced_worst_jolt']} exceeds limit {limit}")
+            for ck, cv in verdict["balanced_worst_conservation"].items():
+                if not np.isfinite(cv) or cv > budget:
+                    reasons.append(f"balanced {ck} conservation {cv} exceeds budget {budget}")
+
+    balanced_ok = (
+        not reasons
+        and isinstance(results, dict)
+        and "fixed" in results
+        and "balanced" in results
+        and np.isfinite(verdict["balanced_worst_jolt"])
+        and verdict["balanced_worst_jolt"] <= limit
+        and all(
+            np.isfinite(value) and value <= budget
+            for value in verdict["balanced_worst_conservation"].values()
+        )
+    )
+    if reasons:
+        verdict["reasons"] = reasons
     verdict["passed"] = bool(balanced_ok)
     return dict(metrics=metrics, verdict=verdict)
 

@@ -214,17 +214,31 @@ def run_mesh_plan(arguments: argparse.Namespace) -> int:
         )
     spec = _load(arguments.spec)
     words = door_generator_words(arguments)
+    named_card = arguments.card
+    b200 = named_card is not None and named_card.strip().lower() == "b200"
     receipt = dry_run(
         spec,
         engine=arguments.mesh_exe,
-        card=arguments.card,
-        vram_gib=arguments.vram_gib,
+        card=None if b200 else arguments.card,
+        vram_gib=None if b200 else arguments.vram_gib,
         **({"generator_words": words} if words else {}),
     )
+    if b200:
+        from . import card_fit, mesh_point, physics_default
+
+        options = mesh_point.regional_memory_options(arguments)
+        receipt["forecast_device_fit"] = card_fit.predict(
+            receipt["predicted_cells"], card=mesh_point.resolve_card(named_card),
+            levels=options["levels"] or 55, suite=options.get("suite") or physics_default.default_suite(),
+            budget_mib=None if arguments.vram_gib is None else 1024.0 * arguments.vram_gib,
+            dt_seconds=1, hours=1)
     if arguments.json:
         print(receipt_json(receipt, indent=2, sort_keys=True))
     else:
         print("\n".join(_report(spec, receipt)))
+        if b200:
+            fit = receipt["forecast_device_fit"]
+            print(f"  B200 global forecast memory requires {fit['required_free_mib']:,.1f} MiB free")
     if arguments.out is not None:
         arguments.out.parent.mkdir(parents=True, exist_ok=True)
         arguments.out.write_text(
@@ -267,7 +281,7 @@ def run_plan_only(arguments: argparse.Namespace, row: Mapping[str, Any] | None) 
     mesh row, or the --point ladder's own arguments (which it reads as the row they are).
     """
 
-    from . import mesh_ask
+    from . import mesh_ask, mesh_point
 
     if getattr(arguments, "generate", False) or getattr(arguments, "run", False):
         raise MpasPortError("--plan-only generates and runs nothing; drop --generate and --run, or drop --plan-only")
@@ -278,14 +292,14 @@ def run_plan_only(arguments: argparse.Namespace, row: Mapping[str, Any] | None) 
                 "spec, which plain mesh-plan --spec prices")
         if not any(getattr(arguments, word, None) is not None for word in ("point", "shape", "ellipse")):
             raise MpasPortError("--plan-only needs --spec ROW.json, or --point (or a drawn core) with --fine-dx-m")
-        from . import mesh_point
-
         row = mesh_point.arguments_row(arguments)
     cards = [arguments.card] if getattr(arguments, "card", None) else None
     try:
         planned = mesh_ask.plan(row, engine=arguments.mesh_exe, cards=cards,
                                 geometry=getattr(arguments, "geometry", None),
-                                ramp_onset=getattr(arguments, "ramp_onset", None))
+                                ramp_onset=getattr(arguments, "ramp_onset", None),
+                                regional_memory=mesh_point.regional_memory_options(arguments),
+                                budget_mib=None if arguments.vram_gib is None else 1024.0 * arguments.vram_gib)
     except mesh_ask.MeshAskRefusal as error:
         raise MpasPortError(str(error)) from error
     if arguments.json:
@@ -423,11 +437,11 @@ def rotation_template_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def samehost_cards(flags: list[str]) -> int | None:
-    """The card count a forecast-flag list's ``--samehost-devices D0,D1,...`` names (the last one wins), or None."""
+    """The number of devices named in the forecast flags (the last occurrence wins), or None."""
     count = None
     for index, item in enumerate(flags):
         name, equals, value = str(item).partition("=")
-        if name == "--samehost-devices":
+        if name in ("--devices", "--samehost-devices"):
             if not equals:
                 value = str(flags[index + 1]) if index + 1 < len(flags) else ""
             count = len([device for device in value.split(",") if device.strip()])

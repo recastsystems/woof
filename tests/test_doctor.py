@@ -238,6 +238,69 @@ def test_cpu_library_check_requires_a_loadable_abi(monkeypatch, tmp_path):
     assert "not loadable" in check.detail
 
 
+def _assert_the_unstaged_root_answer(packaged, invalid, absent):
+    """The packaged root lacks only the externalized tables (a fresh clone of the public repository).
+
+    With no root named, the first mp_physics=8 or 28 run stages them itself (3.0.12, 700727d421), so
+    the doctor says `info`; a `MISSING` line there is the false alarm that release removed.  When first
+    use would not stage them, the same gap is `missing`.  This test asserted `missing` only, and went red
+    on the public nightly publication_contracts job (run 48160984788), whose clean checkout has no
+    freezeH2O.dat or qr_acr_qg_V4.dat, while every developer tree had them and took the verified branch.
+    """
+
+    from woof import table_assets
+
+    assert not invalid, (
+        f"the packaged root holds files with the wrong bytes: {invalid}")
+    assert absent
+    assert all(
+        asset.filename in table_assets.EXTERNALIZED_TABLE_FILENAMES
+        for asset in absent), [asset.filename for asset in absent]
+    expected = "info" if table_assets.auto_stage_applies() else "missing"
+    assert packaged.status == expected, (packaged.status, packaged.detail)
+    assert "woof fetch-tables" in (packaged.remedy or "")
+    assert "reinstall" not in (packaged.remedy or "")
+    if expected == "info":
+        assert "first mp_physics=8 or 28 run" in packaged.detail
+    else:
+        assert packaged.action == "woof fetch-tables"
+
+
+def _packaged_root_without_the_externalized_tables(monkeypatch, tmp_path):
+    from woof import physics_compat, table_assets
+
+    real = Path(physics_compat.thompson_table_root())
+    clean = tmp_path / "clean-thompson"
+    clean.mkdir()
+    for item in real.iterdir():
+        if item.name not in table_assets.EXTERNALIZED_TABLE_FILENAMES:
+            (clean / item.name).symlink_to(item)
+    monkeypatch.setattr(physics_compat, "thompson_table_root", lambda: str(clean))
+    return clean
+
+
+def test_a_fresh_clone_without_the_externalized_tables_gets_the_first_use_answer(
+        monkeypatch, tmp_path):
+    """The public clean checkout's state, held on every machine rather than only where it occurs."""
+
+    from woof import table_assets
+
+    monkeypatch.delenv("WOOF_THOMPSON_TABLE_ROOT", raising=False)
+    clean = _packaged_root_without_the_externalized_tables(monkeypatch, tmp_path)
+    _valid, invalid, absent = table_assets.classify_assets(clean)
+    assert sorted(a.filename for a in absent) == sorted(
+        table_assets.EXTERNALIZED_TABLE_FILENAMES)
+    assert table_assets.auto_stage_applies()
+    staged_on_first_use = doctor._thompson_tables_check()
+    assert staged_on_first_use.status == "info"
+    _assert_the_unstaged_root_answer(staged_on_first_use, invalid, absent)
+
+    monkeypatch.setattr(table_assets, "auto_stage_applies", lambda *a, **k: False)
+    not_staged = doctor._thompson_tables_check()
+    assert not_staged.status == "missing"
+    _assert_the_unstaged_root_answer(not_staged, invalid, absent)
+
+
 def test_thompson_tables_check_uses_the_load_time_hash_validation(
         monkeypatch, tmp_path):
     """A relocated root with wrong bytes must fail exactly as a run
@@ -270,14 +333,7 @@ def test_thompson_tables_check_uses_the_load_time_hash_validation(
         assert packaged.status == "verified"
         assert "SHA-256" in packaged.detail
     else:
-        assert packaged.status == "missing"
-        assert not invalid, (
-            f"the packaged root holds files with the wrong bytes: {invalid}")
-        assert all(
-            asset.filename in table_assets.EXTERNALIZED_TABLE_FILENAMES
-            for asset in absent), [asset.filename for asset in absent]
-        assert "woof fetch-tables" in (packaged.remedy or "")
-        assert "reinstall" not in (packaged.remedy or "")
+        _assert_the_unstaged_root_answer(packaged, invalid, absent)
 
     (tmp_path / "qr_acr_qg_V4.dat").write_bytes(b"tampered")
     monkeypatch.setenv("WOOF_THOMPSON_TABLE_ROOT", str(tmp_path))

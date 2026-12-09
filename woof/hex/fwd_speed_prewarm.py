@@ -38,7 +38,8 @@ def _mynn_cache_file(cc: str) -> tuple[str, tuple[str, ...], Path]:
         opts_list.append(f"--maxrregcount={int(maxrreg)}")
     options = tuple(opts_list)
 
-    cache_dir = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "woof hex" / "mynn-fast"
+    from .assets import user_cache_home
+    cache_dir = user_cache_home() / "mynn-fast"
     cache_key = hashlib.sha256((source + "|" + "|".join(options)).encode("utf-8")).hexdigest()[:24]
     return source, options, cache_dir / f"mynn_v611_hrrrv5_r_sm{cc}_{cache_key}.cubin"
 
@@ -65,8 +66,8 @@ def _compile_mynn_cubin_if_missing(cc: str) -> None:
 
 
 def _find_tempo_device_math_source() -> str | None:
-    xdg = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-    base = xdg / "woof hex" / "physics-resources" / "releases"
+    from .assets import user_cache_home
+    base = user_cache_home() / "physics-resources" / "releases"
     if not base.exists():
         return None
     matches = sorted(base.glob("*/v8.4.2/maths/*/mp-tempo-rrfs-maths.cuh"))
@@ -130,8 +131,8 @@ def start_background_prewarm(config: Any, layout: Any) -> None:
     except Exception:
         return
 
-    xdg = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-    mynn_cache_dir = xdg / "woof hex" / "mynn-fast"
+    from .assets import user_cache_home
+    mynn_cache_dir = user_cache_home() / "mynn-fast"
     direct_cache_dir = _engine_direct_nvrtc_dir()
     force_warm = os.environ.get("WOOF_HEX_PREWARM_ALWAYS", "0") == "1"
 

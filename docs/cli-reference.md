@@ -208,6 +208,16 @@ estimate may not fit, where only the layers its atmospheric window
 cannot crop are certain, is a warning. `run-plan --estimate` reports the
 stream as `disk.compose_scratch_bytes`.
 
+`woof go CONFIG --prepare-only` stops at the preparation's seal, so its
+disk check admits what it writes: the download, the preparation and its
+frame stream. Before the download it prints one `go: disk:` line with that
+need, what the forecast from the preparation will write later (history,
+checkpoints and pictures, priced as a full `woof go` prices them), and the
+free space, and says when the two together will not fit on that disk. The
+forecast, `woof go CONFIG --prepared-root PREPARED`, prices its history,
+checkpoints and pictures again against the disk it writes to before it
+starts.
+
 ## Source spellings
 
 `--source` takes the id in the tables above or any other spelling in
@@ -255,7 +265,9 @@ test refuses any drift between the two.
 | `rap-native` | `rap-awp130bgrb` |
 | `hrrr-native` | `hrrr-mapped-native` |
 | `rap` | `rap-awip32` |
-| `nam` | -- |
+| `nam` | `nam-12km`, `nam12`, `nam-awphys` |
+| `nam218` | `nam-218`, `nam218-analysis`, `namanl` |
+| `narr` | `narr-221`, `narr-a` |
 | `hiresw` | `hires` |
 | `href` | `href-conus` |
 | `sref` | -- |
@@ -264,8 +276,11 @@ test refuses any drift between the two.
 | `nbm` | `blend` |
 | `rrfs` | `rrfs-ops` |
 | `rrfs-ens` | `rrfsens` |
+| `rrfs-ens-ak` | `rrfsens-ak`, `refs-ak` |
+| `rrfs-ens-hi` | `rrfsens-hi`, `refs-hi` |
+| `rrfs-ens-pr` | `rrfsens-pr`, `refs-pr` |
 | `rrfs-a` | `rrfsa` |
-| `rrfs-public` | -- |
+| `rrfs-public` | `rrfs-retro`, `rrfs-retrospective` |
 | `refs` | `rrfs-ensemble` |
 | `rrfs-firewx` | `firewx` |
 | `wrf` | `wrf-gdex`, `wrf-arw` |

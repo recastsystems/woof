@@ -255,7 +255,7 @@ def global_words(maps: list[dict], alloc: int) -> int:
     return top
 
 
-def cut_terms(terms: list, gmap: dict, owner_only: bool) -> list:
+def cut_terms(terms: list, gmap: dict, owner_only: bool, step=None) -> list:
     """A global objective's or direction's terms [alloc, word, weight] as this rank's terms.
 
     owner_only: an objective term goes to the rank that owns its entity only (each global word counted once in J);
@@ -275,6 +275,8 @@ def cut_terms(terms: list, gmap: dict, owner_only: bool) -> list:
         for name, f in gmap["fields"].items():
             for i, glo in enumerate(f["global"]):
                 if int(glo["alloc"]) != alloc:
+                    continue
+                if step is not None and glo.get("step") is not None and str(glo.get("step")) != str(step):
                     continue
                 inside = np.isin(words, view_words(glo).ravel())
                 placed |= inside
@@ -378,8 +380,12 @@ def from_views(views: dict, owners: list[dict], steps=None, global_plan: dict | 
             f = fields.setdefault(key, {"grid": ent, "global": [], "local": []})
             if f["grid"] != ent:
                 raise RankGatherError(f"{key}: entity {ent} at step {s}, {f['grid']} at another step")
-            if any(c["alloc"] == g["alloc"] and c["offset"] == g["offset"] for c in f["global"]):
-                continue   # the same copy at another step boundary
+            # Each boundary needs its own mapping even when the global address is reused.
+            # The corresponding local address may change. Unfiltered readers deduplicate word pairs.
+            if any(c["alloc"] == g["alloc"] and c["offset"] == g["offset"] and c.get("step") == g.get("step")
+                   and lc["alloc"] == loc["alloc"] and lc["offset"] == loc["offset"]
+                   for c, lc in zip(f["global"], f["local"])):
+                continue   # exact duplicate copy at the same step boundary
             f["global"].append(g)
             f["local"].append(loc)
         doc = {"schema": SCHEMA, "rank": r, "ranks": n, "entities": ents, "fields": fields,
@@ -469,3 +475,62 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def write_rank_alloc_map(rank_dir: str | Path, gather_doc: dict | None = None) -> Path:
+    """Write a per-rank ``alloc-map.json`` inside RANK_DIR from its ``rank-gather.json`` and ``plan.json``.
+
+    Allows ``libhexad_phys.so`` (``capi.rs``) and boundary-injection proofs (Item 4) to address each rank's
+    local start-state allocations with a verified ``plan_sha256`` matching ``RANK_DIR/plan.json``.
+    """
+    import hashlib
+    rd = Path(rank_dir)
+    doc = load(rd) if gather_doc is None else gather_doc
+    plan_path = rd / "plan.json"
+    plan_sha = hashlib.sha256(plan_path.read_bytes()).hexdigest()
+    fields = {}
+    boundaries: dict[str, dict] = {}
+    for name, spec in doc.get("fields", {}).items():
+        locals_list = spec.get("local") or []
+        if not locals_list:
+            continue
+        first = locals_list[0]
+        shape = list(first["shape"])
+        strides = list(first["strides"]) if "strides" in first else []
+        if not strides:
+            s = 4
+            for dim in reversed(shape):
+                strides.append(s)
+                s *= int(dim)
+            strides.reverse()
+        fields[name] = {
+            "allocation": int(first["alloc"]),
+            "offset": int(first.get("offset", 0)),
+            "shape": shape,
+            "strides": strides,
+            "dtype": "<f4",
+            "grid": spec.get("grid"),
+            "owned": int(doc["entities"][spec["grid"]]["owned"]) if spec.get("grid") in doc.get("entities", {}) else None,
+        }
+        for copy in locals_list:
+            step = copy.get("step")
+            if step is not None:
+                # the field's own copy at each boundary: the first of that step (the map lists the field's allocation
+                # before its byte-equal copies). THE BREAKAGE THIS PREVENTS: the last copy won, so boundary 1 of
+                # scalars named the physics' owned-columns copy ([13, 59, 2772] on the 30 km row's rank 0) under the
+                # field's shape, and the split answer check's species planes stopped outside that allocation.
+                boundaries.setdefault(str(int(step) + 1), {}).setdefault(name, {
+                    "allocation": int(copy["alloc"]),
+                    "offset": int(copy.get("offset", 0)),
+                })
+    out = {
+        "schema": "hexad.alloc-map/v1",
+        "rank": int(doc["rank"]),
+        "ranks": int(doc["ranks"]),
+        "plan_sha256": plan_sha,
+        "fields": fields,
+        "boundaries": boundaries,
+    }
+    target = rd / "alloc-map.json"
+    target.write_text(json.dumps(out, indent=1) + "\n")
+    return target

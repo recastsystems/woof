@@ -508,7 +508,8 @@ def vertical_cache_dir(arguments: argparse.Namespace) -> Path | None:
     the same variable bytes as a freshly constructed one.
 
     ``--vertical-cache DIR`` or ``WOOF_HEX_VERTICAL_CACHE``; default
-    ``$WOOF_HEX_CACHE_ROOT/vertical`` or ``~/.cache/gpuwm-hex/vertical``;
+    ``$WOOF_HEX_CACHE_ROOT/vertical``, else ``$XDG_CACHE_HOME/gpuwm-hex/vertical``,
+    else ``~/.cache/gpuwm-hex/vertical``;
     ``off`` builds a fresh artifact beside the init as before.  An explicit
     ``--vertical-artifact`` is always built fresh.
     """
@@ -521,8 +522,8 @@ def vertical_cache_dir(arguments: argparse.Namespace) -> Path | None:
         return None
     if text:
         return Path(text).expanduser().absolute()
-    root = os.environ.get("WOOF_HEX_CACHE_ROOT")
-    return (Path(root) if root else Path.home() / ".cache" / "woof hex") / "vertical"
+    from .assets import hex_cache_root
+    return hex_cache_root() / "vertical"
 
 
 def _vertical_cache_key(arguments: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -839,8 +840,9 @@ def add_init_parser(commands: Any) -> None:
     parser.add_argument("--vertical-artifact", type=Path, default=None, help="durable constructed artifact path, built fresh (default: the vertical cache)")
     parser.add_argument("--vertical-cache", default=None, metavar="DIR",
                         help="keep constructed vertical artifacts here between inits (default "
-                             "$WOOF_HEX_VERTICAL_CACHE, else $WOOF_HEX_CACHE_ROOT/vertical or "
-                             "~/.cache/gpuwm-hex/vertical; 'off' builds one beside the init)")
+                             "$WOOF_HEX_VERTICAL_CACHE, else $WOOF_HEX_CACHE_ROOT/vertical, else "
+                             "$XDG_CACHE_HOME/gpuwm-hex/vertical, else ~/.cache/gpuwm-hex/vertical; "
+                             "'off' builds one beside the init)")
     parser.add_argument("--capsule", type=Path, default=None, help="explicit compatibility-only native init-class capsule")
     parser.add_argument("--reference", type=Path, default=None, help="explicit compatibility-only native reference")
     parser.add_argument("--out", type=Path, help="init NetCDF to write")

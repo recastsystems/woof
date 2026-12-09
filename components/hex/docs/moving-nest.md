@@ -159,6 +159,7 @@ convection_permitting with every scheme on the GPU, 2 h, one 357 km move at 1 h)
 | Knob | Default | What it selects |
 |---|---|---|
 | `WOOF_HEX_MOVING_BALANCE` | `1` | `0` takes the previous thermodynamic remap path (the measured jolt) for comparison |
+| `WOOF_HEX_MOVING_BUDGET_GPU` | `0` | experimental: `1` takes the balance's column budget dot products on the card; a different summation order, so not word-identical to the default |
 | `run --zone-carry` | off | frozen-far-field members built from the current member, with an exact carry outside the changed zone |
 | `run --whole-domain-remap` | off | use the physical-height all-domain transfer on corridor or frozen-far-field geometry too; useful for qualifying its constrained balance correction on historical corridor cases. The controller records the route and refuses a resume with a different route. |
 | `run --prelaunch` | on | start the next member's forecast before the move so its host preparation is hidden |

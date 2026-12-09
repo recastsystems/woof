@@ -24,7 +24,7 @@ pub struct Publication {
 }
 
 #[cfg(unix)]
-fn publication(path: &Path) -> Result<Option<Publication>, String> {
+pub(crate) fn publication(path: &Path) -> Result<Option<Publication>, String> {
     use std::os::unix::fs::MetadataExt;
     let meta = fs::metadata(path).map_err(|e| format!("{}: cannot stat published payload: {e}", path.display()))?;
     Ok(Some(Publication { dev: meta.dev(), ino: meta.ino(), bytes: meta.len(),
@@ -38,7 +38,7 @@ fn publication(path: &Path) -> Result<Option<Publication>, String> {
 /// its Windows "created" time is no change time, and the serial and index
 /// accessors are unstable.
 #[cfg(windows)]
-fn publication(path: &Path) -> Result<Option<Publication>, String> {
+pub(crate) fn publication(path: &Path) -> Result<Option<Publication>, String> {
     use std::ffi::c_void;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -101,7 +101,7 @@ fn publication(path: &Path) -> Result<Option<Publication>, String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn publication(_path: &Path) -> Result<Option<Publication>, String> {
+pub(crate) fn publication(_path: &Path) -> Result<Option<Publication>, String> {
     // Without a change-time identity, Python retains its independent disk check.
     Ok(None)
 }

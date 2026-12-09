@@ -31,6 +31,10 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from . import gfs_v17_coupled as C
+from . import window_rules as WR
+
+#: Independent seed gradients sharing one on-card step tape during a window reverse.
+AD_TAPE_BATCH = 4
 
 #: GFS pool fields made fresh from the column state at every step (the hand-over), never carried between steps.
 ATMOSPHERE_FIELDS = frozenset((
@@ -48,6 +52,19 @@ ATMOSPHERE_FIELDS = frozenset((
 #: Process-split accumulators zeroed unconditionally by from_column_state at the start of every step
 #: (and never read by after_microphysics); omitting them from step checkpoints saves ~0.873 GiB/step at 60 km.
 import threading as _threading
+
+
+def _temperature_reverse(prepared, g_temperature):
+    """(gradient of theta, gradient of exner) for a temperature gradient: the rule generated from the host's
+    temperature kernel (window_rules), the one reverse of T = theta * exner in this window. The single-seed reverse
+    and the multi-seed seeds both take it.
+
+    THE BREAKAGE THIS PREVENTS: the multi-seed seeds of the per-species transpose pairs (276de7bd) kept a hand chain
+    rule for T = theta * exner while every other reverse took the generated one, so the two reverses of one window
+    could round differently, and tests/test_ad_window_rules.py::test_no_hand_rule_is_left_in_the_window failed
+    under gpuwm 3.0.13."""
+    import cupy as cp
+    return WR.host_temperature_adjoint(prepared.th_p, prepared.pi_p, cp.asarray(g_temperature))
 
 _RADII_RUNTIMES: dict = {}
 _RADII_LOCKS: dict[int, _threading.RLock] = {}
@@ -1247,6 +1264,9 @@ class WindowPhysics(C.StepPhysicsOperator):
                 out[name][..., sl] = value
             if fast_gpu:
                 self.carried[c] = _detach_views_gpu(carry)
+                br = getattr(self, "_branch_recorder", None)
+                if br is not None:
+                    br.record_phase1_chunk(k, sl, ncol, _recorded["step_gfs_after"].fields)
                 if self.runs_after_microphysics():
                     from woof.ad.gfs_v17.after_microphysics import ATMOSPHERE_READS
                     after = _recorded["step_gfs_after"].fields
@@ -1254,6 +1274,9 @@ class WindowPhysics(C.StepPhysicsOperator):
                                          for name in ATMOSPHERE_READS if name in after}
             else:
                 self.carried[c] = _to_host(carry)
+                br = getattr(self, "_branch_recorder", None)
+                if br is not None:
+                    br.record_phase1_chunk(k, sl, ncol, _recorded["step_gfs_after"].fields)
                 if self.runs_after_microphysics():
                     # the atmosphere fields the host's step after the microphysics reads as phase one left them
                     from woof.ad.gfs_v17.after_microphysics import ATMOSPHERE_READS
@@ -2023,10 +2046,10 @@ class Window(C.CoupledGfsV17Adjoint):
                     self._pin_start(k)
                     _, _, prepared = self._prepare_atm_scal(self.obs_cache)
                     eng_p.active = False
-                a_temp = cp.asarray(aatm["temperature"])
-                eng_p.add_grad(prepared.th_p, a_temp * prepared.pi_p.astype(cp.float64))
-                eng_p.add_grad(prepared.pi_p, cp.asarray(aatm["exner"]) + a_temp * prepared.th_p.astype(cp.float64))
-                del a_temp
+                a_th, a_pi = _temperature_reverse(prepared, aatm["temperature"])
+                eng_p.add_grad(prepared.th_p, a_th)
+                eng_p.add_grad(prepared.pi_p, cp.asarray(aatm["exner"]) + a_pi)
+                del a_th, a_pi
                 for key, arr in (("u", prepared.u_p), ("v", prepared.v_p), ("pressure", prepared.pres_hyd_p),
                                  ("p_interface", prepared.pres2_hyd_p), ("z_interface", prepared.z_p),
                                  ("w", getattr(prepared, "w_p", None)), ("rho_dry", getattr(prepared, "rho_dry", None))):
@@ -2055,7 +2078,7 @@ class Window(C.CoupledGfsV17Adjoint):
         return {k: cp.asarray(v) for k, v in xbar.items()}
 
     def _phase2_ad_many(self, k: int, xbars: list[dict], a_rates: list[Any], a_surfaces: list[Any],
-                        *, tape_batch: int = 4) -> list[dict[str, np.ndarray]]:
+                        *, tape_batch: int = AD_TAPE_BATCH) -> list[dict[str, np.ndarray]]:
         """Multi-seed phase-two (TEMPO) reverse: one ``phase2.forward`` for every seed, then bounded-batch
         reverse of the phase-two prep/recovery kernels."""
         cp = _cp()
@@ -2187,17 +2210,71 @@ class Window(C.CoupledGfsV17Adjoint):
             release_card()
         return results  # type: ignore[return-value]
 
-    def run_ad_many(self, seeds: Sequence[Mapping[str, Any]], *, tape_batch: int = 4) -> list[dict[str, Any]]:
+    def run_ad_many(self, seeds: Sequence[Mapping[str, Any]], *, tape_batch: int = AD_TAPE_BATCH) -> list[dict[str, Any]]:
         """Multi-seed reverse adjoint over one window pass: reuses each chunk's physics replay, TEMPO's forward,
         and (in offload mode or bounded batches) the dynamics and preparation tapes across all seeds.
 
-        A singleton delegates directly to :meth:`run_ad` for bitwise parity.
+        A singleton delegates directly to :meth:`run_ad` for bitwise parity. If a batch exhausts the card,
+        retry the unfinished seeds in smaller batches. On a shared 16 GB card the dynamics' FCT reverse
+        ran out while allocating a second lane's gradient, after the window had already been recorded.
         """
-        n = len(seeds)
-        if n == 0:
+        width = len(seeds)
+        if width == 0:
             return []
-        if n == 1:
+        if width == 1:
             return [self.run_ad(seeds[0])]
+
+        cp = _cp()
+        oom = cp.cuda.memory.OutOfMemoryError
+        outputs = []
+        while len(outputs) < len(seeds):
+            start = len(outputs)
+            batch = seeds[start:start + width]
+            if len(batch) == 1:
+                # Keep completed seeds on the host while the next seed uses the card.
+                from .compiled.dycore import PROG_KEYS
+                seed = dict(batch[0])
+                for key in PROG_KEYS:
+                    if key not in seed:
+                        seed[key] = np.zeros(self.x0[key].shape, np.float64)
+                outputs.append({k: cp.asnumpy(v) for k, v in self.run_ad(seed).items()})
+                continue
+            try:
+                outputs.extend(self._run_ad_batch(batch, tape_batch=tape_batch))
+                continue
+            except (oom, RuntimeError) as exc:
+                # StepTape wraps a failed reverse callback with its kernel and lane.
+                if not (isinstance(exc, oom) or isinstance(exc.__cause__, oom)):
+                    raise
+            # Outside the handler: its traceback held the engine's lane gradients and replay temporaries.
+            self._release_failed_ad_batch()
+            # Even the halved outer batch can exceed the tape width (15 -> 7 still uses four gradients).
+            tape_batch = max(1, min(len(batch), tape_batch) // 2)
+            width = len(batch) // 2
+            print(f"gfs_v17 adjoint: out of card memory with {len(batch)} seed lanes; "
+                  f"retrying the remaining {len(seeds) - start} seeds with {width} at a time", flush=True)
+        return outputs
+
+    def _release_failed_ad_batch(self) -> None:
+        """Free cyclic replay bindings and reusable dynamics tape scratch before retrying a card allocation."""
+        import gc
+        from .compiled.kernels import mpas_dycore_ad
+        if self.phase2 is not None:
+            self.phase2.release()  # its forward can fail before handing the caller a record
+        physics = self.physics_op
+        if isinstance(physics, WindowPhysics):
+            # A failed chunk replay can leave its partial record installed. The retry uses ck_atm/ck_scal/ck_pool.
+            physics._radii_rec = None
+            physics.persistent_fields = {}
+            physics._install({name: {} for name in ("step_twins", "step_rad_twins", "step_rad_snaps",
+                                                    "step_mp_twins", "step_atm", "step_scal", "step_gfs_after",
+                                                    "step_stab_weights")})
+        gc.collect()
+        mpas_dycore_ad.clear_tape_pool()  # drops its scratch arrays and returns idle CuPy blocks to the card
+
+    def _run_ad_batch(self, seeds: Sequence[Mapping[str, Any]], *, tape_batch: int) -> list[dict[str, Any]]:
+        """Replay the recorded window for one multi-seed batch."""
+        n = len(seeds)
         cp = _cp()
         from .compiled import engine as E
         from .compiled.dycore import PROG_KEYS
@@ -2316,10 +2393,10 @@ class Window(C.CoupledGfsV17Adjoint):
                         def _fn():
                             aa = aatms[li]
                             asc = ascals[li]
-                            a_temp = cp.asarray(aa["temperature"])
-                            eng_p.add_grad(prepared.th_p, a_temp * prepared.pi_p.astype(cp.float64))
-                            eng_p.add_grad(prepared.pi_p, cp.asarray(aa["exner"]) + a_temp * prepared.th_p.astype(cp.float64))
-                            del a_temp
+                            a_th, a_pi = _temperature_reverse(prepared, aa["temperature"])
+                            eng_p.add_grad(prepared.th_p, a_th)
+                            eng_p.add_grad(prepared.pi_p, cp.asarray(aa["exner"]) + a_pi)
+                            del a_th, a_pi
                             for key, arr in (("u", prepared.u_p), ("v", prepared.v_p), ("pressure", prepared.pres_hyd_p),
                                              ("p_interface", prepared.pres2_hyd_p), ("z_interface", prepared.z_p),
                                              ("w", getattr(prepared, "w_p", None)), ("rho_dry", getattr(prepared, "rho_dry", None))):
@@ -2400,7 +2477,8 @@ class Window(C.CoupledGfsV17Adjoint):
 
                     d_th = _tv64(prepared.th_p)
                     d_pi = _tv64(prepared.pi_p)
-                    d_temp = d_th * prepared.pi_p.astype(cp.float64) + prepared.th_p.astype(cp.float64) * d_pi
+                    # the temperature's tangent: the rule generated from the forward's kernel (window_rules)
+                    _, d_temp = WR.host_temperature_tangent(prepared.th_p, prepared.pi_p, d_th, d_pi)
                     datms.append({
                         "temperature": host64(d_temp),
                         "u": host64(_tv64(prepared.u_p)),
@@ -2519,10 +2597,12 @@ class Window(C.CoupledGfsV17Adjoint):
         return _fast_snapshot_dycore_state(self.dycore)
 
     def forward_from(self, x: Mapping[str, np.ndarray], nsteps: int,
-                     carried_out: dict | None = None) -> dict[str, np.ndarray]:
+                     carried_out: dict | None = None,
+                     branch_record=None) -> dict[str, np.ndarray]:
         """The window's forward from the start ``x`` (a snapshot of the dycore state), keeping nothing; the dycore
         is left at the window's recorded start afterwards.  ``carried_out`` (gates): filled with this forward's
-        GFS pool at its end, {chunk: host fields}."""
+        GFS pool at its end, {chunk: host fields}.  ``branch_record`` (comparison forwards only): optional
+        :class:`woof.hex.ad.gfs_v17_branches.BranchRecord` populated with the forward's own discrete switches."""
         cp = _cp()
         from .compiled import engine as E
         restore_fn = _fast_restore_dycore_state if _fast_ckpt_enabled() else E.restore_dycore_state
@@ -2531,9 +2611,12 @@ class Window(C.CoupledGfsV17Adjoint):
         op: WindowPhysics = self.physics_op
         kept = (op.keep, op.ck_atm, op.ck_scal, op.ck_pool, dict(op.carried), op.sigma,
                 getattr(self, "_lagged", None), op._fast_gpu_resident,
-                getattr(op, "checkpoint_bytes", 0), getattr(op, "peak_carried_bytes", 0))
+                getattr(op, "checkpoint_bytes", 0), getattr(op, "peak_carried_bytes", 0),
+                getattr(self, "_branch_recorder", None), getattr(op, "_branch_recorder", None))
         op.keep = False
         op._fast_gpu_resident = False
+        self._branch_recorder = branch_record
+        op._branch_recorder = branch_record
         try:
             if hasattr(self, "reset_carry"):
                 self.reset_carry()   # a window starts without a lagged microphysics heating, as the forecast does
@@ -2548,6 +2631,8 @@ class Window(C.CoupledGfsV17Adjoint):
                     self.dynamics_and_phase2(ext, self.obs_cache, k)
                 else:
                     self._run_dynamics_step_with_ext(ext, self.obs_cache)
+                    if branch_record is not None:
+                        branch_record.record_dycore_step(k, self.dycore.atmosphere.state.scalars, self.scalar_names)
             cp.cuda.Stream.null.synchronize()
             end = snap_fn(self.dycore)
             if carried_out is not None:
@@ -2555,7 +2640,8 @@ class Window(C.CoupledGfsV17Adjoint):
                 carried_out.update(op.carried)
         finally:
             (op.keep, op.ck_atm, op.ck_scal, op.ck_pool, op.carried, op.sigma, self._lagged,
-             op._fast_gpu_resident, op.checkpoint_bytes, op.peak_carried_bytes) = kept
+             op._fast_gpu_resident, op.checkpoint_bytes, op.peak_carried_bytes,
+             self._branch_recorder, op._branch_recorder) = kept
             restore_fn(self.dycore, self.x0, rebuild_saved=True)
         return end
 

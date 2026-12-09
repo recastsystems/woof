@@ -1966,6 +1966,7 @@ class GasTables:
     #: therefore a per-device figure that must be multiplied by the number of
     #: cards a run actually uses.
     _device: dict = field(default_factory=dict, init=False, repr=False)
+    _fused_device: dict = field(default_factory=dict, init=False, repr=False)
 
     def __post_init__(self) -> None:
         for half in ("lower", "upper"):
@@ -3222,6 +3223,10 @@ def _mcica_cloud_masks(play, cldfra, ngpt, permuteseed, *, validate, out):
     if play.ndim != 2 or play.shape[1] < 4:
         raise ValueError("play must have shape (ncol,nlay) with nlay >= 4")
     cldfra = _device_profile(cldfra, play.shape, "cldfra")
+    from woof.core import rrtmg_fast
+    # GPUWM_RRTMG_FAST (3.0.12): the binary32 form of the walk (RRTMGP_FAST_MATH),
+    # its shared 1 - cldfra in binary32.
+    _mc_fast = rrtmg_fast.enabled(rrtmgp=True)
     if validate and bool(cp.any(play[:, 0] < play[:, 1])):
         # module_ra_rrtmg_sw.F:1734-1736 stops unless pmid is supplied
         # bottom-to-top.
@@ -3236,8 +3241,13 @@ def _mcica_cloud_masks(play, cldfra, ngpt, permuteseed, *, validate, out):
     # (LW) or 224 (SW), both legal block sizes and both whole warps; the
     # kernel strides `g` anyway, so a clamped block stays correct.
     threads = min(int(ngpt), 1024)
-    shared = int(nlay) * 8
-    get_kernel("rrtmgp_mcica", "rrtmgp_mcica_maxran")(
+    shared = int(nlay) * (4 if _mc_fast else 8)
+    if _mc_fast:
+        from woof.core import physics_fast
+        _mc_kern = physics_fast.get_kernel("rrtmgp_mcica", "rrtmgp_mcica_maxran", (("RRTMGP_FAST_MATH", 1),))
+    else:
+        _mc_kern = get_kernel("rrtmgp_mcica", "rrtmgp_mcica_maxran")
+    _mc_kern(
         (int(ncol),), (threads,),
         (play, cldfra, mask, j1, j2, j3, j4,
          np.int32(ncol), np.int32(nlay),
@@ -3658,6 +3668,297 @@ def _prognostic_ozone_vmr(xp, ozone, shape, ozone_mmr):
     return ozone.ravel()
 
 
+
+FUSED_FAST_COLUMN_CHUNK = 50000
+
+_FUSED_PATH_COUNTERS: dict[str, int] = {
+    "radiation_calls": 0,
+    "lw_calls": 0,
+    "sw_calls": 0,
+    "sw_daylit_calls": 0,
+    "fused_lw_launches": 0,
+    "fused_sw_launches": 0,
+    "mcica_bits_lw_launches": 0,
+    "mcica_bits_sw_launches": 0,
+    "workspace_attached_fused_lw_calls": 0,
+    "workspace_attached_fused_sw_calls": 0,
+    "lw_max_chunk_cap": 0,
+    "sw_max_chunk_cap": 0,
+    "lw_max_chunk_ncol": 0,
+    "sw_max_chunk_ncol": 0,
+}
+
+
+def reset_fused_path_counters() -> None:
+    """Reset the RRTMGP fast fused-path telemetry counters."""
+    for key in _FUSED_PATH_COUNTERS:
+        _FUSED_PATH_COUNTERS[key] = 0
+
+
+def fused_path_counters() -> dict[str, int]:
+    """Return a snapshot of the RRTMGP fast fused-path telemetry counters."""
+    return dict(_FUSED_PATH_COUNTERS)
+
+
+def _fused_column_chunk(engine: "RRTMGPRadiation") -> int:
+    env_chunk = os.environ.get("WOOF_RRTMGP_COLUMN_CHUNK", "").strip()
+    if env_chunk:
+        value = int(env_chunk)
+        if value < 1:
+            raise ValueError("column_chunk must be positive")
+        return value
+    if int(engine.column_chunk) == DEFAULT_COLUMN_CHUNK:
+        return FUSED_FAST_COLUMN_CHUNK
+    return int(engine.column_chunk)
+
+
+def _mcica_cloud_masks_bits(play, cldfra, ngpt, permuteseed, *, validate=False):
+    """McICA cloud masks as one bit per g-point (GPUWM_RRTMG_FAST, 3.0.12).
+
+    ``rrtmgp_mcica_maxran_bits`` (kernels/fast/rrtmgp_mcica.cu.diff) draws the same random
+    numbers in the same order as ``rrtmgp_mcica_maxran``'s binary32 form and packs each
+    subcolumn's 32 g-point decisions into one word; a column with no cloud writes zeros.
+    The fused gas-optics and solver kernels read the bits.  ``validate`` refuses what
+    :func:`mcica_cloud_masks` refuses.
+    """
+    import cupy as cp
+    from woof.core import physics_fast
+    play = cp.ascontiguousarray(cp.asarray(play, dtype=DTYPE))
+    if play.ndim != 2 or play.shape[1] < 4:
+        raise ValueError("play must have shape (ncol,nlay) with nlay >= 4")
+    cldfra = _device_profile(cldfra, play.shape, "cldfra")
+    if validate and bool(cp.any(play[:, 0] < play[:, 1])):
+        raise ValueError(
+            "kissvec seeding requires pmid from the bottom four layers")
+    ncol, nlay = play.shape
+    nwords = (int(ngpt) + 31) >> 5
+    mask_bits = cp.empty((ncol, nlay, nwords), dtype=cp.uint32)
+    _, j1, j2, j3, j4 = _mcica_jump_tables(int(nlay), int(ngpt))
+    threads = int(ngpt)
+    kern = physics_fast.get_kernel("rrtmgp_mcica", "rrtmgp_mcica_maxran_bits", (("RRTMGP_FAST_MATH", 1),))
+    kern(
+        (int(ncol),), (threads,),
+        (play, cldfra, mask_bits, j1, j2, j3, j4,
+         np.int32(ncol), np.int32(nlay), np.int32(ngpt), np.int32(permuteseed)),
+        shared_mem=int(nlay) * 4,
+    )
+    if int(ngpt) == 256:
+        _FUSED_PATH_COUNTERS["mcica_bits_lw_launches"] += 1
+    else:
+        _FUSED_PATH_COUNTERS["mcica_bits_sw_launches"] += 1
+    return mask_bits
+
+
+def _get_fused_tables(tables: GasTables, is_lw: bool) -> dict:
+    import cupy as cp
+    dev = tables.to_device()
+    dev_id = cp.cuda.runtime.getDevice()
+    cache_key = (dev_id, bool(is_lw))
+    with _TABLE_UPLOAD_LOCK:
+        cached = tables._fused_device.get(cache_key)
+        if cached is None:
+            if is_lw:
+                km = cp.transpose(dev.kmajor, (2, 1, 0, 3))
+                pf = cp.transpose(dev.planck_fraction, (2, 1, 0, 3))
+                kmaj = cp.ascontiguousarray(cp.stack([km, pf], axis=-1), dtype=DTYPE)
+            else:
+                kmaj = cp.ascontiguousarray(cp.transpose(dev.kmajor, (2, 1, 0, 3)), dtype=DTYPE)
+            # Transpose kminor [ntemp, neta, nk] -> [neta, ntemp, nk]
+            kmin_lo = cp.ascontiguousarray(cp.transpose(dev.kminor_lower, (1, 0, 2)), dtype=DTYPE)
+            kmin_up = cp.ascontiguousarray(cp.transpose(dev.kminor_upper, (1, 0, 2)), dtype=DTYPE)
+            # Pack (m << 16) | kk per (gpt, q) entry into one uint32!
+            ngpt = int(tables.ngpt)
+            def _pack_minor(mstart_np, mlist_np, starts_np, limits_np):
+                out = np.empty(mlist_np.shape[0], dtype=np.uint32)
+                for g in range(ngpt):
+                    q0, q1 = int(mstart_np[g]), int(mstart_np[g + 1])
+                    for q in range(q0, q1):
+                        m = int(mlist_np[q])
+                        kk = int(starts_np[m]) + (g - int(limits_np[m, 0]))
+                        out[q] = np.uint32((m << 16) | (kk & 0xFFFF))
+                return cp.asarray(out)
+            mp_lo = _pack_minor(
+                tables.minor_gpt_start_lower, tables.minor_gpt_list_lower,
+                tables.kminor_start_lower, tables.minor_limits_gpt_lower,
+            )
+            mp_up = _pack_minor(
+                tables.minor_gpt_start_upper, tables.minor_gpt_list_upper,
+                tables.kminor_start_upper, tables.minor_limits_gpt_upper,
+            )
+            ready = cp.cuda.Event()
+            ready.record()
+            cached = {
+                "kmaj": kmaj,
+                "kmin_lo": kmin_lo,
+                "kmin_up": kmin_up,
+                "mp_lo": mp_lo,
+                "mp_up": mp_up,
+                "_upload_ready": ready,
+                "_upload_stream": cp.cuda.get_current_stream().ptr,
+            }
+            tables._fused_device[cache_key] = cached
+    current = cp.cuda.get_current_stream()
+    if current.ptr != cached["_upload_stream"]:
+        current.wait_event(cached["_upload_ready"])
+    return cached
+
+
+def _fused_lw_gas_rte(tables: GasTables, play, plev, tlay, tlev, tsfc, vmr,
+                      metadata, emiss, cld, mask_bits, *, validate: bool = False):
+    import cupy as cp
+    play = cp.ascontiguousarray(cp.asarray(play, dtype=DTYPE))
+    if play.ndim != 2:
+        raise ValueError("play must have shape (ncol,nlay) array")
+    ncol, nlay = play.shape
+    plev = _device_profile(plev, (ncol, nlay + 1), "plev")
+    tlay = _device_profile(tlay, (ncol, nlay), "tlay")
+    tlev = _device_profile(tlev, (ncol, nlay + 1), "tlev")
+    tsfc = _device_profile(tsfc, (ncol,), "tsfc")
+    vmr = _device_profile(vmr, (ncol, nlay, tables.ngas + 1), "vmr")
+    if validate:
+        _validate_host_range("play", play, float(np.min(tables.press_ref)),
+                             float(np.max(tables.press_ref)), "Pa")
+        _validate_host_range("plev", plev, 0.0, None, "Pa")
+        for name, value in (("tlay", tlay), ("tlev", tlev), ("tsfc", tsfc)):
+            _validate_host_range(name, value, float(np.min(tables.temp_ref)),
+                                 float(np.max(tables.temp_ref)), "K")
+    dev = tables.to_device()
+    ft = _get_fused_tables(tables, True)
+    nlev = nlay + 1
+    ngpt = int(tables.ngpt)
+    check_index_extent(ncol, nlay, ngpt)
+    ntemp = int(tables.temp_ref.size)
+    npres = int(tables.press_ref.size)
+    neta = int(tables.kmajor.shape[1])
+    nk_lo = int(tables.kminor_lower.shape[2])
+    nk_up = int(tables.kminor_upper.shape[2])
+    nminor_lo = int(tables.minor_limits_gpt_lower.shape[0])
+    nminor_up = int(tables.minor_limits_gpt_upper.shape[0])
+    nplanck = int(tables.totplnk.shape[0])
+    flux_up = cp.empty((ncol, nlev), dtype=DTYPE)
+    flux_dn = cp.empty((ncol, nlev), dtype=DTYPE)
+    clr_up = cp.empty((ncol, nlev), dtype=DTYPE)
+    clr_dn = cp.empty((ncol, nlev), dtype=DTYPE)
+    kernel = _rte_kernel("rrtmgp_fused_lw_pair", nlay)
+    _FUSED_PATH_COUNTERS["fused_lw_launches"] += 1
+    kernel(
+        (int(ncol),), (ngpt,),
+        (
+            cp.ascontiguousarray(play, dtype=DTYPE),
+            cp.ascontiguousarray(plev, dtype=DTYPE),
+            cp.ascontiguousarray(tlay, dtype=DTYPE),
+            cp.ascontiguousarray(tlev, dtype=DTYPE),
+            cp.ascontiguousarray(tsfc, dtype=DTYPE),
+            cp.ascontiguousarray(vmr, dtype=DTYPE),
+            metadata.iatm, metadata.jt, metadata.jp,
+            metadata.ftemp, metadata.fpress,
+            dev.temp_ref, dev.vmr_ref,
+            dev.flavor, dev.gpoint_flavor, dev.gpoint_bands,
+            ft["kmaj"],
+            ft["kmin_lo"], ft["kmin_up"],
+            dev.minor_scales_with_density_lower, dev.minor_scales_with_density_upper,
+            dev.scale_by_complement_lower, dev.scale_by_complement_upper,
+            dev.idx_minor_lower, dev.idx_minor_upper,
+            dev.idx_minor_scaling_lower, dev.idx_minor_scaling_upper,
+            dev.minor_gpt_start_lower, ft["mp_lo"],
+            dev.minor_gpt_start_upper, ft["mp_up"],
+            dev.totplnk,
+            cp.ascontiguousarray(emiss, dtype=DTYPE),
+            cp.ascontiguousarray(cld.tau, dtype=DTYPE),
+            cp.ascontiguousarray(cld.ssa, dtype=DTYPE),
+            mask_bits,
+            flux_up, flux_dn, clr_up, clr_dn,
+            np.int32(ncol), np.int32(nlay), np.int32(tables.ngas),
+            np.int32(tables.nflav), np.int32(ngpt),
+            np.int32(ntemp), np.int32(npres),
+            np.int32(neta), np.int32(tables.nband), np.int32(nplanck),
+            np.int32(nk_lo), np.int32(nk_up),
+            np.int32(tables.gas_index["h2o"]),
+            np.int32(nminor_lo), np.int32(nminor_up),
+        ),
+    )
+    return FluxResult(flux_up=flux_up, flux_dn=flux_dn), FluxResult(flux_up=clr_up, flux_dn=clr_dn)
+
+
+def _fused_sw_gas_rte(tables: GasTables, play, plev, tlay, vmr, metadata,
+                      mu0, alb_dir, alb_dif, inc_flux, cld, mask_bits, *,
+                      validate: bool = False):
+    import cupy as cp
+    play = cp.ascontiguousarray(cp.asarray(play, dtype=DTYPE))
+    if play.ndim != 2:
+        raise ValueError("play must have shape (ncol,nlay) array")
+    ncol, nlay = play.shape
+    plev = _device_profile(plev, (ncol, nlay + 1), "plev")
+    tlay = _device_profile(tlay, (ncol, nlay), "tlay")
+    vmr = _device_profile(vmr, (ncol, nlay, tables.ngas + 1), "vmr")
+    if validate:
+        _validate_host_range("play", play, float(np.min(tables.press_ref)),
+                             float(np.max(tables.press_ref)), "Pa")
+        _validate_host_range("plev", plev, 0.0, None, "Pa")
+        _validate_host_range("tlay", tlay, float(np.min(tables.temp_ref)),
+                             float(np.max(tables.temp_ref)), "K")
+    dev = tables.to_device()
+    ft = _get_fused_tables(tables, False)
+    nlev = nlay + 1
+    ngpt = int(tables.ngpt)
+    check_index_extent(ncol, nlay, ngpt)
+    ntemp = int(tables.temp_ref.size)
+    npres = int(tables.press_ref.size)
+    neta = int(tables.kmajor.shape[1])
+    nk_lo = int(tables.kminor_lower.shape[2])
+    nk_up = int(tables.kminor_upper.shape[2])
+    nminor_lo = int(tables.minor_limits_gpt_lower.shape[0])
+    nminor_up = int(tables.minor_limits_gpt_upper.shape[0])
+    flux_up = cp.empty((ncol, nlev), dtype=DTYPE)
+    flux_dn = cp.empty((ncol, nlev), dtype=DTYPE)
+    flux_dir = cp.empty((ncol, nlev), dtype=DTYPE)
+    clr_up = cp.empty((ncol, nlev), dtype=DTYPE)
+    clr_dn = cp.empty((ncol, nlev), dtype=DTYPE)
+    kernel = _rte_kernel("rrtmgp_fused_sw_pair", nlay)
+    _FUSED_PATH_COUNTERS["fused_sw_launches"] += 1
+    kernel(
+        (int(ncol),), (ngpt,),
+        (
+            cp.ascontiguousarray(play, dtype=DTYPE),
+            cp.ascontiguousarray(plev, dtype=DTYPE),
+            cp.ascontiguousarray(tlay, dtype=DTYPE),
+            cp.ascontiguousarray(vmr, dtype=DTYPE),
+            metadata.iatm, metadata.jt, metadata.jp,
+            metadata.ftemp, metadata.fpress,
+            dev.vmr_ref,
+            dev.flavor, dev.gpoint_flavor, dev.gpoint_bands,
+            ft["kmaj"],
+            ft["kmin_lo"], ft["kmin_up"],
+            dev.minor_scales_with_density_lower, dev.minor_scales_with_density_upper,
+            dev.scale_by_complement_lower, dev.scale_by_complement_upper,
+            dev.idx_minor_lower, dev.idx_minor_upper,
+            dev.idx_minor_scaling_lower, dev.idx_minor_scaling_upper,
+            dev.minor_gpt_start_lower, ft["mp_lo"],
+            dev.minor_gpt_start_upper, ft["mp_up"],
+            dev.rayleigh,
+            cp.ascontiguousarray(mu0, dtype=DTYPE),
+            cp.ascontiguousarray(alb_dir, dtype=DTYPE),
+            cp.ascontiguousarray(alb_dif, dtype=DTYPE),
+            cp.ascontiguousarray(inc_flux, dtype=DTYPE),
+            cp.ascontiguousarray(cld.tau, dtype=DTYPE),
+            cp.ascontiguousarray(cld.ssa, dtype=DTYPE),
+            cp.ascontiguousarray(cld.g, dtype=DTYPE),
+            mask_bits,
+            flux_up, flux_dn, flux_dir, clr_up, clr_dn,
+            np.int32(ncol), np.int32(nlay), np.int32(tables.ngas),
+            np.int32(tables.nflav), np.int32(ngpt),
+            np.int32(ntemp), np.int32(npres),
+            np.int32(neta), np.int32(tables.nband),
+            np.int32(nk_lo), np.int32(nk_up),
+            np.int32(tables.gas_index["h2o"]),
+            np.int32(nminor_lo), np.int32(nminor_up),
+        ),
+    )
+    return (
+        FluxResult(flux_up=flux_up, flux_dn=flux_dn, flux_dir=flux_dir),
+        FluxResult(flux_up=clr_up, flux_dn=clr_dn),
+    )
+
 @dataclass
 class RRTMGPRadiation:
     """RTE+RRTMGP column driver for the frozen Phase-4 radiation slot.
@@ -3725,6 +4026,11 @@ class RRTMGPRadiation:
         _env_chunk = os.environ.get("WOOF_RRTMGP_COLUMN_CHUNK", "").strip()
         if _env_chunk and self.column_chunk == DEFAULT_COLUMN_CHUNK:
             self.column_chunk = int(_env_chunk)
+        elif not _env_chunk and self.column_chunk == DEFAULT_COLUMN_CHUNK:
+            from woof.core import rrtmg_fast
+            if rrtmg_fast.enabled(rrtmgp=True):
+                # GPUWM_RRTMG_FAST (3.0.12): 50,000-column chunks for the fused kernels.
+                self.column_chunk = FUSED_FAST_COLUMN_CHUNK
         if self.column_chunk < 1:
             raise ValueError("column_chunk must be positive")
         if self.validation_mode not in ("fused", "full"):
@@ -4516,9 +4822,30 @@ class RRTMGPRadiation:
         boundary = cp.zeros((len(boundary_names), ncol), dtype=DTYPE)
         boundary_rows = {name: boundary[index]
                          for index, name in enumerate(boundary_names)}
-        for start in range(0, ncol if self.longwave else 0, self.column_chunk):
-            sl = slice(start, min(start + self.column_chunk, ncol))
+        from woof.core import rrtmg_fast
+        _fast_rrtmg = rrtmg_fast.enabled(rrtmgp=True)
+        _use_fused_lw = (
+            self.longwave
+            and _fast_rrtmg
+            and chem_aerosols is None
+            and not self.staged_solvers
+            and int(self.lw_tables.ngpt) == 256
+        )
+        lw_chunk_cols = (_fused_column_chunk(self) if _use_fused_lw
+                         else self.column_chunk)
+        _FUSED_PATH_COUNTERS["radiation_calls"] += 1
+        if self.longwave:
+            _FUSED_PATH_COUNTERS["lw_calls"] += 1
+            if _use_fused_lw:
+                if lw_chunk_cols > _FUSED_PATH_COUNTERS["lw_max_chunk_cap"]:
+                    _FUSED_PATH_COUNTERS["lw_max_chunk_cap"] = int(lw_chunk_cols)
+                if workspace is not None:
+                    _FUSED_PATH_COUNTERS["workspace_attached_fused_lw_calls"] += 1
+        for start in range(0, ncol if self.longwave else 0, lw_chunk_cols):
+            sl = slice(start, min(start + lw_chunk_cols, ncol))
             chunk_ncol = sl.stop - sl.start
+            if _use_fused_lw and chunk_ncol > _FUSED_PATH_COUNTERS["lw_max_chunk_ncol"]:
+                _FUSED_PATH_COUNTERS["lw_max_chunk_ncol"] = int(chunk_ncol)
             lw_chunk = _prepare_above_model_chunk(
                 tables=self.lw_tables, play=play, plev=plev, tlay=tlay,
                 tlev=tlev, qv=qv, paths=paths, cldfra=cldfra, columns=sl,
@@ -4526,29 +4853,49 @@ class RRTMGPRadiation:
                 pressure_floor=RRTMGP_TOA_PRESSURE_PA, xp=cp,
                 validate_top=False,
                 validate=full_validation, uniform_top=uniform_top,
-                scratch=workspace is not None)
+                scratch=(workspace is not None and not _use_fused_lw))
             lw_profile = lw_chunk.solver_profile or lw_chunk.profile
             lw_paths = lw_chunk.paths
             lw_cldfra = lw_chunk.cldfra
             chunk_metadata = lw_chunk.metadata
-            if workspace is None:
+            if _use_fused_lw:
                 vmr_lw = self._gas_vmr(
                     self.lw_tables, lw_profile.play, lw_profile.qv,
                     validate=full_validation,
                     ozone_mmr=(None if ozone_cols is None else ozone_cols[sl]))
+                cld_lw = cloud_optics(
+                    self.lw_cloud_tables, lw_paths.clwp, lw_paths.ciwp,
+                    lw_paths.reliq, lw_paths.dgice)
+                emiss = _expand_band_to_gpoint(
+                    emiss_bands[sl], self.lw_tables, "surface emissivity")
+                gas_lw = None
+                mask_lw = _mcica_cloud_masks_bits(
+                    lw_profile.play, lw_cldfra, self.lw_tables.ngpt,
+                    MCICA_PERMUTESEED_LW, validate=full_validation)
+                flux, clear = _fused_lw_gas_rte(
+                    self.lw_tables, lw_profile.play, lw_profile.plev,
+                    lw_profile.tlay, lw_profile.tlev, tsfc[sl], vmr_lw,
+                    chunk_metadata, emiss, cld_lw, mask_lw,
+                    validate=full_validation)
+                del mask_lw
+            elif workspace is None:
+                vmr_lw = self._gas_vmr(
+                    self.lw_tables, lw_profile.play, lw_profile.qv,
+                    validate=full_validation,
+                    ozone_mmr=(None if ozone_cols is None else ozone_cols[sl]))
+                cld_lw = cloud_optics(
+                    self.lw_cloud_tables, lw_paths.clwp, lw_paths.ciwp,
+                    lw_paths.reliq, lw_paths.dgice)
+                emiss = _expand_band_to_gpoint(
+                    emiss_bands[sl], self.lw_tables, "surface emissivity")
+                mask_lw = mcica_cloud_masks(
+                    lw_profile.play, lw_cldfra, self.lw_tables.ngpt,
+                    MCICA_PERMUTESEED_LW, validate=full_validation)
                 gas_lw = _gas_optics(
                     self.lw_tables, lw_profile.play, lw_profile.plev,
                     lw_profile.tlay, vmr_lw,
                     metadata=chunk_metadata, validate=full_validation,
                     zero_g_sentinel=True)
-                cld_lw = cloud_optics(
-                    self.lw_cloud_tables, lw_paths.clwp, lw_paths.ciwp,
-                    lw_paths.reliq, lw_paths.dgice)
-                mask_lw = mcica_cloud_masks(
-                    lw_profile.play, lw_cldfra, self.lw_tables.ngpt,
-                    MCICA_PERMUTESEED_LW, validate=full_validation)
-                emiss = _expand_band_to_gpoint(
-                    emiss_bands[sl], self.lw_tables, "surface emissivity")
                 if chem_aerosols is not None:
                     planck_in = PlanckInputs(
                         tables=self.lw_tables, play=lw_profile.play,
@@ -4752,11 +5099,31 @@ class RRTMGPRadiation:
                       if want_swddir or (self.shortwave and getattr(
                           self, "surface_diffuse_requested", False))
                       else None)
-        for start in range(0, sw_ncol, self.column_chunk):
-            stop = min(start + self.column_chunk, sw_ncol)
+        _use_fused_sw = (
+            self.shortwave
+            and _fast_rrtmg
+            and chem_aerosols is None
+            and not self.staged_solvers
+            and int(self.sw_tables.ngpt) == 224
+        )
+        sw_chunk_cols = (_fused_column_chunk(self) if _use_fused_sw
+                         else self.column_chunk)
+        if self.shortwave:
+            _FUSED_PATH_COUNTERS["sw_calls"] += 1
+            if sw_ncol > 0:
+                _FUSED_PATH_COUNTERS["sw_daylit_calls"] += 1
+                if _use_fused_sw:
+                    if sw_chunk_cols > _FUSED_PATH_COUNTERS["sw_max_chunk_cap"]:
+                        _FUSED_PATH_COUNTERS["sw_max_chunk_cap"] = int(sw_chunk_cols)
+                    if workspace is not None:
+                        _FUSED_PATH_COUNTERS["workspace_attached_fused_sw_calls"] += 1
+        for start in range(0, sw_ncol, sw_chunk_cols):
+            stop = min(start + sw_chunk_cols, sw_ncol)
             sl = (slice(start, stop) if sw_columns is None
                   else sw_columns[start:stop])
             chunk_ncol = stop - start
+            if _use_fused_sw and chunk_ncol > _FUSED_PATH_COUNTERS["sw_max_chunk_ncol"]:
+                _FUSED_PATH_COUNTERS["sw_max_chunk_ncol"] = int(chunk_ncol)
             sw_chunk = _prepare_above_model_chunk(
                 tables=self.sw_tables, play=play, plev=plev, tlay=tlay,
                 tlev=tlev, qv=qv, paths=paths, cldfra=cldfra, columns=sl,
@@ -4766,32 +5133,53 @@ class RRTMGPRadiation:
                 validate=full_validation, uniform_top=uniform_top,
                 # A moving daylight boundary produces many tail widths.
                 # Reuse full chunks without retaining every tail in the cache.
-                scratch=(workspace is not None and
+                scratch=(workspace is not None and not _use_fused_sw and
                          (sw_columns is None or
                           chunk_ncol == self.column_chunk)))
             sw_profile = sw_chunk.solver_profile or sw_chunk.profile
             sw_paths = sw_chunk.paths
             sw_cldfra = sw_chunk.cldfra
             chunk_metadata = sw_chunk.metadata
-            if workspace is None:
+            if _use_fused_sw:
                 vmr_sw = self._gas_vmr(
                     self.sw_tables, sw_profile.play, sw_profile.qv,
                     validate=full_validation,
                     ozone_mmr=(None if ozone_cols is None else ozone_cols[sl]))
+                cld_sw = cloud_optics(
+                    self.sw_cloud_tables, sw_paths.clwp, sw_paths.ciwp,
+                    sw_paths.reliq, sw_paths.dgice)
+                albedo, inc, mu_chunk = _prepare_sw_inputs(
+                    albedo_surface[sl], solar, mu[sl], sw_profile.play.shape[1],
+                    xp=cp)
+                gas_sw = None
+                mask_sw = _mcica_cloud_masks_bits(
+                    sw_profile.play, sw_cldfra, self.sw_tables.ngpt,
+                    MCICA_PERMUTESEED_SW, validate=full_validation)
+                flux, clear = _fused_sw_gas_rte(
+                    self.sw_tables, sw_profile.play, sw_profile.plev,
+                    sw_profile.tlay, vmr_sw, chunk_metadata,
+                    mu_chunk, albedo, albedo, inc, cld_sw, mask_sw,
+                    validate=full_validation)
+                del mask_sw
+            elif workspace is None:
+                vmr_sw = self._gas_vmr(
+                    self.sw_tables, sw_profile.play, sw_profile.qv,
+                    validate=full_validation,
+                    ozone_mmr=(None if ozone_cols is None else ozone_cols[sl]))
+                cld_sw = cloud_optics(
+                    self.sw_cloud_tables, sw_paths.clwp, sw_paths.ciwp,
+                    sw_paths.reliq, sw_paths.dgice)
+                albedo, inc, mu_chunk = _prepare_sw_inputs(
+                    albedo_surface[sl], solar, mu[sl], sw_profile.play.shape[1],
+                    xp=cp)
+                mask_sw = mcica_cloud_masks(
+                    sw_profile.play, sw_cldfra, self.sw_tables.ngpt,
+                    MCICA_PERMUTESEED_SW, validate=full_validation)
                 gas_sw = _gas_optics(
                     self.sw_tables, sw_profile.play, sw_profile.plev,
                     sw_profile.tlay, vmr_sw,
                     metadata=chunk_metadata, validate=full_validation,
                     zero_g_sentinel=True)
-                cld_sw = cloud_optics(
-                    self.sw_cloud_tables, sw_paths.clwp, sw_paths.ciwp,
-                    sw_paths.reliq, sw_paths.dgice)
-                mask_sw = mcica_cloud_masks(
-                    sw_profile.play, sw_cldfra, self.sw_tables.ngpt,
-                    MCICA_PERMUTESEED_SW, validate=full_validation)
-                albedo, inc, mu_chunk = _prepare_sw_inputs(
-                    albedo_surface[sl], solar, mu[sl], sw_profile.play.shape[1],
-                    xp=cp)
                 if chem_aerosols is not None:
                     flux, clear = solve_sw(
                         chem_aerosols, sl, self.sw_tables, gas_sw, cld_sw,
@@ -5632,8 +6020,14 @@ def _rte_kernel(func: str, nlay: int):
     g-point parallelism, not merely bytes.
     """
     from woof.core.kernels import get_kernel_int_defines
-    return get_kernel_int_defines(
-        "rrtmgp_rte", func, (("RRTMGP_MAX_LAYERS", int(nlay)),))
+    from woof.core import rrtmg_fast
+    defines = (("RRTMGP_MAX_LAYERS", int(nlay)),)
+    if rrtmg_fast.enabled(rrtmgp=True):
+        # GPUWM_RRTMG_FAST (3.0.12): the unit's fast form (woof.core.physics_fast).
+        from woof.core import physics_fast
+        return physics_fast.get_kernel(
+            "rrtmgp_rte", func, defines + (("RRTMGP_FAST_MATH", 1),))
+    return get_kernel_int_defines("rrtmgp_rte", func, defines)
 
 
 @cuda_cache(maxsize=None)

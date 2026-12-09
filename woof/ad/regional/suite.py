@@ -7,9 +7,11 @@ would be silently incomplete.  No CuPy import: the CPU tests read it.
 """
 from __future__ import annotations
 
+import sys
+
 __all__ = ["SUITE", "NO_DERIVATIVE", "GFS_V17_WORDS", "GFS_V17_VALUES", "GFS_V17_COVERED_WORDS", "gfs_v17_covered_words", "refuse_gfs_v17_words", "RefusedOption", "check_config", "check_state", "option_value",
            "kernel_feature", "no_handler_message", "RADIATION_CALL_PREFIX",
-           "HELD_RADIATION", "held_radiation_steps", "refuse_held_radiation"]
+           "HELD_RADIATION", "held_radiation_steps", "note_held_radiation", "refuse_held_radiation"]
 
 
 class RefusedOption(ValueError):
@@ -177,8 +179,8 @@ def check_state(state) -> None:
 #: The engine launches kernels named so only on a step that calls radiation (RTE+RRTMGP).
 RADIATION_CALL_PREFIX = "rrtmgp_"
 
-#: ``Adjoint(held_radiation=...)``: refuse (the default) or allow a window that holds radiation heating
-#: from a call made earlier in the same window.
+#: ``Adjoint(held_radiation=...)``: allow (the default since 3.0.11, with one log line) or refuse a window
+#: that holds radiation heating from a call made earlier in the same window.
 HELD_RADIATION = ("refuse", "allow")
 
 
@@ -246,6 +248,29 @@ def refuse_held_radiation(called) -> None:
             "supported by the regional adjoint (its gradient through the boundary layer's use of the held "
             "heating is off by a few per cent; docs/adjoint.md, 'Held radiation'). Use a window that lies "
             "between radiation calls (it may end on a call), or radiation every step (radt = 0)")
+
+
+_HELD_NOTED: list[bool] = []
+
+
+def note_held_radiation(called) -> None:
+    """One log line, once per process, for a window that calls radiation and then holds its heating.
+
+    What was measured (docs/adjoint.md, 'Held radiation'): on ``storm32`` the php
+    gradient over such a window read +3 % at 2 steps and -4.5 % at 6 on one card,
+    and 0.996 and 1.002 of the finite difference on a second card; which is right
+    is not resolved.  That is the size of tolerances the adjoint already ships with
+    (php within 3 %, mup within 4.2 % on real domains), so the window runs.
+    """
+    held = held_radiation_steps(called)
+    if not held or _HELD_NOTED:
+        return
+    _HELD_NOTED.append(True)
+    first_call = next(i for i, c in enumerate(called) if c)
+    print(f"woof adjoint: this window calls radiation at its step {first_call + 1} and holds that heating from "
+          f"its step {held[0] + 1}; over such windows the php gradient on storm32 read within a few per cent of "
+          "the finite difference (+3 % / -4.5 % on one card, 0.996 / 1.002 on another; docs/adjoint.md, "
+          "'Held radiation')", file=sys.stderr, flush=True)
 
 
 #: kernel -> the domain feature or option that makes the engine launch it (for the stop message)

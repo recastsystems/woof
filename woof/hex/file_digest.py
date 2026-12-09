@@ -15,7 +15,7 @@ least one of them and the next call hashes it again.  Small files are always
 hashed directly.
 
 ``WOOF_HEX_DIGEST_CACHE`` names the cache directory (default
-``~/.cache/gpuwm-hex/digests``); ``off`` disables reuse entirely.
+``$XDG_CACHE_HOME/gpuwm-hex/digests``, else ``~/.cache/gpuwm-hex/digests``); ``off`` disables reuse entirely.
 """
 from __future__ import annotations
 
@@ -39,7 +39,10 @@ def _cache_dir() -> Path | None:
     text = os.environ.get("WOOF_HEX_DIGEST_CACHE", "")
     if text.lower() in ("off", "0", "none"):
         return None
-    return Path(text).expanduser() if text else Path.home() / ".cache" / "woof hex" / "digests"
+    if text:
+        return Path(text).expanduser()
+    from .assets import user_cache_home
+    return user_cache_home() / "digests"
 
 
 def _version(stat: os.stat_result) -> str:

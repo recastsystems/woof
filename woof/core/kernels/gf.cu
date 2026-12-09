@@ -1,7 +1,9 @@
 // gpuwm/core/kernels/gf.cu
 //
-// Both numerics modes use the repository's correctly rounded gamma contract.
-// The deliberate stock-libm divergence is described below and in the oracle.
+// Strict GF normalization (GPUWM_WRF_EXACT=1) uses the stock gamma sequence
+// held in gf_wrf_normalization.cuh. Default arithmetic keeps the correctly
+// rounded gamma; that deliberate divergence is described below and in the
+// oracle.
 //
 // CUDA half of the Grell-Freitas cumulus scheme (cu_physics = 3), WRF
 // v4.6.1 -- ONE translation unit for the whole of GFDRV: the deep cloud
@@ -832,11 +834,20 @@ struct GfdPdf { float tunning, alpha, beta, fzu; int kb_adj; };
 
 __device__ float gfd_pdf_normalizer(float alpha, float beta)
 {
-    // The repository's normalization authority uses correctly rounded gamma
-    // in both arithmetic modes (docs/gf_gamma_known_delta.md). Strict mode
-    // changes operation contraction, never the gamma accuracy contract.
+#ifdef GPUWM_WRF_EXACT
+    // Strict (GPUWM_WRF_EXACT=1) reproduces the stock build's words: gfortran
+    // binds GAMMA() to glibc tgammaf (gf_wrf_normalization.cuh), and the
+    // scalar build folds the constant beta factor, so that factor keeps the
+    // correctly rounded word. module_cu_gf_deep.F get_zu_zd_pdf_fim:
+    // fzu = gamma(alpha + beta)/(gamma(alpha)*gamma(beta)).
+    return FDIV(gf_wrf_tgamma(FADD(alpha, beta)),
+                FMUL(gf_wrf_tgamma(alpha), gfk_tgamma(beta)));
+#else
+    // Default arithmetic uses correctly rounded gamma
+    // (docs/gf_gamma_known_delta.md).
     return FDIV(gfk_tgamma(FADD(alpha, beta)),
                 FMUL(gfk_tgamma(alpha), gfk_tgamma(beta)));
+#endif
 }
 
 __device__ void gfd_get_zu_zd_pdf(int draft, GfColC p, int kb, int kt,

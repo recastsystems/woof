@@ -68,6 +68,150 @@ def test_reductions_read_the_right_words_and_zero_outside_lakes():
             assert not out[name][~lake].any(), name
 
 
+def _offset(layout, wanted):
+    at = 0
+    for name, size in layout:
+        if name == wanted:
+            return at, size
+        at += size
+    raise KeyError(wanted)
+
+
+def _lake_words(ny, nx, seed=11):
+    """Lake storage with ice in every layer, fractions and thicknesses chosen
+    so that the order of the float32 additions shows in the sum's last bits."""
+    from woof.core.lake_schema import (LAKE_STATE_LAYOUT, LAKE_STATE_WORDS,
+                                        LAKE_STATIC_LAYOUT, LAKE_STATIC_WORDS)
+    rng = np.random.default_rng(seed)
+    columns = rng.uniform(0.0, 1.0, (LAKE_STATE_WORDS, ny, nx)).astype(np.float32)
+    static = rng.uniform(0.0, 1.0, (LAKE_STATIC_WORDS, ny, nx)).astype(np.float32)
+    ice, size = _offset(LAKE_STATE_LAYOUT, "lake_icefrac3d")
+    dz, _ = _offset(LAKE_STATIC_LAYOUT, "dz_lake3d")
+    columns[ice:ice + size] = rng.uniform(0.0, 1.0, (size, ny, nx)).astype(np.float32)
+    static[dz:dz + size] = (10.0 ** rng.uniform(-2.0, 1.5, (size, ny, nx))).astype(np.float32)
+    columns[_offset(LAKE_STATE_LAYOUT, "t_lake3d")[0]] = 275.0
+    mask = (rng.uniform(0.0, 1.0, (ny, nx)) < 0.6).astype(np.float32)
+    return {"lake_columns": columns, "lake_static": static, "lakemask": mask}
+
+
+def test_a_split_frame_derives_the_lake_rows_on_the_host():
+    """The [devices] and streamed frame (tilestream.output.StoreFrame) builds the
+    seven lake rows from the lake carriers it already holds.
+
+    Breakage it prevents: the rows are reductions built fresh at each frame, so
+    no carrier identity matched them, the frame plan classed them unavailable,
+    and every one-domain split with sf_lake_physics = 1 refused its first frame
+    (ShortFrameRefused naming LAKE_ICEFRAC ... SNOWDP2D), the wheel's own HRRR
+    recipe on 2, 4 and 8 cards included (gpuwm 3.0.14, 9 Dec 2026).
+    """
+    from woof.core.lake import LAKE_HISTORY, layer_sum
+    from woof.core.lake_schema import LAKE_STATE_LAYOUT, LAKE_STATIC_LAYOUT
+    from tilestream import output as tsout
+
+    ny, nx = 5, 7
+    words = _lake_words(ny, nx)
+    store = {"fields/" + key: value for key, value in words.items()}
+    store["state/thp"] = np.zeros((2, ny, nx), np.float32)
+    names = tuple(LAKE_HISTORY)
+    plan = tsout.FramePlan(
+        order=("T",) + names,
+        source={"T": tsout.SOURCE_DERIVED, **{n: tsout.SOURCE_DERIVED for n in names}},
+        origin={"T": tsout._DERIVED_RULES["T"], **{n: tsout._DERIVED_RULES[n] for n in names}},
+        shape={"T": (2, ny, nx), **{n: (ny, nx) for n in names}},
+        dtype={n: np.dtype(np.float32) for n in ("T",) + names})
+
+    class Setup:
+        thb = np.zeros((2, 1, 1), np.float32)
+        pb = np.zeros((2, 1, 1), np.float32)
+        phb = np.zeros((3, 1, 1), np.float32)
+
+        def output_statics(self, nz, ny, nx):
+            return {}
+
+    class Cfg:
+        nz, ny, nx = 2, 5, 7
+
+    frame = tsout.StoreFrame(plan, store, Setup(), Cfg())
+    keys = frame.store_keys()
+    assert {"fields/lake_columns", "fields/lake_static", "fields/lakemask"} <= set(keys)
+    out = frame.fields()
+    lake = words["lakemask"] == 1
+    ice, size = _offset(LAKE_STATE_LAYOUT, "lake_icefrac3d")
+    dz, _ = _offset(LAKE_STATIC_LAYOUT, "dz_lake3d")
+    product = words["lake_columns"][ice:ice + size] * words["lake_static"][dz:dz + size]
+    thickness = layer_sum(np, [product[k] for k in range(size)])
+    assert out["LAKE_ICE_THICKNESS"].dtype == np.float32
+    assert out["LAKE_ICE_THICKNESS"][lake].tobytes() == thickness[lake].tobytes()
+    assert not out["LAKE_ICE_THICKNESS"][~lake].any()
+    assert out["LAKE_ICEFRAC"][lake].tobytes() == words["lake_columns"][ice][lake].tobytes()
+    assert np.isnan(out["T_LAKE_SFC"][~lake]).all() and (out["T_LAKE_SFC"][lake] == 275.0).all()
+    assert set(names) <= set(out)
+
+
+@pytest.mark.gpu
+@requires_gpu
+def test_the_layer_order_is_the_resident_sum_to_the_bit():
+    """layer_sum, on the card and on the host, equals the axis-0 cupy.sum that
+    computed LAKE_ICE_THICKNESS up to 3.0.14, word for word: a resident run's
+    history is unchanged, and a split run's host frame equals it."""
+    import cupy as cp
+    from woof.core.lake import layer_sum
+
+    for seed, (ny, nx) in enumerate(((5, 7), (64, 96), (301, 401))):
+        rng = np.random.default_rng(seed)
+        ice = rng.uniform(0.0, 1.0, (10, ny, nx)).astype(np.float32)
+        ice[:, rng.uniform(0.0, 1.0, (ny, nx)) < 0.2] = 0.0
+        dz = (10.0 ** rng.uniform(-2.0, 1.5, (10, ny, nx))).astype(np.float32)
+        product = cp.asarray(ice) * cp.asarray(dz)
+        resident = cp.sum(product, axis=0, dtype=cp.float32).get()
+        on_card = layer_sum(cp, [product[k] for k in range(10)]).get()
+        host = ice * dz
+        on_host = layer_sum(np, [host[k] for k in range(10)])
+        sequential = host[0].copy()
+        for k in range(1, 10):
+            sequential = sequential + host[k]
+        assert on_card.tobytes() == resident.tobytes()
+        assert on_host.tobytes() == resident.tobytes()
+    # The order is not arbitrary: a plain running sum differs somewhere.
+    assert sequential.tobytes() != resident.tobytes()
+
+
+@pytest.mark.gpu
+@requires_gpu
+def test_a_store_frame_publishes_the_resident_lake_rows_to_the_bit():
+    """The frame plan of a real lake state (tilestream.output.frame_plan over
+    wrfout._device_state_frame) leaves no lake row unavailable, and the frame
+    built off the pinned store publishes the resident frame's lake words."""
+    import cupy as cp
+    from woof.core.lake import LAKE_HISTORY, initialize_lake
+    from woof.io import wrfout
+    from tilestream import checkpoint as tsck
+    from tilestream import output as tsout
+    from tilestream.test_io import build_state, make_store
+
+    cfg, state = build_state("full+MYNN+Noah-MP")
+    driver = state.physics
+    f = driver.fields
+    ny, nx = f["tsk"].shape
+    words = _lake_words(ny, nx, seed=5)
+    f["lakemask"] = cp.asarray(words["lakemask"])
+    driver.lake = initialize_lake(
+        f, latitude=cp.full((ny, nx), 46.0, cp.float32),
+        lake_depth=cp.full((ny, nx), 20.0, cp.float32))
+    f["lake_columns"][...] = cp.asarray(words["lake_columns"])
+    f["lake_static"][...] = cp.asarray(words["lake_static"])
+    plan = tsout.frame_plan(state)
+    assert not set(LAKE_HISTORY) & set(plan.unavailable), plan.unavailable
+    store = make_store(cfg, state)
+    store.fill_from(state)
+    frame = tsout.StoreFrame(plan, store, tsck.DomainSetup.capture(state, cfg), cfg,
+                             require_complete=False)
+    device = wrfout._device_state_frame(state)
+    streamed = frame.fields()
+    for name in LAKE_HISTORY:
+        assert cp.asnumpy(device[name]).tobytes() == np.asarray(streamed[name]).tobytes(), name
+
+
 @pytest.mark.gpu
 @requires_gpu
 def test_a_started_lake_reports_its_start_skin_and_depth():

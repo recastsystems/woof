@@ -2,15 +2,15 @@
 +++ b/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs
 @@ -10,7 +10,7 @@
  use rustwx_render::{ContourLayer, LegendControls, LegendMode, LevelDensity, RenderDensity, advisory};
- use crate::{panel::{PanelRequest, layout_path, render_panel, safe_component}, scales};
+ use crate::{panel::{PanelRequest, layout_path, render_panel_with_rgba, safe_component}, scales};
  
--pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\tglobal-ensemble-projection\tRENDERED\tFAILED";
-+pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\tRENDERED\tFAILED";
+-pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\tglobal-ensemble-projection\tnmep\tlpmm\tRENDERED\tFAILED";
++pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\tnmep\tlpmm\tRENDERED\tFAILED";
  const CONTRACT: &str = "gpuwm-resident-ensemble-products.v1";
  
  fn attr(file: &File, name: &str) -> Result<String, String> {
-@@ -333,7 +333,16 @@
-         for kind in ["mean", "spread", "min", "max", "pmm"] {
+@@ -369,7 +369,16 @@
+         for kind in ["mean", "spread", "min", "max", "pmm", "lpmm"] {
              if !products.iter().any(|p| p == kind) || file.variable(&format!("{field}_{kind}")).is_none() { continue; }
              let mut values = shaped(&file, &format!("{field}_{kind}"), &[ny, nx])?;
 -            let s2s = if is_s2s || field == "freezing_rain_rate" { s2s_scale(&field, kind) } else { None };

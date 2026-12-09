@@ -17,8 +17,9 @@ where:
     (with O(1) per-step tape release during segmented reverse!).
   - ``P_k = gfs_state_out . GfsV17StepTwin . gfs_state_in . phy_prep``:
     - ``phy_prep``: ``prepare_mpas_to_phys_cuda_v841`` differentiated via ``NativeCompiledAdjointEngine``
-      (exact compiled ``prep_mass_v841_f32_tl/_ad`` + ``prep_interfaces_v841_f32_tl/_ad``) plus the
-      product rule ``T = theta * exner``.
+      (exact compiled ``prep_mass_v841_f32_tl/_ad`` + ``prep_interfaces_v841_f32_tl/_ad``) plus the host's
+      temperature ``T = theta * exner`` in binary64, whose tangent and reverse are generated from its kernel
+      (:mod:`woof.hex.ad.window_rules`).
     - ``gfs_state_in`` / ``gfs_state_out``: generated hand-over twins
       (:mod:`woof.ad.gfs_v17.generated.handover_gen`).
     - ``GfsV17StepTwin``: the folded ``gfs_v17`` step twin (carrying persistent pool derivatives
@@ -58,6 +59,7 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 from . import external_tendency as ET
+from . import window_rules as WR
 from .compiled.dycore import PROG_KEYS, read_init
 
 GFS_V17_SCALARS = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "sgs_tke", "o3mr")
@@ -738,6 +740,7 @@ class CoupledGfsV17Adjoint:
         #: first step reads the diagnostics its start was loaded with; a rebuild from the prognostic state differs
         #: from them in the last place).  None: the forward starts from the rebuild, as a nudged forward must.
         self.start_saved = None
+        self._branch_recorder = None
         self.phase2 = None
         if getattr(physics_op, "include_microphysics", False):
             from woof.ad.tempo_gfs.phase2 import TempoPhase2
@@ -825,9 +828,9 @@ class CoupledGfsV17Adjoint:
         )
         # the temperature the forecast's host forms (GfsV17Host._atmosphere): binary64 theta times binary64
         # exner.  THE BREAKAGE THIS PREVENTS: the binary32 product handed the physics a temperature that differed
-        # from the forecast's in the last place of binary32 in most words (2 Dec 2026).
-        cp = _cp()
-        temp = prepared.th_p.astype(cp.float64) * prepared.pi_p.astype(cp.float64)
+        # from the forecast's in the last place of binary32 in most words (2 Dec 2026).  It is the kernel the
+        # window's derivative rules are generated from (woof.hex.ad.window_rules): the same words as the host's.
+        temp = WR.host_temperature(prepared.th_p, prepared.pi_p)
         atm = {
             "temperature": temp,
             "u": prepared.u_p,
@@ -891,13 +894,20 @@ class CoupledGfsV17Adjoint:
                 (np.int32(count), np.int32(len(names)), cand_rt, cand_sc, st.rho_theta, st.scalars))
         return rate
 
-    def _phase2_forward(self, kernel_cache):
+    def _phase2_forward(self, kernel_cache, step: int | None = None):
         """Phase two on the post-dynamics state, in place: returns (the lagged heating rate, TEMPO's record)."""
         if self.phase2 is None:
             return None, None
         prepared, species, theta_m_before = self._phase2_inputs(kernel_cache)
         theta_m_before = theta_m_before.copy()
-        rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
+        br = getattr(self, "_branch_recorder", None)
+        if br is not None:
+            rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species,
+                                      log_branches=True)
+            br.record_tempo_step(0 if step is None else int(step), rec, int(prepared.th_p.shape[-1]),
+                                 int(self.phase2.tile))
+        else:
+            rec = self.phase2.forward(prepared.th_p, prepared.pres_p, prepared.z_p, prepared.w_p, species)
         prepared.th_p[...] = rec["theta"]
         for k, v in species.items():
             v[...] = rec["species"][k]
@@ -912,7 +922,10 @@ class CoupledGfsV17Adjoint:
         in, then phase two, which makes the heating the next step carries, then the host's step after the
         microphysics.  A window's forward calls this in place of :meth:`_run_dynamics_step_with_ext`."""
         self._run_dynamics_step_with_ext(ext_dev, kernel_cache, diabatic=self._lagged)
-        rate, rec = self._phase2_forward(kernel_cache)
+        br = getattr(self, "_branch_recorder", None)
+        if br is not None:
+            br.record_dycore_step(int(k), self.dycore.atmosphere.state.scalars, self.scalar_names)
+        rate, rec = self._phase2_forward(kernel_cache, step=k)
         self._lagged = rate
         self._after_microphysics(k, rec)
 
@@ -1140,8 +1153,17 @@ class CoupledGfsV17Adjoint:
         return _engine().snapshot_dycore_state(self.dycore)
 
     def _new_tl_engine(self) -> Any:
-        # pointer_tables: the species tendencies reach the coupling kernel through a pointer table
-        return _engine().NativeCompiledAdjointEngine(use_fast_gather=False, precision=self.prec, pointer_tables=True)
+        # pointer_tables: the species tendencies reach the coupling kernel through a pointer table.
+        # tangent_precision f64: every tangent rule with a binary64 form runs it and keeps its tangent buffers in
+        # binary64, as the reverse adds up its gradients in binary64 (the transport and its limiter keep binary32:
+        # engine.TANGENT_BINARY32_KERNELS). THE BREAKAGE THIS PREVENTS (240 km, GFS 2024-05-21 00Z, default path,
+        # 1 step, 4 Dec 2026): with the binary32 tangent the window was not the transpose of its reverse on the
+        # end-of-window snow, graupel and rain pairs (-25.32, -22.08, -6.04 roundings, bar 4), although every launch
+        # alone was; the binary32 tangent's own linearity residual on those pairs was of the same size (-1.31, -7.10,
+        # +8.16). With this tangent every pair the door reads was inside the bar (worst 0.89; snow -0.29, graupel
+        # +0.23, rain -0.32).
+        return _engine().NativeCompiledAdjointEngine(use_fast_gather=False, precision=self.prec, pointer_tables=True,
+                                                     tangent_precision="f64")
 
     def _new_ad_engine(self) -> Any:
         m = self.dycore.atmosphere.mesh
@@ -1203,7 +1225,8 @@ class CoupledGfsV17Adjoint:
 
                 d_th = _tv64(prepared.th_p)
                 d_pi = _tv64(prepared.pi_p)
-                d_temp = d_th * prepared.pi_p.astype(cp.float64) + prepared.th_p.astype(cp.float64) * d_pi
+                # the temperature's tangent: the rule generated from the forward's kernel (window_rules)
+                _, d_temp = WR.host_temperature_tangent(prepared.th_p, prepared.pi_p, d_th, d_pi)
                 datm = {
                     "temperature": d_temp,
                     "u": _tv64(prepared.u_p),
@@ -1347,9 +1370,9 @@ class CoupledGfsV17Adjoint:
                     self._pin_start(k)
                     _, _, prepared = self._prepare_atm_scal(self.obs_cache)
                     eng_p.active = False
-                a_temp = aatm["temperature"]
-                a_th = a_temp * prepared.pi_p.astype(cp.float64)
-                a_pi = aatm["exner"] + a_temp * prepared.th_p.astype(cp.float64)
+                # the temperature's reverse: the rule generated from the forward's kernel (window_rules)
+                a_th, a_pi = WR.host_temperature_adjoint(prepared.th_p, prepared.pi_p, aatm["temperature"])
+                a_pi = aatm["exner"] + a_pi
                 eng_p.add_grad(prepared.th_p, a_th)
                 eng_p.add_grad(prepared.pi_p, a_pi)
                 eng_p.add_grad(prepared.u_p, aatm["u"])

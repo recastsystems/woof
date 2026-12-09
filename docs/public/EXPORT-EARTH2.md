@@ -51,6 +51,7 @@ woof export HISTORY --earth2 e2s-latlon-0.25 \
 | `climatenet` | `ClimateNet` | `e2s-latlon-0.25` |  | 4 | `tcwv`, `u850`, `v850`, `msl` |
 | `tc-tracker` | `TCTrackerWuDuan` | `e2s-latlon-0.25` |  | 5 | `u10m`, `v10m`, `msl`, `u850`, `v850` |
 | `stormcast-conus` | `StormCastCONUS` | `e2s-hrrr-3km` |  | 26 | `u10m`, `v10m`, `t2m`, `tcwv`, `sp`, `msl`, `u1000`, `u850`, `u500`, `u250`, `v1000`, `v850`, `v500`, `v250`, `z1000`, `z850`, `z500`, `z250`, `t1000`, `t850`, `t500`, `t250`, `q1000`, `q850`, `q500`, `q250` |
+| `derived-ws10m` | `DerivedWS` | `e2s-latlon-0.25` |  | 2 | `u10m`, `v10m` |
 
 <!-- END GENERATED earth2-channels -->
 

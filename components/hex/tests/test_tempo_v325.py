@@ -10,7 +10,9 @@ final_weight definition).
 """
 import json
 import re
+import sys
 from importlib import resources
+from types import SimpleNamespace
 
 import pytest
 
@@ -106,6 +108,52 @@ def test_v325_fast_layers_compose():
     assert not re.search(r"^using TK_\w+ = double;$", fast, re.M) and "__constant__ TempoScalarsF tempo_k;" in fast
     strict = v325.warp_source("// maths\n", max_levels=59, numerics="strict")
     assert v325._COLUMN in strict and "tempo_fsed" not in strict
+
+
+def test_phase_reuses_bounded_work_across_tiles(monkeypatch):
+    from woof.hex.mpasphys.rrfs import tempo_phase_v325 as phase
+
+    calls = []
+    buffers = []
+
+    class Buffer:
+        def fill(self, value):
+            assert value == 0
+
+    def areas(device, nz, tiles, words):
+        buffers.append((device, nz, tiles, words))
+        return tuple(Buffer() for _ in range(6))
+
+    def kernel(name):
+        def run(grid, block, args):
+            offset, count = args[2:4]
+            calls.append((name, int(offset), int(count)))
+        return run
+
+    module = SimpleNamespace(get_function=kernel)
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace())
+    monkeypatch.delenv("WOOF_HEX_TEMPO_PHASE_PROFILE", raising=False)
+    monkeypatch.setattr(phase, "_modules", lambda *args: (module, module, (), {"tempo_phase_tail": 16}, 100))
+    monkeypatch.setattr(phase, "_areas", areas)
+    monkeypatch.setattr(phase, "_work_index", lambda name: 0)
+    monkeypatch.setattr(phase, "float_blob", lambda tables: tables)
+    monkeypatch.setattr(v303, "_warp_work", lambda *args: (None, None, None))
+
+    chunk_columns = 16_384
+    result = phase.launch_steps(
+        device=0, nz=59, cells=chunk_columns + 35, steps=2, dt=1, f=None, bl=None,
+        s=None, profiles=None, tables=None, flags=(True, True, False, False, True),
+        first=False, presence=6, radii=True, device_math_source="",
+    )
+    assert result == "phase"
+    assert buffers == [(0, 59, chunk_columns // phase.TILE, 100)]
+    phases = ("phase_a", "phase_b", "phase_c", "phase_tail", "phase_d", "phase_e")
+    expected = [
+        (f"tempo_{name}", offset, tiles)
+        for offset, tiles in ((0, chunk_columns // phase.TILE), (chunk_columns, 2))
+        for name in phases
+    ]
+    assert calls == expected * 2
 
 
 @pytest.mark.parametrize("table_key", ["mpasphys_rrfs", "mpasphys_rrfs_44c0849"])

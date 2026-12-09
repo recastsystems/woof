@@ -18,10 +18,12 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 from typing import Any
 
 import numpy as np
 
+from woof.hex.drivers.samehost_column_costs import TEMPO_START
 from woof.hex.file_digest import sha256_file as file_version_sha256
 from woof.hex.mesh import Mesh
 from woof.hex.partition_assets_v841 import (
@@ -35,6 +37,8 @@ from woof.hex.partition_assets_v841 import (
 )
 
 SCHEMA = "mpas-port.samehost-layout-assets/v1"
+BALANCED_HALO = "balanced-halo"
+BALANCED_HALO_VERSION = "2"
 
 #: The METIS 5.1.0 build this wheel carries in woof/hex/libexec (tools/build_gpmetis.py).
 BUNDLED_METIS = "hex_gpmetis"
@@ -210,29 +214,34 @@ class PackedGraph:
         run_blocks(count, self.n_cells, elements=self.flat.size)
         return sum(totals) // 2
 
-    def metis_bytes(self) -> bytes:
+    def metis_bytes(self, weights: np.ndarray | None = None) -> bytes:
         from woof.hex.host_parallel import run_blocks
 
         chunks = []
         width = self.canonical.shape[1]
-        digits = len(str(max(1, self.n_cells)))
+        columns = 0 if weights is None else weights.shape[1]
+        max_value = self.n_cells if weights is None else max(self.n_cells, int(weights.max()))
+        digits = len(str(max(1, max_value)))
         def encode(block):
             # Bounded buffers, including on the one-worker path. Integer
             # decimal extraction is exact and each ufunc releases the GIL.
             for start in range(block.start, block.stop, 8192):
                 stop = min(start + 8192, block.stop)
-                if width == 0:
+                if width + columns == 0:
                     chunks.append((start, b"\n" * (stop - start)))
                     continue
                 values = self.canonical[start:stop] + 1
                 present = values <= self.n_cells
+                if weights is not None:
+                    values = np.concatenate((weights[start:stop], values), axis=1)
+                    present = np.pad(present, ((0, 0), (columns, 0)), constant_values=True)
                 counts = np.count_nonzero(present, axis=1)
                 data = np.empty((*values.shape, digits + 1), dtype=np.uint8)
                 keep = np.zeros(data.shape, dtype=bool)
                 for column in range(digits):
                     power = 10 ** (digits - column - 1)
                     data[:, :, column] = (values // power) % 10 + 48
-                    keep[:, :, column] = present & (values >= power)
+                    keep[:, :, column] = present & ((values >= power) | (power == 1))
                 data[:, :, -1] = 32
                 keep[:, :, -1] = present
                 last = np.maximum(counts - 1, 0)
@@ -241,8 +250,110 @@ class PackedGraph:
                 keep[rows, last, -1] = True
                 chunks.append((start, data[keep].tobytes()))
         run_blocks(encode, self.n_cells, elements=self.canonical.size)
-        return (f"{self.n_cells} {self.flat.size // 2}\n".encode("ascii")
+        format_fields = f" 010 {columns}" if columns else ""
+        return (f"{self.n_cells} {self.flat.size // 2}{format_fields}\n".encode("ascii")
                 + b"".join(value for _, value in sorted(chunks)))
+
+
+def partition_weights(mesh: Mesh, column_costs: Path | None) -> tuple[list[str], np.ndarray]:
+    """Integer METIS balance constraints in global grid cell order."""
+    n_cells = mesh.nCells
+    names = ["cells"]
+    weights = [np.ones(n_cells, dtype=np.int64)]
+    if column_costs is not None:
+        costs = np.load(column_costs, allow_pickle=False)
+        if isinstance(costs, np.lib.npyio.NpzFile):
+            costs.close()
+            raise ValueError("--column-costs needs a .npy array, with one cost per global cell")
+        if (costs.shape != (n_cells,) or costs.dtype.kind not in "fiu"
+                or not np.all(np.isfinite(costs)) or np.any(costs <= 0)):
+            raise ValueError(f"--column-costs needs {n_cells} finite positive costs in global grid cell order")
+        if costs.min() != costs.max():
+            # Leave headroom in 32-bit METIS builds too. Relative costs
+            # with a very wide dynamic range may round down to one unit.
+            limit = max(1, min(1_000_000, (1 << 30) // n_cells))
+            normalized = np.divide(costs, costs.max(), dtype=np.result_type(costs.dtype, np.float64))
+            units = np.maximum(1, np.rint(normalized.astype(np.float64) * limit))
+            names.append("column_cost")
+            weights.append(units.astype(np.int64))
+    area = mesh.arrays.get("areaCell")
+    if area is not None:
+        low, high = np.quantile(area, (0.10, 0.90))
+        if low > 0 and high >= 4 * low:
+            # A twofold spacing contrast warrants a separate constraint
+            # for the finest columns. Use a percentile to skip tiny outliers.
+            names.append("fine_core")
+            weights.append((area <= 1.25 * low).astype(np.int64))
+    return names, np.column_stack(weights)
+
+
+def _metis_run(executable: str, graph: Path, ranks: int, log: Path, *, objective: str,
+               seed: int = 841, balance_per_mille: int | None = None) -> tuple[list[str], Path]:
+    command = [executable, "-ptype=kway", f"-objtype={objective}", "-contig", f"-seed={seed}",
+               "-ncuts=4", "-niter=20"]
+    if balance_per_mille is not None:
+        command.append(f"-ufactor={balance_per_mille}")
+    command.extend((str(graph), str(ranks)))
+    completed = subprocess.run(command, cwd=graph.parent, check=False, capture_output=True,
+                               text=True, timeout=600)
+    log.write_text(completed.stdout + completed.stderr, encoding="utf-8")
+    part = Path(f"{graph}.part.{ranks}")
+    if completed.returncode != 0 or not part.is_file():
+        raise RuntimeError(f"gpmetis did not produce a partition file; exit={completed.returncode}; log={log}")
+    return command, part
+
+
+def _balanced_partition(packed, graph, target_part, metis_log, mesh, ranks, halo_rings,
+                        replicated_cells, gpmetis, column_costs, column_costs_sha256, column_cost_model):
+    """Select among contiguous candidates using the layout's real ghost-cell count."""
+    from woof.hex.partition_assets_v841 import _cell_rings
+
+    names, weights = partition_weights(mesh, column_costs)
+    if column_costs is not None and file_version_sha256(column_costs) != column_costs_sha256:
+        raise ValueError("the column costs changed while their weights were being read")
+    totals = weights.sum(axis=0)
+    allowed = np.maximum((totals * 103 + 100 * ranks - 1) // (100 * ranks), weights.max(axis=0))
+    program = metis_program(gpmetis)
+    choices = []
+    recipes = [("default-cut", "cut", 841), ("weighted-volume", "vol", 841),
+               ("weighted-volume-842", "vol", 842)]
+    if len(names) > 1:
+        recipes.extend((("weighted-cut", "cut", 841), ("weighted-cut-842", "cut", 842)))
+    with TemporaryDirectory(prefix=".metis-", dir=graph.parent) as scratch:
+        weighted_graph = packed.metis_bytes(weights)
+        for method, objective, seed in recipes:
+            candidate = Path(scratch) / f"{method}.graph.info"
+            candidate.write_bytes(graph.read_bytes() if method == "default-cut" else weighted_graph)
+            log = metis_log.with_name(f"{metis_log.stem}.{method}.log")
+            metis_options = {}
+            if column_cost_model == TEMPO_START and method != "default-cut":
+                # METIS's 3% setting can yield slightly more than 3% measured
+                # imbalance. Give its weighted search room so halo size can
+                # decide among cuts inside the existing balance allowance.
+                metis_options["balance_per_mille"] = 29
+            command, partition = _metis_run(program, candidate, ranks, log, objective=objective,
+                                            seed=seed, **metis_options)
+            assignments = read_part_file(partition, n_cells=packed.n_cells)
+            members = [np.flatnonzero(assignments == rank) for rank in range(ranks)]
+            if (not np.array_equal(np.unique(assignments), np.arange(ranks))
+                    or packed.partition_components(assignments, ranks) != [1] * ranks):
+                continue
+            loads = np.asarray([weights[cells].sum(axis=0) for cells in members])
+            imbalance = float(np.maximum(loads.max(axis=0) - allowed, 0).dot(1 / allowed))
+            halo = [int(_cell_rings(cells, packed.offsets, packed.flat, n_cells=packed.n_cells,
+                                    halo_rings=halo_rings, replicated_cells=replicated_cells)[0].size - cells.size)
+                    for cells in members]
+            cut = packed.cut_edges(assignments)
+            key = (imbalance, max(halo), sum(halo), cut)
+            record = {"method": method, "seed": seed, "cut_edges": cut, "halo_cells": halo, "loads": loads.tolist(),
+                      "balance_excess": imbalance, "log": str(log)}
+            choices.append((key, partition, command, record))
+        if not choices:
+            raise RuntimeError("METIS did not produce a contiguous partition with every requested rank")
+        _, best, command, record = min(choices, key=lambda row: row[0])
+        _write_or_verify(target_part, best.read_bytes(), atomic=True)
+    return command, Path(record["log"]), {"selected": record["method"], "constraints": names,
+                                         "candidates": [choice[3] for choice in choices]}
 
 
 def component_count(rows: tuple[tuple[int, ...], ...], members: np.ndarray | None = None) -> int:
@@ -262,13 +373,19 @@ def component_count(rows: tuple[tuple[int, ...], ...], members: np.ndarray | Non
     return components
 
 
-def _write_or_verify(path: Path, content: bytes) -> None:
+def _write_or_verify(path: Path, content: bytes, *, atomic: bool = False) -> None:
     if path.exists():
         if path.read_bytes() != content:
             raise ValueError(f"{path}: existing asset has different bytes; use a fresh output directory")
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(content)
+    if atomic:
+        with TemporaryDirectory(prefix=".write-", dir=path.parent) as scratch:
+            temporary = Path(scratch) / path.name
+            temporary.write_bytes(content)
+            temporary.replace(path)
+    else:
+        path.write_bytes(content)
 
 
 def reuse_verified_receipt(
@@ -364,16 +481,73 @@ def build_assets(
     part: Path | None = None,
     halo_rings: int = 3,
     gpmetis: str | None = None,
+    partition_method: str | None = None,
+    column_costs: Path | None = None,
+    column_cost_model: str | None = None,
+    init: Path | None = None,
 ) -> dict[str, Any]:
     """Build or verify reusable graph, part, layout and receipt assets."""
 
+    if partition_method is None:
+        if column_costs is not None:
+            raise ValueError("--column-costs needs --partition-method balanced-halo")
+        if column_cost_model is not None or init is not None:
+            raise ValueError("--column-cost-model and --init need --partition-method balanced-halo")
+        return _build_assets(grid, ranks=ranks, output_dir=output_dir, part=part,
+                             halo_rings=halo_rings, gpmetis=gpmetis)
+    if partition_method != BALANCED_HALO or part is not None or ranks < 2:
+        raise ValueError("balanced-halo needs two or more ranks and generates its own partition")
+    if halo_rings < 0:
+        raise ValueError("halo_rings must be non-negative")
+    from woof.hex.static_cache import _lock
+
+    if column_cost_model is not None:
+        if column_cost_model != TEMPO_START or init is None or column_costs is not None:
+            raise ValueError("--column-cost-model tempo-start needs --init and cannot be combined with --column-costs")
+        from woof.hex.drivers.samehost_column_costs import cached_tempo_start_costs
+
+        column_costs = cached_tempo_start_costs(grid, init, output_dir)
+    elif init is not None:
+        raise ValueError("--init needs --column-cost-model tempo-start")
+    cost_path = Path(column_costs).resolve(strict=True) if column_costs is not None else None
+    digest = file_version_sha256(cost_path) if cost_path is not None else None
+    # Keep experimental part files separate even when the user switches
+    # between recipes or changes a cost array in the same output directory.
+    assets = Path(output_dir) / f"{BALANCED_HALO}-v{BALANCED_HALO_VERSION}"
+    if column_cost_model is not None:
+        assets /= column_cost_model
+    assets /= digest or "uniform-cost"
+    if halo_rings != 3:
+        # The halo width can change the winning cut and therefore the part file.
+        assets /= f"K{halo_rings}"
+    with _lock(assets / ".build.lock"):
+        return _build_assets(grid, ranks=ranks, output_dir=assets, halo_rings=halo_rings, gpmetis=gpmetis,
+                             balanced_halo=True, column_costs=cost_path, column_costs_sha256=digest,
+                             column_cost_model=column_cost_model)
+
+
+def _build_assets(
+    grid: Path,
+    *,
+    ranks: int,
+    output_dir: Path,
+    part: Path | None = None,
+    halo_rings: int,
+    gpmetis: str | None,
+    balanced_halo: bool = False,
+    column_costs: Path | None = None,
+    column_costs_sha256: str | None = None,
+    column_cost_model: str | None = None,
+) -> dict[str, Any]:
     grid = Path(grid).resolve(strict=True)
     output_dir = Path(output_dir).resolve()
     if ranks < 1 or halo_rings < 0:
         raise ValueError("ranks must be positive and halo_rings non-negative")
     reused = reuse_verified_receipt(grid, ranks=ranks, output_dir=output_dir, part=part,
                                     halo_rings=halo_rings)
-    if reused is not None:
+    if reused is not None and (not balanced_halo or (
+            reused.get("partition_method") == BALANCED_HALO
+            and reused.get("column_costs_sha256") == column_costs_sha256)):
         return reused
     # Cold construction used to read the entire grid twice, then hash it
     # again on first receipt reuse. Share the existing version-keyed digest
@@ -395,12 +569,17 @@ def build_assets(
     graph = output_dir / f"{tag}.graph.info"
     graph_edges = packed.flat.size // 2
     graph_bytes = packed.metis_bytes()
-    _write_or_verify(graph, graph_bytes)
+    _write_or_verify(graph, graph_bytes, atomic=balanced_halo)
     target_part = Path(f"{graph}.part.{ranks}")
     part_source = Path(part).resolve() if part is not None else target_part
     metis_command = None
     metis_log = output_dir / f"{tag}.metis{ranks}.log"
-    if part_source.exists():
+    choice = None
+    if balanced_halo:
+        metis_command, metis_log, choice = _balanced_partition(
+            packed, graph, target_part, metis_log, mesh, ranks, halo_rings,
+            replicated_cells, gpmetis, column_costs, column_costs_sha256, column_cost_model)
+    elif part_source.exists():
         _write_or_verify(target_part, part_source.read_bytes())
     elif ranks == 1:
         _write_or_verify(target_part, ("0\n" * packed.n_cells).encode("ascii"))
@@ -408,11 +587,7 @@ def build_assets(
         executable = metis_program(gpmetis)
         if target_part.exists():
             raise ValueError("a generated part file already exists; select it with --part or use a fresh directory")
-        metis_command = [executable, "-ptype=kway", "-objtype=cut", "-contig", "-seed=841", "-ncuts=4", "-niter=20", str(graph), str(ranks)]
-        completed = subprocess.run(metis_command, cwd=output_dir, check=False, capture_output=True, text=True, timeout=600)
-        metis_log.write_text(completed.stdout + completed.stderr, encoding="utf-8")
-        if completed.returncode != 0 or not target_part.is_file():
-            raise RuntimeError(f"gpmetis did not produce a partition file; exit={completed.returncode}; log={metis_log}")
+        metis_command, _ = _metis_run(executable, graph, ranks, metis_log, objective="cut")
     if part is not None and not part_source.exists():
         _write_or_verify(part_source, target_part.read_bytes())
     part_sha = sha256_file(target_part)
@@ -433,7 +608,15 @@ def build_assets(
                                          edges_on_edge=mesh.arrays.get("edgesOnEdge"),
                                          n_edges_on_edge=mesh.arrays.get("nEdgesOnEdge"),
                                          replicated_cells=replicated_cells)
-        save_layouts_npz(target, layouts, mesh_sha256=mesh_sha, part_sha256=part_sha, halo_rings=halo_rings)
+        if balanced_halo:
+            with TemporaryDirectory(prefix=".write-", dir=output_dir) as scratch:
+                temporary = Path(scratch) / target.name
+                save_layouts_npz(temporary, layouts, mesh_sha256=mesh_sha, part_sha256=part_sha, halo_rings=halo_rings)
+                sidecar = temporary.with_suffix(".npz.sha256")
+                sidecar.replace(output_dir / sidecar.name)
+                temporary.replace(target)
+        else:
+            save_layouts_npz(target, layouts, mesh_sha256=mesh_sha, part_sha256=part_sha, halo_rings=halo_rings)
     extents = {"n_cells": int(mesh.dimensions["nCells"]), "n_edges": int(mesh.dimensions["nEdges"]), "n_vertices": int(mesh.dimensions["nVertices"])}
     cover = assert_exact_cover(layouts, **extents)
     if len(layouts) != ranks:
@@ -457,6 +640,11 @@ def build_assets(
         "metis_log": str(metis_log) if metis_log.exists() else None,
         "receipt": str(receipt_path),
     }
+    if choice is not None:
+        receipt.update(partition_method=BALANCED_HALO, column_costs_sha256=column_costs_sha256,
+                       partition_choice=choice)
+        if column_cost_model is not None:
+            receipt["column_cost_model"] = column_cost_model
     receipt_path.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return receipt
 
@@ -470,8 +658,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--halo-rings", type=int, default=3)
     parser.add_argument("--gpmetis", default=None,
                         help="a gpmetis to run (default: the bundled hex_gpmetis, then PATH)")
+    parser.add_argument("--partition-method", choices=(BALANCED_HALO,),
+                        help="experimental balance of cells, column work and fine-core cells, scoring the actual halo")
+    parser.add_argument("--column-costs", type=Path,
+                        help="optional .npy array of positive per-column costs in global grid cell order")
+    parser.add_argument("--column-cost-model", choices=(TEMPO_START,),
+                        help="experimental column cost derived from the initialized forecast state")
+    parser.add_argument("--init", type=Path, help="forecast init used with --column-cost-model tempo-start")
     args = parser.parse_args(argv)
-    receipt = build_assets(args.grid, ranks=args.ranks, output_dir=args.output_dir, part=args.part, halo_rings=args.halo_rings, gpmetis=args.gpmetis)
+    receipt = build_assets(args.grid, ranks=args.ranks, output_dir=args.output_dir, part=args.part,
+                           halo_rings=args.halo_rings, gpmetis=args.gpmetis,
+                           partition_method=args.partition_method, column_costs=args.column_costs,
+                           column_cost_model=args.column_cost_model, init=args.init)
     print(json.dumps({key: receipt[key] for key in ("ranks", "cut_edges", "layouts", "layouts_sha256", "receipt")}, sort_keys=True))
     return 0
 

@@ -3041,6 +3041,160 @@ def _ctx_to_f32(ctx: np.ndarray) -> np.ndarray:
     return c32
 
 
+#: THE BREAKAGE THIS PREVENTS (8 Dec 2026, RTX 5090, compute capability 12.0, NVRTC 12.9.86 from cupy-cuda12x):
+#: NVRTC 12.9 builds this twin's reverse wrong for compute capability 12.x.  Its stage-A pointwise reverse
+#: (tempo_f32_stage_a_ad_p0_df3) parts from the same kernel built by NVRTC 13.5 by 4.6e-4 in one call, on the same
+#: inputs, and the reverse misses the twin's own tangent (dot test on the 30,120 columns of a 3 km start) by up to
+#: 4.0e-3 on theta and 2.9e-3 on qv; the forward and the tangent are right.  The same NVRTC 12.9 build for compute
+#: capability 8.9 (RTX 4090) passes, and so does NVRTC 13.5 on the 12.0 card.  So under an NVRTC older than 13 on a
+#: compute capability 12.x card the twin is compiled for the virtual architecture compute_89 (PTX, which the driver
+#: builds for the card); every other compiler and card builds a cubin for the card as before.
+#: NVRTC 13 does the same, on a smaller scale (8 Dec 2026, RTX 5070 Ti and RTX 5090, compute capability 12.0, NVRTC
+#: 13.2.78 and 13.5.79 from cupy-cuda13x, the same 30,120 columns): its card build's reverse misses the twin's own
+#: tangent in one column by 0.2 to 0.7 % in every input field, so the whole-case dot test reads 4.0e-4 on qr and
+#: 3.4e-4 on nr (1.13e-4 on z_interface on the RTX 5090; woof hex's test failed 1 of 24 there).  compute_120 PTX
+#: through the driver gives the same numbers, so it is the compiler's front end for compute_120 again; built as
+#: compute_89 PTX the worst field reads 6.3e-6.  So every NVRTC builds the twin as compute_89 PTX for a compute
+#: capability 12.x card.
+TWIN_PTX_ARCH = "compute_89"
+
+
+def twin_compile_target(nvrtc_version, compute_capability) -> str | None:
+    """The virtual architecture the TEMPO twin is compiled for, or None for CuPy's own build (a cubin for the card).
+    ``nvrtc_version`` is kept in the signature for callers (woof hex); every NVRTC measured needs the rule on 12.x."""
+    cc = int(str(compute_capability))
+    if 120 <= cc < 130:
+        return TWIN_PTX_ARCH
+    return None
+
+
+def _nvjitlink_cubin(ptx: str, compute_capability, nvrtc_version) -> bytes | None:
+    """``ptx`` linked into a cubin for the card by an nvJitLink of the NVRTC's CUDA major at least as new as it (no
+    driver JIT); None when none is installed.
+    THE BREAKAGE: a driver older than the NVRTC cannot read its PTX (a CUDA 13.4 driver refused NVRTC 13.5's,
+    CUDA_ERROR_UNSUPPORTED_PTX_VERSION), and the card build of that NVRTC is the wrong reverse named above; the cubin
+    nvJitLink writes from the same PTX runs on any driver of the same CUDA major."""
+    import ctypes as c
+    import ctypes.util
+    import importlib.metadata
+    import re
+    candidates = []
+    for package in ("nvidia-nvjitlink", "nvidia-nvjitlink-cu12", "nvidia-nvjitlink-cu13"):
+        try:
+            dist = importlib.metadata.distribution(package)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        candidates += [dist.locate_file(p) for p in dist.files or ()
+                       if re.search(r"(?:libnvJitLink\.so(?:\.\d+)*|nvJitLink[^/]*\.dll)$", str(p))]
+    system = ctypes.util.find_library("nvJitLink")
+    if system:
+        candidates.append(system)
+    want = tuple(int(v) for v in tuple(nvrtc_version)[:2])
+    lib = None
+    for path in candidates:
+        try:
+            cand = c.CDLL(str(path))
+            get_version = cand.nvJitLinkVersion
+            get_version.argtypes, get_version.restype = [c.POINTER(c.c_uint), c.POINTER(c.c_uint)], c.c_int
+            major, minor = c.c_uint(), c.c_uint()
+            if not get_version(c.byref(major), c.byref(minor)) and (major.value, minor.value) >= want \
+                    and major.value == want[0]:
+                lib = cand
+                break
+        except (OSError, AttributeError):
+            continue
+    if lib is None:
+        return None
+
+    def api(name, types):
+        f = getattr(lib, name)
+        f.argtypes, f.restype = types, c.c_int
+        return f
+
+    create = api("nvJitLinkCreate", [c.POINTER(c.c_void_p), c.c_uint, c.POINTER(c.c_char_p)])
+    destroy = api("nvJitLinkDestroy", [c.POINTER(c.c_void_p)])
+    add = api("nvJitLinkAddData", [c.c_void_p, c.c_int, c.c_void_p, c.c_size_t, c.c_char_p])
+    complete = api("nvJitLinkComplete", [c.c_void_p])
+    get_size = api("nvJitLinkGetLinkedCubinSize", [c.c_void_p, c.POINTER(c.c_size_t)])
+    get_data = api("nvJitLinkGetLinkedCubin", [c.c_void_p, c.c_void_p])
+    log_size = api("nvJitLinkGetErrorLogSize", [c.c_void_p, c.POINTER(c.c_size_t)])
+    log_data = api("nvJitLinkGetErrorLog", [c.c_void_p, c.c_void_p])
+    handle = c.c_void_p()
+    opts = (c.c_char_p * 1)(f"-arch=sm_{int(str(compute_capability))}".encode())
+    if create(c.byref(handle), 1, opts):
+        raise RuntimeError("nvJitLink could not start a link for the TEMPO twin")
+
+    def check(code):
+        if code:
+            n = c.c_size_t()
+            log_size(handle, c.byref(n))
+            buf = c.create_string_buffer(max(1, n.value))
+            log_data(handle, buf)
+            raise RuntimeError(f"nvJitLink code {code} linking the TEMPO twin: {buf.value.decode('utf-8', 'replace')}")
+
+    try:
+        data = c.create_string_buffer(ptx.encode())
+        check(add(handle, 2, data, len(data), b"tempo325_twin.ptx"))   # 2: NVJITLINK_INPUT_PTX
+        check(complete(handle))
+        n = c.c_size_t()
+        check(get_size(handle, c.byref(n)))
+        out = c.create_string_buffer(n.value)
+        check(get_data(handle, out))
+        return out.raw
+    finally:
+        destroy(c.byref(handle))
+
+
+def load_twin_module(source: str, options: tuple, target: str | None):
+    """The twin's module: CuPy's build when ``target`` is None, else NVRTC PTX for ``target`` loaded through the
+    driver (kept beside CuPy's kernel cache, named by the digest of the source, options, target and NVRTC); when the
+    driver is older than the NVRTC, that PTX linked for the card by nvJitLink (kept beside it as a cubin)."""
+    import cupy as cp
+    if target is None:
+        return cp.RawModule(code=source, options=options)
+    import hashlib
+    from cupy.cuda import nvrtc
+    from woof.nvrtc_cache_key import compile_program
+    ver = nvrtc.getVersion()
+    key = hashlib.sha256(repr((target, tuple(options), tuple(ver))).encode() + source.encode()).hexdigest()[:24]
+    # CuPy's own kernel cache folder, by CuPy's own rule (cupy/cuda/_compiler_cache.py)
+    cache = Path(os.environ.get("CUPY_CACHE_DIR") or os.path.expanduser("~/.cupy/kernel_cache"))
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / f"gpuwm-tempo-twin-{key}.ptx"
+    if not path.is_file():
+        ptx = compile_program(source, list(options) + [f"-arch={target}"], name="tempo325_twin.cu",
+                              target="ptx", nvrtc=nvrtc)
+        ptx = (ptx.decode() if isinstance(ptx, bytes) else ptx).rstrip(chr(0))
+        tmp = path.with_name(path.name + f".{os.getpid()}.part")
+        tmp.write_text(ptx)
+        tmp.replace(path)
+    module = cp.RawModule(path=str(path))
+    try:
+        module.get_function("tempo_f32_stage_a_fwd")   # the driver builds the PTX here
+    except cp.cuda.driver.CUDADriverError as error:
+        if "UNSUPPORTED_PTX_VERSION" not in str(error):
+            raise
+        # THE BREAKAGE: a driver older than the NVRTC cannot read its PTX, and the card build of this NVRTC is the
+        # wrong reverse named above; the same PTX is linked for the card by the NVRTC's own nvJitLink instead
+        cc = cp.cuda.Device().compute_capability
+        cubin_path = path.with_name(path.stem + f"-sm{cc}.cubin")
+        if not cubin_path.is_file():
+            cubin = _nvjitlink_cubin(path.read_text(), cc, ver)
+            if cubin is None:
+                raise RuntimeError(
+                    f"the binary32 TEMPO twin on a compute capability 12.x card is built as {target} PTX (the "
+                    f"NVRTC build for the card gives a wrong reverse), this driver cannot read PTX of NVRTC "
+                    f"{ver[0]}.{ver[1]}, and no nvJitLink {ver[0]}.{ver[1]} or newer of CUDA {ver[0]} is installed "
+                    f"to link it: install nvidia-nvjitlink of NVRTC's version (the woof [gpu-cu13] extra has it), "
+                    f"or update the driver") from error
+            tmp = cubin_path.with_name(cubin_path.name + f".{os.getpid()}.part")
+            tmp.write_bytes(cubin)
+            tmp.replace(cubin_path)
+        module = cp.RawModule(path=str(cubin_path))
+        module.get_function("tempo_f32_stage_a_fwd")
+    return module
+
+
 class Tempo325AnalyticalF32Twin:
     """Drop-in pure-FP32 stage-checkpointed generated twin for REAL UNREGULARIZED TEMPO v3.2.5."""
 
@@ -3069,7 +3223,8 @@ class Tempo325AnalyticalF32Twin:
             "-DTEMPO_GEN=325",
             "-DSEDI_BLOCK=64",
         )
-        self.module = cp.RawModule(code=self.source, options=opts)
+        self.compile_target = twin_compile_target(cp.cuda.nvrtc.getVersion(), cp.cuda.Device().compute_capability)
+        self.module = load_twin_module(self.source, opts, self.compile_target)
         self._k_check     = self.module.get_function("tempo_f32_check_micro")
         self._k_a_fwd     = self.module.get_function("tempo_f32_stage_a_fwd")
         self._k_a_tl      = self.module.get_function("tempo_f32_stage_a_tl")

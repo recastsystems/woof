@@ -66,12 +66,21 @@ def _default_profile(forcing_source: str, nest_km: float = 3.) -> str | None:
     following nest's spacing for the two domains every setup authors, so
     a nest that ever reaches below 1 km binds the sub-km suite as every
     other door does.
+
+    It leaves out the convection-permitting row (the HRRR route's suite
+    below 4 km). THE BREAKAGE THIS PREVENTS: that suite's surface layer is
+    MYNN, and a storm run that asks for the tropical-cyclone surface flux
+    (`--isftcflx 1`, as WOOF's storm runs do) is refused by the config
+    loader ("isftcflx/iz0tlnd are MM5 surface-layer options and require
+    sf_sfclay_physics=1 or 91"), so every unnamed storm run on a 3 km
+    following nest would stop at setup. The door keeps the suite it bound
+    before that row; a suite named with `--physics-profile` is unchanged.
     """
 
-    from woof import domain_wizard as dw
+    from woof.physics_menu import default_profile_for
 
-    return dw.resolved_physics_profile(
-        forcing_source, None, finest_dx_m=nest_km * 1000., domains=2)
+    return default_profile_for(forcing_source, nest_km * 1000., 2,
+                               storm_scale=False)
 
 
 #: The preset nest measured in the unit a nest is actually sized in: whole

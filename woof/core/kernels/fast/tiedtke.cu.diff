@@ -1,0 +1,14 @@
+--- a/tiedtke.cu
++++ b/tiedtke.cu
+@@ -2,7 +2,11 @@
+ // tiecnv and all its original routines. This does not call the cu16 code.
+ // The arithmetic is pinned in both modes; GPUWM_WRF_EXACT=1 also selects
+ // the engine's strict atmosphere preparation before this kernel is called.
++#ifdef TIEDTKE_FAST_MATH
++extern "C" __global__ __launch_bounds__(128, 5) void tiedtke_column(
++#else
+ extern "C" __global__ void tiedtke_column(
++#endif
+     const float* u3d, const float* v3d, const float* w,
+     const float* t3d, const float* qv3d, const float* qc3d,
+     const float* qi3d, const float* pi3d, const float* rho3d,

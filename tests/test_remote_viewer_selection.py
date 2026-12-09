@@ -19,21 +19,13 @@ def test_a_selection_up_to_the_nodes_own_bound_is_accepted():
     assert first["products"] == sorted(slugs)
     # The identity is stable, so a published entry keeps its name.
     assert first["selection_id"] == viewer._selection(viewer.PROFILE, list(reversed(slugs)))["selection_id"]
-    assert viewer._products([f"p{index}" for index in range(viewer.NODE_PRODUCT_LIMIT)])
-
-
-def test_a_selection_past_the_nodes_bound_is_refused_naming_that_bound():
-    with pytest.raises(ValueError) as failure:
-        viewer._products([f"p{index}" for index in range(viewer.NODE_PRODUCT_LIMIT + 1)])
-    message = str(failure.value)
-    assert str(viewer.NODE_PRODUCT_LIMIT + 1) in message
-    assert str(viewer.NODE_PRODUCT_LIMIT) in message
-    assert "refuse the whole frame" in message
-    assert "empty selection" in message
+    # More than the old count cap of 128: the node renderer raises its own per-frame
+    # limit to the products asked for, so only the request envelope bounds a selection.
+    assert len(viewer._products([f"p{index}" for index in range(1000)])) == 1000
 
 
 def test_a_selection_that_cannot_fit_the_request_envelope_names_the_bound_it_measured():
-    slugs = ["p" + "q" * 900 for _ in range(viewer.NODE_PRODUCT_LIMIT)]
+    slugs = ["p" + "q" * 900 for _ in range(200)]
     with pytest.raises(ValueError) as failure:
         viewer._products(slugs)
     message = str(failure.value)
@@ -80,7 +72,7 @@ def test_the_product_bound_and_the_selector_families_come_from_the_nodes_catalog
     assert catalog["count"] == 311 and catalog["products"][0] == "slug_0"
     assert catalog["source"] == "the rust renderer's own --list-products"
     with pytest.raises(ValueError) as failure:
-        viewer._products([f"p{index}" for index in range(viewer.NODE_PRODUCT_LIMIT + 1)])
+        viewer._products(["p" + "q" * 900 for _ in range(200)])
     # The reader is told how large this node's own catalog is, and which door
     # prints it, rather than only that their count was too high.
     assert "311 selectable" in str(failure.value)

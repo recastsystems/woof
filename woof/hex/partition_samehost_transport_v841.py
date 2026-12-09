@@ -179,6 +179,178 @@ extern "C" __global__ void halo_copy_words_2d(
 '''
 
 
+_MAX_INLINE_FIELDS = 16
+
+
+_SELECT_PTR16 = r"""
+static __device__ __forceinline__ unsigned long long _select_ptr16(
+    const int idx,
+    const unsigned long long p0,  const unsigned long long p1,
+    const unsigned long long p2,  const unsigned long long p3,
+    const unsigned long long p4,  const unsigned long long p5,
+    const unsigned long long p6,  const unsigned long long p7,
+    const unsigned long long p8,  const unsigned long long p9,
+    const unsigned long long p10, const unsigned long long p11,
+    const unsigned long long p12, const unsigned long long p13,
+    const unsigned long long p14, const unsigned long long p15) {
+    switch (idx) {
+        case 0:  return p0;
+        case 1:  return p1;
+        case 2:  return p2;
+        case 3:  return p3;
+        case 4:  return p4;
+        case 5:  return p5;
+        case 6:  return p6;
+        case 7:  return p7;
+        case 8:  return p8;
+        case 9:  return p9;
+        case 10: return p10;
+        case 11: return p11;
+        case 12: return p12;
+        case 13: return p13;
+        case 14: return p14;
+        default: return p15;
+    }
+}
+"""
+
+
+_BYTE_COPY_PTR = _SELECT_PTR16 + r"""
+extern "C" __global__ void halo_copy_bytes_ptr(
+    const long long* __restrict__ table, const int scatter,
+    const unsigned long long p0,  const unsigned long long p1,
+    const unsigned long long p2,  const unsigned long long p3,
+    const unsigned long long p4,  const unsigned long long p5,
+    const unsigned long long p6,  const unsigned long long p7,
+    const unsigned long long p8,  const unsigned long long p9,
+    const unsigned long long p10, const unsigned long long p11,
+    const unsigned long long p12, const unsigned long long p13,
+    const unsigned long long p14, const unsigned long long p15) {
+    const long long* t = table + 9 * (long long)blockIdx.y;
+    const unsigned long long live_addr = _select_ptr16(
+        (int)t[0], p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
+    unsigned char* live = (unsigned char*)live_addr;
+    unsigned char* packet = (unsigned char*)t[1];
+    const long long* indices = (const long long*)t[2];
+    const long long rows = t[3];
+    const long long count = t[4];
+    const long long itemsize = t[5];
+    const long long ndim = t[6];
+    const long long* dims = (const long long*)t[7];
+    const long long unit = t[8];
+    const long long units_per_item = itemsize / unit;
+    const long long width = count * units_per_item;
+    const long long total = rows * width;
+    const long long stride = (long long)gridDim.x * blockDim.x;
+    for (long long q = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+         q < total; q += stride) {
+        long long row = q / width;
+        const long long within = q - row * width;
+        const long long column = within / units_per_item;
+        const long long byte = (within - column * units_per_item) * unit;
+        long long offset = indices[column] * dims[2 * ndim - 1] + byte;
+        for (long long dim = ndim - 2; dim >= 0; --dim) {
+            const long long coordinate = row % dims[2 * dim];
+            row /= dims[2 * dim];
+            offset += coordinate * dims[2 * dim + 1];
+        }
+        if (unit == 4) {
+            unsigned int* value = (unsigned int*)(live + offset);
+            unsigned int* packed = (unsigned int*)(packet + 4 * q);
+            if (scatter) *value = *packed;
+            else *packed = *value;
+        } else {
+            if (scatter) live[offset] = packet[q];
+            else packet[q] = live[offset];
+        }
+    }
+}
+"""
+
+
+_WORD_COPY_ND_PTR = _SELECT_PTR16 + r"""
+extern "C" __global__ void halo_copy_words_nd_ptr(
+    const long long* __restrict__ table, const int scatter,
+    const unsigned long long p0,  const unsigned long long p1,
+    const unsigned long long p2,  const unsigned long long p3,
+    const unsigned long long p4,  const unsigned long long p5,
+    const unsigned long long p6,  const unsigned long long p7,
+    const unsigned long long p8,  const unsigned long long p9,
+    const unsigned long long p10, const unsigned long long p11,
+    const unsigned long long p12, const unsigned long long p13,
+    const unsigned long long p14, const unsigned long long p15) {
+    // Pointer-independent N-D affine 32-bit word copy: leading axes collapse to
+    // rows with signed word pitch row_stride_words = t[5] (zero dims indirection,
+    // zero local-memory spill via warp-uniform switch).
+    const long long* t = table + 9 * (long long)blockIdx.y;
+    const unsigned long long live_addr = _select_ptr16(
+        (int)t[0], p0, p1, p2, p3, p4, p5, p6, p7, p8, p9, p10, p11, p12, p13, p14, p15);
+    unsigned int* live = (unsigned int*)live_addr;
+    unsigned int* packet = (unsigned int*)t[1];
+    const long long* indices = (const long long*)t[2];
+    const long long columns = t[4];
+    const long long total = t[3] * columns;
+    const long long row_stride = t[5];
+    const long long stride = (long long)gridDim.x * blockDim.x;
+    for (long long q = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+         q < total; q += stride) {
+        const long long row = q / columns;
+        const long long column = q - row * columns;
+        const long long offset = row * row_stride + indices[column];
+        if (scatter) live[offset] = packet[q];
+        else packet[q] = live[offset];
+    }
+}
+"""
+
+
+_BYTE_COPY_SERIAL_PEER = r"""
+extern "C" __global__ void halo_copy_bytes_serial_peer(
+    const long long* __restrict__ table, const int n_fields, const int scatter) {
+    // Single-CTA per peer fallback for aliased fields: processes fields strictly
+    // in ascending field order with __syncthreads() barriers so overlapping field
+    // destinations match the deterministic CPU (peer, field) scatter order.
+    for (int f = 0; f < n_fields; ++f) {
+        const long long* t = table + 9 * (long long)f;
+        unsigned char* live = (unsigned char*)t[0];
+        unsigned char* packet = (unsigned char*)t[1];
+        const long long* indices = (const long long*)t[2];
+        const long long rows = t[3];
+        const long long count = t[4];
+        const long long itemsize = t[5];
+        const long long ndim = t[6];
+        const long long* dims = (const long long*)t[7];
+        const long long unit = t[8];
+        const long long units_per_item = itemsize / unit;
+        const long long width = count * units_per_item;
+        const long long total = rows * width;
+        for (long long q = (long long)threadIdx.x; q < total; q += (long long)blockDim.x) {
+            long long row = q / width;
+            const long long within = q - row * width;
+            const long long column = within / units_per_item;
+            const long long byte = (within - column * units_per_item) * unit;
+            long long offset = indices[column] * dims[2 * ndim - 1] + byte;
+            for (long long dim = ndim - 2; dim >= 0; --dim) {
+                const long long coordinate = row % dims[2 * dim];
+                row /= dims[2 * dim];
+                offset += coordinate * dims[2 * dim + 1];
+            }
+            if (unit == 4) {
+                unsigned int* value = (unsigned int*)(live + offset);
+                unsigned int* packed = (unsigned int*)(packet + 4 * q);
+                if (scatter) *value = *packed;
+                else *packed = *value;
+            } else {
+                if (scatter) live[offset] = packet[q];
+                else packet[q] = live[offset];
+            }
+        }
+        __syncthreads();
+    }
+}
+"""
+
+
 @dataclass
 class _Packet:
     buffer: Any
@@ -190,6 +362,17 @@ class _Packet:
     host: Any = None
     source_stream: Any = None
     host_descriptor: Any = None
+    # The specs the host descriptor was built from: a packet whose layout changes is rebuilt (Track 17 minor 1).
+    prepared_specs: Any = None
+
+
+class _RoundPending:
+    """Stands in for a round's unpack event from its reservation to its last enqueue; never done (M7)."""
+
+    done = False
+
+
+_ROUND_PENDING = _RoundPending()
 
 
 @dataclass
@@ -206,6 +389,19 @@ class _Binding:
 
 
 @dataclass
+class _StaticTemplate:
+    """Pointer-independent descriptor table for one (packets, layout, alignment) class."""
+
+    descriptor: Any
+    owners: tuple[Any, ...]
+    rows: int
+    word_rows: bool
+    grid_x: int
+    upload_stream_ptr: int = 0
+    ready_event: Any = None
+
+
+@dataclass
 class _Batch:
     """Retained address table for one all-peer pack or unpack launch."""
 
@@ -214,6 +410,7 @@ class _Batch:
     rows: int = 0
     owners: tuple[Any, ...] = ()
     bindings: OrderedDict = field(default_factory=OrderedDict)
+    templates: OrderedDict = field(default_factory=OrderedDict)
     serial_unpack: bool = False
     # Looked up since the rank's last step boundary (retire_stale_bindings).
     used: bool = False
@@ -258,6 +455,166 @@ class _Round:
 def _table_cache_on() -> bool:
     from .speed_words import HALO_TABLE_CACHE, on
     return on(HALO_TABLE_CACHE)
+
+
+def _static_template_on() -> bool:
+    """WOOF_HEX_HALO_STATIC_TEMPLATE=1 (experimental, off by default): pointer-independent descriptor templates
+    (Track 17): a schema's table is uploaded once and every round passes its fields' addresses as kernel
+    arguments, so rotating scratch buffers no longer miss the address-keyed cache.  The same bytes move either way;
+    it stays off until a run at working size shows it faster."""
+    raw = os.environ.get("WOOF_HEX_HALO_STATIC_TEMPLATE")
+    return raw is not None and raw.strip().lower() in ("1", "on", "true", "yes")
+
+
+def _field_self_overlaps(array: Any) -> bool:
+    """True when two distinct logical coordinates of ``array`` can address overlapping bytes.
+
+    Rejects broadcast views (stride == 0 on extent > 1) and overlapping sliding windows where
+    a halo scatter could race within one field or overwrite owned prefix words.
+    """
+    if not int(array.size):
+        return False
+    itemsize = int(array.dtype.itemsize)
+    non_singleton = sorted(
+        (abs(int(stride)), int(extent))
+        for extent, stride in zip(array.shape, array.strides)
+        if int(extent) > 1
+    )
+    covered = itemsize
+    for abs_stride, extent in non_singleton:
+        if abs_stride < covered:
+            return True
+        covered += (extent - 1) * abs_stride
+    return False
+
+
+def _base_pointer(array: Any) -> int:
+    """Byte address of element 0 for a CuPy or NumPy array."""
+    data = getattr(array, "data", None)
+    pointer = getattr(data, "ptr", None)
+    if pointer is not None:
+        return int(pointer)
+    return int(array.__array_interface__["data"][0])
+
+
+def _byte_span(array: Any) -> tuple[int, int]:
+    """[first, last) bytes any element of ``array`` can address."""
+    first = last = _base_pointer(array)
+    for extent, stride in zip(array.shape, array.strides):
+        reach = (int(extent) - 1) * int(stride)
+        first += min(0, reach)
+        last += max(0, reach)
+    return first, last + int(array.dtype.itemsize)
+
+
+def _spans_meet(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _layout_key(array: Any) -> tuple[Any, ...]:
+    return (_base_pointer(array), tuple(map(int, array.shape)), tuple(map(int, array.strides)),
+            np.dtype(array.dtype).str)
+
+
+def _row_starts(array: Any) -> np.ndarray:
+    """Byte address of element [..., 0] of every leading-index row of ``array`` (int64, flat)."""
+    starts = np.full(1, _base_pointer(array), dtype=np.int64)
+    for extent, stride in zip(array.shape[:-1], array.strides[:-1]):
+        starts = (starts[:, None] + np.arange(int(extent), dtype=np.int64)[None, :] * int(stride)).reshape(-1)
+    return starts
+
+
+def _writes_meet_owned(receiver: Any, receive: np.ndarray, owner: Any, n_owned: int) -> bool:
+    """True when a receive into ``receiver[..., receive]`` overlaps a byte of ``owner[..., :n_owned]``.
+
+    Exact for any strided layouts: each owner row's owned elements form an arithmetic byte progression, so a write
+    [w, w + size) meets one iff some progression index lands in the reach of w.
+    """
+    size_w = int(receiver.dtype.itemsize)
+    size_o = int(owner.dtype.itemsize)
+    writes = (_row_starts(receiver)[:, None]
+              + np.asarray(receive, dtype=np.int64)[None, :] * int(receiver.strides[-1])).reshape(-1)
+    writes.sort()
+    step = abs(int(owner.strides[-1]))
+    count = int(n_owned)
+    reach = (count - 1) * int(owner.strides[-1])
+    for row_start in _row_starts(owner):
+        base = int(row_start) + min(0, reach)        # lowest owned element of this row
+        top = int(row_start) + max(0, reach) + size_o
+        lo = int(np.searchsorted(writes, base - size_w + 1, side="left"))
+        hi = int(np.searchsorted(writes, top, side="left"))
+        if lo >= hi:
+            continue
+        offset = writes[lo:hi] - base
+        if step == 0 or count == 1:
+            return True                              # one owned element, and a write reaches its span
+        # owned element m covers [m * step, m * step + size_o); write covers [offset, offset + size_w)
+        first_m = np.maximum(0, -((-(offset - size_o + 1)) // step))   # ceil((offset - size_o + 1) / step)
+        last_m = np.minimum(count - 1, (offset + size_w - 1) // step)
+        if np.any(first_m <= last_m):
+            return True
+    return False
+
+
+def _affine_word_row_pitch(array: Any, *, check_row_disjoint: bool = False) -> int | None:
+    """Return signed byte pitch P if an N-D 32-bit array collapses to 2-D affine word copy.
+
+    An array of shape (d_0, ..., d_{m-1}, N) and byte strides (s_0, ..., s_{m-1}, s_N)
+    is admissible iff itemsize == 4, s_N == 4, base pointer is 4-byte aligned, and there
+    exists a 4-byte-aligned signed pitch P such that s_j == P * prod(d[j+1:m]) for every
+    leading axis j with d_j > 1. When check_row_disjoint is True (scatter), additionally
+    requires rows <= 1 or abs(P) >= 4 * N so distinct rows address disjoint words.
+    """
+    dtype = np.dtype(array.dtype)
+    if dtype.itemsize != 4 or int(array.ndim) < 1:
+        return None
+    strides = tuple(int(s) for s in array.strides)
+    shape = tuple(int(d) for d in array.shape)
+    if strides[-1] != 4:
+        return None
+    ptr = int(array.data.ptr)
+    if ptr % 4 != 0:
+        return None
+    leading_shape = shape[:-1]
+    leading_strides = strides[:-1]
+    rows = math.prod(leading_shape) if leading_shape else 1
+    if rows == 0 or shape[-1] == 0:
+        return 0
+    pitch = None
+    suffix_prod = 1
+    for dim, stride in zip(reversed(leading_shape), reversed(leading_strides)):
+        if dim > 1:
+            if pitch is None:
+                if stride % 4 != 0:
+                    return None
+                pitch = stride
+            elif stride != pitch * suffix_prod:
+                return None
+        suffix_prod *= dim
+    if pitch is None:
+        return 0
+    if check_row_disjoint and rows > 1 and abs(pitch) < 4 * shape[-1]:
+        return None
+    return pitch
+
+
+def _query_sm_count(xp: Any, device: int) -> int:
+    try:
+        props = xp.cuda.runtime.getDeviceProperties(int(device))
+        count = int(props.get("multiProcessorCount", 0)) if isinstance(props, dict) else 0
+        if count > 0:
+            return count
+    except Exception:
+        pass
+    return 128
+
+
+def _choose_grid_x(rows: int, max_row_work: int, sm_count: int = 128) -> int:
+    if rows <= 0 or max_row_work <= 0:
+        return 1
+    work_blocks = (int(max_row_work) + 255) // 256
+    target_blocks = max(32, (4 * max(1, int(sm_count)) + rows - 1) // rows)
+    return max(1, min(work_blocks, min(256, target_blocks)))
 
 
 class SameHostTransport:
@@ -381,6 +738,10 @@ class SameHostTransport:
         self._numa_nodes = dict(numa_nodes or {})
         self._kernel = None if self._cpu else xp.RawKernel(_BYTE_COPY, "halo_copy_bytes")
         self._word_kernel = None if self._cpu else xp.RawKernel(_WORD_COPY_2D, "halo_copy_words_2d")
+        self._ptr_byte_kernel = None if self._cpu else xp.RawKernel(_BYTE_COPY_PTR, "halo_copy_bytes_ptr")
+        self._ptr_word_kernel = None if self._cpu else xp.RawKernel(_WORD_COPY_ND_PTR, "halo_copy_words_nd_ptr")
+        self._serial_peer_kernel = None if self._cpu else xp.RawKernel(_BYTE_COPY_SERIAL_PEER, "halo_copy_bytes_serial_peer")
+        self._sm_counts: dict[int, int] = {}
         if not self._cpu:
             # Compile before concurrent rank threads can enter CuPy's lazy
             # per-device module cache or spend a round's timeout in NVRTC.
@@ -388,6 +749,10 @@ class SameHostTransport:
                 with xp.cuda.Device(device):
                     self._kernel.compile()
                     self._word_kernel.compile()
+                    self._ptr_byte_kernel.compile()
+                    self._ptr_word_kernel.compile()
+                    self._serial_peer_kernel.compile()
+                    self._sm_counts[int(device)] = _query_sm_count(xp, int(device))
             for (src, dst), path in self.paths.items():
                 if path == "peer":
                     with xp.cuda.Device(src):
@@ -413,6 +778,9 @@ class SameHostTransport:
             "dimension_uploads": 0, "descriptor_cache_hits": 0,
             "descriptor_cache_misses": 0, "descriptor_cache_evictions": 0,
             "descriptor_cache_retired": 0,
+            "template_cache_hits": 0, "template_cache_misses": 0,
+            "template_uploads": 0,
+            "word_kernel_launches": 0, "byte_kernel_launches": 0,
             "serial_unpack_batches": 0, "serial_unpack_launches": 0,
         }
 
@@ -530,8 +898,77 @@ class SameHostTransport:
                     raise SameHostTransportError(f"field {name!r} must be a writable NumPy array")
             elif not isinstance(array, self.xp.ndarray) or int(array.device.id) != self.devices[rank]:
                 raise SameHostTransportError(f"rank {rank} field {name!r} is not resident on its assigned device")
+            if _field_self_overlaps(array):
+                raise SameHostTransportError(
+                    f"rank {rank} field {name!r} has self-overlapping storage; "
+                    "refused to prevent halo scatter from corrupting owned or duplicate halo words"
+                )
             schema.append((name, kind, dtype.str, tuple(map(int, array.shape[:-1]))))
+        if len(fields) > 1:
+            conflict = self._receive_owned_conflict(rank, fields)
+            if conflict is not None:
+                raise SameHostTransportError(
+                    f"rank {rank}: a halo receive into field {conflict[0]!r} writes bytes that field {conflict[1]!r} "
+                    "owns (the two views share storage); refused so the scatter cannot overwrite owned words")
         return tuple(schema)
+
+    def _receive_owned_conflict(self, rank: int, fields) -> tuple[str, str] | None:
+        """The first (receiver, owner) field pair where a halo receive lands on another field's owned bytes.
+
+        Cross-field form of the self-overlap check (Track 17 audit B1, third case): ``a = base[:2048]`` and
+        ``b = base[1024:3072]`` are each non-self-overlapping, but scattering ``a``'s halo writes ``b``'s owned
+        words.  Fields in disjoint storage (every production field) cost one byte-span sort; only fields whose
+        spans meet are checked row by row and then element by element.  Two identical views (halo-to-halo only)
+        pass and keep the serial peer scatter.
+        """
+        spans = []
+        for position, (_, array, _) in enumerate(fields):
+            if not int(array.size):
+                continue
+            first, last = _byte_span(array)
+            spans.append((first, last, position))
+        if len(spans) < 2:
+            return None
+        spans.sort()
+        reach_end, meeting = spans[0][1], False
+        for first, last, _ in spans[1:]:
+            if first < reach_end:
+                meeting = True
+                break
+            reach_end = max(reach_end, last)
+        if not meeting:
+            return None
+        positions = [position for _, _, position in spans]
+        pairs = [(i, j) for i in positions for j in positions if i != j]
+        cache = self.__dict__.setdefault("_receive_owned_cache", {})
+        key = (int(rank), tuple(_layout_key(array) for _, array, _ in fields),
+               tuple((name, kind) for name, _, kind in fields))
+        if key in cache:
+            return cache[key]
+        table = self.tables[rank]
+        result = None
+        for i, j in pairs:
+            name_i, array_i, kind_i = fields[i]
+            name_j, array_j, kind_j = fields[j]
+            if not _spans_meet(_byte_span(array_i), _byte_span(array_j)):
+                continue
+            receive = self._receive_indices(rank, name_i, kind_i)
+            n_owned = int(getattr(table, f"n_owned_{kind_j}s"))
+            if receive.size and n_owned and _writes_meet_owned(array_i, receive, array_j, n_owned):
+                result = (name_i, name_j)
+                break
+        if len(cache) >= 256:
+            cache.clear()
+        cache[key] = result
+        return result
+
+    def _receive_indices(self, rank: int, name: str, kind: str) -> np.ndarray:
+        """Every local index a halo round scatters into for this field on this rank (all peers)."""
+        rows = []
+        for peer, table in self._peers[rank].items():
+            index = self.field_halo_indices.get((rank, int(peer), name, "recv"), getattr(table, f"{kind}_recv"))
+            rows.append(np.asarray(index, dtype=np.int64).reshape(-1))
+        return np.unique(np.concatenate(rows)) if rows else np.zeros(0, dtype=np.int64)
 
     def _make_packet(self, fields, peer, direction: str, *, rank=None) -> _Packet:
         specs, indices, offset = [], [], 0
@@ -584,14 +1021,14 @@ class SameHostTransport:
         """Commit one batch of launch counters on free-threaded Python too."""
         with self._stats_lock:
             for name, amount in delta.items():
-                self.stats[name] += amount
+                self.stats[name] = self.stats.get(name, 0) + amount
 
     def _prepare_packet(self, fields, packet: _Packet, *, upload: bool = True) -> tuple[int, int]:
         """Upload an address table only when field pointers or strides change."""
         dimension_uploads = descriptor_uploads = 0
         pointers = tuple((int(array.data.ptr), tuple(array.strides), tuple(array.shape),
                           np.dtype(array.dtype).str) for _, array, _ in fields)
-        if pointers != packet.pointers:
+        if pointers != packet.pointers or packet.prepared_specs != packet.specs:
             dimensions, descriptor = [], []
             for field_position, ((_, array, _), index, (_, shape, offset, _)) in enumerate(zip(fields, packet.indices, packet.specs)):
                 if (packet.dimensions and tuple(array.strides) == packet.pointers[field_position][1]
@@ -615,10 +1052,207 @@ class SameHostTransport:
             packet.host_descriptor = np.asarray(descriptor, dtype=np.int64).reshape((-1, 9))
             packet.descriptor = None
             packet.pointers = pointers
+            packet.prepared_specs = packet.specs
         if upload and packet.descriptor is None and packet.host_descriptor is not None:
             packet.descriptor = self.xp.asarray(packet.host_descriptor, dtype=self.xp.int64)
             descriptor_uploads += 1
         return dimension_uploads, descriptor_uploads
+
+    def _copy_packets_static_template(
+        self, fields, active, batch: _Batch, *, scatter: bool, stream=None
+    ) -> bool:
+        """Launch all-peer pack/unpack using a pointer-independent static template.
+
+        Returns True if handled; returns False to fall back to the legacy pointer-keyed path
+        (e.g. >16 fields, overlapping storage, disabled flag, or mock transport without ptr kernels).
+        """
+        if not _static_template_on():
+            return False
+        ptr_word_kernel = getattr(self, "_ptr_word_kernel", None)
+        ptr_byte_kernel = getattr(self, "_ptr_byte_kernel", None)
+        if ptr_word_kernel is None or ptr_byte_kernel is None:
+            return False
+        n_fields = len(fields)
+        if n_fields > _MAX_INLINE_FIELDS:
+            return False
+        if self._overlapping_fields(fields):
+            return False
+        template_key = (
+            tuple(
+                (
+                    id(packet),
+                    int(packet.buffer.data.ptr),
+                    tuple(int(idx.data.ptr) for idx in packet.indices),
+                    tuple((dtype.str, shape, offset, size) for dtype, shape, offset, size in packet.specs),
+                )
+                for packet in active
+            ),
+            tuple(
+                (tuple(map(int, array.shape)), tuple(map(int, array.strides)),
+                 np.dtype(array.dtype).str, int(array.data.ptr) % 4 == 0)
+                for _, array, _ in fields
+            ),
+            bool(scatter),
+        )
+        tmpl = batch.templates.get(template_key)
+        delta: dict[str, int] = {
+            "dimension_uploads": 0, "descriptor_uploads": 0,
+            "descriptor_cache_misses": 0, "descriptor_cache_hits": 0,
+            "descriptor_cache_evictions": 0,
+            "template_cache_hits": 0, "template_cache_misses": 0,
+            "template_uploads": 0,
+            "word_kernel_launches": 0, "byte_kernel_launches": 0,
+            "serial_unpack_batches": 0, "serial_unpack_launches": 0,
+            "unpack_launches" if scatter else "pack_launches": 0,
+        }
+        from contextlib import nullcontext
+        eff_stream = stream
+        if eff_stream is None and hasattr(getattr(self.xp, "cuda", None), "get_current_stream"):
+            try:
+                eff_stream = self.xp.cuda.get_current_stream()
+            except Exception:
+                eff_stream = None
+        stream_ptr = 0 if eff_stream is None else int(getattr(eff_stream, "ptr", 0))
+        stream_ctx = (
+            eff_stream
+            if (eff_stream is not None and hasattr(eff_stream, "__enter__") and hasattr(eff_stream, "__exit__"))
+            else nullcontext()
+        )
+        if tmpl is None:
+            rows = n_fields * len(active)
+            pitches = [
+                _affine_word_row_pitch(array, check_row_disjoint=scatter)
+                for _, array, _ in fields
+            ]
+            word_rows = (
+                rows > 0
+                and all(p is not None for p in pitches)
+                and all(
+                    (int(packet.buffer.data.ptr) + offset) % 4 == 0
+                    and math.prod(shape) <= 2147483647
+                    for packet in active for _, shape, offset, _ in packet.specs
+                )
+            )
+            table_rows = []
+            owners_list: list[Any] = []
+            max_row_work = 0
+            if rows:
+                dim_arrays: list[Any] = []
+                with stream_ctx:
+                    if not word_rows:
+                        for _, array, _ in fields:
+                            dims = self.xp.asarray(
+                                [value for pair in zip(array.shape, array.strides) for value in pair],
+                                dtype=self.xp.int64,
+                            )
+                            dim_arrays.append(dims)
+                            owners_list.append(dims)
+                            delta["dimension_uploads"] += 1
+                    for packet in active:
+                        owners_list.append(packet.buffer)
+                        owners_list.extend(packet.indices)
+                        pkt_base = int(packet.buffer.data.ptr)
+                        for field_pos, ((_, array, _), index, (_, shape, offset, _)) in enumerate(
+                            zip(fields, packet.indices, packet.specs)
+                        ):
+                            n_rows = math.prod(shape[:-1])
+                            n_cols = shape[-1]
+                            packed_ptr = pkt_base + offset
+                            if word_rows:
+                                pitch = pitches[field_pos]
+                                assert pitch is not None
+                                table_rows.append([
+                                    field_pos, packed_ptr, int(index.data.ptr),
+                                    n_rows, n_cols, pitch // 4, 0, 0, 0,
+                                ])
+                                row_work = n_rows * n_cols
+                            else:
+                                itemsize = int(array.dtype.itemsize)
+                                unit = 4 if (
+                                    itemsize % 4 == 0 and int(array.data.ptr) % 4 == 0
+                                    and packed_ptr % 4 == 0
+                                    and all(int(s) % 4 == 0 for s in array.strides)
+                                ) else 1
+                                table_rows.append([
+                                    field_pos, packed_ptr, int(index.data.ptr),
+                                    n_rows, n_cols, itemsize, int(array.ndim),
+                                    int(dim_arrays[field_pos].data.ptr), unit,
+                                ])
+                                row_work = n_rows * n_cols * (itemsize // unit)
+                            if row_work > max_row_work:
+                                max_row_work = row_work
+                    host_table = np.asarray(table_rows, dtype=np.int64).reshape((-1, 9))
+                    staged = None
+                    ready_event = None
+                    if _table_cache_on():
+                        from .speed_words import pinned_upload_int64
+                        descriptor, staged = pinned_upload_int64(self.xp, host_table, eff_stream)
+                        if staged is not None:
+                            owners_list.append(staged)
+                    else:
+                        descriptor = self.xp.asarray(host_table, dtype=self.xp.int64)
+                    # Record readiness after ALL async uploads (dims + table) on eff_stream,
+                    # regardless of whether pinned staging or xp.asarray performed the upload.
+                    if eff_stream is not None and hasattr(getattr(self.xp, "cuda", None), "Event"):
+                        ready_event = self.xp.cuda.Event(disable_timing=True)
+                        ready_event.record(eff_stream)
+                sm_count = 128
+                sm_map = getattr(self, "_sm_counts", None)
+                if sm_map:
+                    try:
+                        dev = int(self.xp.cuda.Device().id)
+                        sm_count = sm_map.get(dev, next(iter(sm_map.values())))
+                    except Exception:
+                        sm_count = next(iter(sm_map.values()))
+                grid_x = _choose_grid_x(rows, max_row_work, sm_count)
+                delta["descriptor_uploads"] += 1
+                delta["template_uploads"] += 1
+            else:
+                descriptor = None
+                ready_event = None
+                grid_x = 1
+            tmpl = _StaticTemplate(
+                descriptor=descriptor,
+                owners=tuple(owners_list),
+                rows=rows,
+                word_rows=word_rows,
+                grid_x=grid_x,
+                upload_stream_ptr=stream_ptr,
+                ready_event=ready_event,
+            )
+            batch.templates[template_key] = tmpl
+            delta["descriptor_cache_misses"] += 1
+            delta["template_cache_misses"] += 1
+            if len(batch.templates) > self.descriptor_cache_size:
+                batch.templates.popitem(last=False)
+                delta["descriptor_cache_evictions"] += 1
+        else:
+            batch.templates.move_to_end(template_key)
+            delta["descriptor_cache_hits"] += 1
+            delta["template_cache_hits"] += 1
+            if (
+                tmpl.ready_event is not None
+                and eff_stream is not None
+                and stream_ptr != tmpl.upload_stream_ptr
+            ):
+                eff_stream.wait_event(tmpl.ready_event)
+        batch.used = True
+        batch.signature = template_key
+        batch.descriptor, batch.owners, batch.rows = tmpl.descriptor, tmpl.owners, tmpl.rows
+        batch.serial_unpack = False
+        if tmpl.rows:
+            ptrs = [np.uint64(int(array.data.ptr)) for _, array, _ in fields]
+            if n_fields < _MAX_INLINE_FIELDS:
+                ptrs.extend([np.uint64(0)] * (_MAX_INLINE_FIELDS - n_fields))
+            kernel = ptr_word_kernel if tmpl.word_rows else ptr_byte_kernel
+            kernel((tmpl.grid_x, tmpl.rows), (256,), (tmpl.descriptor, np.int32(scatter), *ptrs), stream=stream)
+            delta["unpack_launches" if scatter else "pack_launches"] += 1
+            if tmpl.word_rows:
+                delta["word_kernel_launches"] += 1
+            else:
+                delta["byte_kernel_launches"] += 1
+        self._add_stats(delta)
+        return True
 
     def _copy_packets(self, fields, packets, batch: _Batch, *, scatter: bool, stream=None) -> None:
         """Fuse all peer packets into a single byte-only rank launch.
@@ -635,10 +1269,15 @@ class SameHostTransport:
                 self._copy_fields(fields, packet, scatter=scatter)
             return
         active = tuple(packet for packet in packets if int(packet.buffer.size))
+        if self._copy_packets_static_template(fields, active, batch, scatter=scatter, stream=stream):
+            return
         signature = (
             tuple(id(packet) for packet in active),
             tuple((int(array.data.ptr), tuple(array.strides), tuple(array.shape),
                    np.dtype(array.dtype).str) for _, array, _ in fields),
+            # The packet layout too (Track 17 minor 1): swapping two valid offsets in packet.specs must miss and
+            # rebuild, not reuse a table that copies into the old offsets.
+            tuple(packet.specs for packet in active),
         )
         binding = batch.bindings.get(signature)
         delta = {"dimension_uploads": 0, "descriptor_uploads": 0,
@@ -697,8 +1336,14 @@ class SameHostTransport:
         batch.serial_unpack = bool(scatter and binding.overlapping_fields)
         if batch.rows:
             if batch.serial_unpack:
-                for descriptor in binding.peer_descriptors:
-                    self._kernel((32, len(fields)), (256,), (descriptor, np.int32(1)), stream=stream)
+                serial_kernel = getattr(self, "_serial_peer_kernel", None)
+                if serial_kernel is not None:
+                    n_f = np.int32(len(fields))
+                    for descriptor in binding.peer_descriptors:
+                        serial_kernel((1, 1), (256,), (descriptor, n_f, np.int32(1)), stream=stream)
+                else:
+                    for descriptor in binding.peer_descriptors:
+                        self._kernel((32, len(fields)), (256,), (descriptor, np.int32(1)), stream=stream)
                 delta["unpack_launches"] += len(binding.peer_descriptors)
                 delta["serial_unpack_batches"] += 1
                 delta["serial_unpack_launches"] += len(binding.peer_descriptors)
@@ -767,12 +1412,15 @@ class SameHostTransport:
         for _, array, _ in fields:
             if not int(array.size):
                 continue
+            if _field_self_overlaps(array):
+                return True
+            itemsize = int(array.dtype.itemsize)
             first = last = int(array.data.ptr)
             for extent, stride in zip(array.shape, array.strides):
                 reach = (int(extent) - 1) * int(stride)
                 first += min(0, reach)
                 last += max(0, reach)
-            spans.append((first, last + int(array.dtype.itemsize)))
+            spans.append((first, last + itemsize))
         spans.sort()
         end = None
         for first, last in spans:

@@ -12,6 +12,7 @@ STEP_CONTROL_ATTRIBUTES = (
     "radt_seconds", "cudt_seconds", "bldt_seconds",
     "radiation_due_override", "cumulus_due_override",
     "surface_pbl_due_override",
+    "force_radiation_next_step",
 )
 
 

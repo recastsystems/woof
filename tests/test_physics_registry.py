@@ -1384,26 +1384,30 @@ def test_registry_advertises_every_mixed_edge_accurately():
         (rule["parent_option_id"], rule["child_option_id"])
         for rule in rules
     }
-    assert len(rules) == len(pairs) == 132
+    # WSM5 (mp 4) and WSM6R (mp 106) joined in 3.0.10 as mass-only edges:
+    # 14 ported schemes give 182 ordered rows.
+    assert len(rules) == len(pairs) == 182
     others = ("kessler-mp1", "wsm6-mp6", "thompson-mp8", "morrison-mp10",
               "nssl2-mp18", "milbrandt2mom-mp9", "wdm6-mp16",
-              "thompson-aerosol-mp28", "lin-mp2", "wsm7-mp24", "sbu-ylin-mp13")
+              "thompson-aerosol-mp28", "lin-mp2", "wsm7-mp24", "sbu-ylin-mp13",
+              "wsm5-mp4", "wsm6r-mp106")
     p3_pairs = {pair for pair in pairs if "p3-mp50" in pair}
     assert p3_pairs == {
         *((other, "p3-mp50") for other in others),
         *(("p3-mp50", other) for other in others),
     }
     my2_pairs = {pair for pair in pairs if "milbrandt2mom-mp9" in pair}
-    assert len(my2_pairs) == 22
-    for option_id in ("wdm6-mp16", "thompson-aerosol-mp28", "lin-mp2", "wsm7-mp24", "sbu-ylin-mp13"):
-        assert len({pair for pair in pairs if option_id in pair}) == 22
+    assert len(my2_pairs) == 26
+    for option_id in ("wdm6-mp16", "thompson-aerosol-mp28", "lin-mp2", "wsm7-mp24", "sbu-ylin-mp13",
+                      "wsm5-mp4", "wsm6r-mp106"):
+        assert len({pair for pair in pairs if option_id in pair}) == 26
     ratified = [rule for rule in rules if rule["status"] == "ratified"]
     assert [(rule["parent_option_id"], rule["child_option_id"])
             for rule in ratified] == [("thompson-mp8", "nssl2-mp18")]
     experimental = [
         rule for rule in rules if rule["status"] == "experimental"
     ]
-    assert len(experimental) == 131
+    assert len(experimental) == 181
     assert {
         rule["maturity"] for rule in experimental
     } == {"experimental-runtime"}

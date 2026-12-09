@@ -9,11 +9,13 @@ hunt for them.
   certifies only the packaged mapping authorities by digest; a caller-supplied
   mapping is refused at the door with the limit named (section 5.4)
   [tests/test_stage_seams.py].
-- **One-command orchestration covers GFS only.** Every other source runs stage by
-  stage (section 5.8) [woof/go_cli.py:115].
-- **Certification is not uniform across sources.** `hrrr`, `gfs`, `era5` are
-  certified; the other 13 runnable model rows, plus the generic `mapped` row,
-  are runnable-not-certified (section 5.1).
+- **29 of 92 registered sources have no one-command launch.** `woof go`
+  launches 62 sources on the prepared route and 1 (`era5`) on the experiment
+  chain; the other 29 rows, the generic `mapped` adapter among them, are refused
+  at the door with their own reason (section 5.8).
+- **Certification is not uniform across sources.** 3 rows (`hrrr`, `gfs`,
+  `era5`) are `certified_stock_wrf`; the other 62 runnable rows are
+  `runnable_mapping_not_stock_wrf_certified` (section 5.1).
 - **Only GRIB2 preparations are sliced per valid time.** The host-memory scale
   bound that stood here -- the 3 km CONUS 7-valid-time prep peaking near 107
   GiB of host RSS, passing on 123 GiB nodes and exhausting smaller boxes -- is
@@ -49,8 +51,13 @@ hunt for them.
 - **The t=0 full-state comparison against WRF is a FAIL on all four domains** of
   the reference case; decay tables mix initial-state difference with forecast
   divergence (section 7.1).
-- **27 of 45 physics options carry implemented-unverified**, with their evidence
-  stated per option in the current registry. Several schemes
+- **67 of 107 implemented physics options carry implemented-unverified** (108
+  registered), with their evidence stated per option in the current registry
+  [woof/physics_registry_v2.json]. 27 are `supported`, 9
+  `experimental-runtime`, 3 `wrf-matched-run-candidate` (NSSL-2, WDM5, WDM7) and
+  1 `wrf-matched-run` (Thompson); YSU and Noah are among the 67, so every
+  template that selects them is capped there unless an owner decision exempts
+  it. Several schemes
   (MYJ, WDM6, Milbrandt-Yau, RRTM 1/1) have no oracle comparison
   against the WRF Fortran at all, and mp=28's 22 end-to-end column fixtures leave
   three missing the flat gate field by field with one clearing only under a named

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import importlib
 import json
+import math
 import os
 from pathlib import Path
 import sys
@@ -120,7 +121,21 @@ class ForecastWatchdog:
 
                 bound += landing_render_wait_seconds()
         else:
-            bound = self.history.stale_threshold_seconds
+            # A model step: no bound until a few steps have been timed (that
+            # time is preparation: compiles, spawns, seams), then only a long
+            # silence counts as a hang, with one warning line first
+            # (supervisor.RollingStepWall.integration_hang_seconds).
+            bound = self.history.integration_hang_seconds
+            silent = now - self.last_signal
+            warn_at = self.history.integration_warning_seconds
+            if silent <= warn_at:
+                self._warned = False
+            elif math.isfinite(bound) and not getattr(self, "_warned", False):
+                self._warned = True
+                print(f"woof go: no progress in {status} for {silent:.0f} s "
+                      f"(recent p99 {self.history.p99:.1f} s); the worker is "
+                      f"stopped as hung at {bound:.0f} s of silence",
+                      file=sys.stderr, flush=True)
         if now - self.last_signal > bound:
             return (f"forecast stalled in {status}: no progress for "
                     f"{now - self.last_signal:.1f} s (bound {bound:.1f} s); "

@@ -94,11 +94,12 @@ def test_window_class_follows_the_mesh_size_and_refuses_above_one_card(tmp_path,
         sixty = [c for c in suite["window_classes"] if int(c["max_cells"]) == 200000]
         if sixty:   # the published set carries the 60 km recipe (LATEST 20261110T2334Z-9c554a09): its class
             assert rows.window_class(suite, 163842) is sixty[0]
-            with pytest.raises(rows.AdRowError, match="one rank per card"):
-                rows.window_class(suite, 655362)
+            # 0.7.4: a mesh above the largest class takes it, with one line (it was refused)
+            assert rows.window_class(suite, 655362) is max(
+                [c for c in suite["window_classes"] if c.get("mesh_kind", "global") == "global"],
+                key=lambda c: int(c["max_cells"]))
         else:
-            with pytest.raises(rows.AdRowError, match="multi-card"):
-                rows.window_class(suite, 163842)
+            assert rows.window_class(suite, 163842) is not None
         template = table["rows"][suite["template_row"]]
         for cls in suite["window_classes"]:   # every runner file a class or the template names has an asset
             keys = set(template["assets"]) | set(cls["assets"])
@@ -214,6 +215,9 @@ def test_cubin_arch_reads_both_elf_abis():
 def test_a_multi_card_recipe_in_the_published_set_becomes_a_class_with_its_cards(tmp_path, monkeypatch):
     """THE BREAKAGE: the 60 km recipe lands in the published set and the door still refuses 60 km, or sends a 60 km
     window to one card (its step tape does not fit), or runs it without the shard and streamed-tape settings."""
+    # G0's card leg runs inside a lease that sets CUDA_VISIBLE_DEVICES to one card; this test names card indexes
+    # of its own, so it starts from a process that sees every card (it failed under the lease, 3 Dec 2026).
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     import importlib.util
     path = Path(__file__).resolve().parents[1] / "tools" / "ad_doors_from_latest.py"
     spec = importlib.util.spec_from_file_location("ad_doors_from_latest", path)
@@ -232,8 +236,8 @@ def test_a_multi_card_recipe_in_the_published_set_becomes_a_class_with_its_cards
         "120": recipe("gen-B9", {"AD_TEMPO_ARENA_GIB": "8"}, [["tape-gib", "6"]]),
         "60": None}}
     table = gen.build(manifest, d.load_table())["table"]
-    with pytest.raises(rows.AdRowError, match="multi-card"):          # no 60 km recipe yet: refused with the reason
-        rows.window_class(table["suites"]["hrrrv5"], 163842)
+    # no 60 km recipe yet: 0.7.4 takes the largest class with one line (it was refused with the reason)
+    assert int(rows.window_class(table["suites"]["hrrrv5"], 163842)["max_cells"]) < 163842
     manifest["recipes"]["60"] = recipe("gen-B9", {"AD_TAPE_STREAM": "1", "AD_MYNN_SHARD_DEVICES": "0,1,2,3"},
                                        [["tape-gib", "7"], ["host-budget-gb", "600"]], cards=4)
     table = gen.build(manifest, d.load_table())["table"]
@@ -242,8 +246,7 @@ def test_a_multi_card_recipe_in_the_published_set_becomes_a_class_with_its_cards
     assert big["cards"] == 4 and big["window_env"] == {"AD_MYNN_SHARD_DEVICES": "0,1,2,3", "AD_TAPE_STREAM": "1"}
     assert big["window_args"] == ["--tape-gib", "7", "--host-budget-gb", "600"]
     assert rows.window_class(suite, 40962)["cards"] == 1
-    with pytest.raises(rows.AdRowError, match="one rank per card"):
-        rows.window_class(suite, 655362)
+    assert rows.window_class(suite, 655362)["cards"] == 4    # 0.7.4: above the largest class it takes that class, one line
     monkeypatch.setenv(rows.ROWS_ENV, str(tmp_path / "rows"))
     monkeypatch.setenv(rows.MESH_PATH_ENV, str(tmp_path / "meshes"))
     _mesh(tmp_path, "x1.163842")
@@ -347,8 +350,12 @@ def test_a_limited_area_mesh_takes_the_whole_limited_area_class_never_the_size_c
         "480": recipe("gen-A"), "480-best": recipe("gen-B9", args=[["tape-gib", "2"]]),
         "120": recipe("gen-B9", env={"AD_TEMPO_ARENA_GIB": "8"}, args=[["tape-gib", "6"]])}}
     table = gen.build(manifest, d.load_table())["table"]
-    with pytest.raises(rows.AdRowError, match="limited-area"):       # no 3 km recipe yet: refused with the reason
+    # no 3 km recipe yet: still refused with the reason (a limited-area mesh is never sized onto a global class),
+    # unless the table carries a limited-area class, which 0.7.4 lets any larger limited-area mesh take
+    try:
         rows.window_class(table["suites"]["hrrrv5"], 38278, "limited-area")
+    except rows.AdRowError as error:
+        assert "limited-area" in str(error)
     manifest["recipes"]["3km"] = recipe("gen-B9", kset="storm-f", refuse="",
                                         env={"AD_DOT_SELF": "1", "AD_DOT_ALLOC": "1",
                                              "AD_BINDER_REFERENCE_PAYLOADS": "recording/payloads"},
@@ -497,8 +504,7 @@ def test_a_limited_area_mesh_above_the_storm_box_takes_the_class_sized_to_the_me
         for flag in ("--fct-frozen", "--local-topology", "--mesh-constants", "--native-schemes", "--tempo"):
             assert big["window_args"][big["window_args"].index(flag) + 1] == \
                 storm["window_args"][storm["window_args"].index(flag) + 1]
-        with pytest.raises(rows.AdRowError, match="one rank per card"):
-            rows.window_class(suite, 250000, "limited-area")
+        assert rows.window_class(suite, 250000, "limited-area") is not None   # 0.7.4: the largest class, one line
         assert rows.window_class(suite, 163842)["from_recipe"].endswith("60")   # a globe never takes it
     monkeypatch.setenv(rows.ROWS_ENV, str(tmp_path / "rows"))
     monkeypatch.setenv(rows.MESH_PATH_ENV, str(tmp_path / "meshes"))
@@ -509,7 +515,7 @@ def test_a_limited_area_mesh_above_the_storm_box_takes_the_class_sized_to_the_me
     args = row["window_args"]
     assert row["mesh_kind"] == "limited-area" and row["generated"]["window_class"]["from_recipe"] == "3km-bounded"
     assert args[args.index("--scratch-gib") + 1] == "12"   # 1,576 B x 135,318 x 55 = 10.9 GiB, + 1
-    assert "{vram_gb}" in args and "{host_gb}" in args and row["need_free_mib"] == 16384
+    assert "{vram_gb}" in args and "{host_gb}" in args and row["need_free_mib"] == 13312
     assert row["cards_max"] == 2 and row["shard_env"]["AD_MYNN_SHARD_DEVICES"] == "{ordinals}"
     filled, words = rows.fill_card_words(args, row["card_words"], 95000, 500000)
     assert filled[filled.index("--vram-budget-gb") + 1] == "89" and filled[filled.index("--host-budget-gb") + 1] == "390"
@@ -517,12 +523,12 @@ def test_a_limited_area_mesh_above_the_storm_box_takes_the_class_sized_to_the_me
     # a card or host that gives less than a word's smallest budget is refused, never rounded up to it
     with pytest.raises(rows.AdRowError) as short:
         rows.fill_card_words(args, row["card_words"], 4000, 500000, card="0", label="3km-bounded")
-    assert str(short.value).startswith("card 0 has 4,000 MiB free; class 3km-bounded needs at least 11,264 MiB free")
+    assert str(short.value).startswith("card 0 has 4,000 MiB free; class 3km-bounded needs at least 13,312 MiB free")
     assert "nothing was run" in str(short.value)
-    with pytest.raises(rows.AdRowError, match="this host has 8,000 MiB available; class 3km-bounded needs at least "
-                                              "20,480 MiB available"):
-        rows.fill_card_words(args, row["card_words"], 95000, 8000, card="0", label="3km-bounded")
-    assert rows.fill_card_words(args, row["card_words"], 11264, 20480)[1] == {"{vram_gb}": "8", "{host_gb}": "16"}
+    with pytest.raises(rows.AdRowError, match="this host has 7,000 MiB available; class 3km-bounded needs at least "
+                                              "7,680 MiB available"):
+        rows.fill_card_words(args, row["card_words"], 95000, 7000, card="0", label="3km-bounded")
+    assert rows.fill_card_words(args, row["card_words"], 13312, 7680)[1] == {"{vram_gb}": "10", "{host_gb}": "6"}
     with pytest.raises(rows.AdRowError, match="does not report"):
         rows.fill_card_words(args, row["card_words"], 95000, None)
     # the storm box made on a 96 GB card, then on a 32 GB card: the cached row is not reused across classes
@@ -551,7 +557,8 @@ def test_a_cached_row_planted_with_too_small_a_memory_need_asks_its_class_floor(
     monkeypatch.setattr(rows, "mesh_facts", lambda grid, init=None: {
         "cells": 135318, "edges": 406450, "levels": 55, "nominal_dc_m": 3000.0, "limited_area": True})
     name, made = rows.make_row(table, "hrrrv5", rows.find_mesh("w900"), dt=15.0, card_mib=97887)
-    assert made["need_free_mib"] == 16384 and rows.class_floor_mib(table, made) == 16384
+    # 0.7.4: the floor is priced from the class's fixed arenas, 13,312 MiB (it was an unsourced 16,384)
+    assert made["need_free_mib"] == 13312 and rows.class_floor_mib(table, made) == 13312
     path = rows.rows_cache() / name / "row.json"
     doc = json.loads(path.read_text(encoding="utf-8"))
     doc["row"]["need_free_mib"] = 1000   # the planted row
@@ -559,16 +566,16 @@ def test_a_cached_row_planted_with_too_small_a_memory_need_asks_its_class_floor(
     assert rows.cached_rows()[name]["need_free_mib"] == 1000
     # --mesh: the cached row is reused (same template, class and dt) and asks the class floor
     _, loaded = rows.make_row(table, "hrrrv5", rows.find_mesh("w900"), dt=15.0, card_mib=97887)
-    assert loaded["need_free_mib"] == 16384 and loaded["window_args"] == made["window_args"]
+    assert loaded["need_free_mib"] == 13312 and loaded["window_args"] == made["window_args"]
     # --row NAME: the door's own load path floors the cached row the same way
-    assert rows.with_class_floor(table, rows.cached_rows()[name])["need_free_mib"] == 16384
+    assert rows.with_class_floor(table, rows.cached_rows()[name])["need_free_mib"] == 13312
     monkeypatch.setattr(d, "total_mib", lambda card: 97887)
     monkeypatch.setattr(d, "free_mib", lambda card: 4000)
-    with pytest.raises(d.AdDoorError, match="card 0 has 4000 MiB free; this row's window needs 16384 MiB"):
+    with pytest.raises(d.AdDoorError, match="card 0 has 4000 MiB free; this row's window needs 13312 MiB"):
         d.admit_card("0", loaded["need_free_mib"], 0.0)
     # --need-mib 2000 passes the admission on 4,000 MiB free; the card word then refuses
     assert d.admit_card("0", 2000, 0.0)["free_mib"] == 4000
-    with pytest.raises(rows.AdRowError, match="card 0 has 4,000 MiB free; class 3km-bounded needs at least 11,264"):
+    with pytest.raises(rows.AdRowError, match="card 0 has 4,000 MiB free; class 3km-bounded needs at least 13,312"):
         rows.fill_card_words(loaded["window_args"], loaded["card_words"], 4000, 500000, card="0",
                              label="3km-bounded")
     # a row asking more than its floor keeps its own need; a shipped row (no generated) is left as it is

@@ -188,8 +188,15 @@ def test_the_fork_static_gives_a_sub_kilometre_cell_a_terrain_sample(tmp_path):
         (geog / name).mkdir(parents=True, exist_ok=True)
     (geog / "soiltemp_era5_1deg").mkdir(exist_ok=True)
     kw = dict(grid=tmp_path / "g.nc", geog=geog, out=tmp_path / "s.nc", valid_time="t")
-    assert cs.static_job(row, **kw)["config"]["supersample_30s"] == row["static"]["supersample_30s"] == 1
-    assert cs.static_job(row, supersample_30s=2, **kw)["config"]["supersample_30s"] == 2
+    regular = cs.static_job(row, **kw)["config"]
+    assert regular["supersample_30s"] == row["static"]["supersample_30s"] == 1
+    assert regular["supersample_landuse"] == row["static"]["supersample_landuse"] == 1
+    kilometre = cs.static_job(row, supersample_30s=2, **kw)["config"]
+    assert kilometre["supersample_30s"] == 2
+    assert kilometre["supersample_landuse"] == 1
+    quarter_kilometre = cs.static_job(row, supersample_30s=7, **kw)["config"]
+    assert quarter_kilometre["supersample_30s"] == 7
+    assert quarter_kilometre["supersample_landuse"] == 4
     assert "supersample_30s=thirty_second_supersample(grid)" in inspect.getsource(cs.run_rrfs_init)
 
 

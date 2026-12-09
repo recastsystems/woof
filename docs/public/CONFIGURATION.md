@@ -380,14 +380,17 @@ is importable from a WRF namelist.
 **Which keys a `[[domain]]` table may override.** Exactly these 422,
 and no others (`woof/experiment.py`'s `_DOMAIN_RUN_OVERRIDES`):
 
-    numbins  thbinsize  rbinsize  mindeepfreq  minshallowfreq  shallowcu_forced_ra
-    auxhist22_interval_s  auxhist22_begin_s  auxhist22_end_s  auxhist22_outname
-    frames_per_auxhist22  z_lev_interval_s  auxhist23_interval_s  auxhist23_begin_s
-    auxhist23_end_s  auxhist23_outname  frames_per_auxhist23  p_lev_interval_s
-    moist_adv_dfi_opt  obs_nudge_opt  max_obs  fdda_start  fdda_end  obs_nudge_wind
-    obs_coef_wind  obs_nudge_temp  obs_coef_temp  obs_nudge_mois  obs_coef_mois
-    obs_nudge_pstr  obs_coef_pstr  obs_no_pbl_nudge_uv  obs_no_pbl_nudge_t
-    obs_no_pbl_nudge_q  obs_sfc_scheme_horiz  obs_sfc_scheme_vert  obs_max_sndng_gap
+    madwrf_opt  madwrf_cldinit  madwrf_dt_relax  madwrf_dt_nudge  ra_call_offset
+    tc_flux_curve  tc_spray  tc_wave_roughness  tc_wave_source  tc_fetch_m
+    tc_horizontal_length_m  tc_spray_partition  numbins  thbinsize  rbinsize
+    mindeepfreq  minshallowfreq  shallowcu_forced_ra  auxhist22_interval_s
+    auxhist22_begin_s  auxhist22_end_s  auxhist22_outname  frames_per_auxhist22
+    z_lev_interval_s  auxhist23_interval_s  auxhist23_begin_s  auxhist23_end_s
+    auxhist23_outname  frames_per_auxhist23  p_lev_interval_s  moist_adv_dfi_opt
+    obs_nudge_opt  max_obs  fdda_start  fdda_end  obs_nudge_wind  obs_coef_wind
+    obs_nudge_temp  obs_coef_temp  obs_nudge_mois  obs_coef_mois  obs_nudge_pstr
+    obs_coef_pstr  obs_no_pbl_nudge_uv  obs_no_pbl_nudge_t  obs_no_pbl_nudge_q
+    obs_sfc_scheme_horiz  obs_sfc_scheme_vert  obs_max_sndng_gap
     obs_nudgezfullr1_uv  obs_nudgezrampr1_uv  obs_nudgezfullr2_uv
     obs_nudgezrampr2_uv  obs_nudgezfullr4_uv  obs_nudgezrampr4_uv
     obs_nudgezfullr1_t  obs_nudgezrampr1_t  obs_nudgezfullr2_t  obs_nudgezrampr2_t
@@ -401,36 +404,39 @@ and no others (`woof/experiment.py`'s `_DOMAIN_RUN_OVERRIDES`):
     hailcast_opt  haildt  hailcast_version  lightning_option  lightning_dt
     lightning_start_seconds  flashrate_factor  iccg_method  iccg_prescribed_num
     iccg_prescribed_den  cellcount_method  cldtop_adjustment  do_radar_ref
-    cu_physics  shcu_physics  cudt_minutes  bmj_rad_feedback  clos_choice  ishallow
-    cugd_avedx  kf_edrates  maxiens  maxens  maxens2  maxens3  ensdim  cu_diag
-    convtrans_avglen_m  sas_pgcon  nsas_dx_factor  shalconv  radt  radt_minutes
-    bldt  ra_physics  ra_lw_physics  ra_sw_physics  ra_rrtmg_variant
-    wrf_rrtmg_compatibility  o3input  use_mp_re  swrad_scat  diff_6th_factor  epssm
-    spec_exp  mp_physics  moist  moist_cq  nest_microphysics_transition  spp_conv
-    spp_pbl  km_opt  bl_pbl_physics  sf_sfclay_physics  c_s  c_k  tke_adv_opt
-    sfs_opt  m_opt  tke_mix2_off  tke_mix6_off  moist_mix6_off  diff_6th_factor2
-    diff_6th_opt  mix_isotropic  mix_upper_bound  isfflx  tke_heat_flux
-    tke_drag_coefficient  tke_upper_bound  diff_6th_slopeopt  diff_6th_thresh
-    dampcoef  zdamp  emdiv  smdiv  khdif  kvdif  diff_opt  mix_full_fields
-    h_sca_adv_order  moist_adv_opt  tracer_opt  tracer_adv_opt  tracer_mix2_off
-    tracer_mix6_off  tracer_pblmix  dm_has_traj  trajectory_input  v_sca_adv_order
-    v_mom_adv_order  h_mom_adv_order  tke_budget  sase_flux_diag  hmix_k_diag
-    surface_energy_diag  inflow_perturbation  inflow_perturbation_seed
+    dyn_lightning_option  coul_pos  coul_neg  coul_neu  j_pos  j_neg  j_neu
+    cu_physics  shcu_physics  icloud_bl  cudt_minutes  bmj_rad_feedback  clos_choice
+    ishallow  cugd_avedx  kf_edrates  maxiens  maxens  maxens2  maxens3  ensdim
+    cu_diag  convtrans_avglen_m  sas_pgcon  nsas_dx_factor  shalconv  radt
+    radt_minutes  bldt  grav_settling  ra_physics  ra_lw_physics  ra_sw_physics
+    ra_rrtmg_variant  wrf_rrtmg_compatibility  o3input  use_mp_re  swrad_scat
+    diff_6th_factor  epssm  spec_exp  mp_physics  moist  moist_cq
+    nest_microphysics_transition  spp_conv  spp_pbl  km_opt  bl_pbl_physics
+    sf_sfclay_physics  c_s  c_k  tke_adv_opt  sfs_opt  m_opt  tke_mix2_off
+    tke_mix6_off  moist_mix6_off  diff_6th_factor2  diff_6th_opt  mix_isotropic
+    mix_upper_bound  isfflx  tke_heat_flux  tke_drag_coefficient  tke_upper_bound
+    diff_6th_slopeopt  diff_6th_thresh  dampcoef  zdamp  emdiv  smdiv  khdif  kvdif
+    diff_opt  mix_full_fields  h_sca_adv_order  moist_adv_opt  tracer_opt
+    tracer_adv_opt  tracer_mix2_off  tracer_mix6_off  tracer_pblmix  dm_has_traj
+    trajectory_input  v_sca_adv_order  v_mom_adv_order  h_mom_adv_order  rk_ord
+    momentum_adv_opt  tke_budget  sase_flux_diag  hmix_k_diag  surface_energy_diag
+    inflow_perturbation  inflow_perturbation_seed
     inflow_perturbation_amplitude_scale  inflow_perturbation_faces  target_cfl
     target_hcfl  max_step_increase_pct  starting_time_step  starting_time_step_den
     max_time_step  max_time_step_den  min_time_step  min_time_step_den
     min_time_step_sound  slope_rad  topo_shading  mosaic_urban_canopy
     sf_lake_physics  use_lakedepth  lakedepth_default  lake_min_elev
     lake_state_source  lake_state_path  lake_state_accept_licence  topo_wind
-    gwd_opt  wind_farm_scheme  wind_farm_table  wind_farm_max_dx_m  wind_farms
-    windfarm_tke_factor  windfarm_ij  windfarm_wake_model  windfarm_overlap_method
-    windfarm_deg  windfarm_induction  windfarm_fitch_version  windturbines_spec
-    td_turbgridid  td_hubheight  gwdo_version  gwd_dx_factor  gwd_if_nonhyd
-    dyn_lightning_option  coul_pos  coul_neg  coul_neu  j_pos  j_neg  j_neu
-    td_diameter  td_stdthrcoef  td_cutinspeed  td_cutoutspeed  td_power
-    td_turbpercell  td_ewfx  td_ewfy  td_pwfx  td_pwfy  history_interval2_s
-    history_interval_change_s  prec_acc_dt  prec_acc_dt1  gsd_diagnostics
-    reset_interval1  do_avgflx_em  do_avgflx_cugd  acc_phy_tend  auxhist3_interval
+    gwd_opt  gwdo_version  gwd_dx_factor  gwd_if_nonhyd  wind_farm_scheme
+    wind_farm_table  wind_farm_max_dx_m  wind_farms  windfarm_tke_factor
+    windfarm_ij  windfarm_wake_model  windfarm_overlap_method  windfarm_deg
+    windfarm_induction  windfarm_fitch_version  windturbines_spec  td_turbgridid
+    td_hubheight  td_diameter  td_stdthrcoef  td_cutinspeed  td_cutoutspeed
+    td_power  td_turbpercell  td_ewfx  td_ewfy  td_pwfx  td_pwfy
+    history_interval2_s  history_interval_change_s  prec_acc_dt  prec_acc_dt1
+    gsd_diagnostics  reset_interval1  do_avgflx_em  do_avgflx_cugd  acc_phy_tend
+    auxhist3_interval  sf_surf_irr_scheme  irr_daily_amount  irr_start_hour
+    irr_num_hours  irr_start_julianday  irr_end_julianday  irr_freq  irr_ph
     fmoist_run  fmoist_interp  fmoist_only  fmoist_freq  fmoist_dt  ifire
     fire_boundary_guard  fire_num_ignitions  fire_ignition_ros1
     fire_ignition_start_lon1  fire_ignition_start_lat1  fire_ignition_end_lon1
@@ -471,11 +477,6 @@ and no others (`woof/experiment.py`'s `_DOMAIN_RUN_OVERRIDES`):
     fire_lsm_band_ngp  fire_lsm_zcoupling  fire_lsm_zcoupling_ref  fire_tracer_smoke
     fire_viscosity_bg  fire_viscosity_band  fire_viscosity_ngp  fire_slope_factor
     fuel_crosswalk  sr_x  sr_y  fire_static  fire_fuel_namelist  fire_smoke
-    madwrf_opt  madwrf_cldinit  madwrf_dt_relax  madwrf_dt_nudge  ra_call_offset
-    tc_flux_curve  tc_spray  tc_wave_roughness  tc_wave_source  tc_fetch_m
-    tc_horizontal_length_m  tc_spray_partition  icloud_bl  grav_settling  rk_ord
-    momentum_adv_opt  sf_surf_irr_scheme  irr_daily_amount  irr_start_hour
-    irr_num_hours  irr_start_julianday  irr_end_julianday  irr_freq  irr_ph
 
 `woof go` accepts a stock WRF directory containing `namelist.input`,
 `wrfinput_d0N`, `wrfbdy_d01` and native turbine files. `windfarm_opt=1`
@@ -1141,7 +1142,7 @@ namelist uses the Registry default for its WRF line when the key is omitted.
 | `noahmp_snow_age` | `"wrf_470"` (default), `"wrf_461"` | `[shared]` selects snow-aging call placement for Noah-MP (`sf_surface_physics = 4`). The default calls SNOW_AGE and SNOW_AGE_GLACIER before testing COSZ, as WRF v4.7.0 and v4.7.1 do. Solar calculations remain inside the daylight branch. `wrf_461` explicitly reproduces daylight-only aging. This does not select the complete Noah-MP 5.1.2 model. Ordinary namelist imports retain the corrected default; an explicit physics-selector comment preserves reproduction. Restart refuses a flip, including an old header without the key resumed under the corrected default. BATS albedo remains refused because SNOWALB_BATS and SNOWALB_BATS_GLACIER are not implemented. |
 | `mynn_sfclay_variant` | `"wrf_461"` (global default), `"gsl_wrf39"` | woof key, `[shared]`: which generation of the MYNN surface layer (`sf_sfclay_physics = 5`) runs. `wrf_461` is WRF v4.6.1 `module_sf_mynn.F`. `gsl_wrf39` uses the GSL WRF 3.9 fork's 5-pass secant z/L search, 5 Ri / 8 Ri fallback, cap and Richardson clamp at 50, thermal log numerators and psih lower limit. Imports named `hrrr_wrf.nl` or `hrrr_wrf.nl.*`, newly authored HRRR recipes, and shipped HRRR templates select `gsl_wrf39` explicitly. Other requests retain the global default. Explicit TOML selections are preserved, and a flip is refused on restart. This does not claim exact HRRR forecast parity |
 | `ruc_soilprop` | `"wrf_45"` (default), `"wrf_461"` | woof key, `[shared]`: which WRF lineage's LSMRUC SOILPROP sets soil-water diffusivity and hydraulic conductivity. `wrf_45` (WRF v4.0-4.5, also the operational RAP/HRRR branch) normalises both by the moisture above the residual, (theta - qmin)/(theta_sat - qmin), with mineral conductivity 2.0 at every quartz fraction. `wrf_461` (WRF v4.6.1) uses total moisture over porosity and 3.0 below 20 percent quartz; in dry soil its water diffusivity is 2.5 to 8 times larger, measured to raise a 3 km afternoon top soil level from 0.161 to 0.187 m3/m3 in one hour from the levels below. Select it by name for WRF v4.6.1 parity. Every RUC configuration changes answers with this key; a flip is refused on restart |
-| `thompson_version` | `"wrf_461"` (default), `"wrf_39_noaa"` | woof key, `[shared]`: which generation of the aerosol-aware Thompson microphysics (`mp_physics = 28`) runs. `wrf_461` is WRF v4.6.1's. `wrf_39_noaa` is the operational WRF 3.9 fork's (NOAA-EMC/HRRR v4.1.21): graupel intercept from graupel content and supercooled rain, non-increasing downward; ice-to-snow size 200 microns; graupel density 500 kg/m3; the fork's rain-number, ice-number, ice fall speed, nucleation, sublimation and melting rules, surface CCN emission recomputed from the analyzed lowest-level number at each domain start, and its own lookup tables, acquired before first use into `WOOF_THOMPSON_FORK_TABLE_ROOT` or `~/.woof/tables/thompson-wrf39-noaa`. A fresh cache downloads the four `thompson-wrf39-noaa-*` release assets (330 MiB, from this version's release, then from v2.8.7, the first to carry them); when no release answers it builds the unmodified, hash-pinned public Fortran source using GNU Fortran and a pinned portable libc on Linux x86-64, or an installed WSL Ubuntu distribution on Windows, for which `gfortran` and `dpkg-deb` are required. `woof fetch-tables --thompson-fork --thompson-fork-only` acquires the same set explicitly. A run that does not select `wrf_39_noaa` never reads or acquires it. Offline, add `--from DIR` or set `WOOF_THOMPSON_FORK_TABLE_SOURCE_ROOT`; a pinned mirror can use `WOOF_THOMPSON_FORK_TABLE_ASSET_URL_BASE`. Every file must match the existing size and SHA-256 pins. Configuration preview declares those pins and defers acquisition and validation to execution. Refused with `mp_physics = 8`; a flip is refused on restart |
+| `thompson_version` | `"wrf_461"` (default), `"wrf_39_noaa"` | woof key, `[shared]`: which generation of the aerosol-aware Thompson microphysics (`mp_physics = 28`) runs. `wrf_461` is WRF v4.6.1's. `wrf_39_noaa` is the operational WRF 3.9 fork's (NOAA-EMC/HRRR v4.1.21): graupel intercept from graupel content and supercooled rain, non-increasing downward; ice-to-snow size 200 microns; graupel density 500 kg/m3; the fork's rain-number, ice-number, ice fall speed, nucleation, sublimation and melting rules, surface CCN emission recomputed from the analyzed lowest-level number at each domain start, and its own lookup tables, acquired before first use into `WOOF_THOMPSON_FORK_TABLE_ROOT` or `~/.woof/tables/thompson-wrf39-noaa`. A fresh cache downloads the four `thompson-wrf39-noaa-*` release assets (330 MiB, from this version's release, then from v2.8.7, the first to carry them); when no release answers it builds the unmodified, hash-pinned public Fortran source using GNU Fortran and a pinned portable libc on Linux x86-64, or an installed WSL Ubuntu distribution on Windows, for which `gfortran` and `dpkg-deb` are required. `woof fetch-tables --thompson-fork --thompson-fork-only` acquires the same set explicitly. A run that does not select `wrf_39_noaa` never reads or acquires it, and a run that does reads this set and `CCN_ACTIVATE.BIN` only, never the four v4.6.1 tables; its checkpoints bind this set's digests. Offline, add `--from DIR` or set `WOOF_THOMPSON_FORK_TABLE_SOURCE_ROOT`; a pinned mirror can use `WOOF_THOMPSON_FORK_TABLE_ASSET_URL_BASE`. Every file must match the existing size and SHA-256 pins. Configuration preview declares those pins and defers acquisition and validation to execution. Refused with `mp_physics = 8`; a flip is refused on restart |
 | `thompson_fork_snow_fall` | `"blend"` (default), `"wrf_39_noaa"` | woof key, `[shared]`, read only with `thompson_version = "wrf_39_noaa"`: how melting snow falls. `blend` uses the rain-share blend (WRF v4.6.1, and the fix the fork carries commented out). `wrf_39_noaa` is the fork's live form, a 1.5 boost above 0 C and a speed divided by (T - 273.15) just above +0.1 C, singular there. It is what the operational model integrates: the HRRR namelist importer, the shipped mp28 HRRR recipes and a configuration whose `[fetch] source` names an operational-fork model (hrrr*, rap*) under the fork generation on every domain select it at load when the key is omitted; a written value is kept, and the generic default stays `blend` |
 | `bl_mynn_version` | `"wrf_461"` (default), `"gsd_41"` | woof key, `[shared]`: which generation of the MYNN boundary layer runs. `wrf_461` is WRF v4.6.1 `module_bl_mynn.F`. `gsd_41` ports the GSD MYNN v4.1 surface vapour flux, mixing length option 2, cloud block and radiation merge, mass-flux block, TKE predictor and water tendency conversion. Mixing length option 1, cycled initialization and closure 2.5 remain unported (`docs/dev/mynn-gsd41.md`). The named `hrrr_wrf.nl` importer, explicit HRRR recipes and the fork budget spelling `bl_mynn_tkebudget` select `gsd_41`. Requires the legacy RRTMG pair for radiation and `bl_mynn_mixscalars = 0`; refused with `spp_pbl = 1`. A flip is refused on restart |
 | `bl_mynn_gsd41_unsquared_qtke` | false (default), true | woof key, `[shared]`: true takes the `gsd_41` option-2 mixing length's TKE conversion as written, 0.5*q without the square (v4.1.21 `module_bl_mynn.F:995`); false takes 0.5*q**2, as that file's option 1 and every later generation do. Read only under `bl_mynn_version = "gsd_41"`, `bl_mynn_mixlength = 2` |
@@ -1524,6 +1525,13 @@ as the inland-water reach does for other routes, add
 complete `[case_data]` table also accepts it). Other
 inland water (enclosed water that is not a land-use lake) keeps the inland-water
 reach either way, and the preparation log counts the cells it fills.
+
+The 2 m temperature, dew point, relative humidity and mixing ratio over
+inland water use the same reach. A reservoir with no source water within it
+keeps the source's own 2 m air over that place, as WPS metgrid interpolates
+it, instead of the air over the nearest source water, which can be another
+basin hundreds of kilometres away; the preparation log counts these cells.
+The native HRRR route does the same for its 2 m temperature and mixing ratio.
 
 GFS carries no ice for a lake it does not resolve, so the GFS route starts its
 lakes from an observed snow and ice analysis: the NOAA/NESDIS IMS daily

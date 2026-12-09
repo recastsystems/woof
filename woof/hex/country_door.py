@@ -710,6 +710,14 @@ def plan(args):
     if "geometry" in row:
         from .lbc_producer import source_endpoint_commands
         from .regional_door import boundary_plan
+        from .hrrr_intermediate import SOURCE_ROWS as _OWN_DECODER_ROWS
+        if lead and source["id"] in _OWN_DECODER_ROWS:
+            # The hrrr row gained a forecast block for the regional door's time-lagged starts (REFS member starts);
+            # the country door's own-door road (hrrr) still reads one cycle from f000, so it keeps the refusal it
+            # always gave.  THE BREAKAGE THIS PREVENTS (2026-12-07): the country door
+            # planned --source hrrr --lead-hours 6, a road no country run had been checked on.
+            raise MpasPortError(f"{source['id']} reaches the region through its own intermediate door, which reads "
+                                "one cycle's lead hours from 0; its boundary cycle must match the start")
         boundary_source, boundary_issued, boundary_lead, boundary_step = boundary_plan(
             source, issued, lead, args.hours, name=getattr(args, "boundary_source", None),
             boundary_cycle=getattr(args, "boundary_cycle", None),

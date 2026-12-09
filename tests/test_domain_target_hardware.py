@@ -101,7 +101,9 @@ def test_domain_target_hardware_reaches_every_fit_and_emitted_check(
     assert "woof check: PASS" in output
     assert "Host RAM: n/a" in output or "Host RAM: unknown" in output
     exp = dw.experiment_from_text(out.read_text(encoding="utf-8"), source=str(out))
-    assert (exp.root.run.mp_physics, exp.root.run.bl_pbl_physics, exp.root.run.cu_physics) == (10, 1, 1)
+    # A 3 km finest grid (12-3, or 12 with a ratio-4 nest) takes the
+    # storm-scale suite: Thompson mp28, MYNN, no cumulus.
+    assert (exp.root.run.mp_physics, exp.root.run.bl_pbl_physics, exp.root.run.cu_physics) == (28, 5, 0)
     assert out.with_suffix(".namelist.wps").is_file()
 
 

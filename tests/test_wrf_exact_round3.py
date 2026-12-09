@@ -60,7 +60,7 @@ def test_external_mode_scale_is_formed_in_real():
     """advance_uv: mudf_xy = -emdiv*dx*(...), -emdiv*dx a REAL product."""
     from woof.core.acoustic import _uv_emdiv_args
 
-    state = SimpleNamespace(mup=object(), msfu=object(), msfv=object(), has_msf=True)
+    state = SimpleNamespace(mup=object(), msfu=object(), msfv=object(), msfv_inv=object(), has_msf=True)
     cfg = SimpleNamespace(emdiv=0.01, dx=3000.0, dy=2500.0)
     args = _uv_emdiv_args(state, cfg, mudf=np.zeros(1, np.float32))
     assert args[3] == f32(f32(-0.01) * f32(3000.0))
@@ -108,12 +108,28 @@ def test_step_end_follows_solve_ems_order(monkeypatch):
                         lambda state, cfg, t: calls.append(("bdy",)))
     monkeypatch.setattr(dycore, "set_w_surface", lambda state, cfg: calls.append(("wsfc",)))
     monkeypatch.setattr(dycore, "_wrf_muts", lambda state: "muts")
+    # The passive steps the epilogue runs around the order under test (the diagnostic preparations before the
+    # microphysics, MAD-WRF nudging, and the GSD, hail, precipitation, climate, RASM, solar and Noah-MP output
+    # updates after set_w_surface) are stood in as no-ops.
+    import importlib
+    for module, names in (("woof.core.misc_diag_print", ("prepare_microphysics",)),
+                          ("woof.core.afwa_diagnostics", ("prepare_microphysics",)),
+                          ("woof.core.physics_tendency_output", ("prepare_microphysics",)),
+                          ("woof.core.madwrf_runtime", ("nudge",)),
+                          ("woof.core.gsd_diagnostics", ("reset_interval", "update")),
+                          ("woof.core.hail", ("update",)),
+                          ("woof.core.output_diagnostics", ("update_precipitation",)),
+                          ("woof.core.climate_diagnostics", ("update",)), ("woof.core.rasm", ("update",)),
+                          ("woof.core.solar_diagnostics", ("update",)), ("woof.core.noahmp_output", ("update",))):
+        for name in names:
+            monkeypatch.setattr(importlib.import_module(module), name, lambda *args, **kwargs: None)
     physics = SimpleNamespace(accept_microphysics=lambda r, dt: calls.append(("accept",)))
     mu = np.ones((3, 4), np.float32)
     halo = np.zeros_like(mu)
-    state = SimpleNamespace(physics=physics, elapsed_seconds=0.0, mup=mu,
+    state = SimpleNamespace(physics=physics, elapsed_seconds=0.0, mup=mu, _tslist_output=None,
                             scratch=lambda shape, name: halo)
-    cfg = SimpleNamespace(hypsometric_opt=2, mp_physics=6, dt=15.0, nwp_diagnostics=0,
+    cfg = SimpleNamespace(hypsometric_opt=2, mp_physics=6, cu_physics=0, lightning_option=0, use_theta_m=0,
+                          dt=15.0, nwp_diagnostics=0,
                           specified=True, nested=False)
     dycore._wrf_step_epilogue(state, cfg, False)
     assert calls == [("diag", "muts"), ("mp",), ("accept",), ("diag", "muts"), ("bdy",), ("wsfc",)]

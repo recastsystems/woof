@@ -12,6 +12,26 @@ from .cuda_regional_forecast_v841 import (derive_regional_masks, PaddedRegionalH
     build_regional_device_atmosphere, regional_padded_context_v841,
     regional_padded_advection_coefficients, CudaRegionalRuntimeV841, _pad_axis)
 
+
+def _prepare_vertical_mixing_references(cp, config, mesh, theta_initial):
+    """Upload the references only for the perturbation-mixing branches that read them."""
+    theta = edge_cos = edge_sin = None
+    if not config.config_mix_full:
+        if config.config_v_mom_eddy_visc2 > 0:
+            from .deformation_rrfs import initialize_edge_trigonometry_rrfs
+
+            cosine, sine = initialize_edge_trigonometry_rrfs(mesh.angleEdge)
+            edge_cos = cp.asarray(_pad_axis(cosine, 0, 0.0))
+            edge_sin = cp.asarray(_pad_axis(sine, 0, 0.0))
+        if config.config_v_theta_eddy_visc2 > 0:
+            if theta_initial is None:
+                theta_initial = getattr(mesh, 't_init', None)
+            if theta_initial is None:
+                raise ValueError('native perturbation theta mixing reads t_init; supply its initialized pool words')
+            theta = cp.asarray(_pad_axis(theta_initial, 1, 0.0))
+    return theta, edge_cos, edge_sin
+
+
 # MPAS-Model-rrfs/src/core_atmosphere/dynamics/mpas_atm_time_integration.F:1928-7759 at 1d6e370e.
 def assemble_regional_driver_rrfs(
     mesh: object,
@@ -42,7 +62,7 @@ def assemble_regional_driver_rrfs(
     from .cuda_driver_rrfs import CudaRRFSDycoreDriver
     from .cuda_transport import CudaAdvectionCoefficients
     from .damping_rrfs import build_rrfs_vertical_velocity_damping
-    from .deformation_rrfs import select_deformation_weights_rrfs,initialize_edge_trigonometry_rrfs
+    from .deformation_rrfs import select_deformation_weights_rrfs
     from .cuda_compile_rrfs import RRFSKernelCache
     from .offcentering_v841 import build_v841_acoustic_offcentering
     from .transport import build_advection_coefficients
@@ -117,14 +137,9 @@ def assemble_regional_driver_rrfs(
         defc_a=driver.cp.asarray(_pad_axis(weights['defc_a'],0,0.0)),
         defc_b=driver.cp.asarray(_pad_axis(weights['defc_b'],0,0.0)))
     driver.horizontal.mesh = driver.atmosphere.mesh
-    driver._rrfs_edge_cos,driver._rrfs_edge_sin=(driver.cp.asarray(_pad_axis(x,0,0.0)) for x in initialize_edge_trigonometry_rrfs(mesh.angleEdge))
-    theta_initial=getattr(mesh,'t_init',None) if theta_initial is None else theta_initial
-    if theta_initial is None:
-        if not config.config_mix_full and config.config_v_theta_eddy_visc2>0:
-            raise ValueError('native perturbation theta mixing reads t_init; supply its initialized pool words')
-        driver._rrfs_theta_init=driver.cp.zeros_like(driver.atmosphere.state.rho)
-    else:
-        driver._rrfs_theta_init=driver.cp.asarray(_pad_axis(theta_initial,1,0.0))
+    driver._rrfs_theta_init, driver._rrfs_edge_cos, driver._rrfs_edge_sin = (
+        _prepare_vertical_mixing_references(driver.cp, config, mesh, theta_initial)
+    )
     padded.inactive_deformation_placeholders=[]
     runtime = CudaRegionalRuntimeV841(
         mesh,

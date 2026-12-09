@@ -24,6 +24,32 @@ AD_WRAP_UNARY_MATH_AD(glibc_exp, glibc_exp, glibc_exp, v)
 __device__ __forceinline__ double glibc_pow(double x, double y) { return ::glibc_pow(x, y); }
 AD_WRAP_POW_MATH_AD(glibc_pow, glibc_pow, glibc_pow)
 
+template <typename T>
+__device__ __forceinline__ ad::Dual<T> _ad_sr_combine(double s, const ad::Dual<T>& a, double wa, const ad::Dual<T>& b, double wb) {
+    const T ta = static_cast<T>(wa), tb = static_cast<T>(wb);
+    const T ds = ((ta != T(0) && a.d != T(0)) ? (ta * a.d) : T(0))
+               + ((tb != T(0) && b.d != T(0)) ? (tb * b.d) : T(0));
+    return ad::Dual<T>(static_cast<T>(s), ds);
+}
+template <typename T>
+__device__ __forceinline__ ad::RevVar<T> _ad_sr_combine(double s, const ad::RevVar<T>& a, double wa, const ad::RevVar<T>& b, double wb) {
+    return ad::rev_binary(a, b, static_cast<T>(s), static_cast<T>(wa), static_cast<T>(wb));
+}
+__device__ inline ad_t gfs_snow_ratio(ad_t frozen, ad_t r0, ad_t rc, ad_t tsfc, ad_t rainmin) {
+    const bool warm = (ad::ad_val(tsfc) >= 273.15);
+    const double fv = ad::ad_val(frozen), r0v = ad::ad_val(r0), rcv = ad::ad_val(rc);
+    const double total = ::__dadd_rn(::__dadd_rn(fv, r0v), rcv);
+    if (!(total > ad::ad_val(rainmin))) return ad_t(0.0);
+    const double num = ::__dadd_rn(fv, warm ? 0.0 : rcv);
+    const double s = ::__ddiv_rn(num, total);
+    const double liq = warm ? ::__dadd_rn(r0v, rcv) : r0v;
+    double w_shared = ::__ddiv_rn(::__ddiv_rn(liq, total), total);
+    double w_denom = -::__ddiv_rn(s, total);
+    if (!(isfinite(w_shared) && isfinite(w_denom))) { w_shared = 0.0; w_denom = 0.0; }
+    const ad_t shared = warm ? frozen : __dadd_rn(frozen, rc);
+    const ad_t denom_only = warm ? __dadd_rn(r0, rc) : r0;
+    return _ad_sr_combine(s, shared, w_shared, denom_only, w_denom);
+}
 __device__ ad_t gfs_wet_bulb(ad_t t, ad_t td, ad_t p_sfc) {
     const ad_t gamma_const = 0.00066;
     ad_t p_hpa = (p_sfc > 2000.0) ? __ddiv_rn((p_sfc),(100.0)) : p_sfc;
@@ -227,10 +253,8 @@ void gfs_mp_generic_post_tempo_ad(
         prv[8 * ncol + i] = __dmul_rn((tem),(sn));
     }
     {
-        ad_t sr_out = zero, csnow;
-        if (tsfc[i] >= 273.15) csnow = zero; else csnow = rainc[i];
-        ad_t total = __dadd_rn((__dadd_rn((__dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]))),(rain0[i]))),(rainc[i]));
-        if (total > rainmin) sr_out = __ddiv_rn((__dadd_rn((__dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]))),(csnow))),(total));
+        ad_t _ad_frozen = __dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]));
+        ad_t sr_out = gfs_snow_ratio(_ad_frozen, rain0[i], rainc[i], tsfc[i], rainmin);
         srflag[i] = sr_out;
     }
     acc[6 * ncol + i] = __dadd_rn((acc[6 * ncol + i]),(rainc[i]));

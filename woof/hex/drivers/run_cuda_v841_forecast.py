@@ -408,7 +408,15 @@ def verify_forecast_authorities(paths: Mapping[str, Path]) -> dict[str, Any]:
         raise ValueError("forecast authority roles are exactly grid, static, init")
     files: dict[str, Any] = {}
     for role in MESH_AUTHORITY_ROLES:
-        files[role] = proof._file_record(role, paths[role], proof.AUTHORITY_PINS[role])
+        # 0.7.3: the mesh files are recorded against the row's pin, not refused on it.  A grid or static rebuilt by
+        # the user's own init_atmosphere or a netCDF tool differs in bytes and runs; another mesh's file is refused
+        # at bind by the measured checks (cells, edges, topology, nominal dx).  The record says when they differ.
+        try:
+            files[role] = proof._file_record(role, paths[role], proof.AUTHORITY_PINS[role])
+        except RuntimeError as differs:
+            selected = proof._plain_absolute(paths[role], role)
+            files[role] = {"path": str(selected), "bytes": selected.stat().st_size,
+                           "sha256": proof.sha256_file(selected), "differs_from_row": str(differs)}
     init = proof._plain_absolute(paths["init"], "init")
     if not init.is_file():
         raise FileNotFoundError(f"missing init: {init}")
@@ -1324,6 +1332,13 @@ def _build_forecast_config(
             # to its parent, which is what the default-off gate measures.
             return V841LocalTimestepSmagorinskyGwdoConfig(**clocks, **lts_block)
         return V841MpasColumnPhysicsSmagorinskyGwdoConfig(**clocks)
+    if horiz_mixing == "2d_fixed":
+        # 0.7.3: MPAS's 2d_fixed with the Registry's coefficients (every eddy viscosity 0.0) is no horizontal mixing,
+        # which this route runs as the "off" arm, with one line.  Until 0.7.3 it was refused.  Non-zero fixed
+        # coefficients have no CUDA branch (the dycore refuses them by name: no saved fixed Euler branch).
+        print("woof hex: config_horiz_mixing='2d_fixed' with the Registry's zero eddy viscosities: no horizontal "
+              "mixing (the 'off' arm)", flush=True)
+        horiz_mixing = "off"
     if horiz_mixing == "off":
         # Explicit control arm: the pre-mixing configuration (the regime
         # native itself dies in on convective cases -- the 2026-08-17
@@ -1332,7 +1347,7 @@ def _build_forecast_config(
             return V841LocalTimestepGwdoConfig(**clocks, **lts_block)
         return V841MpasColumnPhysicsGwdoConfig(**clocks)
     raise ValueError(
-        f"horiz_mixing must be '2d_smagorinsky' or 'off', got {horiz_mixing!r}"
+        f"horiz_mixing must be '2d_smagorinsky', '2d_fixed' or 'off', got {horiz_mixing!r}"
     )
 
 
@@ -1358,6 +1373,20 @@ def select_initial_scalar_names(
         return tuple(SOURCE_SCALAR_NAMES)
     missing = [name for name in names if name not in variables]
     if missing:
+        # THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 tip, 9 Dec 2026): a GFS start carries qi qs qg and the Thompson
+        # numbers ni nr, and the morrison row appends ns and ng; every plain morrison global row
+        # (`woof hex global --row global-120km-morrison`) stopped at its first step with this refusal.  The refusal
+        # exists for carried condensate a cold start would drop; a row whose missing members are only trailing number
+        # species drops none: the carried prefix is kept as written and those numbers start at zero, which the
+        # two-moment scheme's size bounds take on its first call, as for any species the init leaves cold.
+        from woof.hex.species_row import NUMBER
+        classes = {d.name: d.species_class for d in row.species}
+        # The two-moment number concentrations; ns and ng (morrison) are appended outside the registered rows, so
+        # their names are read here as numbers too.
+        numbers = {name for name, kind in classes.items() if kind == NUMBER} | {"nc", "ni", "nr", "ns", "ng", "nh"}
+        prefix = tuple(name for name in names if name in variables)
+        if prefix == names[:len(prefix)] and all(name in numbers for name in names[len(prefix):]):
+            return prefix
         raise ValueError(
             f"init carries a partial model species row: present {carried}, "
             f"missing {missing}; a cold start would discard carried condensate"
@@ -1519,6 +1548,20 @@ def refusal_exception_details(error: BaseException) -> dict[str, Any]:
     }
 
 
+def init_start_text(dataset) -> str:
+    """The init's start time: its ``config_start_time`` attribute, else its first ``xtime``.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.4 fold, 3 Dec 2026): an ``hrrrv5`` init that ``woof hex regional``
+    builds carries its time only in ``xtime``, so the WOOF-ArWen route's ``mynn_ruc_gsl_column`` row stopped at host
+    preparation with "init carries no config_start_time" on a door-built deck (1 km HRRR, 52,358 x 59).
+    """
+    text = str(getattr(dataset, "config_start_time", "")).strip()
+    if text or "xtime" not in dataset.variables:
+        return text
+    from netCDF4 import chartostring
+    return str(chartostring(np.asarray(dataset.variables["xtime"][0]))).strip()
+
+
 def build_forecast_constructor_values(
     *,
     init_path: Path,
@@ -1610,7 +1653,7 @@ def build_forecast_constructor_values(
                 )
             soil[target] = np.ascontiguousarray(value[0].T, dtype=np.float32)
         nominal_min_dc = read(dataset, "nominalMinDc", dtype=np.float32, dimensions=())
-        start_text = str(getattr(dataset, "config_start_time", ""))
+        start_text = init_start_text(dataset)
 
     if not start_text:
         raise RuntimeError("init carries no config_start_time")
@@ -3026,7 +3069,8 @@ def download_forecast_checkpoint(
     backend = stack["backend"]
     cp = driver.cp
     cp.cuda.get_current_stream().synchronize()
-    if float(driver.atmosphere.state.time_seconds) != step * DT_SECONDS:
+    from woof.hex.dt_admission import clock_at_step
+    if not clock_at_step(driver.atmosphere.state.time_seconds, step, DT_SECONDS):
         raise RuntimeError("checkpoint clock does not equal its step")
     device_state = driver.atmosphere.state.to_host()
     saved = driver.atmosphere.saved
@@ -3416,6 +3460,7 @@ def execute_forecast(
     if required_product_ids and on_history_ready is None and history_product_session is None:
         raise ValueError("required products need a history consumer")
     from woof.hex import turbo_controls as _tc_exec
+    _tc_exec.refuse_fast_parts_if_strict()
     if (
         _tc_exec.fwd_speed_enabled()
         or _tc_exec.fast_dycore_enabled()
@@ -3451,9 +3496,11 @@ def execute_forecast(
         tc_frame_count = validate_schedule(Recipe.load(tc_climate), schedule, float(DT_SECONDS))
         tc_allowance = workspace_allowance(int(N_CELLS), int(N_LEVELS), tc_frame_count,
                                            Recipe.load(tc_climate))
-        if (cycling and cycling.get("restart_from")) or host["prepared"].mesh.is_regional:
-            raise ValueError("TC diagnostics currently require a global run starting at hour zero; "
-                             "tracker restart state is not implemented")
+        # 0.7.3: a regional cold start runs (the regional half named no breakage); a restart is still refused,
+        # because the tracker keeps no restart state.
+        if cycling and cycling.get("restart_from"):
+            raise ValueError("TC diagnostics need a run starting at hour zero: tracker restart state is not "
+                             "implemented")
         if fullstep_lts_options and fullstep_lts_options.get("fullstep_lts_mode") == "active":
             raise ValueError("TC diagnostics are not wired to the active class executor")
     if (fullstep_lts_options is not None
@@ -3622,6 +3669,11 @@ def execute_forecast(
         from woof.hex.cuda_horizontal_fast_v841 import install_fast_horizontal_methods
         install_fast_driver_methods(stack["driver"])
         install_fast_horizontal_methods(stack["driver"].horizontal)
+    else:
+        # Scalar sub-steps past a vertical Courant number of 1 (woof.hex.scalar_substep; WOOF_HEX_SCALAR_SUBSTEP=0
+        # turns them off). The fast step plans them itself.
+        from woof.hex import scalar_substep as _ss_drv
+        _ss_drv.install(stack["driver"])
     tc_lake_receipt = stack.get('tc_lake_mask')
     if tc_lake_receipt is not None:
         print(json.dumps({"tc_lake_mask": tc_lake_receipt}), flush=True)
@@ -4541,6 +4593,10 @@ def execute_forecast(
     from woof.hex.tc_flux import final_receipt as tc_final_receipt
     tc_flux_receipt = (tc_final_receipt(stack["backend"], steps=executed_steps - start_step)
                        if retired_physics is None else None)
+    _su_f = getattr(stack.get("backend"), "_surface_updates", None)
+    _ocn_f = getattr(_su_f, "ocean", None) if _su_f is not None else None
+    if _ocn_f is not None and hasattr(_ocn_f, "log_final_books"):
+        _ocn_f.log_final_books()
     returned = {
         **({"tc_climate": tc_receipt} if tc_receipt is not None else {}),
         **({"tc_flux": tc_flux_receipt} if tc_flux_receipt is not None else {}),
@@ -4852,7 +4908,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--horiz-mixing",
-        choices=("2d_smagorinsky", "off"),
+        choices=("2d_smagorinsky", "2d_fixed", "off"),
         default="2d_smagorinsky",
         help=(
             "horizontal mixing lane; the default is native's Registry "

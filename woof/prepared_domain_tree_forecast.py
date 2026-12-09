@@ -1859,8 +1859,8 @@ def _refuse_dormant_without_corridor(exp, preparation) -> None:
             f"{', '.join(missing)} declare(s) spawn, but this prepared bundle "
             "seals no statics corridor for them: a nest born at a placement "
             "chosen mid-run takes its ground from its corridor on this route. "
-            "Re-prepare with --statics-corridor (woof go passes it for a "
-            "config whose nests follow a storm), or give the slot a follow table.")
+            "Re-prepare from the experiment configuration with woof prep, "
+            "or select the grids explicitly with --statics-corridor.")
 
 
 def preflight_prepared_tree(
@@ -2010,7 +2010,6 @@ def preflight_prepared_tree(
     # run in legs (woof.runtime.walk_spawn_legs), cropping each newborn's
     # statics from its sealed corridor (runtime.build_prepared_tree_spawn_runner,
     # which refuses by name a dormant slot the bundle sealed no corridor for).
-    _refuse_dormant_without_corridor(exp, preparation)
     _validate_delayed_prepared_geometry(exp)
     # NO streaming refusal for [tiles]: this route wires a streamed-domain
     # builder (streaming.builders_for_tree, below), so mode = 'on' is
@@ -2026,7 +2025,9 @@ def preflight_prepared_tree(
     # agreed on could have differed here, in the one place that decides
     # whether a bundle is accepted.  Supersedes the inline
     # exp.relocation.enabled and (follow is not None or moves) test.
+    from woof.experiment import dormant_domain_ids
     from woof.static.corridor import config_declares_follow_source
+    dormant = dormant_domain_ids(exp)
     relocation_follow = config_declares_follow_source(exp)
     if head is not None:
         sealed_need = _head_needs_seal(
@@ -2035,6 +2036,11 @@ def preflight_prepared_tree(
                 preparation.get("statics_corridor"), Mapping))
         if sealed_need is not None:
             raise TreeHeadNeedsSeal(sealed_need)
+        corridors = preparation.get("statics_corridor")
+        covered = corridors.get("domains", {}) if isinstance(corridors, Mapping) else {}
+        if any(f"d{gid:02d}" not in covered for gid in dormant):
+            raise TreeHeadNeedsSeal("the head lacks a statics corridor for a spawned nest")
+    _refuse_dormant_without_corridor(exp, preparation)
     if relocation_follow:
         # The [static.highres] idiom: an enabled surface refuses on the
         # lanes that cannot honor it.  A prepared tree deliberately runs
@@ -2429,7 +2435,7 @@ def preflight_prepared_tree(
         raise RuntimeError("prepared hierarchy resolved no source identity")
     statics_corridor = None
     statics_corridor_cache_path = None
-    if relocation_follow:
+    if relocation_follow or dormant:
         # Digest-verified against the preparation document (whose own
         # digest the caller pinned), geometry-verified against this
         # experiment, grid-probe-verified against this machine's own
@@ -2442,12 +2448,13 @@ def preflight_prepared_tree(
         by_id = {int(domain.grid_id): index
                  for index, domain in enumerate(exp.domains)}
         corridor_directory = hierarchy_root / STATICS_CORRIDOR_DIRNAME
-        # The mover AND every descendant of it: a mid-tree move changes
-        # the ground under the whole subtree, so each member rebuilds its
-        # own statics and each therefore needs its own corridor.  On a
-        # leaf mover this is the single grid it always was.
+        # Movers need corridors for their whole subtree. Dormant nests also
+        # need their own corridor, even when they spawn at a fixed location.
+        corridor_ids = set(dormant)
+        if relocation_follow:
+            corridor_ids.update(relocating_subtree_grid_ids(exp))
         statics_corridor = {}
-        for grid_id in relocating_subtree_grid_ids(exp):
+        for grid_id in sorted(corridor_ids):
             child = exp.domains[by_id[grid_id]]
             parent_run = exp.domains[by_id[int(child.parent_id)]].run
             # The sealed corridor must cover the ground THIS run's nest
@@ -3087,17 +3094,21 @@ def _admit_devices_tree(exp, split_ids, *, forcing_intervals,
     """
     import cupy as cp
     from woof.core.devices import DevicesRefused, validate_device_count
-    from woof.core.devices_memory import GIB, estimate_devices_tree
+    from woof.core.devices_memory import (devices_fit_advice, devices_gate,
+                                           estimate_devices_tree)
     from woof.core.preflight import host_available_bytes
 
     validate_device_count(exp.devices, cp.cuda.runtime.getDeviceCount())
     ids = list(dict.fromkeys(exp.devices.device_ids()))
     budgets = {}
+    measured = {"cards": {}}
     identities = {}
     from woof.core.device_probe import cuda_device_identity
     for dev in ids:
         with cp.cuda.Device(dev):
-            budgets[dev] = int(cp.cuda.runtime.memGetInfo()[0])
+            free, total = cp.cuda.runtime.memGetInfo()
+            budgets[dev] = int(free)
+            measured["cards"][dev] = {"free_bytes": int(free), "total_bytes": int(total)}
             identities[dev] = cuda_device_identity(dev)
     budgets = prepared_single._devices_stream_budgets(
         budgets, stream_head, identities=identities)
@@ -3111,19 +3122,17 @@ def _admit_devices_tree(exp, split_ids, *, forcing_intervals,
     host = int(estimate["host_bytes"])
     rows = estimate["grids"]
     host_budget = prepared_single._stream_host_budget(host_available_bytes(), stream_head)
-    lines = []
-    refused = False
-    for dev in ids:
-        over = cards[dev] > budgets[dev]
-        refused |= over
-        lines.append(f"card {dev}: {'REFUSED' if over else 'ADMITTED'}: "
-                     f"{cards[dev] / GIB:.2f} GiB priced; free "
-                     f"{budgets[dev] / GIB:.2f} GiB")
-    host_over = host_budget is not None and host > host_budget
-    refused |= host_over
-    lines.append(f"host: {'REFUSED' if host_over else 'PRICED'}: pinned stores "
-                 f"{host / GIB:.2f} GiB")
-    verdict = "\n".join(lines)
+    gate = devices_gate(estimate, budgets=budgets, host_budget=host_budget)
+    refused = gate["refuse"]
+    verdict = gate["verdict"]
+    if refused:
+        advice = devices_fit_advice(
+            exp, budgets=budgets, measured=measured, host_budget=host_budget,
+            source=source, prepared=True, forcing_intervals=forcing_intervals,
+            forcing_interval_seconds=forcing_interval_seconds,
+            streaming_boundaries=stream_head is not None)
+        if advice:
+            verdict += "\n" + advice
     print("prepared tree: [devices] grids " + ", ".join(
         f"d{g:02d}" for g in split_ids) + " split on cards "
         f"{list(exp.devices.device_ids())}\n" + verdict, flush=True)
@@ -3156,14 +3165,37 @@ def _devices_tree_receipt(exp, split_ids, steppers, decisions, admission):
         run = getattr(stepper, "tiled_run", None)
         decision = decisions.get(gid)
         report = getattr(run, "transport_report", None)
-        grids[f"d{gid:02d}"] = {
+        row = {
             "halo": getattr(decision, "halo", None),
             "detail": dict(getattr(decision, "detail", {}) or {}),
             "transport_report": report() if callable(report) else None,
             "output_road": _devices_output_road(run),
         }
+        clock_report = getattr(run, "ranked_timing_report", None)
+        if clock_report is not None and (timing := clock_report()) is not None:
+            row["ranked_timing"] = timing
+        grids[f"d{gid:02d}"] = row
     return {"options": exp.devices.to_json(), "admission": admission,
             "grids": grids}
+
+
+def _attach_ranked_tree_stepper(node, bundle, options, decision):
+    from woof.core.streaming import (
+        _STORE_ATTR, STREAMED_SCRATCH_ATTR, ranked_domain_builder,
+    )
+
+    stream = ranked_domain_builder(
+        bundle, clock=node.clock, options=options, node=node)(
+            None, node.cfg.run, decision)
+    stream._state = node.state
+    node.state._streamed_domain = stream
+    # The rolling nest coupler shares the host mirror. Taking stream.store
+    # here would drain the slabs before the first step.
+    published = stream.tiled_run.raw_store
+    setattr(node.state, _STORE_ATTR, published)
+    setattr(node.state, STREAMED_SCRATCH_ATTR, {
+        key[8:]: value for key, value in published.items() if key.startswith("scratch/")})
+    return stream
 
 
 def _both_observers(first, second):
@@ -3279,6 +3311,10 @@ def run_prepared_tree(
     The receipt records both the configured horizon and the cycle endpoint.
 
     """
+    # A library entry point of ArWen's own forecast: the fast defaults apply in this process
+    # (woof.core.regional_speed.arwen_door_scope).
+    from woof.core import regional_speed as _regional_speed
+    _regional_speed.arwen_door_scope()
     if restart is not None:
         # A resume continues its checkpoint's TEMPO generation.
         from dataclasses import replace as _replace_inputs
@@ -3408,6 +3444,17 @@ def run_prepared_tree(
     from woof.state_digest import canonical_state_digest
     from woof.supervisor import validate_manifest_checkpoint
 
+    split_spawn_ids = {gid for gid in split_ids
+                       if inputs.experiment.domain(gid).spawn is not None}
+    if restart is not None and split_spawn_ids:
+        lifecycle = read_tree_lifecycle_header(validate_manifest_checkpoint(Path(restart)))
+        active_spawn_ids = split_spawn_ids.intersection(lifecycle.domain_ids)
+        if active_spawn_ids:
+            named = ", ".join(f"d{gid:02d}" for gid in sorted(active_spawn_ids))
+            raise DevicesRefused(
+                f"[devices] cannot restore an already-born split nest ({named}); "
+                "resume before its birth or run that nest resident")
+
     outdir = Path(output_directory).resolve()
     evidence = outdir / "evidence"
     from woof.ensemble.runtime_context import current_capture
@@ -3425,6 +3472,11 @@ def run_prepared_tree(
     progress_path = evidence / "progress.json"
     runtime._preparation_progress(observer, "restore-prepared-domain-tree")
     exp = inputs.experiment
+    # WOOF_THOMPSON_FAST_POW asked for by name where no domain reads it: said once, or refused under
+    # strict numerics, before the first step (as in the single-domain runner).
+    from woof.core import thompson_fast_pow
+    if not any(thompson_fast_pow.reads(domain.run) for domain in exp.domains):
+        thompson_fast_pow.check_suite(exp.domains[0].run)
     from woof.case_data import trace_gas_overrides_from_config
     trace_gas_overrides = trace_gas_overrides_from_config(
         inputs.experiment_config, expected_sha256=inputs.authority_sha256["experiment_config"])
@@ -4062,23 +4114,18 @@ def run_prepared_tree(
                     cold_decisions[domain.grid_id] = streaming.ranked_decision(
                         domain.run, exp.devices, max_map_factor=maximum_map_factor(
                             geography=store_bundle.geography))
-                    stream = streaming.ranked_domain_builder(
-                        store_bundle, clock=node.clock, options=exp.devices,
-                        node=node)(None, domain.run, cold_decisions[domain.grid_id])
+                    stream = _attach_ranked_tree_stepper(
+                        node, store_bundle, exp.devices, cold_decisions[domain.grid_id])
                 else:
                     stream = streaming.store_domain_builder(store_bundle, node=node, clock=node.clock)(
                         None, domain.run, cold_decisions[domain.grid_id])
-            stream._state = node.state
-            node.state._streamed_domain = stream
-            from woof.core.streaming import _STORE_ATTR, STREAMED_SCRATCH_ATTR
-            # A split grid's store is a mirror of its slabs; publishing it is
-            # a reference, not a reason to drain it (the next sweep would
-            # then copy the whole store back to every slab for nothing).
-            published = (stream._run.raw_store if getattr(stream, "ranked", False)
-                         else stream.store)
-            setattr(node.state, _STORE_ATTR, published)
-            setattr(node.state, STREAMED_SCRATCH_ATTR,
-                {key[8:]: value for key, value in published.items() if key.startswith('scratch/')})
+                    stream._state = node.state
+                    node.state._streamed_domain = stream
+                    from woof.core.streaming import _STORE_ATTR, STREAMED_SCRATCH_ATTR
+                    published = stream.store
+                    setattr(node.state, _STORE_ATTR, published)
+                    setattr(node.state, STREAMED_SCRATCH_ATTR,
+                        {key[8:]: value for key, value in published.items() if key.startswith('scratch/')})
             if reservation is not None:
                 stream._reconstruction_reservation = reservation
                 stream._reconstruction_host_budget_bytes = int(cold_decisions[domain.grid_id].detail['host_claim_bytes'])
@@ -4230,9 +4277,23 @@ def run_prepared_tree(
     # itself only when it first records something leaves every
     # checkpoint taken before the opening cadence boundary silently
     # follower-free, and a resume then rebuilds the follower cold.
+    def materialize_spawn(child_dc, parent_node, **kwargs):
+        gid = int(child_dc.grid_id)
+        if gid not in split_spawn_ids:
+            from woof.ingest.nest_spawn_init import spawn_child_from_parent
+            return spawn_child_from_parent(child_dc, parent_node, **kwargs)
+        from woof.ingest.ranked_spawn import materialize_ranked_spawn
+        row = next(row for row in devices_admission["grids"] if row["grid_id"] == gid)
+        return materialize_ranked_spawn(
+            child_dc, parent_node, static_fields=kwargs["static_fields"],
+            options=exp.devices, preparer=kwargs["on_child_built"],
+            blend_width=kwargs["blend_width"], trigger_receipt=kwargs["trigger_receipt"],
+            vertical=kwargs["vertical"], admission=row)
+
     spawn_runner = runtime.build_prepared_tree_spawn_runner(
         exp, statics_corridor=inputs.statics_corridor, model=model,
-        outdir=outdir, radiation_workspace=radiation_workspace)
+        outdir=outdir, radiation_workspace=radiation_workspace,
+        child_materializer=materialize_spawn if split_spawn_ids else None)
     runtime.publish_lifecycle_runners(
         model, spawn_runner=spawn_runner,
         relocation_runner=relocation_runner)
@@ -4737,10 +4798,25 @@ def run_prepared_tree(
         before_rewind=rearm_products,
         sealed_forcing_extension=sealed_forcing_extension)
 
-    def _newborn_stepper(grid_id, _node):
+    def _newborn_stepper(grid_id, node):
         # A spawned nest was priced by the cold plan before the first step
         # (the reservation contract); it runs on the road that plan chose.
         decision = cold_decisions.get(int(grid_id))
+        if grid_id in split_spawn_ids:
+            prepared = model._prepared_by_grid_id[grid_id]
+            bundle, decision, ranks = prepared.ranked_birth
+            bundle.scalars["elapsed_seconds"] = float(node.clock.elapsed_seconds)
+            stream = streaming.ranked_domain_builder(
+                bundle, clock=node.clock, options=exp.devices, node=node,
+                ready_ranks=ranks)(node.state, node.cfg.run, decision)
+            stream._state = node.state
+            node.state._streamed_domain = stream
+            setattr(node.state, streaming._STORE_ATTR, stream._run.raw_store)
+            setattr(node.state, streaming.STREAMED_SCRATCH_ATTR, node.state._scratch)
+            cold_decisions[grid_id] = decision
+            early_steppers[grid_id] = stream
+            del prepared.ranked_birth
+            return stream
         if decision is not None and getattr(decision, "stream", False):
             raise RuntimeError(
                 f"d{int(grid_id):02d} was planned to stream, and a spawned nest "
@@ -4841,7 +4917,10 @@ def run_prepared_tree(
                 # before anything below reports the run.
                 checkpoint_publisher.wait()
                 writers.drain(before_domain=runtime._drain_progress(observer))
-                wrfout_paths = writers.paths
+                # History frames only (progress_log.is_history_frame): an
+                # auxhistN stream is not part of the history cadence.
+                from woof.progress_log import is_history_frame
+                wrfout_paths = tuple(p for p in writers.paths if is_history_frame(p))
         exp = recovery.experiment
         inputs = replace(inputs, experiment=exp)
         runtime._finalizing_progress(observer, "close-relocation-receipt")
@@ -5018,6 +5097,7 @@ def run_prepared_tree(
     mynn_column_chunk = mynn_column_chunk_receipt()
     from woof.hydro.runtime import current_settings as _hydro_settings, activation_receipt
     from woof import numerics as _numerics
+    from woof.core.regional_speed import report_fields as _regional_speed_record
     from woof.free_threading import host_threads_report as _host_threads_report
     from woof.smoke_receipts import receipt as smoke_execution_receipt
     report = {
@@ -5027,6 +5107,8 @@ def run_prepared_tree(
         # Read by the release gate's defaults-active leg (R15); see the
         # single-domain report.
         "numerics": _numerics.receipt(),
+        # The experimental switches on (absent for a default run); see the single-domain report.
+        **_regional_speed_record(),
         "host_threads": _host_threads_report(),
         **({} if inputs.physics_profile_assertion is None else
            {"physics_profile_assertion": dict(inputs.physics_profile_assertion)}),
@@ -5710,6 +5792,13 @@ def main(argv=None, *, observer=None) -> int:
     refusal = announce_for_main("woof-prepared-tree-forecast")
     if refusal is not None:
         print(f"prepared_domain_tree_forecast: {refusal}", file=sys.stderr)
+        return 2
+    # The experimental switches, as in the single-domain runner.
+    from woof.core import regional_speed
+    try:
+        regional_speed.door()
+    except ValueError as error:
+        print(f"prepared_domain_tree_forecast: {error}", file=sys.stderr)
         return 2
     if "--show-capabilities" in argv:
         print("prepared_domain_tree_forecast: --show-capabilities must be "

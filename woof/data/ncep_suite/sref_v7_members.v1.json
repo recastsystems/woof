@@ -1,0 +1,1064 @@
+{
+ "schema": "gpuwm-sref-members.v1",
+ "about": "SREF v7.1 (NCEP, retired 2026-11-03 12Z, SCN 26-47) member table of record and its mock on WOOF-ArWen (ARW members) and WOOF-NAM (NMMB members). Source: EMC SREFv7 implementation briefing pages 4-5 (configuration of record) and NOAA-EMC/sref branch sref.v7.1.0 scripts (IC wiring). Read for configuration only; no SREF code is used.",
+ "grid": {
+  "arw": {
+   "map_proj": "lambert",
+   "e_we": 811,
+   "e_sn": 583,
+   "dx_m": 16000,
+   "ref_lat": 51.0,
+   "ref_lon": -106.0,
+   "truelat1": 30.0,
+   "truelat2": 60.0,
+   "stand_lon": -106.0,
+   "nz": 40,
+   "time_step_s": 90,
+   "source": "sref_namelist.wps.in.ARW_16km_nems (sref.v7.1.0)"
+  },
+  "nmb": {
+   "domain": "sref16",
+   "note": "the SREF NMMB grid file is not in the public sref repo; WOOF-NAM domain sref16 is the NAM 12 km parent footprint at 16 km, NAM's 60 layers (the BMJ, MYJ and GWD kernels are built for LM 60; SREF NMMB ran 40), dt 33 1/3 s"
+  }
+ },
+ "cycles_utc": [
+  3,
+  9,
+  15,
+  21
+ ],
+ "hours": 87,
+ "output_hours": {
+  "hourly_to": 39,
+  "then_every": 3
+ },
+ "start_rule": "an SREF cycle starts 3 h after the GEFS/GFS cycle it reads: the 03Z cycle starts from GEFS/GFS 00Z f003 and takes its leads f003..f090 as boundaries",
+ "drier_soil_scale": 0.9,
+ "drier_soil_note": "the SREF drier-soil factor is in a build flag the public repo does not carry; the mock scales the start's soil moisture by 0.9 on the drier members (WOOF-ArWen surface.soil_moisture_scale; WOOF-NAM configfile soil_moisture_scale)",
+ "ic_note": "SREF member ICs are a control analysis (NDAS, GFS or RAP by group) plus a perturbation (bred pair difference of 12-h-old SREF forecasts; GEFS ET perturbations when the earlier cycle is missing). The mock starts each member from its GEFS boundary member's own state (GEFS control analysis plus that member's ET perturbation) and the ctl from GFS: the no-earlier-cycle path, with GFS/GEFS as the base of all three groups. NDAS ended with NAM and RAP runs only to 51 h, so the RAP and NDAS bases need a per-member base analysis with the GEFS anomaly added (named gap in RESULT.md).",
+ "members": [
+  {
+   "core": "arw",
+   "member": "ctl",
+   "file_token": "sref_arw.ctl",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GFS",
+    "cumulus": "KF",
+    "pbl_sfc": "YSU",
+    "microphysics": "WSM6",
+    "radiation": "RRTMG",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gfs",
+     "member": null
+    },
+    "physics": {
+     "cu_physics": 1,
+     "bl_pbl_physics": 1,
+     "sf_sfclay_physics": 91,
+     "mp_physics": 6,
+     "ra_lw_physics": 4,
+     "ra_sw_physics": 4,
+     "ra_rrtmg_variant": "rrtmg_legacy",
+     "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": [
+     "MM5 surface layer = sf_sfclay_physics 91 (the old MM5 scheme, which was option 1 in WRF v3.5.1)"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "n1",
+   "file_token": "sref_arw.n1",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS14",
+    "cumulus": "BMJ",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Ferrier",
+    "radiation": "GFDL",
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p14"
+    },
+    "physics": {
+     "cu_physics": 2,
+     "bl_pbl_physics": 2,
+     "sf_sfclay_physics": 2,
+     "mp_physics": 95,
+     "ra_lw_physics": 99,
+     "ra_sw_physics": 99,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {
+     "soil_moisture_scale": 0.9
+    },
+    "notes": [
+     "WRF v3.5.1 mp_physics 5 was the Ferrier new-Eta scheme; in WRF 4.x it is option 95 (etanew), mp 5 is Ferrier-Aligo"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "p1",
+   "file_token": "sref_arw.p1",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS13",
+    "cumulus": "Grell",
+    "pbl_sfc": "MYNN",
+    "microphysics": "Thompson",
+    "radiation": "RRTM-GSFC",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p13"
+    },
+    "physics": {
+     "cu_physics": 5,
+     "bl_pbl_physics": 5,
+     "sf_sfclay_physics": 5,
+     "mp_physics": 8,
+     "ra_lw_physics": 1,
+     "ra_sw_physics": 2,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": [
+     "Grell = G3 (cu_physics 5); the exact option is in sref fix/ namelists that the public repo does not carry",
+     "old RRTM longwave (ra_lw 1) with Goddard shortwave (ra_sw 2)"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "n2",
+   "file_token": "sref_arw.n2",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS16",
+    "cumulus": "KF",
+    "pbl_sfc": "YSU",
+    "microphysics": "Ferrier",
+    "radiation": "GFDL",
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p16"
+    },
+    "physics": {
+     "cu_physics": 1,
+     "bl_pbl_physics": 1,
+     "sf_sfclay_physics": 91,
+     "mp_physics": 95,
+     "ra_lw_physics": 99,
+     "ra_sw_physics": 99,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {
+     "soil_moisture_scale": 0.9
+    },
+    "notes": [
+     "MM5 surface layer = sf_sfclay_physics 91 (the old MM5 scheme, which was option 1 in WRF v3.5.1)",
+     "WRF v3.5.1 mp_physics 5 was the Ferrier new-Eta scheme; in WRF 4.x it is option 95 (etanew), mp 5 is Ferrier-Aligo"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "p2",
+   "file_token": "sref_arw.p2",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS15",
+    "cumulus": "BMJ",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Thompson",
+    "radiation": "RRTMG",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p15"
+    },
+    "physics": {
+     "cu_physics": 2,
+     "bl_pbl_physics": 2,
+     "sf_sfclay_physics": 2,
+     "mp_physics": 8,
+     "ra_lw_physics": 4,
+     "ra_sw_physics": 4,
+     "ra_rrtmg_variant": "rrtmg_legacy",
+     "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": []
+   }
+  },
+  {
+   "core": "arw",
+   "member": "n3",
+   "file_token": "sref_arw.n3",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS18",
+    "cumulus": "Grell",
+    "pbl_sfc": "MYNN",
+    "microphysics": "WSM6",
+    "radiation": "RRTMG",
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p18"
+    },
+    "physics": {
+     "cu_physics": 5,
+     "bl_pbl_physics": 5,
+     "sf_sfclay_physics": 5,
+     "mp_physics": 6,
+     "ra_lw_physics": 4,
+     "ra_sw_physics": 4,
+     "ra_rrtmg_variant": "rrtmg_legacy",
+     "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {
+     "soil_moisture_scale": 0.9
+    },
+    "notes": [
+     "Grell = G3 (cu_physics 5); the exact option is in sref fix/ namelists that the public repo does not carry"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "p3",
+   "file_token": "sref_arw.p3",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS17",
+    "cumulus": "KF",
+    "pbl_sfc": "YSU",
+    "microphysics": "Thompson",
+    "radiation": "RRTM-GSFC",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p17"
+    },
+    "physics": {
+     "cu_physics": 1,
+     "bl_pbl_physics": 1,
+     "sf_sfclay_physics": 91,
+     "mp_physics": 8,
+     "ra_lw_physics": 1,
+     "ra_sw_physics": 2,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": [
+     "MM5 surface layer = sf_sfclay_physics 91 (the old MM5 scheme, which was option 1 in WRF v3.5.1)",
+     "old RRTM longwave (ra_lw 1) with Goddard shortwave (ra_sw 2)"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "n4",
+   "file_token": "sref_arw.n4",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS20",
+    "cumulus": "BMJ",
+    "pbl_sfc": "MYJ",
+    "microphysics": "WSM6",
+    "radiation": "RRTMG",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p20"
+    },
+    "physics": {
+     "cu_physics": 2,
+     "bl_pbl_physics": 2,
+     "sf_sfclay_physics": 2,
+     "mp_physics": 6,
+     "ra_lw_physics": 4,
+     "ra_sw_physics": 4,
+     "ra_rrtmg_variant": "rrtmg_legacy",
+     "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": []
+   }
+  },
+  {
+   "core": "arw",
+   "member": "p4",
+   "file_token": "sref_arw.p4",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS19",
+    "cumulus": "KF",
+    "pbl_sfc": "YSU",
+    "microphysics": "Ferrier",
+    "radiation": "GFDL",
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p19"
+    },
+    "physics": {
+     "cu_physics": 1,
+     "bl_pbl_physics": 1,
+     "sf_sfclay_physics": 91,
+     "mp_physics": 95,
+     "ra_lw_physics": 99,
+     "ra_sw_physics": 99,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {
+     "soil_moisture_scale": 0.9
+    },
+    "notes": [
+     "MM5 surface layer = sf_sfclay_physics 91 (the old MM5 scheme, which was option 1 in WRF v3.5.1)",
+     "WRF v3.5.1 mp_physics 5 was the Ferrier new-Eta scheme; in WRF 4.x it is option 95 (etanew), mp 5 is Ferrier-Aligo"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "n5",
+   "file_token": "sref_arw.n5",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS2",
+    "cumulus": "Grell",
+    "pbl_sfc": "MYNN",
+    "microphysics": "Ferrier",
+    "radiation": "GFDL",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p02"
+    },
+    "physics": {
+     "cu_physics": 5,
+     "bl_pbl_physics": 5,
+     "sf_sfclay_physics": 5,
+     "mp_physics": 95,
+     "ra_lw_physics": 99,
+     "ra_sw_physics": 99,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": [
+     "WRF v3.5.1 mp_physics 5 was the Ferrier new-Eta scheme; in WRF 4.x it is option 95 (etanew), mp 5 is Ferrier-Aligo",
+     "Grell = G3 (cu_physics 5); the exact option is in sref fix/ namelists that the public repo does not carry"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "p5",
+   "file_token": "sref_arw.p5",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS1",
+    "cumulus": "KF",
+    "pbl_sfc": "YSU",
+    "microphysics": "WSM6",
+    "radiation": "RRTMG",
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p01"
+    },
+    "physics": {
+     "cu_physics": 1,
+     "bl_pbl_physics": 1,
+     "sf_sfclay_physics": 91,
+     "mp_physics": 6,
+     "ra_lw_physics": 4,
+     "ra_sw_physics": 4,
+     "ra_rrtmg_variant": "rrtmg_legacy",
+     "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {
+     "soil_moisture_scale": 0.9
+    },
+    "notes": [
+     "MM5 surface layer = sf_sfclay_physics 91 (the old MM5 scheme, which was option 1 in WRF v3.5.1)"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "n6",
+   "file_token": "sref_arw.n6",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS4",
+    "cumulus": "BMJ",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Thompson",
+    "radiation": "RRTM-GSFC",
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p04"
+    },
+    "physics": {
+     "cu_physics": 2,
+     "bl_pbl_physics": 2,
+     "sf_sfclay_physics": 2,
+     "mp_physics": 8,
+     "ra_lw_physics": 1,
+     "ra_sw_physics": 2,
+     "ra_rrtmg_variant": "rte-rrtmgp",
+     "wrf_rrtmg_compatibility": "none",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {
+     "soil_moisture_scale": 0.9
+    },
+    "notes": [
+     "old RRTM longwave (ra_lw 1) with Goddard shortwave (ra_sw 2)"
+    ]
+   }
+  },
+  {
+   "core": "arw",
+   "member": "p6",
+   "file_token": "sref_arw.p6",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS3",
+    "cumulus": "Grell",
+    "pbl_sfc": "MYNN",
+    "microphysics": "Thompson",
+    "radiation": "RRTMG",
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "ArWen",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p03"
+    },
+    "physics": {
+     "cu_physics": 5,
+     "bl_pbl_physics": 5,
+     "sf_sfclay_physics": 5,
+     "mp_physics": 8,
+     "ra_lw_physics": 4,
+     "ra_sw_physics": 4,
+     "ra_rrtmg_variant": "rrtmg_legacy",
+     "wrf_rrtmg_compatibility": "wrf-rrtmg-4-4-legacy-v1",
+     "sf_surface_physics": 2,
+     "num_soil_layers": 4
+    },
+    "surface": {},
+    "notes": [
+     "Grell = G3 (cu_physics 5); the exact option is in sref fix/ namelists that the public repo does not carry"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "ctl",
+   "file_token": "sref_nmb.ctl",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GFS",
+    "cumulus": "BMJ-old-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Fer_hires",
+    "radiation": "RRTM",
+    "cleffamp": 1.0,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gfs",
+     "member": null
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".false.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 1.0
+    },
+    "runs_today": true,
+    "port_items": []
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "n1",
+   "file_token": "sref_nmb.n1",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS2",
+    "cumulus": "SAS",
+    "pbl_sfc": "GFS",
+    "microphysics": "WSM6",
+    "radiation": "GFDL",
+    "cleffamp": 0.5,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p02"
+    },
+    "configfile": {
+     "convection": "sas",
+     "turbulence": "gfs",
+     "sfc_layer": "myj",
+     "microphysics": "wsm6",
+     "shortwave": "gfdl",
+     "longwave": "gfdl",
+     "cleffamp": 0.5
+    },
+    "runs_today": false,
+    "port_items": [
+     "convection=sas",
+     "longwave=gfdl",
+     "microphysics=wsm6",
+     "shortwave=gfdl",
+     "turbulence=gfs"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "p1",
+   "file_token": "sref_nmb.p1",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS1",
+    "cumulus": "BMJ-new-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Fer_hires",
+    "radiation": "RRTM",
+    "cleffamp": 2.0,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p01"
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".true.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 2.0
+    },
+    "runs_today": true,
+    "port_items": []
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "n2",
+   "file_token": "sref_nmb.n2",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS4",
+    "cumulus": "SAS",
+    "pbl_sfc": "GFS",
+    "microphysics": "Fer_hires",
+    "radiation": "GFDL",
+    "cleffamp": 1.0,
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p04"
+    },
+    "configfile": {
+     "convection": "sas",
+     "turbulence": "gfs",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "gfdl",
+     "longwave": "gfdl",
+     "cleffamp": 1.0,
+     "soil_moisture_scale": 0.9
+    },
+    "runs_today": false,
+    "port_items": [
+     "convection=sas",
+     "longwave=gfdl",
+     "shortwave=gfdl",
+     "turbulence=gfs"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "p2",
+   "file_token": "sref_nmb.p2",
+   "sref": {
+    "ic": "NDAS",
+    "lbc": "GEFS3",
+    "cumulus": "BMJ-old-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "WSM6",
+    "radiation": "RRTM",
+    "cleffamp": 0.5,
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p03"
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".false.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "wsm6",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 0.5,
+     "soil_moisture_scale": 0.9
+    },
+    "runs_today": false,
+    "port_items": [
+     "microphysics=wsm6"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "n3",
+   "file_token": "sref_nmb.n3",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS6",
+    "cumulus": "SAS",
+    "pbl_sfc": "GFS",
+    "microphysics": "Fer_hires",
+    "radiation": "GFDL",
+    "cleffamp": 2.0,
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p06"
+    },
+    "configfile": {
+     "convection": "sas",
+     "turbulence": "gfs",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "gfdl",
+     "longwave": "gfdl",
+     "cleffamp": 2.0,
+     "soil_moisture_scale": 0.9
+    },
+    "runs_today": false,
+    "port_items": [
+     "convection=sas",
+     "longwave=gfdl",
+     "shortwave=gfdl",
+     "turbulence=gfs"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "p3",
+   "file_token": "sref_nmb.p3",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS5",
+    "cumulus": "BMJ-new-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "WSM6",
+    "radiation": "RRTM",
+    "cleffamp": 1.0,
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p05"
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".true.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "wsm6",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 1.0,
+     "soil_moisture_scale": 0.9
+    },
+    "runs_today": false,
+    "port_items": [
+     "microphysics=wsm6"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "n4",
+   "file_token": "sref_nmb.n4",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS8",
+    "cumulus": "SAS",
+    "pbl_sfc": "GFS",
+    "microphysics": "WSM6",
+    "radiation": "RRTM",
+    "cleffamp": 0.5,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p08"
+    },
+    "configfile": {
+     "convection": "sas",
+     "turbulence": "gfs",
+     "sfc_layer": "myj",
+     "microphysics": "wsm6",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 0.5
+    },
+    "runs_today": false,
+    "port_items": [
+     "convection=sas",
+     "microphysics=wsm6",
+     "turbulence=gfs"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "p4",
+   "file_token": "sref_nmb.p4",
+   "sref": {
+    "ic": "GFS",
+    "lbc": "GEFS7",
+    "cumulus": "BMJ-old-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Fer_hires",
+    "radiation": "GFDL",
+    "cleffamp": 2.0,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p07"
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".false.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "gfdl",
+     "longwave": "gfdl",
+     "cleffamp": 2.0
+    },
+    "runs_today": false,
+    "port_items": [
+     "longwave=gfdl",
+     "shortwave=gfdl"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "n5",
+   "file_token": "sref_nmb.n5",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS10",
+    "cumulus": "SAS",
+    "pbl_sfc": "GFS",
+    "microphysics": "WSM6",
+    "radiation": "RRTM",
+    "cleffamp": 1.0,
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p10"
+    },
+    "configfile": {
+     "convection": "sas",
+     "turbulence": "gfs",
+     "sfc_layer": "myj",
+     "microphysics": "wsm6",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 1.0,
+     "soil_moisture_scale": 0.9
+    },
+    "runs_today": false,
+    "port_items": [
+     "convection=sas",
+     "microphysics=wsm6",
+     "turbulence=gfs"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "p5",
+   "file_token": "sref_nmb.p5",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS9",
+    "cumulus": "BMJ-new-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "Fer_hires",
+    "radiation": "RRTM",
+    "cleffamp": 0.5,
+    "lsm": "Noah",
+    "soil": "drier"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p09"
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".true.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "rrtm",
+     "longwave": "rrtm",
+     "cleffamp": 0.5,
+     "soil_moisture_scale": 0.9
+    },
+    "runs_today": true,
+    "port_items": []
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "n6",
+   "file_token": "sref_nmb.n6",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS12",
+    "cumulus": "SAS",
+    "pbl_sfc": "GFS",
+    "microphysics": "Fer_hires",
+    "radiation": "GFDL",
+    "cleffamp": 2.0,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p12"
+    },
+    "configfile": {
+     "convection": "sas",
+     "turbulence": "gfs",
+     "sfc_layer": "myj",
+     "microphysics": "fer_hires",
+     "shortwave": "gfdl",
+     "longwave": "gfdl",
+     "cleffamp": 2.0
+    },
+    "runs_today": false,
+    "port_items": [
+     "convection=sas",
+     "longwave=gfdl",
+     "shortwave=gfdl",
+     "turbulence=gfs"
+    ]
+   }
+  },
+  {
+   "core": "nmb",
+   "member": "p6",
+   "file_token": "sref_nmb.p6",
+   "sref": {
+    "ic": "RAP",
+    "lbc": "GEFS11",
+    "cumulus": "BMJ-old-shallow",
+    "pbl_sfc": "MYJ",
+    "microphysics": "WSM6",
+    "radiation": "GFDL",
+    "cleffamp": 1.0,
+    "lsm": "Noah",
+    "soil": "normal"
+   },
+   "mock": {
+    "engine": "WOOF-NAM",
+    "trajectory": {
+     "source": "gefs",
+     "member": "p11"
+    },
+    "configfile": {
+     "convection": "bmj",
+     "newall": ".false.",
+     "newswap": ".false.",
+     "newupup": ".false.",
+     "nodeep": ".false.",
+     "turbulence": "myj",
+     "sfc_layer": "myj",
+     "microphysics": "wsm6",
+     "shortwave": "gfdl",
+     "longwave": "gfdl",
+     "cleffamp": 1.0
+    },
+    "runs_today": false,
+    "port_items": [
+     "longwave=gfdl",
+     "microphysics=wsm6",
+     "shortwave=gfdl"
+    ]
+   }
+  }
+ ]
+}

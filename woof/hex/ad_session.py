@@ -1076,7 +1076,7 @@ class SensitivitySession:
         parser = argparse.ArgumentParser(prog="woof hex")
         d.add_ad_parsers(parser.add_subparsers(dest="command"))
         self.args = parser.parse_args(argv)
-        d.refuse_hrrrv5_rules(self.args, "sensitivity")   # not offered for whole windows in this release
+        d.refuse_hrrrv5_rules(self.args, "sensitivity")   # one line with the measured drift; the row's line is in Context
         self.gradients = 0
         if d.compiled_route(self.args, "sensitivity"):   # refused by name before any card when not covered
             self.out = Path(out)

@@ -120,10 +120,14 @@ def download_rank(stack, layout, forcing):
         "rqvdynten": np.ascontiguousarray(cp.asnumpy(forcing.rqvdynten)),
         "time_seconds": float(forcing.time_seconds),
     }
+    # The GFS-format stream's running averages, extremes and bucket starts on this rank's owned cells (None when
+    # the stream is off), so a resumed run's gfs-sfcf files continue them as the one-card files do.
+    from woof.hex import gfs_history
     return {"state": download_class_state(stack["driver"], layout),
             "backend_state": stack["backend"].restart_state(), "forcing": carrier,
             "stochastic": (stack["driver"].stochastic.process.snapshot()
-                           if hasattr(stack["driver"], "stochastic") else None)}
+                           if hasattr(stack["driver"], "stochastic") else None),
+            gfs_history.CHECKPOINT_KEY: gfs_history.rank_checkpoint(stack)}
 
 
 def constructor_kwargs(entry):
@@ -132,6 +136,38 @@ def constructor_kwargs(entry):
     return {"state": state, "saved_diagnostics": saved,
             "backend_restart": entry["backend_state"],
             "stochastic_restart": entry.get("stochastic")}
+
+
+def scatter_analysis(checkpoint, layouts, state, saved):
+    """A DA-cycling restart on same-host ranks: the recoupled whole-mesh analysis (``state``, ``saved``, as
+    ``woof.hex.jedi_contract.recouple_da_cycling`` returns them) in place of every rank's checkpointed dycore state
+    and saved diagnostics, on all of the rank's local columns and edges, halos included, in local order.
+
+    Every other field of a rank entry resumes from the checkpoint: the physics backend's restart state (its
+    accumulators and land state), the pending GF dynamics tendencies, the stochastic pattern and the GFS-format
+    stream. That is the one-card DA-cycling restart (``run_cuda_v841_forecast``: analysis state and saved
+    diagnostics, ``backend_state`` and ``gf_dynamics_tendencies`` from the checkpoint) and the one-card LTS one
+    (``fullstep_lts_restart_v841``), so a run on N ranks starts from the same words as the run on one card."""
+    from .fullstep_lts_restart_v841 import _SAVED, slice_global_state
+    ranks = checkpoint["ranks"]
+    if len(ranks) != len(layouts):
+        raise ValueError(f"the checkpoint holds {len(ranks)} ranks and the partition {len(layouts)}; the analysis "
+                         "would be cut to columns no rank resumes")
+    for entry, layout in zip(ranks, layouts):
+        written = entry["state"]
+        local_state, local_saved = slice_global_state(state, saved, layout)
+        replaced = {"time_seconds": float(written["time_seconds"])}
+        for name in ("rho", "rho_theta", "rho_u", "rho_w", "scalars"):
+            replaced[name] = np.ascontiguousarray(getattr(local_state, name), dtype=np.asarray(written[name]).dtype)
+        replaced["saved"] = {name: np.ascontiguousarray(getattr(local_saved, name),
+                                                        dtype=np.asarray(written["saved"][name]).dtype)
+                             for name in _SAVED}
+        for name in ("rho", "rho_theta", "rho_u", "rho_w", "scalars"):
+            if replaced[name].shape != np.asarray(written[name]).shape:
+                raise ValueError(f"the analysis {name} on rank columns has shape {replaced[name].shape}, the "
+                                 f"checkpoint's {np.asarray(written[name]).shape}: the rank would resume misaligned")
+        entry["state"] = replaced
+    return checkpoint
 
 
 def restore_forcing(entry, stack):

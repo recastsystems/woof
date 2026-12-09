@@ -163,7 +163,9 @@ def rank_env(work: Path) -> dict:
     logs = work / "rank-logs"
     logs.mkdir(parents=True, exist_ok=True)
     return {"MR_RANKS": str(n), "MR_RANK_POOLS": "1", "MR_TOOLS": str(env.TOOLS), "MR_LOGS": str(logs),
-            "MR_BATON_TRACE": "1", "WOOF_HEX_MPAS_SAMEHOST_TIMEOUT": "3600", "WOOF_HEX_RECEIPT_EVERY_SECONDS": "0"}
+            "MR_BATON_TRACE": "1", "WOOF_HEX_MPAS_SAMEHOST_TIMEOUT": "3600", "WOOF_HEX_RECEIPT_EVERY_SECONDS": "0",
+            "WOOF_HEX_CHECKPOINT_SHARDS": os.environ.get("WOOF_HEX_CHECKPOINT_SHARDS", "1"),
+            "WOOF_HEX_DIRECT_SHARD_RESTORE": os.environ.get("WOOF_HEX_DIRECT_SHARD_RESTORE", "1")}
 
 
 def split_ranks(o, run, pair: dict) -> dict:
@@ -563,7 +565,10 @@ def prove_pairs(o, run: Run, pair: dict, pairs: Path, round_: int) -> None:
     bad = [(p["function"], p["rank"]) for p in proved["pairs"] if not p["set_before_get"]]
     if bad:
         run.fail(f"CIndexer pairs round {round_}: not set-before-get: {bad}")
-    have = {(p["function"], p["rank"], p["image_sha256"]) for p in old["pairs"]}
+    # A previous source check can record a failed hypothesis for this image.
+    # Stage 2 indexes only accepted proofs, so a failed row leaves the key open.
+    have = {(p["function"], p["rank"], p["image_sha256"])
+            for p in old["pairs"] if p["set_before_get"]}
     add = [p for p in proved["pairs"] if (p["function"], p["rank"], p["image_sha256"]) not in have]
     old["pairs"] += add
     old.setdefault("added", []).append({"from": f"hexad-record prove_cindexer_pairs.py round {round_}",
@@ -592,6 +597,12 @@ def package(o, run: Run, pair: dict, retention: Path, pairs: Path) -> None:
     shutil.copy(retention, out / "retention.txt")
     if _run(_py("make_alloc_map.py") + [str(out), a["observer"]], o.work / "allocmap.log", cwd=o.work) != 0:
         run.fail(f"allocation map: {_tail(o.work / 'allocmap.log')}")
+    # the observer's boundary record (every rank thread's named fields at every step boundary, a few kB) stays in the
+    # package: on a rank recording it is the only exact source of each rank's end-of-step owners
+    # (woof.hex.ad.rank_map.state_boundaries); the split links it into every rank plan
+    state = Path(a["observer"]) / "state.jsonl.gz"
+    if state.is_file():
+        shutil.copy(state, out / "state.jsonl.gz")
     run.stage("package", t0)
 
 
@@ -831,11 +842,18 @@ def record(o) -> dict:
         if "upload_needs_live_rule" in result["counts"]:
             grown = retain(o, run, pair, retention, Path(result["residual"]), 1)
             added = json.loads(_tail(o.work / "retention-1.log")).get("added", 0)
-            if added:  # the recorder must retain the newly listed bytes: the pair is recorded once more with them
+            if added:
                 retention = grown
-                pair = record_pair(o, run, libs, retention)
-                result = seal_once(o, run, pair, runner, retention, pairs, False)
-                run.log(f"seal residual {result['counts']} after the retention round ({added} uploads listed)")
+                # The station-training rows upload large date-dependent boundary fields on step 1.
+                # If both first captures kept their bytes, apply the newly proved retention list
+                # directly. The seal still checks each use and strict replay checks all boundaries.
+                if os.environ.get("BINDER_RETAIN_FIRST_UPLOAD_BYTES"):
+                    result = seal_once(o, run, pair, runner, retention, pairs, True)
+                    run.log(f"seal residual {result['counts']} with the first pair and grown retention")
+                if "upload_needs_live_rule" in result["counts"]:
+                    pair = record_pair(o, run, libs, retention)
+                    result = seal_once(o, run, pair, runner, retention, pairs, False)
+                    run.log(f"seal residual {result['counts']} after the retention round ({added} uploads listed)")
         for round_ in (1, 2):
             if "cindexer_scratch_proof" not in result["counts"]:
                 break

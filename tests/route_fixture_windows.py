@@ -30,6 +30,19 @@ def route_cycle(source: str, hour: int | None = None) -> datetime:
         cycles = fetch_routes.planning_cycles(route)
         matching = [cycle for cycle in cycles if cycle.hour == hour]
         return (matching or list(cycles))[0]
+    # A closed archive whose hosts each hold a window of cycles (the RRFS v1
+    # public retrospectives' three seasons) holds no fixture day: ask the
+    # default host's first held cycle at HOUR.
+    from datetime import timedelta
+
+    from woof import fetch_endpoints
+
+    windows = [rung.cycle_window for rung in fetch_endpoints.ladder(route.source_id)
+               if rung.cycle_window is not None]
+    if windows:
+        first = datetime.strptime(windows[0][0], "%Y-%m-%dT%H")
+        cycle = first.replace(hour=hour)
+        return cycle if cycle >= first else cycle + timedelta(days=1)
     return FIXTURE_DAY.replace(hour=hour)
 
 

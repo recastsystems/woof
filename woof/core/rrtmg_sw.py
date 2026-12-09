@@ -3012,6 +3012,11 @@ class CudaSW:
         record_module("woof.core.rrtmg_sw:rrtmg_sw", source=code,
                       options=("-std=c++17", "--ftz=false"),
                       module=self.module)
+        #: GPUWM_RRTMG_FAST's module (woof/core/rrtmg_fast.py), assembled from
+        #: ``code`` and compiled the first time a call runs with the switch on.
+        self._code = code
+        self._fast_module = None
+        self._fast_lock = __import__("threading").Lock()
         self.tab_gpu = cp.asarray(packed)
         self.ngb_gpu = cp.asarray(np.asarray(tab.ngb, dtype=np.int32))
         self._laysolfr_spec_gpu = cp.asarray(
@@ -3037,6 +3042,17 @@ class CudaSW:
         #: moment (see batch_column_chunk).
         self._chunk_by_nlayers = {}
 
+    def _fused_sw_ok(self) -> bool:
+        """Whether the fused shortwave kernel ``rsw_spcvmc_fused_b`` may be asked of this instance: only when its
+        kernels come from this class's own :meth:`_k`, which serves the fast module that carries it.
+
+        THE BREAKAGE THIS PREVENTS (3.0.13 cut, 8 Dec 2026; 26dc69ddbd made ``GPUWM_RRTMG_FAST`` a fast-numerics
+        default): published woof hex 0.7.5 subclasses this engine and serves its own MPAS RRTMG module through its
+        own ``_k``; the fused branch asked that module for ``rsw_spcvmc_fused_b``, which it does not carry, and every
+        hrrrv5 forecast stopped at its first shortwave call with CUDA_ERROR_NOT_FOUND. A subclass that serves its own
+        kernels keeps the ordinary solver pair, which its module carries (its 3.0.12 behaviour)."""
+        return type(self)._k is CudaSW._k
+
     def _k(self, name):
         current = self.cp.cuda.get_current_stream()
         ptr = int(current.ptr)
@@ -3046,7 +3062,38 @@ class CudaSW:
             # reused and mistaken for a queue that already waited. Each queue
             # pays one wait, before its first scalar or batched SW kernel.
             self._table_streams[ptr] = current
+        from woof.core import rrtmg_fast
+        if rrtmg_fast.enabled():
+            return self._fast().get_function(name)
         return self.module.get_function(name)
+
+    def _fast(self):
+        """The GPUWM_RRTMG_FAST module (experimental, opt-in), compiled once."""
+        with self._fast_lock:
+            if self._fast_module is None:
+                cp = self.cp
+                from woof import nvrtc_ptx_cache as _cc
+                from woof.core import rrtmg_fast
+                code = rrtmg_fast.sw_fast_source(self._code)
+                ptx, _mapping = _cc.compile_using_nvrtc(
+                    code, ("-std=c++17", "--ftz=false"), None, "rrtmg_sw_fast.cu")
+                module = cp.cuda.function.Module()
+                module.load(ptx.encode() if isinstance(ptx, str) else ptx)
+                from woof.certify.kernel_manifest import record_module
+                record_module("woof.core.rrtmg_sw:rrtmg_sw_fast", source=code,
+                              options=("-std=c++17", "--ftz=false"), module=module)
+                fn = module.get_function("rsw_spcvmc_fused_b")
+                # Two (nlayers+1, 112) profiles exceed the 48 KiB a launch gets without
+                # asking from 54 layers on.  Ask only for what this card grants a block on
+                # request (rrtmg_fast.sw_fused_limit); rrtmg_fast.sw_fused_fits sends deeper
+                # columns to the ordinary pair.
+                limit = rrtmg_fast.sw_fused_limit()
+                if limit > rrtmg_fast.SW_DEFAULT_DYNAMIC_SMEM:
+                    from cupy_backends.cuda.api import driver as _drv
+                    _drv.funcSetAttribute(
+                        fn.ptr, _drv.CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES, limit)
+                self._fast_module = module
+            return self._fast_module
 
     # ---- batched-chain workspace and chunk width ----------------------
 
@@ -3581,8 +3628,8 @@ class CudaSW:
         if device:
             cz = cp.ascontiguousarray(coszen.reshape(ncol))
             # ---- day-columns-only contract (fail closed) ----------------
-            from woof.core.deferred_device_checks import check
-            check(cp.any(~(cz > F(0.0))), _day_verdict)
+            from woof.core.deferred_device_checks import any_set, check
+            check(any_set(~(cz > F(0.0))), _day_verdict)
             dev = lambda a: (cp.ascontiguousarray(a.reshape(ncol))
                              if isinstance(a, cp.ndarray) and a.dtype == cp.float32
                              else cp.asarray(hostf(a)))
@@ -3793,46 +3840,70 @@ class CudaSW:
             # as it left the last.  The six outputs and zincflx are written for
             # every (column, g-point[, level]) before rsw_spc_accum_b
             # reads them.
-            nthr = nc * NGPTSW
-            wk_d = scratch.take("wk", (nthr, SPCVMC_WK_ARRAYS * nl1), f32)
-            wkc_d = scratch.take("wkc", (nthr, SPCVMC_WKC_ARRAYS * nl1),
-                                 np.uint8)
-            zincflx_d = scratch.take("zincflx", (nc, NGPTSW), f32)
-            zouts = [scratch.take(slot, (nc, nl1, NGPTSW), f32)
-                     for slot in SPCVMC_OUT_SLOTS]
-            zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d = zouts
-            self._k("rsw_spcvmc_gpt_b")(
-                ((nthr + 127) // 128,), (128,),
-                (i32(nc), i32(nlayers), self.tab_gpu, self.ngb_gpu,
-                 albdif_d, albdir_d, zcldfmc_d, ztaucmc_d, zasycmc_d,
-                 zomgcmc_d, ztaormc_d, ztaua_d, zasya_d, zomga_d,
-                 cossza_d, adjflux_d, sflux_d, taug_d, taur_d,
-                 zincflx_d, zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d,
-                 wk_d, wkc_d))
-            if _stage_probe is not None:
-                _stage_probe("spcvmc")
-            del (wk_d, wkc_d, zcldfmc_d, ztaucmc_d, ztaormc_d,
-                 zasycmc_d, zomgcmc_d, ztaua_d, zasya_d, zomga_d,
-                 taug_d, taur_d, sflux_d, albdif_d, albdir_d,
-                 adjflux_d, cossza_d, zouts)
+            from woof.core import rrtmg_fast
+            if rrtmg_fast.enabled() and self._fused_sw_ok() and rrtmg_fast.sw_fused_fits(nlayers):
+                # GPUWM_RRTMG_FAST=1 (experimental, opt-in): solver and band sums
+                # in one kernel, one block per column (kernels/rrtmg_fast_sw.cu).
+                acc = {k: scratch.take(k, (nc, nl1), f32)
+                       for k in SPC_ACCUM_SLOTS}
+                self._k("rsw_spcvmc_fused_b")(
+                    (nc,), (128,),
+                    (i32(nc), i32(nlayers), self.tab_gpu, self.ngb_gpu,
+                     albdif_d, albdir_d, zcldfmc_d, ztaucmc_d, zasycmc_d,
+                     zomgcmc_d, ztaormc_d, ztaua_d, zasya_d, zomga_d,
+                     cossza_d, adjflux_d, sflux_d, taug_d, taur_d,
+                     acc["pbbfd"], acc["pbbfu"], acc["pbbcd"], acc["pbbcu"],
+                     acc["pbbfddir"], acc["pbbcddir"],
+                     acc["puvfd"], acc["puvcd"], acc["puvfddir"],
+                     acc["puvcddir"], acc["pnifd"], acc["pnicd"],
+                     acc["pnifddir"], acc["pnicddir"]),
+                    shared_mem=2 * nl1 * NGPTSW * 4)
+                if _stage_probe is not None:
+                    _stage_probe("spcvmc")
+                del (zcldfmc_d, ztaucmc_d, ztaormc_d, zasycmc_d, zomgcmc_d,
+                     ztaua_d, zasya_d, zomga_d, taug_d, taur_d, sflux_d,
+                     albdif_d, albdir_d, adjflux_d, cossza_d)
+            else:
+                nthr = nc * NGPTSW
+                wk_d = scratch.take("wk", (nthr, SPCVMC_WK_ARRAYS * nl1), f32)
+                wkc_d = scratch.take("wkc", (nthr, SPCVMC_WKC_ARRAYS * nl1),
+                                     np.uint8)
+                zincflx_d = scratch.take("zincflx", (nc, NGPTSW), f32)
+                zouts = [scratch.take(slot, (nc, nl1, NGPTSW), f32)
+                         for slot in SPCVMC_OUT_SLOTS]
+                zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d = zouts
+                self._k("rsw_spcvmc_gpt_b")(
+                    ((nthr + 127) // 128,), (128,),
+                    (i32(nc), i32(nlayers), self.tab_gpu, self.ngb_gpu,
+                     albdif_d, albdir_d, zcldfmc_d, ztaucmc_d, zasycmc_d,
+                     zomgcmc_d, ztaormc_d, ztaua_d, zasya_d, zomga_d,
+                     cossza_d, adjflux_d, sflux_d, taug_d, taur_d,
+                     zincflx_d, zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d,
+                     wk_d, wkc_d))
+                if _stage_probe is not None:
+                    _stage_probe("spcvmc")
+                del (wk_d, wkc_d, zcldfmc_d, ztaucmc_d, ztaormc_d,
+                     zasycmc_d, zomgcmc_d, ztaua_d, zasya_d, zomga_d,
+                     taug_d, taur_d, sflux_d, albdif_d, albdir_d,
+                     adjflux_d, cossza_d, zouts)
 
-            # ---- band accumulation + heating rates (rsw_spc_accum_b
-            # sums in registers and stores once per (column, level);
-            # rsw_post_b writes every (column, layer)) -----------------
-            acc = {k: scratch.take(k, (nc, nl1), f32)
-                   for k in SPC_ACCUM_SLOTS}
-            total = nc * nl1
-            self._k("rsw_spc_accum_b")(
-                (nc, (nl1 + 31) // 32), (32,),
-                (i32(nc), i32(nlayers), self.ngb_gpu, zincflx_d,
-                 zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d,
-                 acc["pbbfd"], acc["pbbfu"], acc["pbbcd"], acc["pbbcu"],
-                 acc["pbbfddir"], acc["pbbcddir"],
-                 acc["puvfd"], acc["puvcd"], acc["puvfddir"],
-                 acc["puvcddir"], acc["pnifd"], acc["pnicd"],
-                 acc["pnifddir"], acc["pnicddir"]),
-                shared_mem=6 * 8 * 32 * 4)
-            del zincflx_d, zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d
+                # ---- band accumulation + heating rates (rsw_spc_accum_b
+                # sums in registers and stores once per (column, level);
+                # rsw_post_b writes every (column, layer)) -----------------
+                acc = {k: scratch.take(k, (nc, nl1), f32)
+                       for k in SPC_ACCUM_SLOTS}
+                total = nc * nl1
+                self._k("rsw_spc_accum_b")(
+                    (nc, (nl1 + 31) // 32), (32,),
+                    (i32(nc), i32(nlayers), self.ngb_gpu, zincflx_d,
+                     zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d,
+                     acc["pbbfd"], acc["pbbfu"], acc["pbbcd"], acc["pbbcu"],
+                     acc["pbbfddir"], acc["pbbcddir"],
+                     acc["puvfd"], acc["puvcd"], acc["puvfddir"],
+                     acc["puvcddir"], acc["pnifd"], acc["pnicd"],
+                     acc["pnifddir"], acc["pnicddir"]),
+                    shared_mem=6 * 8 * 32 * 4)
+                del zincflx_d, zcd_d, zcu_d, zfd_d, zfu_d, ztn_d, ztcn_d
 
             swhr_d = scratch.take("swhr", (nc, nlayers), f32)
             swhrc_d = scratch.take("swhrc", (nc, nlayers), f32)

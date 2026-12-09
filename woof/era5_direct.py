@@ -103,7 +103,8 @@ from woof.hrrr_native_static import verified_static_catalog
 from woof.static.build import (build_static_for_domain,
                                 geog_selection_from_catalog)
 from woof.static.terrain_smoothing import selection_carrier_kwargs
-from woof.wrf_direct import export_prepared_wrf
+from woof.wrf_direct import (StockWrfExportUnsupported, export_prepared_wrf,
+                              stock_wrf_export_refused)
 from woof.vertical_contract import validate_explicit_eta_grid
 from woof.vertical_adaptation import (
     adapt_experiment_for_statics,
@@ -561,6 +562,15 @@ def prepare_era5_wrf(
             "domain --source era5` declares geog_root in [case_data] and "
             "needs no flag; this config carries no such declaration.")
     cfg = exp.root.run
+    experimental_dry = (os.environ.get("WOOF_EXPERIMENTAL_DRY_ERA5") == "1"
+                        and not cfg.moist)
+    if experimental_dry and (
+            len(exp.domains) != 1 or not cfg.specified or cfg.moist_cq
+            or any((cfg.mp_physics, cfg.bl_pbl_physics, cfg.sf_sfclay_physics,
+                    cfg.sf_surface_physics, cfg.cu_physics, cfg.ra_physics,
+                    cfg.ra_lw_physics, cfg.ra_sw_physics))):
+        raise ValueError("experimental dry ERA5 preparation requires a single specified "
+                         "domain with moisture coupling and column physics disabled")
     if len(exp.domains) == 1:
         grid = validate_native_lambert_contract(
             exp, paths["wps_namelist"], source_name="ERA5")
@@ -846,7 +856,8 @@ def prepare_era5_wrf(
             source_orography=source_terrain,
             p_top=exp.vertical.p_top, sfcp_to_sfcp=case_policy["sfcp_to_sfcp"],
             preprocess_backend=preprocess,
-            state_backend="preprocess", boundary_only=index != 0)
+            state_backend="preprocess", boundary_only=index != 0,
+            **({"experimental_dry": True} if experimental_dry else {}))
         initialized.state.set_map_coriolis(
             static["MAPFAC_M"], static["MAPFAC_U"], static["MAPFAC_V"],
             static["F"], static["E"], sina=static["SINALPHA"],
@@ -957,6 +968,7 @@ def prepare_era5_wrf(
                              {"water_temperature_overlay": water_overlay_receipt})
     native_source_identity = {
         "adapter": "era5-grib1-direct-v1",
+        **({"experimental_dry": True} if experimental_dry else {}),
         **({"static_highres": static_highres_identity(static_highres)}
            if static_highres is not None else {}),
         "preparation_case_policy": {**case_policy,
@@ -1152,6 +1164,7 @@ def prepare_era5_wrf(
         proof_head = {
             "schema": "gpuwm-era5-direct-wrf-proof-v2",
             "status": "READY_NOT_YET_STOCK_WRF_GATED",
+            **({"stock_wrf_export": "optional"} if experimental_dry else {}),
             "vertical_coordinate": _vertical_coordinate_receipt(
                 exp, vertical_adaptation),
             "forcing_times": [value.isoformat() for value in times],
@@ -1247,11 +1260,17 @@ def prepare_era5_wrf(
         prepared_cache = writer.cache_path
         wrf_output = writer.root / wrf_output.name
         export_started = time.perf_counter()
-        export_receipt = export_prepared_wrf(
-            prepared_cache, static_cache, geometry_receipt, wrf_output,
-            valid_time=times[0],
-            boundary_interval_seconds=boundary_interval_seconds,
-            experiment_config_suite=experiment_config_suite)
+        try:
+            export_receipt = export_prepared_wrf(
+                prepared_cache, static_cache, geometry_receipt, wrf_output,
+                valid_time=times[0],
+                boundary_interval_seconds=boundary_interval_seconds,
+                experiment_config_suite=experiment_config_suite)
+        except StockWrfExportUnsupported as error:
+            if not experimental_dry:
+                raise
+            export_receipt = stock_wrf_export_refused(
+                error, schema="gpuwm-native-direct-wrf-export-v2")
         export_seconds = time.perf_counter() - export_started
         initialization_artifacts = {
             "source_manifest": {
@@ -1279,7 +1298,7 @@ def prepare_era5_wrf(
                     "path": f"{wrf_output.name}/{name}",
                     **details,
                 }
-                for name, details in export_receipt["files"].items()
+                for name, details in export_receipt.get("files", {}).items()
             },
         }
         verify_overlay_sequence(snapshots)

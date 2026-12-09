@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,16 @@ MERGE_GAP_KM = 75.0
 #: cell of the transition, not a region of its own.
 MIN_REGION_SHARE = 0.02
 MIN_REGION_CELLS = 40
+#: A mesh whose coarsest cell is within this factor of its finest is quasi-uniform: it has no fine region, and every
+#: cell is one region (the whole globe). The quasi-uniform x1 meshes run 1.23 (x1.40962, 120 km), 1.26 (x1.163842,
+#: 60 km), 1.30 (x1.655362, 30 km) and 1.35 (x1.2621442, 15 km) from their pentagons to their coarsest cells; a
+#: refined mesh is at least 2.
+#:
+#: THE BREAKAGE THIS PREVENTS (hex 0.7.6, 8 Dec 2026, gfs_v17 at 60 km): the plateau rule (CORE_FACTOR of the finest)
+#: split the 60 km globe's cells near its 12 pentagons into 12 "fine regions", so a plain `woof hex render` (window
+#: `mesh`) rendered a 6,700 km North Pacific box in place of the globe, and whole-globe maps were centred on 175 W; the
+#: 120 km globe, at 1.23, rendered the whole sphere.
+UNIFORM_FACTOR = 1.5
 _EARTH_KM = 6371.229
 
 
@@ -91,7 +102,38 @@ def _box(xyz, spacing_km) -> dict[str, float]:
 
 
 def _components(refined, cells_on_cell, n_edges):
-    """Labels of the refined cells' connected regions (cells joined through cellsOnCell), -1 elsewhere."""
+    """Labels of the refined cells' connected regions (cells joined through cellsOnCell), -1 elsewhere: each region is
+    labelled by its lowest cell index.
+
+    THE COST THIS REMOVES (North America 3 km, 13.4 M cells, products door, 30 Nov 2026): the labels were found by
+    passing each cell's lowest label to its neighbours over the whole mesh until nothing moved, one numpy pass of
+    13.4 M x 10 gathers per step, as many passes as the refined region is cells across: the door sat over 6 minutes
+    on one core before its converter started. scipy's connected components (one linear pass in C) gives the same
+    regions; each is then named by its lowest cell, as before, so every window, view and point is unchanged.
+    """
+    import numpy as np
+
+    try:
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import connected_components
+    except ImportError:
+        return _components_by_passes(refined, cells_on_cell, n_edges)
+    refined = np.asarray(refined, dtype=bool)
+    count = refined.size
+    neighbours = np.asarray(cells_on_cell, dtype=np.int64) - 1
+    slots = np.arange(neighbours.shape[1])[None, :] < np.asarray(n_edges)[:, None]
+    joined = slots & (neighbours >= 0) & (neighbours < count) & refined[:, None]
+    joined &= refined[np.where(joined, neighbours, 0)]
+    rows = np.broadcast_to(np.arange(count, dtype=np.int64)[:, None], neighbours.shape)[joined]
+    graph = csr_matrix((np.ones(rows.size, dtype=np.int8), (rows, neighbours[joined])), shape=(count, count))
+    _, component = connected_components(graph, directed=True, connection='weak')
+    # np.unique's first index of each component is its lowest cell.
+    _, lowest = np.unique(component, return_index=True)
+    return np.where(refined, lowest[component], -1)
+
+
+def _components_by_passes(refined, cells_on_cell, n_edges):
+    """``_components`` without scipy: lowest labels passed between neighbours until nothing moves."""
     import numpy as np
 
     count = refined.size
@@ -121,13 +163,19 @@ def regions_from_arrays(lat, lon, spacing_km, cells_on_cell, n_edges) -> list[di
 
     spacing_km = np.asarray(spacing_km, dtype=np.float64)
     finest = float(spacing_km.min())
-    refined = spacing_km <= CORE_FACTOR * finest
+    if float(spacing_km.max()) <= UNIFORM_FACTOR * finest:
+        refined = np.ones(spacing_km.shape, dtype=bool)  # quasi-uniform: one region, the whole mesh
+    else:
+        refined = spacing_km <= CORE_FACTOR * finest
     labels = _components(refined, cells_on_cell, n_edges)
     xyz = _unit(np.asarray(lat, dtype=np.float64), np.asarray(lon, dtype=np.float64))
     total = int(refined.sum())
     groups = []
-    for label in np.unique(labels[labels >= 0]):
-        members = np.flatnonzero(labels == label)
+    # Each region's cells in ascending order, regions by label: one stable sort, not a scan of the mesh per region.
+    inside = np.flatnonzero(labels >= 0)
+    order = inside[np.argsort(labels[inside], kind='stable')]
+    _, starts = np.unique(labels[order], return_index=True)
+    for members in np.split(order, starts[1:]) if order.size else ():
         if members.size < max(MIN_REGION_CELLS, MIN_REGION_SHARE * total) and members.size != total:
             continue
         groups.append(members)
@@ -178,6 +226,9 @@ def regions_from_arrays(lat, lon, spacing_km, cells_on_cell, n_edges) -> list[di
                             "lon": round((math.degrees(float(lon[nearest])) + 540.0) % 360.0 - 180.0, 4)},
         })
     return regions
+
+
+_REGIONS_LOCK = threading.Lock()
 
 
 @lru_cache(maxsize=8)
@@ -276,7 +327,9 @@ def mesh_regions(mesh: str | Path | None) -> list[dict[str, Any]] | None:
         return None
     try:
         stat = os.stat(mesh)
-        regions = [dict(r) for r in _regions_cached(str(Path(mesh).resolve()), stat.st_size, stat.st_mtime_ns)]
+        # Views drawn side by side ask at once: one computes, the rest take its cached answer.
+        with _REGIONS_LOCK:
+            regions = [dict(r) for r in _regions_cached(str(Path(mesh).resolve()), stat.st_size, stat.st_mtime_ns)]
     except (OSError, KeyError, IndexError, ValueError, ImportError, RuntimeError):
         return None
     spec_path = Path(mesh).resolve().parent / SPEC_BESIDE_GRID

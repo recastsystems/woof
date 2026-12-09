@@ -133,6 +133,8 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     # of the engine wheel): woof pins both `==` and woof.kernel_aot resolves
     # its default packs through them.
     "gpuwm_kernels": ("gpuwm-kernels",),
+    # (1.2.3) WOOF-RDA, the `rda` extra: its own distribution, reached through the optional `woof rda` door
+    "woof_rda": ("recast-woof-rda",),
     "gpuwm_kernels_startup": ("gpuwm-kernels-startup",),
     # NO public distribution provides this: the site's storm-tracker hook,
     # imported only under WOOF_TC_TRACKER -- see _OPTIONAL_BY_DESIGN.
@@ -155,6 +157,8 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     "cdsapi": ("cdsapi",),
     # (WOOF 1.1.6) the rapidgzip command the hex global door runs (_GENERATED_SOURCE_CONSUMERS)
     "rapidgzip": ("rapidgzip",),
+    # (WOOF 1.2.3) hex 0.7.6's ERA5 climatology rows decode their chunks with numcodecs (a gpuwm-hex dependency)
+    "numcodecs": ("numcodecs",),
     # (WOOF 1.1.7) the derivative recorder's CUPTI library and CUDA headers (_GENERATED_SOURCE_CONSUMERS)
     "libcupti": ("nvidia-cuda-cupti",),
     "cuda_crt_headers": ("nvidia-cuda-crt",),
@@ -241,6 +245,13 @@ _CONSTRAINTS: dict[str, tuple[str, str]] = {
 #: the named file still contains the named import, so deleting the consumer
 #: still trips the gate.
 _GENERATED_SOURCE_CONSUMERS: dict[str, tuple[str, str, str]] = {
+    "woof_rda": (
+        "woof/components.py",
+        '"rda": ("woof_rda", "woof_rda.cli", "main",',
+        "(WOOF 1.2.3) the `rda` extra installs recast-woof-rda; woof.components lists and dispatches the "
+        "`woof rda` door only when importlib.util.find_spec('woof_rda') finds it, and imports woof_rda.cli by "
+        "name (importlib.import_module), as it does woof.hex.cli, so no import statement names it.",
+    ),
     "rapidgzip": (
         "woof/hex/global_door.py",
         'shutil.which("rapidgzip")',
@@ -999,6 +1010,9 @@ def test_all_covers_every_extra_a_forecast_user_needs(declaration, pyproject):
                      "multi-host WOOF-HEX-A forecasts; a single-card forecast never "
                      "loads it, and a run that needs it refuses by name.",
         "nccl-cu13": "(WOOF 1.2.0) the CUDA 13 NCCL wheel, for [nccl-cu12]'s reason.",
+        "rda": "(WOOF 1.2.3) WOOF-RDA, rapid data assimilation on GPUs: experimental and off by default, "
+               "its own distribution (recast-woof-rda) and its own door; [all] is the forecast install and "
+               "must not add a door or change `woof --help` (docs/rda.md).",
         "multihost": "(WOOF 1.2.0) ranks on several machines (NCCL), for "
                      "[nccl-cu12]'s reason.",
         "hydro-conus": "the LGPL-2.1+ 7z decoder for the CONUS NHDPlus hydro "

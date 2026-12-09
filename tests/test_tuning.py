@@ -15,8 +15,12 @@ def spec():
 
 def test_reference_product_and_leaking_split_refuse():
     value = spec()
-    value["product"] = "hrrr-exact"
-    with pytest.raises(ValueError, match="reference-code"):
+    value["product"] = "hrrr-exact"          # a tuned variant of any product runs
+    tuning.validate_spec(value)
+    value["member_count"] = 40                # any count past the old 24
+    tuning.validate_spec(value)
+    value["member_count"] = 3
+    with pytest.raises(ValueError, match="at least 4"):
         tuning.validate_spec(value)
     value = spec()
     value["heldout_days"][0] = value["train_days"][0]

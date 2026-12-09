@@ -474,7 +474,9 @@ class GfsV17Host:
         if self._rad is None:
             from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
             rad_dir = ensure_radiation_data_dir(self.radiation_data, year=valid.year)
-            self._rad = GfsRadiation(self.nlev, precision=prec, data_dir=rad_dir)
+            from woof.core import gfs_v17_lid   # WOOF_GFS_V17_RAD_LID_LAYERS (experimental; off: GfsRadiation as is)
+            self._rad = gfs_v17_lid.build(GfsRadiation, self.nlev, numerics=self.numerics, precision=prec,
+                                          data_dir=rad_dir)
             self._rad_inputs = GfsRadiationInputs(cp.asnumpy(f["latitude"]), cp.asnumpy(f["longitude"]),
                                                   self._rad.dir, fast=(prec == "single"))
         rad, inp = self._rad, self._rad_inputs

@@ -204,15 +204,18 @@ if BATON:
                 ST["pending"][r] = ST["pending"].get(r, 0) + 1
         return _orig_submit(self, fn, *args, **kwargs)
 
-    def _run(self, ctx):
+    def _run(self, *args, **kwargs):
         r = rank_of()
         if r is None:
-            return _orig_run(self, ctx)
+            return _orig_run(self, *args, **kwargs)
         take(r, from_pending=True, where="task")
         try:
-            return _orig_run(self, ctx)
+            return _orig_run(self, *args, **kwargs)
         finally:
-            self.task = None   # drop the task's references (and any CuPy blocks) while this rank still holds the baton
+            if hasattr(self, "task"):
+                self.task = None   # drop the task's references (and any CuPy blocks) while this rank still holds the baton
+            elif hasattr(self, "fn"):
+                self.fn = self.args = self.kwargs = None
             give(r)
     _cft.ThreadPoolExecutor.submit = _submit
     _cft._WorkItem.run = _run

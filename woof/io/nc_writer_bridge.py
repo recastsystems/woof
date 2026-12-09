@@ -57,6 +57,7 @@ from __future__ import annotations
 import ctypes
 import os
 from pathlib import Path
+import threading
 from typing import Final
 
 import numpy as np
@@ -216,6 +217,13 @@ def resolve_ncwrite_bridge() -> Path:
 
 
 _LIBRARY: ctypes.CDLL | None = None
+#: One loader at a time.  Two threads that both found ``_LIBRARY`` unset
+#: each opened and bound their own handle and the second replaced the
+#: first, so a schema the first thread had already defined was refused
+#: mid-write ("this schema was defined on a netcdf-writer library that has
+#: since been replaced by a rebuild"): ensemble members in one process,
+#: each on its own thread, writing their first history frame together.
+_LOAD_LOCK = threading.RLock()
 
 
 def unavailable_reason() -> str | None:
@@ -231,9 +239,16 @@ def unavailable_reason() -> str | None:
 def load() -> ctypes.CDLL:
     """Load the library once and bind every signature."""
 
-    global _LIBRARY
     if _LIBRARY is not None:
         return _LIBRARY
+    with _LOAD_LOCK:
+        if _LIBRARY is not None:
+            return _LIBRARY
+        return _load_locked()
+
+
+def _load_locked() -> ctypes.CDLL:
+    global _LIBRARY
     path = resolve_ncwrite_bridge()
     library = ctypes.CDLL(str(path))
 

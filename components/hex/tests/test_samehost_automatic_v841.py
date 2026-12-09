@@ -155,6 +155,8 @@ def test_resident_admission_names_cells_device_and_out_of_memory(monkeypatch):
             getDeviceProperties=lambda device: {"major": 12, "minor": 0, "name": b"capacity fixture",
                                                 "multiProcessorCount": 170})))
     monkeypatch.setitem(sys.modules, "cupy", cp)
+    monkeypatch.setattr("woof.hex.samehost_admission.cuda_card_memory",
+                        lambda cp, devices: {0: cp.cuda.runtime.memGetInfo()})
     monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
     monkeypatch.delenv("WOOF_HEX_NO_LOCAL_GPU", raising=False)
     door = SimpleNamespace(_SuppliedRow=type("Supplied", (), {}), request_configuration=lambda request: "global")
@@ -176,6 +178,8 @@ def test_resident_admission_prices_the_measured_thread_capacity(monkeypatch):
             getDeviceProperties=lambda device: {"major": 12, "minor": 0, "name": b"capacity fixture",
                 "multiProcessorCount": 188})))
     monkeypatch.setitem(sys.modules, "cupy", cp)
+    monkeypatch.setattr("woof.hex.samehost_admission.cuda_card_memory",
+                        lambda cp, devices: {0: cp.cuda.runtime.memGetInfo()})
     monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
     monkeypatch.delenv("WOOF_HEX_NO_LOCAL_GPU", raising=False)
     request = SimpleNamespace(cells=40962, mesh="capacity-fixture", model=None,
@@ -213,6 +217,8 @@ def test_single_rank_stochastic_array_floor_is_enforced_before_construction(monk
             getDeviceProperties=lambda device: {'major':12, 'minor':0, 'name':b'capacity fixture',
                                                 'multiProcessorCount':170})))
     monkeypatch.setitem(sys.modules, 'cupy', cp)
+    monkeypatch.setattr("woof.hex.samehost_admission.cuda_card_memory",
+                        lambda cp, devices: {0: cp.cuda.runtime.memGetInfo()})
     monkeypatch.delenv('GPUWM_NO_LOCAL_GPU', raising=False)
     monkeypatch.delenv('WOOF_HEX_NO_LOCAL_GPU', raising=False)
     request = SimpleNamespace(cells=40962, mesh='capacity-fixture', model=None,
@@ -248,6 +254,8 @@ def test_process_admission_refuses_the_budget_that_failed_at_hour_17(monkeypatch
             getDeviceProperties=lambda device: {"major":12, "minor":0,
                 "name":b"capacity fixture", "multiProcessorCount":170})))
     monkeypatch.setitem(sys.modules, "cupy", cp)
+    monkeypatch.setattr("woof.hex.samehost_admission.cuda_card_memory",
+                        lambda cp, devices: {0: cp.cuda.runtime.memGetInfo()})
     monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
     monkeypatch.delenv("WOOF_HEX_NO_LOCAL_GPU", raising=False)
     monkeypatch.setattr(door, "request_configuration", lambda request: "global")

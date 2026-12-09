@@ -29,7 +29,7 @@ The two questions, and why they are not the same question:
     one, so the wizard refuses exactly what the preparation would refuse and
     can name the offending point in the source's coordinates.
 
-Two declared families cover every regional product woof ships a profile
+Four declared families cover every regional product woof ships a profile
 for, and neither is a per-model code path:
 
 ``RegularLatLonWindow``
@@ -45,6 +45,12 @@ for, and neither is a per-model code path:
     the grid rectangle, latitude is monotone in projected distance from the
     pole point and longitude in angle around it, so every lat/lon extreme
     over the convex rectangle is attained on its boundary.
+
+``PolarStereographicWindow`` and ``MercatorWindow``
+    The RRFS Alaska (GRIB2 GDT 3.20) and Hawaii / Puerto Rico (GDT 3.10)
+    grids: the same exact membership, walked through the WPS
+    transcriptions of those projections (:mod:`woof.static.projection`).
+    Their envelope is the boundary ring's, widened to a pole the grid holds.
 
 A source with no window declared is GLOBAL -- it reaches every target, and
 the front doors apply no coverage bound at all.
@@ -241,12 +247,180 @@ class LambertGridWindow:
                 f"stand_lon {self.stand_lon:g}")
 
 
+class _DeclaredProjectedWindow:
+    """Membership, envelope and wording shared by the polar and Mercator
+    windows: both are a declared mass grid walked through the WPS
+    transcription of their projection (:mod:`woof.static.projection`),
+    one-based, first point at (1, 1), exactly as :class:`LambertGridWindow`.
+    """
+
+    def _ij(self, latitude, longitude):
+        x, y = self.grid().latlon_to_ij(
+            np.asarray(latitude, dtype=np.float64),
+            np.asarray(longitude, dtype=np.float64))
+        return np.asarray(x, dtype=np.float64), np.asarray(y, dtype=np.float64)
+
+    def outside(self, latitude, longitude) -> np.ndarray:
+        x, y = self._ij(latitude, longitude)
+        inside = (np.isfinite(x) & np.isfinite(y)
+                  & (x >= 1.0) & (x <= float(self.nx))
+                  & (y >= 1.0) & (y <= float(self.ny)))
+        return ~inside
+
+    def _ring(self):
+        i = np.arange(1, int(self.nx) + 1, dtype=np.float64)
+        j = np.arange(1, int(self.ny) + 1, dtype=np.float64)
+        ring_x = np.concatenate((i, i, np.full(j.size, 1.0),
+                                 np.full(j.size, float(self.nx))))
+        ring_y = np.concatenate((np.full(i.size, 1.0),
+                                 np.full(i.size, float(self.ny)), j, j))
+        return self.grid().ij_to_latlon(ring_x, ring_y)
+
+    def envelope(self) -> tuple[float, float, float, float]:
+        latitude, longitude = self._ring()
+        if not (np.isfinite(latitude).all() and np.isfinite(longitude).all()):
+            raise ValueError(
+                f"the declared {self.nx}x{self.ny} {self.family_words} coverage "
+                "window produced a non-finite envelope")
+        south, north = float(latitude.min()), float(latitude.max())
+        # A grid that holds its pole reaches it: the boundary ring alone
+        # would stop short of it.  (Mercator's poles lie at infinity.)
+        for pole in self._poles():
+            if not bool(self.outside(pole, 0.0)):
+                south, north = min(south, pole), max(north, pole)
+        return (south, float(longitude.min()), north, float(longitude.max()))
+
+    def locate(self, latitude: float, longitude: float) -> str:
+        x, y = self._ij(float(latitude), float(longitude))
+        return (f"maps to source index x={float(x) - 1.0:.3f} "
+                f"y={float(y) - 1.0:.3f}, and the source covers "
+                f"x=0..{self.nx - 1} y=0..{self.ny - 1} "
+                f"({self.describe()})")
+
+    def centre(self) -> tuple[float, float]:
+        latitude, longitude = self.grid().ij_to_latlon(
+            0.5 * (1.0 + float(self.nx)), 0.5 * (1.0 + float(self.ny)))
+        return (float(latitude), float(((float(longitude) + 180.0) % 360.0)
+                                       - 180.0))
+
+    def _check(self) -> None:
+        if self.nx < 2 or self.ny < 2:
+            raise ValueError(
+                f"a {self.family_words} coverage window needs at least a 2x2 "
+                f"mass grid; got {self.nx}x{self.ny}")
+        if not self.dx_m > 0.0 or not self.earth_radius_m > 0.0:
+            raise ValueError(
+                f"a {self.family_words} coverage window needs a positive grid "
+                f"spacing and earth radius; got dx {self.dx_m} m on radius "
+                f"{self.earth_radius_m} m")
+
+
+def _signed(longitude: float) -> float:
+    return ((float(longitude) + 180.0) % 360.0) - 180.0
+
+
+@dataclass(frozen=True)
+class PolarStereographicWindow(_DeclaredProjectedWindow):
+    """A polar-stereographic product's grid (GRIB2 GDT 3.20), as its
+    Section 3 declares it: ``lat1``/``lon1`` the first grid point,
+    ``nx``/``ny`` the mass counts, ``dx_m`` the spacing true at ``lad``
+    (LaD), ``lov`` the longitude parallel to +y (LoV).  The hemisphere is the
+    sign of ``lad``.  The spacing is rescaled onto WPS's 6,370 km sphere, as
+    :class:`LambertGridWindow` does, which leaves the geometry the GRIB
+    sphere's.  RRFS Alaska (1649 x 1105 at 2976 m, LaD 60N, LoV 210E).
+    """
+
+    nx: int
+    ny: int
+    lat1: float
+    lon1: float
+    dx_m: float
+    lad: float
+    lov: float
+    earth_radius_m: float = GRIB_SPHERICAL_EARTH_RADIUS_M
+
+    family_words = "polar-stereographic"
+
+    def _poles(self) -> tuple[float, ...]:
+        return (90.0 if self.lad > 0.0 else -90.0,)
+
+    def __post_init__(self) -> None:
+        self._check()
+        if self.lad == 0.0 or abs(self.lad) > 90.0:
+            raise ValueError(
+                "a polar-stereographic coverage window needs its true latitude "
+                f"(LaD) off the equator; got {self.lad}")
+
+    def grid(self):
+        from woof.static.projection import EARTH_RADIUS_M, PolarStereoGrid
+
+        scaled = float(self.dx_m) * EARTH_RADIUS_M / float(self.earth_radius_m)
+        return PolarStereoGrid(
+            ref_lat=float(self.lat1), ref_lon=_signed(self.lon1),
+            truelat1=float(self.lad), truelat2=float(self.lad),
+            stand_lon=_signed(self.lov), dx=scaled, dy=scaled,
+            e_we=int(self.nx) + 1, e_sn=int(self.ny) + 1,
+            known_x=1.0, known_y=1.0)
+
+    def describe(self) -> str:
+        return (f"{self.nx}x{self.ny} polar-stereographic grid at "
+                f"{self.dx_m:g} m, true at {self.lad:g}, LoV {self.lov:g}")
+
+
+@dataclass(frozen=True)
+class MercatorWindow(_DeclaredProjectedWindow):
+    """A Mercator product's grid (GRIB2 GDT 3.10), as its Section 3 declares
+    it: ``lat1``/``lon1`` the first grid point, ``nx``/``ny`` the mass
+    counts, ``dx_m`` the spacing (Di = Dj) true at ``lad`` (LaD).  The grid's
+    orientation is 0 (i along the equator), the only one the WPS
+    transcription draws.  RRFS Hawaii (321 x 225) and Puerto Rico
+    (544 x 310), both 2.5 km true at 20N.
+    """
+
+    nx: int
+    ny: int
+    lat1: float
+    lon1: float
+    dx_m: float
+    lad: float
+    earth_radius_m: float = GRIB_SPHERICAL_EARTH_RADIUS_M
+
+    family_words = "Mercator"
+
+    def _poles(self) -> tuple[float, ...]:
+        return ()
+
+    def __post_init__(self) -> None:
+        self._check()
+        if not abs(self.lad) < 90.0:
+            raise ValueError(
+                f"a Mercator coverage window needs its true latitude (LaD) "
+                f"off the poles; got {self.lad}")
+
+    def grid(self):
+        from woof.static.projection import EARTH_RADIUS_M, MercatorGrid
+
+        scaled = float(self.dx_m) * EARTH_RADIUS_M / float(self.earth_radius_m)
+        return MercatorGrid(
+            ref_lat=float(self.lat1), ref_lon=_signed(self.lon1),
+            truelat1=float(self.lad), truelat2=float(self.lad),
+            stand_lon=_signed(self.lon1), dx=scaled, dy=scaled,
+            e_we=int(self.nx) + 1, e_sn=int(self.ny) + 1,
+            known_x=1.0, known_y=1.0)
+
+    def describe(self) -> str:
+        return (f"{self.nx}x{self.ny} Mercator grid at {self.dx_m:g} m, "
+                f"true at {self.lad:g}")
+
+
 #: Every declared coverage-window family.  A registry row may name one of
 #: these or nothing at all; the registry refuses anything else BY TYPE at
 #: import, rather than discovering it at plan time.
-COVERAGE_WINDOW_TYPES = (RegularLatLonWindow, LambertGridWindow)
+COVERAGE_WINDOW_TYPES = (RegularLatLonWindow, LambertGridWindow,
+                         PolarStereographicWindow, MercatorWindow)
 
-CoverageWindow = RegularLatLonWindow | LambertGridWindow
+CoverageWindow = (RegularLatLonWindow | LambertGridWindow
+                  | PolarStereographicWindow | MercatorWindow)
 
 
 def window_envelope(window: CoverageWindow | None

@@ -38,20 +38,33 @@ def test_strict_numerics_refuses_a_named_mixed_and_ignores_the_word(monkeypatch)
     assert tempo_math.SELECTED == "default" and not tempo_math.mixed_selected()
 
 
-def test_mixed_is_refused_by_name_on_hex_tempo_and_the_word_does_not_reach_it(monkeypatch):
-    """MIXED_REFUSAL: the guardrailed column wrote NaN reflectivity on 3 km hrrrv5 (27 Nov). Named, it is refused;
-    the word alone leaves hex's column at its default and stays set for the engine's tempo_edmf TEMPO."""
+def test_fast_numerics_installs_the_selection_and_the_engine_word(monkeypatch):
+    """Named, mixed selects hex's guardrailed column and sets the word the engine's tempo_edmf TEMPO reads."""
     import os
     from woof.hex import numerics
     monkeypatch.setattr(numerics, "mode", lambda: "fast")
-    with pytest.raises(tempo_math.TempoMathRefusal, match="NaN"):
-        tempo_math.configure(None, {"config_tempo_math": "mixed"})
-    monkeypatch.setenv(tempo_math.WORD, "1")
     tempo_math.configure(None, {})
-    assert not tempo_math.mixed_selected() and os.environ[tempo_math.WORD] == "1"
+    assert not tempo_math.mixed_selected() and not tempo_math.exact_selected()
+    tempo_math.configure(None, {"config_tempo_math": "mixed"})
+    assert tempo_math.mixed_selected() and os.environ[tempo_math.WORD] == "1"
     tempo_math.configure(None, {"config_tempo_math": "exact"})
     assert tempo_math.exact_selected() and not tempo_math.mixed_selected()
     assert os.environ[tempo_math.WORD] == "0" and os.environ["WOOF_TEMPO_FAST_FLOAT"] == "0"
+    tempo_math.configure(None, {"config_tempo_math": "default"})
+    assert not tempo_math.mixed_selected()
+
+
+@pytest.mark.parametrize("version", ["v3.2.5", "v3.0.3"])
+def test_the_binary64_maths_go_in_before_the_generic_pow(version):
+    """THE BREAKAGE THIS PREVENTS: with tempo_pow(double, double) declared after the fast column's generic
+    tempo_pow template, a (double, float) call in a promoted routine (reflectivity_10cm's rain and graupel
+    intercepts) recursed into the template without end and NVRTC deleted it: NaN refl10cm on 3 km hrrrv5."""
+    mixed = tempo_math.apply_mixed_guardrails(_fast_columns()[version])
+    generic = mixed.index(tempo_math._GENERIC_POW)
+    for decl in ("TEMPO_HD double tempo_pow(double x, double y)", "TEMPO_HD double tempo_exp(double x)",
+                 "TEMPO_HD double tempo_log10(double x)", "TEMPO_HD double tempo_pow_with_d("):
+        assert 0 <= mixed.index(decl) < generic, decl
+    assert mixed.count(tempo_math._GENERIC_POW) == 1
 
 
 def _fast_columns():
@@ -80,6 +93,8 @@ def test_the_guardrails_promote_the_sensitive_routines(version):
 def test_a_drifted_column_is_refused_by_name():
     with pytest.raises(ValueError, match="tempo_gamma anchor"):
         tempo_math.apply_mixed_guardrails("TEMPO_HD float tempo_gamma(float x) { return tgammaf(x); }\n")
+    with pytest.raises(ValueError, match="generic tempo_pow template"):
+        tempo_math.apply_mixed_guardrails("TEMPO_HD float tempo_gamma(float x) {return tgammaf(x);}\n")
 
 
 def test_the_default_and_exact_sources_carry_no_mixed_text(monkeypatch):

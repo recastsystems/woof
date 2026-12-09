@@ -26,9 +26,10 @@ def test_geography_finding_tracks_missing_partial_and_complete_archives(tmp_path
     assert doctor.check_geography()[0].status == doctor.VERIFIED
 
 
-def test_a_fresh_install_doctor_exits_zero_and_names_the_geography_fetch(tmp_path, monkeypatch, capsys):
-    """WOOF 1.2.0's first run from PyPI: `woof hex doctor` exited 1 ('1 required item(s) missing: WPS_GEOG') on a
-    fresh install, before `woof fetch-geog --datasets mesh` had run.  The geography alone no longer sets the exit."""
+def test_a_fresh_install_doctor_exits_zero_and_names_the_geography_fetch(tmp_path, monkeypatch):
+    """woof hex 0.7.1 from PyPI into an empty home: `woof hex doctor` exited 1 naming one required item, the
+    unstaged geography, before `woof fetch-geog --datasets mesh` had run.  The geography alone no longer sets the
+    exit code, and the report names the command."""
     monkeypatch.setattr(rustwx_static, "geog_root_candidates", lambda: (tmp_path / "geog",))
     findings = doctor.check_geography()
     report = doctor.render(findings, explain=False)

@@ -86,22 +86,6 @@
     "status": "unresolved"
    },
    {
-    "call_sha256": "12473d5cc821333a6f1ff8a8f58c34f79cefaa5f36bfcf41b823cc6319a0fb82",
-    "constructor": "RawModule",
-    "factory": "__init__",
-    "factory_sha256": "966a8e5811d521312d4b346434c4d9be6934350cfaa2d9d35a58d2a6975515cb",
-    "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
-    "status": "unresolved"
-   },
-   {
-    "call_sha256": "12473d5cc821333a6f1ff8a8f58c34f79cefaa5f36bfcf41b823cc6319a0fb82",
-    "constructor": "RawModule",
-    "factory": "__init__",
-    "factory_sha256": "a50747df376159099a658552114ffac8a867eab935533ef84a16e8dd53b6b8c9",
-    "file": "woof/ad/tempo_gfs/runtime.py",
-    "status": "unresolved"
-   },
-   {
     "call_sha256": "128448711859c3c6e1ccb0c6d6b8781bd54ca6f90e9f6bdc098674f62386b13f",
     "constructor": "RawKernel",
     "factory": "_validation_batch_kernel",
@@ -209,7 +193,7 @@
     "call_sha256": "1d0d937da06a6808c7ad9d4a73092f139cac04cc62f0dbea598ed7d7a0a44802",
     "constructor": "RawModule",
     "factory": "__post_init__",
-    "factory_sha256": "a1939da36cff5b04f11455c11c96f2f40e9e37b2eb48b9af9b29642b49959814",
+    "factory_sha256": "109ecaff5d0beed8d8e06ea318d6de3a9fe181782f93fcdc1f03f9ae61d61abd",
     "file": "woof/ad/gfs_v17/radiation/twin.py",
     "status": "unresolved"
    },
@@ -281,7 +265,7 @@
     "call_sha256": "2ba7cb81159204a6c02d961481523d54d3f86e2bef7da48ef717c3c7b12032aa",
     "constructor": "ElementwiseKernel",
     "factory": "_mp_zero_out_kernel",
-    "factory_sha256": "4210bea9c40ae31b152edffcf129ee80fc8ee2acddaf8b804c77c49228262900",
+    "factory_sha256": "99b732a5f3c5ebcc37cf1d6e0af3a42302ca8b913496480cf01e194619a8d09f",
     "file": "woof/core/microphysics.py",
     "status": "unresolved"
    },
@@ -393,7 +377,7 @@
     "call_sha256": "37881c729e420089c69ce148522a221aa377f85c9859b3682246bf6d9b7d85ed",
     "constructor": "RawModule",
     "factory": "_load_keps_register_limited",
-    "factory_sha256": "39d9acf1b25f101ccccd341c45b28a4eac2e332d17ecffcb1735790346bbb8df",
+    "factory_sha256": "6ba4972bf1acd0b5ef64b0c2744dc27c9f9d1022b1ebd7d9a5e60c8299dbe887",
     "file": "woof/core/kernels/__init__.py",
     "status": "unresolved"
    },
@@ -425,7 +409,7 @@
     "call_sha256": "3957e371b27af5f861015dfe55fbd992cc94ff675a63b7fc7e6ed4f510d7dbce",
     "constructor": "RawModule",
     "factory": "__post_init__",
-    "factory_sha256": "acf13573e9b9fe1533ad7e732f095e789545181c134369a4b894f1c6b147b4ac",
+    "factory_sha256": "5d78dcef85755651895d29bc3f804b6cbc95e7d01953a5aeaab543ce2b779459",
     "file": "woof/core/gfs_radiation.py",
     "status": "unresolved"
    },
@@ -483,6 +467,14 @@
     "factory": "_phy_prep_heights_kernel",
     "factory_sha256": "4f9a99ee25bf9edeabe75e5f082af8c55a812f26627e7278fa35a03f4d0a3137",
     "file": "woof/core/physics.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "40406b41e53782eb631b56401751c6b05dbbad31286b48143b79529502cb506a",
+    "constructor": "compile_using_nvrtc",
+    "factory": "_fast",
+    "factory_sha256": "7e99323ea389ef9365e95290090265b495ad73757cac0793026d9cd25d67ccd5",
+    "file": "woof/core/rrtmg_sw.py",
     "status": "unresolved"
    },
    {
@@ -556,6 +548,14 @@
     "factory_sha256": "2e5a722b85984d060df8fefb01fadf0d6c7cfc0a5517bae4750ce846b6158f51",
     "file": "woof/core/surface_ocean.py",
     "status": "unresolved"
+   },
+   {
+    "call_sha256": "4f3b14d977c2032845b7779caf46d3d3a7c7e80dcb9cb8809bba8d1373ebb079",
+    "constructor": "RawModule",
+    "factory": "_mp28_axpy_kernel",
+    "factory_sha256": "25088bbff55584ff87e4a3f6976c1da03aa94fbf69535cbcf3e00b215335b873",
+    "file": "woof/core/microphysics_aerosol.py",
+    "status": "resolved_literal"
    },
    {
     "call_sha256": "4fddffc13ab5430eeab76b55f587a2a83628122d71c874edb930a080478d7f9d",
@@ -646,14 +646,6 @@
     "status": "resolved_literal"
    },
    {
-    "call_sha256": "5b7e4ade979d408b9bf56f5e03fabac66c8c5ad427b00c1b7e430d8739e7664c",
-    "constructor": "compile_using_nvrtc",
-    "factory": "_module",
-    "factory_sha256": "0995a161f80919defaf4b04ee2c53005c72963160b10ab31819ec223505c8849",
-    "file": "woof/core/wsm_family.py",
-    "status": "unresolved"
-   },
-   {
     "call_sha256": "5bcc75a23f4e8d0e783b4c05f8fa18778c701ec833d6b5e50df074963bd06769",
     "constructor": "ElementwiseKernel",
     "factory": "_smoke_vd_kernel",
@@ -694,11 +686,27 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "642b4b36f3b36559d44abcb803b49ffaff3162747c85941597d8a4dec45eb733",
+    "constructor": "RawKernel",
+    "factory": "any_set",
+    "factory_sha256": "0a4287cd1d2079ac8d43f2ba98beed24d6b49c247b012265a7ab225e5cb45042",
+    "file": "woof/core/deferred_device_checks.py",
+    "status": "resolved_literal"
+   },
+   {
     "call_sha256": "6437704ec5ff7f94fb7fdedb9078b91eba7e33c7d857c3e7e0daab9bef7534d2",
     "constructor": "RawModule",
     "factory": "_factored_sw_beam_mod",
     "factory_sha256": "d65d28828a0bdc5b321429fc5c7a3f7ee5e5fec1983f410a788d24132effeefc",
     "file": "woof/ad/gfs_v17/radiation/step.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "6437704ec5ff7f94fb7fdedb9078b91eba7e33c7d857c3e7e0daab9bef7534d2",
+    "constructor": "RawModule",
+    "factory": "_function",
+    "factory_sha256": "c0febad6f8447dbd0bffea78377d83f2f55c40266b230cff14fd4892480d88d9",
+    "file": "woof/ad/regional/smag_branches.py",
     "status": "unresolved"
    },
    {
@@ -806,6 +814,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "6bce900a840148df903371271517b9eaa03584d8ac82f30a91c8b246979c59e8",
+    "constructor": "compile_using_nvrtc",
+    "factory": "_gpu_module_fast",
+    "factory_sha256": "aea01c3ea096fa2bfdf2f174341e5c3b36d988be1a84b54661e0d670f61bcc6e",
+    "file": "woof/core/rrtmg_lw.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "6bddb1fa9c9696d163f3a297ffab7c8069ad998d5e03671a34944f1cff7c8608",
     "constructor": "RawModule",
     "factory": "thompson_negative_vapour_fill",
@@ -881,7 +897,7 @@
     "call_sha256": "728c08832a08a2f705458d4ae9ee1c50b8479f9eef2e955448e90d4bd6293e4a",
     "constructor": "RawModule",
     "factory": "_load_urban_module_without_ftz",
-    "factory_sha256": "c5d4eed0e33de5241c31e930d7daf90baed8b747c1b09e206fe05f00426369dd",
+    "factory_sha256": "805c80b726ce00c51c88d549722ce87a981a5183c68d98c3b92588f48c7988c3",
     "file": "woof/core/kernels/__init__.py",
     "status": "unresolved"
    },
@@ -889,7 +905,7 @@
     "call_sha256": "728c08832a08a2f705458d4ae9ee1c50b8479f9eef2e955448e90d4bd6293e4a",
     "constructor": "RawModule",
     "factory": "_nest_module",
-    "factory_sha256": "e505e3c96f8d334e6edf2ca27b889bc6ef16407446f995adabac211226894a7e",
+    "factory_sha256": "efcbe8cd3e97260052269b9502c8fbe80d0b12f447b5eafd8d302e14df0aa185",
     "file": "woof/core/nest_interp.py",
     "status": "unresolved"
    },
@@ -897,9 +913,17 @@
     "call_sha256": "728c08832a08a2f705458d4ae9ee1c50b8479f9eef2e955448e90d4bd6293e4a",
     "constructor": "RawModule",
     "factory": "load_module_int_defines",
-    "factory_sha256": "db29cb2ca254e35ce68d8f0ad84508b99be2c7b9c2aa64c966f4498aa963bdfa",
+    "factory_sha256": "66be31a80326cb5031cd6b7363e88e1b3a0950e33771a2395be7fe4560cac538",
     "file": "woof/core/kernels/__init__.py",
     "status": "unresolved"
+   },
+   {
+    "call_sha256": "752137006b87597ef7b00af056562140bc91d75322ccb4e26b8a3a4e8fdb409d",
+    "constructor": "RawModule",
+    "factory": "_get_helper_kernel",
+    "factory_sha256": "d117603dc1eede5424f8d18f7f586a6abdc57307e67e4b25099c9d6da76c1336",
+    "file": "woof/core/rk3_graph.py",
+    "status": "resolved_literal"
    },
    {
     "call_sha256": "75b61a1f87816bbb5e3e30eeeadd6d91ef7b3aac48a0fcc981758ebeb716b93a",
@@ -958,6 +982,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "7987c6f1abacddfdeebcc7bce57dfc916788f71eb1bd26e3c3c0e82ee09208ed",
+    "constructor": "compile_using_nvrtc",
+    "factory": "_mcica_cloudy_module",
+    "factory_sha256": "4e144caa7096d0bb9bc7aee2e0247b8c409cdd341975942b5544e5744e43411d",
+    "file": "woof/core/rrtmg_mcica.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "7aa15f02111800190d483a4b9d4e3a88a39eac6bc65ad64355f81e7b4a52bd71",
     "constructor": "compile_using_nvrtc",
     "factory": "compile_image",
@@ -969,7 +1001,7 @@
     "call_sha256": "7acdadc790ad9d4cf0da7f64ad15ed8b7c06609dc3752dabaaa58b439df8afbf",
     "constructor": "compile_using_nvrtc",
     "factory": "_kf_module",
-    "factory_sha256": "b7f60989b2d49fd65caecacb0ed7ca5f0dbc768b8bbf0f85969733e9a9d1a593",
+    "factory_sha256": "296c45308463813c5317ec506883ed5edacfc70c763bd6b730844081e48da8d6",
     "file": "woof/core/kf.py",
     "status": "unresolved"
    },
@@ -1024,6 +1056,14 @@
    {
     "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
     "constructor": "RawModule",
+    "factory": "_dry_module",
+    "factory_sha256": "1338d938376960bf2ea7d88b9f2454da78e5da83ba70e3917a1dff1450a25c6a",
+    "file": "woof/core/tempo_regional_dry.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
+    "constructor": "RawModule",
     "factory": "_module",
     "factory_sha256": "4e1da84c0b3f05514babf2c7def442a01f79199fda2992621a7c680d0ee44760",
     "file": "woof/spectral_nudging/surface_gpu.py",
@@ -1065,7 +1105,7 @@
     "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
     "constructor": "RawModule",
     "factory": "_pd_diagnostics",
-    "factory_sha256": "73b3f47f34611dd82e1a1f2a3ba696da9c8d52771be7fea186cdc71d3b0694f1",
+    "factory_sha256": "1e89b172ed89bed8d74ab05c04fd9639d82ba661a822579a163700b6d3a60f2a",
     "file": "woof/verify/advect_oracle.py",
     "status": "unresolved"
    },
@@ -1075,6 +1115,14 @@
     "factory": "_preparation_module",
     "factory_sha256": "7486203d6009db76b3b804aee864ce200992e0cf6a83a48023b9005e8f0ad5bf",
     "file": "woof/core/diagnostics.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
+    "constructor": "RawModule",
+    "factory": "aerosol_module",
+    "factory_sha256": "d7b0956947fe4e8f8b9126068afcb50e154877f8c064550764bce87894486cf7",
+    "file": "woof/core/thompson_f32.py",
     "status": "unresolved"
    },
    {
@@ -1107,6 +1155,30 @@
     "factory": "load_keps_module",
     "factory_sha256": "b3db12868c4e5976d8944cbb06f49b997af6a1452415ac119b767a7b29908164",
     "file": "woof/core/keps.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
+    "constructor": "RawModule",
+    "factory": "load_module",
+    "factory_sha256": "2d0ed1c9dbf199f7f13fb8feb58a18221d809807bd8b5dfa3a9fed875901ec32",
+    "file": "woof/core/physics_fast.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
+    "constructor": "RawModule",
+    "factory": "load_twin_module",
+    "factory_sha256": "c49d521be648196773f3c3498f509ebb12c052fafa5a02321ba42dc72adbd424",
+    "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "7b7f32832ef7a1301b719482b727902be09b5066e983383c7e2bc4b4213915cd",
+    "constructor": "RawModule",
+    "factory": "load_twin_module",
+    "factory_sha256": "fd9295da1392600752f623007c64d5156744abbf0aa7c938d8efbd03950d43a7",
+    "file": "woof/ad/tempo_gfs/runtime.py",
     "status": "unresolved"
    },
    {
@@ -1206,6 +1278,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "8448b705c18edc5b97b44b2e21958ec814f827e496f2c906ec0318252e5319d9",
+    "constructor": "ElementwiseKernel",
+    "factory": "_mp_zero_out_kernel",
+    "factory_sha256": "99b732a5f3c5ebcc37cf1d6e0af3a42302ca8b913496480cf01e194619a8d09f",
+    "file": "woof/core/microphysics.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "854c4c57ebfa4ee511dacc0ce517c1117329255f3edeff9145cbf6c15c885292",
     "constructor": "RawModule",
     "factory": "_get_bwd_kernel",
@@ -1243,6 +1323,22 @@
     "factory": "load",
     "factory_sha256": "032480ca649bd3d55c8068a349a0281f822f6ab474f4bd3475bc9ee66da48a99",
     "file": "woof/kernel_aot.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "8e664696b18870d0f7e5cfe25b83b991cace369bf9bd6e8235a94bdb80975b0c",
+    "constructor": "RawModule",
+    "factory": "load_twin_module",
+    "factory_sha256": "c49d521be648196773f3c3498f509ebb12c052fafa5a02321ba42dc72adbd424",
+    "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "8e664696b18870d0f7e5cfe25b83b991cace369bf9bd6e8235a94bdb80975b0c",
+    "constructor": "RawModule",
+    "factory": "load_twin_module",
+    "factory_sha256": "fd9295da1392600752f623007c64d5156744abbf0aa7c938d8efbd03950d43a7",
+    "file": "woof/ad/tempo_gfs/runtime.py",
     "status": "unresolved"
    },
    {
@@ -1326,6 +1422,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "935685b7f6b595ee7f29a2c727f44f4e707d1c20c0f148b4ff17e3d24b2caaa8",
+    "constructor": "RawModule",
+    "factory": "_fast_cb_kernels",
+    "factory_sha256": "d796e0088527e5c599c070684b2fc7d836db6ac7bb259595794194b6ef38e1d2",
+    "file": "woof/core/thompson_cloud_booking.py",
+    "status": "resolved_literal"
+   },
+   {
     "call_sha256": "94931f96a50a03a360b5f6aec9ed25d564ca5e9cd2e4044ee3ece1a80225325d",
     "constructor": "RawModule",
     "factory": "__init__",
@@ -1345,7 +1449,7 @@
     "call_sha256": "94fc74c619b11b54e099de381ce10a55867bf82b5f2451d8748c597dca06b3ff",
     "constructor": "RawModule",
     "factory": "_load_module_int_defines_without_fmad",
-    "factory_sha256": "24ea400e250ca4c9e3911dc087a6ec9a5f027a6e71ddba07e3f86a436e75d37a",
+    "factory_sha256": "a9311e4697d010e470ae2b0dbb475b74738c22bc604af23464d55792e707c580",
     "file": "woof/core/kernels/__init__.py",
     "status": "unresolved"
    },
@@ -1486,6 +1590,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "a6d074acbef599a6d8ab13619f27d8c906326ea4a74c753f22d78d89f18ae133",
+    "constructor": "compile_program",
+    "factory": "load_twin_module",
+    "factory_sha256": "c49d521be648196773f3c3498f509ebb12c052fafa5a02321ba42dc72adbd424",
+    "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "a70a80fc9ec22a72e1350eadc6a1e90d694dd54927560efbbc40f5a4deaf12c4",
     "constructor": "RawModule",
     "factory": "__init__",
@@ -1582,6 +1694,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "adf8ca241a7c6b6f559622a14063c160dc18e16cc0fb3f4b84e7980e92da1f81",
+    "constructor": "ElementwiseKernel",
+    "factory": "_update_scalar_dtptr_kernel",
+    "factory_sha256": "ccd87f6e01b27804d273f0ab566f0f2abc09a85da880b5402250112430177025",
+    "file": "woof/core/rk3_graph.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "b1c6c08d39e3777c6c9bb3ac3193ea1eccbf5ca80b3fc76ba63942aa850587d3",
     "constructor": "RawModule",
     "factory": "prepare_legacy_member_radiation",
@@ -1640,6 +1760,14 @@
    {
     "call_sha256": "b7bc326dce5e3d08e9cf88972266db7c018039e975df57341fdeae63c4cd79ae",
     "constructor": "RawModule",
+    "factory": "_compile_unit",
+    "factory_sha256": "126663f2d92dbfbd1e65d009b10f384e604f769a73472da360c93fa20263586d",
+    "file": "woof/core/rk3_graph.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "b7bc326dce5e3d08e9cf88972266db7c018039e975df57341fdeae63c4cd79ae",
+    "constructor": "RawModule",
     "factory": "_module",
     "factory_sha256": "ac40d162287ff8ceb5186e6d14ac80795d791f0e72a1e1d526f8eeddc56a1152",
     "file": "woof/core/gfs_radiation_inputs.py",
@@ -1662,11 +1790,27 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "bc13c2ab1fed4c28d72e414071ede1edfdc78abc2f500735c631259b6cdd12b9",
+    "constructor": "RawModule",
+    "factory": "_neighbourhood_kernels",
+    "factory_sha256": "31050e7ef4b929c5d3d9b9ebf9dd3ac68e303fa19c2280a5ba16debcabd68172",
+    "file": "woof/ensemble/batch_products.py",
+    "status": "resolved_literal"
+   },
+   {
     "call_sha256": "bd69bd7d661eb6e026243da52a709c62684d2c7e1a0a1dbd60389796f809c742",
     "constructor": "ElementwiseKernel",
     "factory": "_thompson_dry_kernel",
     "factory_sha256": "655418836806b711ccbb2971e5cabf71344924589f9d713856783753b9c55dda",
     "file": "woof/core/refl.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "bf5d8da32ca2e92c0e5c7c9721b8a6bc6b2913efab5defcd9e59bc4856fcfcb2",
+    "constructor": "ElementwiseKernel",
+    "factory": "_pd_fold_dtptr_kernel",
+    "factory_sha256": "27ae232fd6d897cab842b71795d7f3e8fc5bd02437287caa2d97d35fa0b12651",
+    "file": "woof/core/rk3_graph.py",
     "status": "unresolved"
    },
    {
@@ -1704,8 +1848,8 @@
    {
     "call_sha256": "c52e1709acf8330250138c5f631682b24b697fe9cae6d752931e66982e2a5c5f",
     "constructor": "compile_using_nvrtc",
-    "factory": "load_module_no_ftz",
-    "factory_sha256": "c8ca30dc5347f670da29042c26ba0d9979d4234bdce8351168f2cb4b13f226de",
+    "factory": "_compile_module_no_ftz",
+    "factory_sha256": "8a1813ba729cefeb253b4230d17052228e3ebf12896d72bc6955017b44678bcb",
     "file": "woof/core/kernels/no_ftz.py",
     "status": "unresolved"
    },
@@ -1790,6 +1934,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "ca3493e6a37e820cb9eda4a526fa1844b855c5e9e1b544663c5469aea54713c2",
+    "constructor": "compile_using_nvrtc",
+    "factory": "load_twin_module",
+    "factory_sha256": "fd9295da1392600752f623007c64d5156744abbf0aa7c938d8efbd03950d43a7",
+    "file": "woof/ad/tempo_gfs/runtime.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "cb93ef40b7f13fd4ca7d0f50f38790db8d2e8df82b68c5375d25a7cc0dbfc482",
     "constructor": "RawKernel",
     "factory": "copy_kernel",
@@ -1849,7 +2001,7 @@
     "call_sha256": "d52c17a0be2a78db0741d461207cab6d2adef7d2d7982f2346139fce78974d61",
     "constructor": "ElementwiseKernel",
     "factory": "_mp_zero_out_kernel",
-    "factory_sha256": "4210bea9c40ae31b152edffcf129ee80fc8ee2acddaf8b804c77c49228262900",
+    "factory_sha256": "99b732a5f3c5ebcc37cf1d6e0af3a42302ca8b913496480cf01e194619a8d09f",
     "file": "woof/core/microphysics.py",
     "status": "unresolved"
    },
@@ -1958,6 +2110,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "e984200a0b4f31d4721ad9a284f5431e0895eacf3ba5f3801930c4e711fd9eea",
+    "constructor": "RawModule",
+    "factory": "_get_joined_uv_dtptr_kernel",
+    "factory_sha256": "88e86ac9894a30c819dba0f9afbebd1f669764a61ecdd2d7ddc87572258ca60b",
+    "file": "woof/core/rk3_graph.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "ea1b44747bdecaa584a0cf859db4ba0e54fc5653d3b30f35934adc4cd202ba04",
     "constructor": "ElementwiseKernel",
     "factory": "_phy_prep_destagger_uv_kernel",
@@ -1969,7 +2129,7 @@
     "call_sha256": "eb2f54fade5fbdc7ebdf408a879147512de9ad17b784c1ad08862b609615c7a7",
     "constructor": "compile_using_nvrtc",
     "factory": "_p3_module",
-    "factory_sha256": "aa6aadc0b8d833d958c8827ef3976e07a270e5eaeb990534ba76c878f796f3a0",
+    "factory_sha256": "03dbfc684f458d8de3b635895dd9931438b8db7786d6ba2a03f7047cfa25d403",
     "file": "woof/core/p3_device.py",
     "status": "unresolved"
    },
@@ -2001,7 +2161,7 @@
     "call_sha256": "ecf17d865e9adf9c6a4ec451f38ca41f5813a58938f0eef137465167daa587d6",
     "constructor": "compile_using_nvrtc",
     "factory": "__init__",
-    "factory_sha256": "853b08f20d0c74a9656c75ca1ceeb47204f378a0024e1761a29ccdc8774de429",
+    "factory_sha256": "4cd370758fab3a3d2e7b9d55a93ce00f1932e10d83e51877c518b567cd71c575",
     "file": "woof/core/rrtmg_sw.py",
     "status": "unresolved"
    },
@@ -2046,6 +2206,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "f28cb81f3ebb7ba9ab4d8ac8a9db32218927e79b96598e6e0495453a8bf0c6db",
+    "constructor": "RawModule",
+    "factory": "load_twin_module",
+    "factory_sha256": "c49d521be648196773f3c3498f509ebb12c052fafa5a02321ba42dc72adbd424",
+    "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "f36d0cc0761a66e0b55700f6528c8689d65046351744e04696749d100bd0895f",
     "constructor": "compile_using_nvrtc",
     "factory": "_module",
@@ -2070,6 +2238,14 @@
     "status": "unresolved"
    },
    {
+    "call_sha256": "f4e4c5e4b9a7d2e18ca0f0a57f5f78268553663f5986742f28327cea5f041a5c",
+    "constructor": "ReductionKernel",
+    "factory": "_identity_changed",
+    "factory_sha256": "cf64ff55895143d278e1402e4894a8d688cd0b4ee7ce901129a084d77993884b",
+    "file": "woof/core/noahmp_surface_device.py",
+    "status": "unresolved"
+   },
+   {
     "call_sha256": "f524084e7d28081d9dcd25b4caf0c76ec0fd1671f62979f078803afb4258a765",
     "constructor": "RawModule",
     "factory": "_get_mod",
@@ -2083,6 +2259,14 @@
     "factory": "load_module_no_ftz",
     "factory_sha256": "4a3d10d6ad3d06a4c21d45d833c9e837f43a77e1ef0bd4bd89cf0121a3817411",
     "file": "woof/core/kernels/__init__.py",
+    "status": "unresolved"
+   },
+   {
+    "call_sha256": "f7aa9962a47b3c6029abf24949a0cd3d0672abc9dbd45ffe0aa165347c019d26",
+    "constructor": "compile_using_nvrtc",
+    "factory": "_module",
+    "factory_sha256": "85bd7934855de6a2a32411dd0f57d6a5b9d2da3c7d8ad4a724726d58a8a79404",
+    "file": "woof/core/wsm_family.py",
     "status": "unresolved"
    },
    {
@@ -2153,11 +2337,11 @@
   "cuda_files": [
    {
     "file": "woof/ad/gfs_v17/mp_post/gfs_mp_post_ad.cu",
-    "sha256": "7b36b67b107b1839910f3dcf885abb5dfdc53c3d08a44fd16aef4e7a5d976b5e"
+    "sha256": "2b042add84be95cd2e899f22896ce1ea25e176a1e3faf41806bcfeb8b7331223"
    },
    {
     "file": "woof/ad/gfs_v17/mp_post/gfs_mp_post_tl.cu",
-    "sha256": "3129041d2f37399d996b6f53168e428893170b2423c7a710c713eab3485b7bf9"
+    "sha256": "3d8dc82c6725ebb9642636e59e39c664d26f2228b091e3074a4c272819cbb6d7"
    },
    {
     "file": "woof/ad/gfs_v17/radiation/gfs_rad_df32.cuh",
@@ -2661,7 +2845,7 @@
    },
    {
     "file": "woof/ad/regional/families/diff_lbc/smag2d_ad.cu",
-    "sha256": "6feb6f4d6d4aba702c8ce7c5dbe354355d36896f42030feee07ecd31563f77b5"
+    "sha256": "d89a57fedb9f3d0b5fe6b940721a692a6a6d2692625a45793f7b3e0fc25e778a"
    },
    {
     "file": "woof/ad/regional/families/dycore_core/kernels_bwd.cu",
@@ -2677,11 +2861,11 @@
    },
    {
     "file": "woof/ad/regional/families/les/generated/acoustic_ad.cu",
-    "sha256": "37fba2348ed8c67eeab8434b343c1023f2188393458a05b5ec50873199b25564"
+    "sha256": "0e62d75334599596d2f98d55c2c688372f3401ad19aa8876af634c4af85f6cd4"
    },
    {
     "file": "woof/ad/regional/families/les/generated/acoustic_tl.cu",
-    "sha256": "82c2f5a94d37a974120f69f65b53070a5a8b913b0b4bb3c3750895bac48bd14e"
+    "sha256": "a898d893a25ab24337725dc5b2fc084e806237adce24258fd83dcf34c1b772b2"
    },
    {
     "file": "woof/ad/regional/families/les/generated/kessler_ad.cu",
@@ -2741,7 +2925,7 @@
    },
    {
     "file": "woof/ad/regional/families/thompson_mp/generated/thompson_ad_generated.cu",
-    "sha256": "2a3b6e1369a8052213d4bba016009807b3963d2425bfaaa5758723b94bdab432"
+    "sha256": "ec04d026d4c63aacb00550b18c2d9b3009abd85da201289ec088e6236cee0bbb"
    },
    {
     "file": "woof/ad/regional/families/thompson_mp/thompson_ad_support.cuh",
@@ -2773,11 +2957,11 @@
    },
    {
     "file": "woof/core/kernels/acoustic.cu",
-    "sha256": "f77019d65f9d8e37b4e57a234e9d0dba5618586891a38b3bc24e31fa31a3d39b"
+    "sha256": "0b3db7972296e83963b0291f35b3b74e0633b16711a67267a4b2d826f2a5729a"
    },
    {
     "file": "woof/core/kernels/advection.cu",
-    "sha256": "451a4be171fc9af494509290bdbca5e1396327e68be3f242eb2cd42035e466b9"
+    "sha256": "e75cb67c79847158c5c1d93da9e18fa7d6bdf8d6018ae5f76471e76ad2c09b5e"
    },
    {
     "file": "woof/core/kernels/aer_opt2.cu",
@@ -3021,7 +3205,7 @@
    },
    {
     "file": "woof/core/kernels/diff_opt1.cu",
-    "sha256": "bbe1360f8ea5249270a89a11f5f2cd77f3fdc573d66d57755a37852ddacaa161"
+    "sha256": "496d0265ad3f56c960f5a50c67709a994f1e19f90105a313fdf83c38145e739b"
    },
    {
     "file": "woof/core/kernels/diffusion.cu",
@@ -3034,6 +3218,10 @@
    {
     "file": "woof/core/kernels/dycore.cu",
     "sha256": "3ecde601944e6cdaac1ab643491745562fc77ed2a6969c9d2f166b9652a31604"
+   },
+   {
+    "file": "woof/core/kernels/dycore_slow_fast.cu",
+    "sha256": "8508aa6616863063b7e562d76bbbd5b23c80a247386910fefa8bf605654bc648"
    },
    {
     "file": "woof/core/kernels/dyn_lightning.cu",
@@ -3050,6 +3238,10 @@
    {
     "file": "woof/core/kernels/ensemble_stochastic.cu",
     "sha256": "fed01693da7edf891b8596024cf0244fb560547d292cfa156a1f091c444f35b0"
+   },
+   {
+    "file": "woof/core/kernels/eos_fast.cu",
+    "sha256": "5e9ebb7593ba870b9d7d2d3972e8023d4b11370554e629ed3eb6901958c653e4"
    },
    {
     "file": "woof/core/kernels/etanew.cu",
@@ -3173,7 +3365,7 @@
    },
    {
     "file": "woof/core/kernels/gf.cu",
-    "sha256": "1dfaed78588a04d58d6fb5d544cc1d989df6e08505d5c403618488c936eaa668"
+    "sha256": "175afaface8b72a55f4267e0dd7a4d4268eb8a520f283433979142538f6066d4"
    },
    {
     "file": "woof/core/kernels/gf_wrf_normalization.cuh",
@@ -3274,6 +3466,10 @@
    {
     "file": "woof/core/kernels/glibc_flt32_extra.cuh",
     "sha256": "aaec88d638b359b6f0a06418bc907efb70863f11d6304342fce083a176880595"
+   },
+   {
+    "file": "woof/core/kernels/glibc_flt32_fma.cuh",
+    "sha256": "d061f2229e7175de5959c0768d73ae64d884b21efed4be330ab72bd564e979b2"
    },
    {
     "file": "woof/core/kernels/glibc_flt64.cuh",
@@ -3496,6 +3692,10 @@
     "sha256": "68a743950e30e308676fada38f96ea3139d283447028edfeb85d2d64c36441fa"
    },
    {
+    "file": "woof/core/kernels/lbc_nest.cu",
+    "sha256": "74a326aeff7fda8070d198b2b1af4666ca423f72a665f9462bb5842d62031d54"
+   },
+   {
     "file": "woof/core/kernels/lbc_state.cu",
     "sha256": "b35120f7012a89b7e8b3a0da7e30ce434ae3867e1ff35fea4665e3f645a16949"
    },
@@ -3634,6 +3834,10 @@
    {
     "file": "woof/core/kernels/nest.cu",
     "sha256": "0fc5e781dab96d251cdbcf090cb374907be01326cc496fc5d9e4b9137bef5a63"
+   },
+   {
+    "file": "woof/core/kernels/nest_force.cu",
+    "sha256": "4226cdfb39b6872e47a9639e21edec3ce0ae0dad5acebb5b8c3a4a884f6826c5"
    },
    {
     "file": "woof/core/kernels/nest_microphysics.cu",
@@ -3985,7 +4189,11 @@
    },
    {
     "file": "woof/core/kernels/pd_advection.cu",
-    "sha256": "50dea4bb4d588e0943fd313b0533fd2dba7d3c4834922251c1af2a2d2b805c7f"
+    "sha256": "1061f61f52d7e3b6167a0ac4e56d0ad8a9a59b0b13a42afa568a0e1bd9f76520"
+   },
+   {
+    "file": "woof/core/kernels/pd_advection_fast.cu",
+    "sha256": "c30a87a89d552bde07276f4b2a5f58159587911be140e3c399e80cf80c130edd"
    },
    {
     "file": "woof/core/kernels/pd_vertical_sl.cu",
@@ -4080,6 +4288,14 @@
     "sha256": "0ab8dab99a9b49c93699c0e3ce6778d63a6e8e1eb39966a1db49d4847db10dd3"
    },
    {
+    "file": "woof/core/kernels/rrtmg_fast_lw.cu",
+    "sha256": "18def5816790a32dcc71c27a0696b7ed49bbe04a6bb31958e0d24eb3db9c67a5"
+   },
+   {
+    "file": "woof/core/kernels/rrtmg_fast_sw.cu",
+    "sha256": "2d1b169dcc58895c2428bcf8f9a3d78172c26ee36671cc3158dd9c4933de64c1"
+   },
+   {
     "file": "woof/core/kernels/rrtmg_legacy_adapter.cu",
     "sha256": "50f9f763628cd2253192fa2a82e1379c2abd59c48ecea6cbaf5d9e279c960717"
    },
@@ -4118,6 +4334,10 @@
    {
     "file": "woof/core/kernels/rrtmg_lw_zbatched.cu",
     "sha256": "5611794c5c9e44815ad00e28af7367428beda949afe205654ecb959665de7a8e"
+   },
+   {
+    "file": "woof/core/kernels/rrtmg_mcica_cloudy.cu",
+    "sha256": "9141cc4d829331e1b09c7bf71fee415f362a59db454c0940710cd58a8e4cd486"
    },
    {
     "file": "woof/core/kernels/rrtmg_mcica_wrf.cu",
@@ -4364,6 +4584,10 @@
     "sha256": "0b2e88e8ccff6941a963ad07e3ddb5870877ede92cfff5a4ff871b29b0fef3f3"
    },
    {
+    "file": "woof/core/kernels/smag_deform_fast.cu",
+    "sha256": "0fddf3cf0a148f98792be49a9c22453d4ab638ba5e8dfea3a07324588ec35273"
+   },
+   {
     "file": "woof/core/kernels/snow_lap.cu",
     "sha256": "5dfb404296ef4d2d503a8a8b9ebebe7640865f7219e8f5ecbd82570825b2c387"
    },
@@ -4529,7 +4753,7 @@
    },
    {
     "file": "woof/core/kernels/thompson_classic.cu",
-    "sha256": "efc122d5dcdc19763584ed856dc7800b20621fd1b7dd80defefe82583b6152bd"
+    "sha256": "9325e28eea7dee4041f4630f458e635907a1c75a59da6c1204c90dbf922d99f8"
    },
    {
     "file": "woof/core/kernels/thompson_classic_constants.cuh",
@@ -4987,15 +5211,15 @@
    },
    {
     "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
-    "sha256": "cf3480097b0f599dfc68300dcb140823e566480b3679bbce26e907f804ce0b2e"
+    "sha256": "0d093841ff9fb52b911779366460178c3958827b6041d3f2efe9d3811aff1b0b"
    },
    {
     "file": "woof/ad/gfs_v17/radiation/step.py",
-    "sha256": "70f1b495b8c43a4ebc184bc978b87fdfd905922fb2f5ebba82779e08f77ffa9a"
+    "sha256": "cb0e81253f5bc9f23bb4567fd2cf62e5589a53b28dc9a0fd639d904d5a0e4768"
    },
    {
     "file": "woof/ad/gfs_v17/radiation/twin.py",
-    "sha256": "b9136044a97be14486c430f3c569f7d4088c669c95b4aed2642c59ea6b1ef1a1"
+    "sha256": "b1f4a75ce7dba081978c27b3eff43c43e80cb44650e9387a32ef0a0d2e59ea46"
    },
    {
     "file": "woof/ad/gfsv17/noahmp_fast.py",
@@ -5031,11 +5255,11 @@
    },
    {
     "file": "woof/ad/kernels.py",
-    "sha256": "a152069e634bc86628f3045740f68b294880002abd563d5e2c331c00cf63bee7"
+    "sha256": "9bcdc84d872b5b928a474bc577b6702f5d4f275e5f5af57233aa69a8738014d8"
    },
    {
     "file": "woof/ad/reach.py",
-    "sha256": "39138636de45e0e5586d61c35f70f06ff9f0e1d16ce51efbdda6941e3e1be868"
+    "sha256": "f4e21deea80f87e7f355971201e76409f507cb6709fe66e780312ce19197b7a6"
    },
    {
     "file": "woof/ad/regional/families/acoustic_adv/acoustic_col_ad.py",
@@ -5059,11 +5283,11 @@
    },
    {
     "file": "woof/ad/regional/families/diff_lbc/handlers.py",
-    "sha256": "9c5f16da3f9ebcff95337bb3c92f1900d6f2b9d7ed61185d5cd119c01b1d7813"
+    "sha256": "8f0440091fdf29a271d0c1cd6bab1257657ee944bf9289b32101916b7d07042d"
    },
    {
     "file": "woof/ad/regional/families/dycore_core/handlers.py",
-    "sha256": "9ad4be81c5f9c48c7d18345a1ec8be9985fb0f3eac08b142778f4ed5d1ef2e16"
+    "sha256": "bdf85c457971adb548ecf88402b0b38fd23ed1a761f863e563b5b78e5aa2bdf0"
    },
    {
     "file": "woof/ad/regional/families/elementwise_glue/handlers.py",
@@ -5071,19 +5295,19 @@
    },
    {
     "file": "woof/ad/regional/families/les/handlers.py",
-    "sha256": "776d24958c7f60a1cec9f1c446a8d07cdb1af24cedc30079a889bf8c35ec4ef9"
+    "sha256": "3bb5feac0e0e79020fdfea28b325ac60bbae2b171b6d3ef89e8c359fcce8584d"
    },
    {
     "file": "woof/ad/regional/families/pbl_sfclay_noah/handlers.py",
-    "sha256": "72498c01965f2ac4d5cb736b25d36079a8abf0db1ce4635e66834dac22414691"
+    "sha256": "629b636af5c578ca70e39896ceb42d162334630d0225766737dbb14d940f0ac2"
    },
    {
     "file": "woof/ad/regional/families/rrtmgp_rad/handlers.py",
-    "sha256": "6e691c535c679367105a3893d2b772982ca18df32060bdd369d1d52010c20acf"
+    "sha256": "ca06bf15cb00daffd973b787fa30e6688d72a05788b2ec0e872186cbdb421a5f"
    },
    {
     "file": "woof/ad/regional/families/thompson_mp/handlers.py",
-    "sha256": "05058d976e55f107a02545b615f197ca95f5e2f25350e18ec3e6a1a5265d4f14"
+    "sha256": "ab023c54e31002212b3ec6ef87b4baf4eaa3a5c72533955530622ebccaeece1a"
    },
    {
     "file": "woof/ad/regional/recorder.py",
@@ -5092,6 +5316,10 @@
    {
     "file": "woof/ad/regional/reference.py",
     "sha256": "cd8f50b6ad234687fc01677e154f829ab420e581817bddcd9c7a9c9caef1800f"
+   },
+   {
+    "file": "woof/ad/regional/smag_branches.py",
+    "sha256": "0c55d2cbc102e998f4c196f3fb987aca856fe3b2aed6473bfe4a39f9a71a4092"
    },
    {
     "file": "woof/ad/samf_host_probe.py",
@@ -5107,11 +5335,11 @@
    },
    {
     "file": "woof/ad/tempo_gfs/runtime.py",
-    "sha256": "d716591e4b6135383b083f0552d3b40ba690128b8232f860dab8a1d29892fcc2"
+    "sha256": "c96f7eee5d6075d35aee28cf98f4d1e5e8190fdab3c9e6c00c985134f8b0d964"
    },
    {
     "file": "woof/backend/__init__.py",
-    "sha256": "45a2719a1021db8c1c70aadb1480707187794b7de138fe12fa4b4667be96f02e"
+    "sha256": "c520fe8c25db68bee940930ada5568eb427f2e17b7c1d05788718017529c659f"
    },
    {
     "file": "woof/compiler_metadata.py",
@@ -5146,16 +5374,20 @@
     "sha256": "8a4b3c9a1928b5fe94758b595114c9b05444cea29c05c63d81be34f72ebb1248"
    },
    {
+    "file": "woof/core/deferred_device_checks.py",
+    "sha256": "1809b3fad8b4e6935369b56585acca73eede479f982771a882e48ccc0cb4aeac"
+   },
+   {
     "file": "woof/core/device_probe.py",
     "sha256": "a0fad787439823bb5e895c38dea4cf110fa27d4dfa7fcceac6f9aea0ae372ac2"
    },
    {
     "file": "woof/core/diagnostics.py",
-    "sha256": "28e60cd39e7c41fa4440592ca82afbe095cde727b6f0c4ea9444e980ada9dbb9"
+    "sha256": "332c1fdd9cab806a70daac3573609be0941fa23aad6facc8d840d6c26f6b0ef2"
    },
    {
     "file": "woof/core/dycore.py",
-    "sha256": "e8b1121c11b0027f78bef4f968514a42b4a74c07402a6e7210a3d76befb53834"
+    "sha256": "85ba1f85359029d239748137f2738d5e111236e37427b3b5d08c7a9963346782"
    },
    {
     "file": "woof/core/etanew.py",
@@ -5179,7 +5411,7 @@
    },
    {
     "file": "woof/core/gfl_873b414.py",
-    "sha256": "c6d278a67fef9fd1b2b01bfb71aeec735a0b02afe541fab75ea8d5deed1365aa"
+    "sha256": "c8dd8ec7545e2120ec73113b1184ff92acadc19354b7fb2f8020b7f26f54dc04"
    },
    {
     "file": "woof/core/gfl_lanes.py",
@@ -5191,11 +5423,11 @@
    },
    {
     "file": "woof/core/gfs_radiation.py",
-    "sha256": "024764cec553e65c368176f959fe953752243c5e8b5fb362eaca3455bc4d3594"
+    "sha256": "b1d3eb808b36c59eed1291bf624e3df1ec86a64e14fb2cf723a90b17518104d6"
    },
    {
     "file": "woof/core/gfs_radiation_fast.py",
-    "sha256": "5cc7bb85bd4c724097c4ce656fea3a1961d47a9d97f128a8839ff512ee9f54af"
+    "sha256": "01c590b5b27a76f9b16d758c6deebd1fe6e2a715a6f455361f78aa87a5eebe6d"
    },
    {
     "file": "woof/core/gfs_radiation_inputs.py",
@@ -5223,11 +5455,11 @@
    },
    {
     "file": "woof/core/gfs_v17_pool_f32.py",
-    "sha256": "47345943a52e5df6b29084efa3a57ba046e5fd31b8e1aa1979d60fbee6e339cf"
+    "sha256": "b26175a11bb79e6abb607995480955b7b7e3e413fe9174be80672d7fde4df8e9"
    },
    {
     "file": "woof/core/health_ledger.py",
-    "sha256": "5b63379d9a5301fe07a903107c1c0e7573cbfc089397a7b1649b989bba0c765e"
+    "sha256": "ce6badce3db3538ca5c2582d913aac0f2203bbc97cf48a943c4c9824c54016b0"
    },
    {
     "file": "woof/core/ieee_module.py",
@@ -5239,31 +5471,39 @@
    },
    {
     "file": "woof/core/kernel_frame_recordings.py",
-    "sha256": "8f871dc3792884126a6edb5f2c9677281af3ec6733d8e499eafe9b291c3eef38"
+    "sha256": "c90c69f1203358ef8685a91b249659e4db30cf9593bb6996c289fbfdf00821a3"
    },
    {
     "file": "woof/core/kernels/__init__.py",
-    "sha256": "eff01aa306b88e1368c257d4cf78c1c80a5e5878f8c47b882f528038e84b711b"
+    "sha256": "5dde9884651e8b32fd0a98ca497b8861ef9e3d56d6d673ce9399ef6d088e6f9e"
    },
    {
     "file": "woof/core/kernels/no_ftz.py",
-    "sha256": "79aa9ac4fcfa096ec061699235cf88337d0c981f4269056a5990ab391319b9a6"
+    "sha256": "b3fc42baf28a29c2976bb5709a05f956ef778810da4a1c10025b357efceeffa7"
    },
    {
     "file": "woof/core/kf.py",
-    "sha256": "c8c1afc513eacaf8e9a773766e27af3cd554453a0cff55305fff91674e05e357"
+    "sha256": "218b1bc8e6ef1a1769d3aeeb6b2689d45e96a2c0f212fb54ed01d262fc6e323e"
+   },
+   {
+    "file": "woof/core/lbc_nest_units.py",
+    "sha256": "621bb51f9c755a5c5e97e1ceb1821d9243911747e01eb095e7b9dfd46a5eddff"
    },
    {
     "file": "woof/core/microphysics.py",
-    "sha256": "d1f3a2f8f14892199ff3b72c91fe746a81cdbb43d2641cb03c90e51fff3aa2c5"
+    "sha256": "01768e242784ed5230d1facc1af54f6bbb215b91f6ae168cd511c91697bcac93"
+   },
+   {
+    "file": "woof/core/microphysics_aerosol.py",
+    "sha256": "362e3816f442695dfcbf221b9a80e86805f433d5b2f4c3c276afe732130b2091"
    },
    {
     "file": "woof/core/microphysics_transition.py",
-    "sha256": "1487a8ddfe4a2c4530c06c60abbc9ef7800c31bf2c6aad8b3b16a5e5ad8bae1c"
+    "sha256": "7303a38ba95351695d50f59cd9f88ef9bab25f0f70e36156608ac71ed327c419"
    },
    {
     "file": "woof/core/moist.py",
-    "sha256": "be759b8c68c06a7ba0dc2a3a4869745d36eb7f79e9751cd1ade03ae53c2c4d5d"
+    "sha256": "4800c6119d5812fe98f89b2af45e7999c2eae4fd66d44112b95331db40a1f9f5"
    },
    {
     "file": "woof/core/morrison.py",
@@ -5283,7 +5523,7 @@
    },
    {
     "file": "woof/core/mynn_pbl_gpu.py",
-    "sha256": "4843af32a9de21b47cb620f19b403c023003c4dfb0a93294398da99f0832e43d"
+    "sha256": "69a87ab3c5e0da5ddad12a5aec47761ec004655f17daf031202aec3223d76ec1"
    },
    {
     "file": "woof/core/mynnsfc_b66187f.py",
@@ -5291,7 +5531,7 @@
    },
    {
     "file": "woof/core/nest_interp.py",
-    "sha256": "d050d75279a83b083398c1675a5d405ff69bac7ce384eab4766a8ab2212ef238"
+    "sha256": "1b42e9ec6d7a5bba6c326c563f73fb1517dee9db49a3e4871f25161174377e05"
    },
    {
     "file": "woof/core/noah_forcing.py",
@@ -5319,7 +5559,7 @@
    },
    {
     "file": "woof/core/noahmp_frame_provenance.py",
-    "sha256": "1a9d110ad80247df69193d0635c68ff0ddd78e69c885e79a8ba342de58af8922"
+    "sha256": "8eb6f81669e4bbc5fd3aa1d447a6e4ae381c9ca88c786e656bcc0edbc8db2f1f"
    },
    {
     "file": "woof/core/noahmp_gfs.py",
@@ -5331,11 +5571,11 @@
    },
    {
     "file": "woof/core/noahmp_runtime.py",
-    "sha256": "7dc306eac7d4eb25e2bb36913ded0c602d4984ad536a4b935235e718329a7d15"
+    "sha256": "e60e6fccba1c42db4809ef8fa30c647a3170339d485fcaf9584d6c962a305af5"
    },
    {
     "file": "woof/core/noahmp_slab_libm.py",
-    "sha256": "0292dccea901dab696044d72f0dfa437ed0a9742e02ccabe97fa4eeb5c34d846"
+    "sha256": "c527e518838fa66aa81920faeff42e5595eb65e3c475303d53a5c4a99c2eb8df"
    },
    {
     "file": "woof/core/noahmp_snow_tinit.py",
@@ -5343,7 +5583,7 @@
    },
    {
     "file": "woof/core/noahmp_surface_device.py",
-    "sha256": "21f5a8c8c32d23f8b9029d48b7501f40e1802f40e938510f44c627af1adbbd9a"
+    "sha256": "07b8eede5a914daa29ce39341a26185977834d47323579dc561a84ad3909f8e4"
    },
    {
     "file": "woof/core/noahmp_wetland.py",
@@ -5371,23 +5611,31 @@
    },
    {
     "file": "woof/core/p3_device.py",
-    "sha256": "bf13c692d0a0904b2a7b27caa2f759fa768f6f493df417fc28b4827e371e5b37"
+    "sha256": "5b9d21a0f0309f2bf4e13ebd96fdb09d9242a44fd337c08e3ca4a5fa22afb9c7"
    },
    {
     "file": "woof/core/physics.py",
-    "sha256": "d1013def8527564df27017719bc28c72fa047dd2dc57ee9cc1a3b8a5593cb38d"
+    "sha256": "5cb14e285a88a61dc70db1bc8208ce3a12f24dc5808684cbc87eced9a47b9cd7"
+   },
+   {
+    "file": "woof/core/physics_fast.py",
+    "sha256": "65d7fc18ed0d65fac775eeb7181bbe62c090bb6ec1c4460e1772c3b8cc2d1570"
    },
    {
     "file": "woof/core/preflight.py",
-    "sha256": "ba1857206d1b87f8aa3b0c920549cb48c1a309d4b247648f115cde5615e1f7cb"
+    "sha256": "dff636e271d62ad996144e5a0725cfe5a347509430000fa3257c85de94fd2cfb"
    },
    {
     "file": "woof/core/refl.py",
-    "sha256": "33e85a2b590cd822273bdac59d760675b604f821e49bf3709f9c65356b808f0e"
+    "sha256": "9a96fa0a3b1b9ba2b37a0aaa459a7b47e17db991c405706f89ba976603486f0f"
    },
    {
     "file": "woof/core/regional_speed.py",
-    "sha256": "51f361b87a62103c932b79ca6364b9b70aa7d78fa537c7b6056ced925f2a17e3"
+    "sha256": "77327d9bc671e2514c706d01592bb0df1f1636897f2b51d052ed5ef5819c2e1b"
+   },
+   {
+    "file": "woof/core/rk3_graph.py",
+    "sha256": "27bb31ff238ebe9669f892295a923e7852badcf981e873b533315715505f10cb"
    },
    {
     "file": "woof/core/rrtm_lw.py",
@@ -5398,24 +5646,28 @@
     "sha256": "3d92fa8b89a7a660a821e1ea077381e0d92ef59624ff3d3f58b95968bc307699"
    },
    {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "9e7b071ad64a090b5354614f092c0026a3864cb0f98ec0c07fb89ee79754b260"
+   },
+   {
     "file": "woof/core/rrtmg_legacy.py",
-    "sha256": "522da06e99873cb180717e707f7064ed933b1c94940ac2bcc3a7ef41b4ea2700"
+    "sha256": "9f14da9b15e93bff75066c38dd6cf698aa00bd5074f8b03185ec8288c5a5472f"
    },
    {
     "file": "woof/core/rrtmg_legacy_device.py",
-    "sha256": "52afaae49d0543d757a6c00ceb44bd146b66e0882bd7109731e1f92d6ac3896b"
+    "sha256": "27623eceef308360dc7d3a484ea20d8f1db3fcc1bc75b35d86830fa518a29323"
    },
    {
     "file": "woof/core/rrtmg_lw.py",
-    "sha256": "d99151de3ef457f66d04042e816f347b4978d316d6305632e965ea1c6c495f33"
+    "sha256": "069e7489645e0763afd5886f58f962b8d26c21f51e1f8c8d94990fbe8268696b"
    },
    {
     "file": "woof/core/rrtmg_mcica.py",
-    "sha256": "24f03fbd7fea2e88b88e3aa152d091b91c290c4b85dd585b5a66ae702d656dee"
+    "sha256": "e10565486f485b279c5f9588b2eabbfcb4a7aa4e9933c3a310b45e65366366bd"
    },
    {
     "file": "woof/core/rrtmg_sw.py",
-    "sha256": "fff4c9539f85cadee69c728990810dbcad4c5493f99ff2a99ac2cd84b79f9f4d"
+    "sha256": "45d63a4b5b9ac2a19c14547405c8a3da92a2bbb646ec6f533636cb16a895997f"
    },
    {
     "file": "woof/core/ruc_fused.py",
@@ -5487,7 +5739,7 @@
    },
    {
     "file": "woof/core/storm_tracking.py",
-    "sha256": "c41c46f8fd66360dc4d9e7b6b0c7c2b52dff87b76f3416b9ba7f2c62d5368dd5"
+    "sha256": "69edd5ac72fd3412a204b0f4c1c7d43ada31b0194fa70b770c3439d06014268b"
    },
    {
     "file": "woof/core/surface_ocean.py",
@@ -5504,6 +5756,10 @@
    {
     "file": "woof/core/tempo_mixed.py",
     "sha256": "ed1d7e6a3ac5a1382d54c5f11fa846664bb544efa364932b73937f487281f16f"
+   },
+   {
+    "file": "woof/core/tempo_regional_dry.py",
+    "sha256": "87292399f1c0de974d5700e72454085f1cdf78b953c9998e84825b7e39dd7fe6"
    },
    {
     "file": "woof/core/tempo_runtime.py",
@@ -5523,7 +5779,19 @@
    },
    {
     "file": "woof/core/thompson_aerosol_launch.py",
-    "sha256": "04a52dbb982223e5aa1f6dac59dc1fd7749806374f1d06100209111e2f6d7b69"
+    "sha256": "3642c433c24cf09e09068e81088ad183471e0b7b4705e1737043bb9a50f79c15"
+   },
+   {
+    "file": "woof/core/thompson_cloud_booking.py",
+    "sha256": "b64477ec1fa89e8ea0f9bb27c6005b8485ad25cdc1f3f9c0658b53533394ed92"
+   },
+   {
+    "file": "woof/core/thompson_f32.py",
+    "sha256": "16525c2cd9f422bb0519a101be524f2129d61ec460d51a29499dc87077ffda96"
+   },
+   {
+    "file": "woof/core/thompson_fast_pow.py",
+    "sha256": "62412c6f116d48897da299ac9cfa21ef343b2b5bf013d899ba8bf9e9e3e7ba58"
    },
    {
     "file": "woof/core/thompson_fork.py",
@@ -5543,7 +5811,7 @@
    },
    {
     "file": "woof/core/wsm_family.py",
-    "sha256": "4945b021d33acf304eeb4f731d44afe1e8f754cefda8ff13cd2bf21b2a484055"
+    "sha256": "09770ea69c7f4fac8dfb5c9104bd5b118423794916f3955cb7382b544b8361d5"
    },
    {
     "file": "woof/da/radar_tten.py",
@@ -5551,7 +5819,7 @@
    },
    {
     "file": "woof/doctor.py",
-    "sha256": "3e24277010c47e9ab7fae7530efa6a9f037b702fdd156531ea98bc79310a21fb"
+    "sha256": "01b7a895113768e32a192474511fde02ccfb5449bdd39e86f248f8e72c4825c1"
    },
    {
     "file": "woof/ensemble/batch_fluxes.py",
@@ -5571,7 +5839,7 @@
    },
    {
     "file": "woof/ensemble/batch_moist.py",
-    "sha256": "e2d8fb00d20be96bd10c4fc3534074d88d44936892b82ac929e59c054110d4bf"
+    "sha256": "dddc3df5fd6d9925f4b0ed9bda815d66e7d5c78a31ab6cdf46f12a83cd565a50"
    },
    {
     "file": "woof/ensemble/batch_nesting.py",
@@ -5583,7 +5851,7 @@
    },
    {
     "file": "woof/ensemble/batch_physics.py",
-    "sha256": "f421c2380b47af40939e8264e2fc47957911ec7f7a1582f2338f90d66866bc45"
+    "sha256": "fadd97b2ad095d37795edcf2280c52b4a0fa7644421df1dc2d9e1287e710c8e1"
    },
    {
     "file": "woof/ensemble/batch_physics_init.py",
@@ -5591,11 +5859,11 @@
    },
    {
     "file": "woof/ensemble/batch_product_output.py",
-    "sha256": "2e6b8d50bb7544362038b0d63ab796bbd9054f1a05624828c7b8a771ed3557a9"
+    "sha256": "35f1539af37c50004bc1516d42e574fd5bfc82bc52f2e0340f7ae41a1b3059bc"
    },
    {
     "file": "woof/ensemble/batch_products.py",
-    "sha256": "9a2cccd8c7daa20b03efc4421933fc5c56e2d2450d118c539a1134ddd5bc5237"
+    "sha256": "df6c6fa575c798867781673cb5227e0cf6fc50732c9da3943ecaaefaf87c7381"
    },
    {
     "file": "woof/ensemble/batch_ruc.py",
@@ -5631,7 +5899,7 @@
    },
    {
     "file": "woof/gfs_v17_start.py",
-    "sha256": "17ab21084f1458a6d37da64e55fc120949f05a62fa438684957b1a9d98dd6566"
+    "sha256": "8459e7db85acc082bfab6a478782a15304db7e1686f4e66b4b0f3ca61cba0efc"
    },
    {
     "file": "woof/hip_doctor.py",
@@ -5679,7 +5947,7 @@
    },
    {
     "file": "woof/knobs/physics.py",
-    "sha256": "b425cf304027519eda9f942450c81e926b5ec64fe0bb5a720cf3b618d111860d"
+    "sha256": "95e1a24c97c37c4697c9b5f85d7b719bbed7123fb182229137f44826aade6504"
    },
    {
     "file": "woof/nextgen/inundation.py",
@@ -5723,7 +5991,7 @@
    },
    {
     "file": "woof/ocean/seaice/__init__.py",
-    "sha256": "ff827b30c9ec3bf4e7159304a709e80d8956c163ba8b6d13b6f96624cf2a59ad"
+    "sha256": "8c7430e67410381f1cdbfd1231adf3737fb635c1b4c9b3d38f507fca94baf705"
    },
    {
     "file": "woof/ocean/tc_diagnostics.py",
@@ -5783,11 +6051,11 @@
    },
    {
     "file": "woof/tuning_member.py",
-    "sha256": "9d2ecf1bd14cbcf41dfb0789cbf05a3f6405311a4aa32506e3ac0ffc5127f1d6"
+    "sha256": "55709f4196584cf9f4624c61d32e4b0f0aa8a71c7c94068db901e60de624ade8"
    },
    {
     "file": "woof/verify/advect_oracle.py",
-    "sha256": "22557f19b4496d7e5e41a0696c71a7109a75919ed792d4dd96f516d276a63aec"
+    "sha256": "35d396b606597595770a041fa862016e2fbd609ce78e3722a7e47ea71174beb3"
    },
    {
     "file": "woof/verify/gwdo_kim_oracle.py",
@@ -5897,7 +6165,7 @@
    },
    {
     "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
-    "sha256": "94f63b9a085d9b86c59100ddc54224caf48a8a17f874de6904a0170f144b2eb4"
+    "sha256": "41344a9af53561b820cb369bdba9abae736dd213d4039c5d8599fef063475fd5"
    },
    {
     "file": "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py",
@@ -6036,6 +6304,14 @@
     "sha256": "a4e2987e9f2b6dee595de933be361e8cd18e0ef755e4fabfdd14e1cfd909fb52"
    },
    {
+    "file": "woof/ad/regional/smag_branches.py",
+    "sha256": "69e6952994475669dd7ba4d605f3c03cbd7fa5722c5c076186861c2dab318c38"
+   },
+   {
+    "file": "woof/ad/regional/smag_branches.py",
+    "sha256": "b0e699cb7abb428592f7b4e25b99658ae465d67cbc7003d078c373c165ee35fe"
+   },
+   {
     "file": "woof/ad/samf_host_probe.py",
     "sha256": "bc59ae712e9f7b8cffc900d9d946401425837571fd757a04144d8849cd67dd0f"
    },
@@ -6106,6 +6382,10 @@
    {
     "file": "woof/core/cumulus_clock.py",
     "sha256": "a13636196e595cba934c2e82c980bae2a74902845182e9750efeb3edecb520df"
+   },
+   {
+    "file": "woof/core/deferred_device_checks.py",
+    "sha256": "f8323c282bf188a2e3edc8091bd0f8a6d52bfa413e640602e49f701e403ebff8"
    },
    {
     "file": "woof/core/gbmpbl_fast.py",
@@ -6452,8 +6732,16 @@
     "sha256": "8c5126984c1be5464390ffa5891298fc3596069a04969bb5b671ba5357492842"
    },
    {
+    "file": "woof/core/lbc_nest_units.py",
+    "sha256": "d9f101aa9f40800f472da38c5d250e909106d7d7f92d6e743add4b700cd3271c"
+   },
+   {
     "file": "woof/core/microphysics.py",
     "sha256": "43beaaaf82bc505150cb1d9124a356b60b89013a393a9d394d9dd9667f169a70"
+   },
+   {
+    "file": "woof/core/microphysics_aerosol.py",
+    "sha256": "d521fb514c9ddd1e240ae7d493728fa814293e59db9b798f70127e2e7af0aa2c"
    },
    {
     "file": "woof/core/mynn471_gpu.py",
@@ -6601,6 +6889,14 @@
    },
    {
     "file": "woof/core/regional_speed.py",
+    "sha256": "107938fd9cb661bfc1192ec67e5899097f5deb73676301ae249200aa779ab333"
+   },
+   {
+    "file": "woof/core/regional_speed.py",
+    "sha256": "1408db17198da814505593678e38a93668e065448be8ac07b63a094f55c75cc5"
+   },
+   {
+    "file": "woof/core/regional_speed.py",
     "sha256": "2766942452af19a1ab03d397068b5f0074381e75f69e50f78fdae075fa2287c0"
    },
    {
@@ -6622,6 +6918,10 @@
    {
     "file": "woof/core/regional_speed.py",
     "sha256": "6b19d9feced5d0099f678fcccd258ba25a3a39bf6352cdca79641cb253b0dcaf"
+   },
+   {
+    "file": "woof/core/regional_speed.py",
+    "sha256": "834d5661a467589f061f25591518f1ac29a96f3cdfbda129a5055846cfde34fb"
    },
    {
     "file": "woof/core/regional_speed.py",
@@ -6660,8 +6960,48 @@
     "sha256": "f340f637b421e092029fb15c38df6e7dfbc0697d0ab736e62ea8987bd2d69260"
    },
    {
+    "file": "woof/core/rk3_graph.py",
+    "sha256": "17872830affebf5128a8bff2c04887638b1d83836bb27263ded77218711440bf"
+   },
+   {
+    "file": "woof/core/rk3_graph.py",
+    "sha256": "4d4fea10ff1270dee19043cc61c7c37e57977d8c7fbc95d5562d2f0b21665c87"
+   },
+   {
+    "file": "woof/core/rk3_graph.py",
+    "sha256": "c8fd204cdda9366df8bde83d7ae919849462d81de6f4926bf2efc41706913841"
+   },
+   {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "51d28a923b19f37b3191be391d166c4b0fe5a3306e4c9382c5313ea0026e3ff9"
+   },
+   {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "5cea718d92426b3b8ef163ca74a40dad5f6ae0357a0a0f866d1e98793f7ded90"
+   },
+   {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "ae51f2bfb4867615a37a7c85f2741f42c13195515362ac4b46bcb8cfa730abee"
+   },
+   {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "d7c557bb5eb7d96b5e618b3f8813e9c9f90c742c258f501db9585991e49366f5"
+   },
+   {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "e6c25ddfbd8e01596d4b61fcf2264e16472052af696a5db6454eca7b834f8a3f"
+   },
+   {
+    "file": "woof/core/rrtmg_fast.py",
+    "sha256": "fab4c78b1191b3ed73501baa19107688c2de088552f6979a531b497342ed636d"
+   },
+   {
     "file": "woof/core/rrtmg_lw.py",
     "sha256": "15ceef67490453d170f14f830146473efb86844cacb2f64e3805229990db8f3c"
+   },
+   {
+    "file": "woof/core/rrtmg_lw.py",
+    "sha256": "3b3d86007e09b1214dabf78190838c9468b2c33c9988fd69739e024503c05947"
    },
    {
     "file": "woof/core/rrtmg_lw.py",
@@ -6784,6 +7124,10 @@
     "sha256": "f14046ada8b701d6aa7a3da87ed83c00b88df67a55bdf3aa796878ac5314eea1"
    },
    {
+    "file": "woof/core/tempo_regional_dry.py",
+    "sha256": "0aad2806d3b6f9169043abd72b36683788bc9596dda4f3a386dd15f8899c513b"
+   },
+   {
     "file": "woof/core/tempo_runtime.py",
     "sha256": "281db975ad92a2c9ff16f04e16eb50d91bf9b4f05530dbe3e6a8d1f68e587393"
    },
@@ -6794,6 +7138,26 @@
    {
     "file": "woof/core/thompson_aerosol_launch.py",
     "sha256": "e13574cd07171fa8170db7a53766fa6cffa2b2cf549fafe5d03c88b6d88fed19"
+   },
+   {
+    "file": "woof/core/thompson_cloud_booking.py",
+    "sha256": "dfc3ce947719b0ccf7eab9368b81b9b0ec914d9ad01c30e63ef289d3cc190bfa"
+   },
+   {
+    "file": "woof/core/thompson_f32.py",
+    "sha256": "7daa292a9e6409acd69a41a55aa58e1653559330ea8cca4d8da916bb7fe0a8b6"
+   },
+   {
+    "file": "woof/core/thompson_f32.py",
+    "sha256": "deed043c851c2f5b88a4f78ddf020da8ccee43d4530e086eef9df8a6d3ada4eb"
+   },
+   {
+    "file": "woof/core/thompson_f32.py",
+    "sha256": "e55f6612a6b5ae4aa4f9b9d7c388744c4296b692649654db1d4e6ffdca4fbe66"
+   },
+   {
+    "file": "woof/core/thompson_fast_pow.py",
+    "sha256": "ebb658f6a4738825ecbda4c9d45bf48d9db3b85b67fddc3c62e52a3e308efa73"
    },
    {
     "file": "woof/core/thompson_smooth_entry.py",
@@ -6890,6 +7254,10 @@
    {
     "file": "woof/ensemble/batch_products.py",
     "sha256": "1c0e694b12d86a13c5dc750eaefa7d9d00da7946ebf256c4930f6309c4ce99df"
+   },
+   {
+    "file": "woof/ensemble/batch_products.py",
+    "sha256": "6fb01ff6e3953730f47ed0f4cd9f04216e4a5beb75a64471bd0ac8c898198f4e"
    },
    {
     "file": "woof/ensemble/batch_products.py",
@@ -7081,6 +7449,49 @@
    },
    "source_sha256": "c1ad89aa2c14c9cb3bfb2534d011cad6801a474af955c35f38759490db7ff88a"
   },
+  "composed:dycore_slow_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "df52dc0be0b55a154532f7d24afc46393fd8ab160c89431cac8d553d2c41779f"
+  },
   "composed:eeps[EEPS_NZ=50]": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -7129,6 +7540,49 @@
     ]
    },
    "source_sha256": "1cacd85a9445701faa242d67cf2b869d46c7ca5987a979832e3ca097e1517f05"
+  },
+  "composed:eos_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "3d7752a426b18b54b83880d81138ca32ecf15d671424c760a31dcac71fd6ff90"
   },
   "composed:etanew": {
    "assessment": "static_diagnostic_only",
@@ -7536,6 +7990,49 @@
    },
    "source_sha256": "3416cb2f3f55e99cec500a6d5ba68c0591191d8dccacd081e504e986380e2276"
   },
+  "composed:lbc_nest": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "4ccea22c667a810e41ff98414f94e16ccb60b7bdb3d24235c99df4db0a74b484"
+  },
   "composed:mynnsfc_b66187f": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -7637,6 +8134,141 @@
     ]
    },
    "source_sha256": "e4c903b9bfba0eb6c9853b149590fb352d54e6cc0692fa84437cbdbf370ee390"
+  },
+  "composed:nest_force": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-fmad=false",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-fmad=false",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "6cf58310b54b19b3c9ef9c2ebc0b474a59aa88b49bfe3351bf7367bbbe9dde9e"
+  },
+  "composed:nest_force_fast_interp": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-fmad=true",
+     "-DGPUWM_NEST_FAST_INTERP=1",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-fmad=true",
+     "-DGPUWM_NEST_FAST_INTERP=1",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "a26859ea88e520b9ff7e255514fb48857abb40ed4cad953004724fddd575a789"
+  },
+  "composed:nest_microphysics_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "dd97c5d425c6f31b02f351e18adbf3de86b2bc4d46ce75178ade30f66734f4c0"
   },
   "composed:nextgen_cfe": {
    "assessment": "static_diagnostic_only",
@@ -7985,6 +8617,49 @@
    },
    "source_sha256": "339f7fd4b15bd00a87d1dbf35e683459af9f3cf76c5621ff18f53fd6274cb9c0"
   },
+  "composed:pd_advection_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "b640f740e9e0f401f8f418b26e89688f9af094eb3c39a12a96960c36813d1e68"
+  },
   "composed:rrtmg_lw": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -8002,16 +8677,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "724d9937c1ef0d2c40fa35d1a0d2378ca7e663bd5b1db3554f3645c4d34850f2",
-    "sites": {
-     "100": 329
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "fe9d1ba2fb6f4f2a0405c19ed6b12314b7347de0651937c7a52443f00aa883f8",
-    "sites": {
-     "100": 75
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -8030,7 +8701,50 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "997c82b229ebe0ad082dc6a05115f3671af628601afb49a64273e223d862f333"
+   "source_sha256": "e3fc2b57d67dcd54e685bf4a3933a0aba12fa715728ed19a2a8a922e9e3f7cca"
+  },
+  "composed:rrtmg_lw_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "49696699e7fd6965c90288c591bf3a96992a3e56c0f7d2265e6ae6a908d5229b",
+    "sites": {
+     "100": 1
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "--ftz=false",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "--ftz=false",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "ceaa0f549d74ef34b5d1da395e9428221d3744ba130acf5c62ea7961aec9d837"
   },
   "composed:rrtmg_sw": {
    "assessment": "static_diagnostic_only",
@@ -8078,6 +8792,92 @@
     ]
    },
    "source_sha256": "2c73041c10fe584e66a9aabb2cc4ef2c0020699eeccf52bce88abafba372814e"
+  },
+  "composed:rrtmg_sw_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "--ftz=false",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "--ftz=false",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "7e0008c99aa10f85bdcb607aa61d05469bc7d0843ab6ca779bb9262e2c581e1a"
+  },
+  "composed:smag_deform_fast": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "22f77171501dcc8324a55c00455e468b393ff0da2481811f568939eb38e19df4",
+    "sites": {
+     "100": 2
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "3ed3de226427c27e343e368b05b9f7be809329c6a9a285305f6479b17c9307ac"
   },
   "composed:snow_lap": {
    "assessment": "static_diagnostic_only",
@@ -8271,6 +9071,92 @@
    },
    "source_sha256": "72891a9aaa9f304b6475f8edc822d838359bd51bffe50058fe7ecf69a30b535a"
   },
+  "composed:thompson_f32_fast_pow": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "155acc965b3205716e1e98337d61b4e5a92bdc5902299cd72b8110c280cabc63",
+    "sites": {
+     "100": 3
+    }
+   },
+   "differences": {
+    "sha256": "63e396bf0158c99b8797fe037f41cb1b9b69f317189f358682e546e2a0397848",
+    "sites": {
+     "100": 12
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "0877d2c4f86677ff11a02e5b78ac4b1bfa8284f5de049598b96a5d7c7c6ab86b"
+  },
+  "composed:thompson_fast_pow": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "96ee56884bc20d8e6dd5f529e2945d195552344606d91713cfa1138e4517db07",
+    "sites": {
+     "100": 9
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "1c8acefa399580658d369ddbe831e5716d3a6d80f11cf13b56fbf0742b6cfead"
+  },
   "composed:urban_bem": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -8462,6 +9348,49 @@
     ]
    },
    "source_sha256": "bb6fb8f5194954d6208f66069b3259b02881d2220f22ec4437b66c9544ab7563"
+  },
+  "direct:rrtmg_mcica_cloudy": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "--ftz=false",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "--ftz=false",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "a0a8e710c007a257bb6eec86be2ff45556a3f53b7042e7724cb512b875004f69"
   },
   "direct:rrtmg_mcica_wrf": {
    "assessment": "static_diagnostic_only",
@@ -8952,16 +9881,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "6bd50664aa1137a1dc0eed9b4846759eccf9cfb84bcb79dae341b21771d3a0c9",
-    "sites": {
-     "100": 163
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "eb91d8dbd72145b14b8be53b09480ed99183d41f412eec6435248c2d7de1431e",
-    "sites": {
-     "100": 60
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -8980,7 +9905,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5"
+   "source_sha256": "d4c1442ae180397e26e7573c3e2405a9191b2f36f335f2c4bf3b0cd3714dbe85"
   },
   "kernels:advection": {
    "assessment": "static_diagnostic_only",
@@ -8999,16 +9924,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "26f9a39ff355dcd873653dd7464a13c2a7c242a0c4ceb8f95b5bab010c298edb",
-    "sites": {
-     "100": 199
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "244fa6247a6b743de930d38fa79a06668d677ccd6d7ad29efb6ae662683dcae6",
-    "sites": {
-     "100": 110
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -9027,7 +9948,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "f7f458502a7c9c4f687ebc147351f913afd47d02369656e1c280ea4c2e216ae3"
+   "source_sha256": "abd7a37273c7a2148737165f1d514ef30b1af9b847a1a360095d604f33b96d0b"
   },
   "kernels:aer_opt2": {
    "assessment": "static_diagnostic_only",
@@ -11338,16 +12259,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "f5a07d8f6c37549a5ddc0d5c7a9e91eb2e6f7a86c9806a761a71f2946bd7355a",
-    "sites": {
-     "100": 9
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "a7ede141e760e60329a2313c34266f4bbf6bcffd85cb1a7a1765dbedf3cb0107",
-    "sites": {
-     "100": 46
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -11374,7 +12291,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "9737655267fca7f30d0a4053008997de55a8e12f4fe552622a09f70ea994e271"
+   "source_sha256": "64d789c7a9be25abd81a0b1cdc0df84c11be5a61df2bfef92c50ea2d68162699"
   },
   "kernels:diffusion": {
    "assessment": "static_diagnostic_only",
@@ -12263,16 +13180,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "f070e5b65e83ebe7f554f0ef53f6b094116c165dc464182d71d104d4d0dc4417",
-    "sites": {
-     "100": 524
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "30b6254e4b080d1bfa59f6158b5b1600c5313be754a4520836c4a6b168604c74",
-    "sites": {
-     "100": 36
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -12291,7 +13204,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "704111403acd51eeae88e0715108bf8633cf3830f8a606d12cfec721bc81aa19"
+   "source_sha256": "c3ef8af833e67ae643be5ac9673ef92b0f90395beb46eb44973ca8735929ec65"
   },
   "kernels:gf[GF_KMAX=60]": {
    "assessment": "static_diagnostic_only",
@@ -12310,16 +13223,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "8b3bf586028df9b5c77bd4f91e7c1628d30f64aebd5be8489f122fd837e26083",
-    "sites": {
-     "100": 528
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "117dd6ff46fee4d5a1107ad09eca08df84c4a645441a52cffdbac605553e2764",
-    "sites": {
-     "100": 35
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -12338,7 +13247,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "e0b59a7a3b61aa61b0333b58cae4ca5c8309e6f07bdc3cb57fb8f9fb43904e0c"
+   "source_sha256": "efa683382b4134c4026083f067559ac8ab4b4c153bfabb11cd676a595d9b5f5c"
   },
   "kernels:gfdleta_co2_init": {
    "assessment": "static_diagnostic_only",
@@ -17656,16 +18565,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "fa2fb0e61ed1fa8d5a52c48b4e974fede009a45c21d73045c9f5d6e6801a95d8",
-    "sites": {
-     "100": 92
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "40bc636efd1505eb3b838bd4cb74fe878872be18d4fa460a076da67da69d6ad7",
-    "sites": {
-     "100": 13
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -17684,7 +18589,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "59139c1b2c592a4f3b098976ef11d5a749d93f7ec29f2cd7b2c7332db5767766"
+   "source_sha256": "77e8dc18afe3c9d7cf9fc07f2c960e24d447e75238a36565327a758cf031c67b"
   },
   "kernels:pd_vertical_sl": {
    "assessment": "static_diagnostic_only",
@@ -17703,16 +18608,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "b4406f569aba48e3aa8ba0603dca6de2be10037a0a1e8284fb950762615405b1",
-    "sites": {
-     "100": 99
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "9e26b571e7c6fb395e3602b7a0c7410181c595339214a551c2cb5f1acf21ddd1",
-    "sites": {
-     "100": 15
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -17731,7 +18632,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "dad6c8c0d6c5bf32a602d324c88685dd788faedfe2a44368df32623782cd9733"
+   "source_sha256": "f7c1a44337ad05564da212505d32e701273a70c74e1caf8c7aaee50cc84b20a2"
   },
   "kernels:physics_exner": {
    "assessment": "static_diagnostic_only",
@@ -21445,16 +22346,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "0121e1248ba336bb55f24c9c9024b0295df2e6e6a126d588c8aee5e05400c68c",
-    "sites": {
-     "100": 1334
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "43f5f85070d43d460409e89b969e10a54b607fad937e3d7a746dfa326aad8c2b",
-    "sites": {
-     "100": 78
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -21473,7 +22370,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "1faf02237ebbae2cc2bfd07bfd3ea57cecb2b381a03ae4b30c1dca69d9955d2f"
+   "source_sha256": "3ba48eeaf2c553e997acbfcbea6e492bd6d1a24267ec94cb643f4bfdcbbb46f4"
   },
   "kernels:thompson_cold_start": {
    "assessment": "static_diagnostic_only",
@@ -23648,7 +24545,7 @@
    },
    "source_sha256": "036777fb81487eb34caa038d25628ff5951ee7278f4041b880ab1ef2c1cc7e15"
   },
-  "literal:gpuwm/ad/regional/families/pbl_sfclay_noah/handlers.py:628": {
+  "literal:gpuwm/ad/regional/families/pbl_sfclay_noah/handlers.py:631": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -23791,6 +24688,47 @@
    },
    "source_sha256": "a4e2987e9f2b6dee595de933be361e8cd18e0ef755e4fabfdd14e1cfd909fb52"
   },
+  "literal:gpuwm/core/deferred_device_checks.py:76": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "f8323c282bf188a2e3edc8091bd0f8a6d52bfa413e640602e49f701e403ebff8"
+  },
   "literal:gpuwm/core/gfl.py:340": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -23836,7 +24774,7 @@
    },
    "source_sha256": "ccef701f1f1ddc3fda00b3e023a28874c32e62e1b63b5a02adebd7de47bb51f6"
   },
-  "literal:gpuwm/core/gfl_873b414.py:43867": {
+  "literal:gpuwm/core/gfl_873b414.py:43900": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -23853,16 +24791,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -24261,6 +25195,49 @@
    },
    "source_sha256": "43beaaaf82bc505150cb1d9124a356b60b89013a393a9d394d9dd9667f169a70"
   },
+  "literal:gpuwm/core/microphysics_aerosol.py:1545": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++14",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++14",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "d521fb514c9ddd1e240ae7d493728fa814293e59db9b798f70127e2e7af0aa2c"
+  },
   "literal:gpuwm/core/mynn471_gpu.py:252": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -24443,6 +25420,49 @@
    },
    "source_sha256": "83f7942327134cc0c0e0b3a2ed8bca95807efc6e8cea8f1f420d8fb7307bf7a7"
   },
+  "literal:gpuwm/core/rk3_graph.py:219": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "17872830affebf5128a8bff2c04887638b1d83836bb27263ded77218711440bf"
+  },
   "literal:gpuwm/core/tendency_coupling.py:164": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
@@ -24487,6 +25507,49 @@
     ]
    },
    "source_sha256": "fc71658f132d51f32d284b3a3f98f52dae8d6acce3199880ee047460225996af"
+  },
+  "literal:gpuwm/core/thompson_cloud_booking.py:134": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++14",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++14",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "dfc3ce947719b0ccf7eab9368b81b9b0ec914d9ad01c30e63ef289d3cc190bfa"
   },
   "literal:gpuwm/ensemble/batch_perturbation.py:51": {
    "assessment": "static_diagnostic_only",
@@ -24582,7 +25645,7 @@
    },
    "source_sha256": "aa3255ad884eddc46748ca4e4232188cc3a22c415444c5b956f7dc7dd3c70246"
   },
-  "literal:gpuwm/ensemble/batch_physics.py:525": {
+  "literal:gpuwm/ensemble/batch_physics.py:527": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -24676,7 +25739,7 @@
    },
    "source_sha256": "8ae48bd3a8a5086f2213b864918c5ca3dbaba2589f690007fd389eda32dc6c65"
   },
-  "literal:gpuwm/ensemble/batch_product_output.py:85": {
+  "literal:gpuwm/ensemble/batch_product_output.py:1142": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -24693,16 +25756,55 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "2d17ce354430947b023828bac20cfb81439033e52beb5c317cfa7cfe6c3a57ae",
-    "sites": {
-     "100": 2
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "--std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "--std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "a0b10b1c539c685d17092e62d3d7b25c7785dfc98234ac2d87e9b8a9bac372e7"
+  },
+  "literal:gpuwm/ensemble/batch_product_output.py:91": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
     "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
     "sites": {
      "100": 0
     }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -24723,7 +25825,7 @@
    },
    "source_sha256": "d7c5d91bfbd90c9bb1a4963c3498a5cdcf56ee1bf3c633cc9e7f584a830a2031"
   },
-  "literal:gpuwm/ensemble/batch_product_output.py:986": {
+  "literal:gpuwm/ensemble/batch_products.py:1057": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -24740,16 +25842,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "022c896bc652f0150596eb714c4aedef7b1e7d3f825f2dc30746a81c1d0e7b2b",
-    "sites": {
-     "100": 7
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -24768,7 +25866,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "a0b10b1c539c685d17092e62d3d7b25c7785dfc98234ac2d87e9b8a9bac372e7"
+   "source_sha256": "9f4889e9a442ea3c13fd7cca68f53754710679463b40fafe03cda1c49006c86e"
   },
   "literal:gpuwm/ensemble/batch_products.py:182": {
    "assessment": "static_diagnostic_only",
@@ -24817,7 +25915,7 @@
    },
    "source_sha256": "9c978f3894d1c8b119348f975e01c1b7ed3aefd445c852087fcf1048a44cb713"
   },
-  "literal:gpuwm/ensemble/batch_products.py:486": {
+  "literal:gpuwm/ensemble/batch_products.py:745": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -24834,16 +25932,55 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "d29d990eb190ba74d5d63bd1c490cdc02ea9d275c13afe3100a4d9bb2530ead7",
-    "sites": {
-     "100": 5
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "d9a54167ea8e12e26b3581800ebfc1ec0d18632bf3dc1971d3b01634d7be2e2f",
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "--std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "--std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "6fb01ff6e3953730f47ed0f4cd9f04216e4a5beb75a64471bd0ac8c898198f4e"
+  },
+  "literal:gpuwm/ensemble/batch_products.py:868": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
     "sites": {
-     "100": 2
+     "100": 0
     }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -24863,53 +26000,6 @@
     ]
    },
    "source_sha256": "1c0e694b12d86a13c5dc750eaefa7d9d00da7946ebf256c4930f6309c4ce99df"
-  },
-  "literal:gpuwm/ensemble/batch_products.py:669": {
-   "assessment": "static_diagnostic_only",
-   "coverage": "compiled",
-   "dataflow_differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
-   },
-   "differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
-   },
-   "errors": {},
-   "native_dataflow_differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
-   },
-   "native_differences": {
-    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
-    "sites": {
-     "100": 0
-    }
-   },
-   "native_errors": {},
-   "options": {
-    "100": [
-     "--std=c++17",
-     "-ftz=true",
-     "--device-as-default-execution-space",
-     "-lineinfo",
-     "-arch=compute_100"
-    ],
-    "120": [
-     "--std=c++17",
-     "-ftz=true",
-     "--device-as-default-execution-space",
-     "-lineinfo",
-     "-arch=compute_120"
-    ]
-   },
-   "source_sha256": "9f4889e9a442ea3c13fd7cca68f53754710679463b40fafe03cda1c49006c86e"
   },
   "literal:gpuwm/ensemble/device_digest.py:71": {
    "assessment": "static_diagnostic_only",
@@ -25050,7 +26140,7 @@
    },
    "source_sha256": "171a81f81ec8a761f6de3876dbbab65232e3955fb3191df9e9d62db83ab59d18"
   },
-  "literal:gpuwm/gfs_v17_start.py:368": {
+  "literal:gpuwm/gfs_v17_start.py:389": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -25371,7 +26461,7 @@
    },
    "source_sha256": "35a706f71cd5deec3e97f3102b38e2351221d05f35a394a2047313d41892c221"
   },
-  "literal:gpuwm/tuning_member.py:261": {
+  "literal:gpuwm/tuning_member.py:275": {
    "assessment": "static_diagnostic_only",
    "coverage": "compiled",
    "dataflow_differences": {
@@ -26498,6 +27588,49 @@
     ]
    },
    "source_sha256": "5cd4f4c2b92ad317a6a7a5b04014cc7148dfe80952af6342b5a6c22bf6e88751"
+  },
+  "operation:gpuwm/core/microphysics.py:_mp_zero_out_kernel[8448b705c1]": {
+   "assessment": "static_diagnostic_only",
+   "coverage": "compiled",
+   "dataflow_differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "differences": {
+    "sha256": "e9365ece5241b1d968e31cd86566a49a709e267b49b9f44cc88ce5eafa2aea1a",
+    "sites": {
+     "100": 0
+    }
+   },
+   "errors": {},
+   "native_dataflow_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_differences": {
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
+   },
+   "native_errors": {},
+   "options": {
+    "100": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_100"
+    ],
+    "120": [
+     "-std=c++17",
+     "-ftz=true",
+     "--device-as-default-execution-space",
+     "-lineinfo",
+     "-arch=compute_120"
+    ]
+   },
+   "source_sha256": "d76e512b541960a036fb8117dc4c25068811a197fce6122af7236fb98a2146f1"
   },
   "operation:gpuwm/core/microphysics.py:_mp_zero_out_kernel[d52c17a0be]": {
    "assessment": "static_diagnostic_only",
@@ -28632,16 +29765,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "94b7bb467095cf24d832443e2342dcc69a201ce2f26c610846994b26679b30f6",
-    "sites": {
-     "100": 525
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "a35b8d9cb8d415cd74273fdac587994ca73fc63651230832708895a0dc15bb72",
-    "sites": {
-     "100": 36
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -28660,7 +29789,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "76cd45ca7f4d2288782cbac2d497d48696d6c9348ee201be382a3ffce0fb5493"
+   "source_sha256": "39d5a4fe0739cfad6c8b7bb42a116e4fcf0d1691117a492572937127973333df"
   },
   "spp:gf[capacity=60]": {
    "assessment": "static_diagnostic_only",
@@ -28679,16 +29808,12 @@
    },
    "errors": {},
    "native_dataflow_differences": {
-    "sha256": "9dfc74ade77ee7a0793e24fce2b8ad0327f4209c18d1d4213ac5bcd131dccddf",
-    "sites": {
-     "100": 523
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_differences": {
-    "sha256": "89c943f335a83ecfb33d51cd99cf337967aeb9d30e592ceef5e4687f4ea66a69",
-    "sites": {
-     "100": 36
-    }
+    "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "sites": {}
    },
    "native_errors": {},
    "options": {
@@ -28707,7 +29832,7 @@
      "-arch=compute_120"
     ]
    },
-   "source_sha256": "ec949e8f16adabc7f5fd3fd797e8a903a13d0a0b83d56c44854bf16936074b35"
+   "source_sha256": "110d61def4d90df7078d3c2d010f948119b24984953313299867c7aecd382f43"
   },
   "spp:mynn_pbl[capacity=40]": {
    "assessment": "static_diagnostic_only",

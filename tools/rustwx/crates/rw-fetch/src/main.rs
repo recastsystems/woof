@@ -28,6 +28,7 @@ mod assets;
 mod bz2par;
 mod objects;
 mod cyclone;
+mod resume;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

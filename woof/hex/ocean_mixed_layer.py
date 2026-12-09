@@ -18,8 +18,8 @@ STATE_PREFIX = "ocean_"
 
 def mode():
     value = os.environ.get(ENV, "prescribed")
-    if value not in ("prognostic", "prescribed", "pwp"):
-        raise ValueError(f"{ENV} must be prognostic, prescribed or pwp, got {value!r}")
+    if value not in ("prognostic", "prescribed", "pwp", "coupled"):
+        raise ValueError(f"{ENV} must be prognostic, prescribed, pwp or coupled, got {value!r}")
     return value
 
 

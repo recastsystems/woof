@@ -14,7 +14,8 @@ a tile invalidates the key.  Publication is atomic and locked.  Existing
 unverified outputs are never adopted.
 
 Where the cache is (``cache_dir``): ``WOOF_HEX_STATIC_CACHE``, else
-``$WOOF_HEX_CACHE_ROOT/static``, else ``~/.cache/gpuwm-hex/static``.  The
+``$WOOF_HEX_CACHE_ROOT/static``, else ``$XDG_CACHE_HOME/gpuwm-hex/static``, else
+``~/.cache/gpuwm-hex/static``.  The
 mesh-point door uses it only when one of the two variables is set
 (``door_cache_dir``), so a bare install still writes its statics in place;
 ``WOOF_HEX_STATIC_CACHE=off`` turns the door's use off.
@@ -41,7 +42,7 @@ def cache_dir(environ=None):
     """The static cache directory for a caller that asked for the cache.
 
     ``WOOF_HEX_STATIC_CACHE``, else ``$WOOF_HEX_CACHE_ROOT/static``, else
-    ``~/.cache/gpuwm-hex/static``.  ``WOOF_HEX_STATIC_CACHE=off`` with no
+    ``$XDG_CACHE_HOME/gpuwm-hex/static``, else ``~/.cache/gpuwm-hex/static``.  ``WOOF_HEX_STATIC_CACHE=off`` with no
     explicit ``cache=`` is a refusal: the caller asked for a cached static and
     the environment says there is no cache, and building in place instead
     would silently drop the one-static-per-host guarantee the caller relies on.
@@ -54,7 +55,8 @@ def cache_dir(environ=None):
     if text:
         return Path(text).expanduser().absolute()
     root = environ.get(ENV_ROOT)
-    return (Path(root).expanduser() if root else Path.home() / ".cache" / "woof hex") / "static"
+    from .assets import hex_cache_root
+    return hex_cache_root(environ) / "static"
 
 
 def door_cache_dir(environ=None):
@@ -136,6 +138,58 @@ def digest(path, cache=None):
     return result
 
 
+def _cycle_words(link, target, root):
+    return (f"geography symlink cycle: {link} links to {target}, its own ancestor folder in the geography {root}, "
+            f"so the tree never ends and no static can be built from it.  Remove that link, or replace it with "
+            f"the folder it should name; nothing was built")
+
+
+def geography_cycle_refusal(root):
+    """The refusal words for the first directory link in `root` that names its own ancestor, else None.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, a test host, 8 Dec 2026): a WPS_GEOG holding
+    `landuse_30s/landuse_30s -> landuse_30s` stopped a plain regional run in its static step with exit 2;
+    regional.log and status.json said only "the mesh stage exited 2" and the static log was empty.  The
+    doors call this before any stage, so such a tree is refused by name.  Only folders are walked (no file is
+    read or hashed), in the same order and with the same hidden-entry rule as `geography`; an unreadable
+    or missing root is left to the stage that reads it.  Nothing in the tree is changed.
+    """
+    try:
+        root = Path(root).expanduser().resolve(strict=True)
+    except OSError:
+        return None
+    if not root.is_dir():
+        return None
+
+    def walk(folder, ancestors):
+        actual = folder.resolve(strict=True)
+        if actual in ancestors:
+            return _cycle_words(folder, actual, root)
+        for child in sorted(folder.iterdir()):
+            if not child.name.startswith('.') and child.is_dir():
+                found = walk(child, ancestors | {actual})
+                if found:
+                    return found
+        return None
+
+    try:
+        return walk(root, frozenset())
+    except OSError:
+        return None
+
+
+def door_geography_cycle_refusal(explicit=None):
+    """`geography_cycle_refusal` for the root a door's static step reads: --geog, else woof's own ladder."""
+    root = explicit
+    if root is None:
+        try:
+            from woof import rustwx_static
+        except ImportError:
+            return None
+        root = rustwx_static.default_geog_root()
+    return geography_cycle_refusal(root) if root is not None else None
+
+
 def geography(root, cache):
     """Content manifest using logical names, following dataset directory links."""
     root = Path(root).resolve(strict=True)
@@ -146,7 +200,7 @@ def geography(root, cache):
     def walk(folder, relative, ancestors):
         actual = folder.resolve(strict=True)
         if actual in ancestors:
-            raise ValueError(f"geography symlink cycle: {folder}")
+            raise ValueError(_cycle_words(folder, actual, root))
         for child in sorted(folder.iterdir()):
             name = relative / child.name
             # A hidden entry is never geography: it is left out of the manifest, unread and unhashed, so a

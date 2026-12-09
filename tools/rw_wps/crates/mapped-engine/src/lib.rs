@@ -28,6 +28,8 @@ pub mod grib;
 pub mod grib1;
 pub mod join;
 pub mod lambert;
+pub mod mercator;
+pub mod polar;
 pub mod model;
 pub mod ncdf;
 pub mod node;
@@ -70,7 +72,7 @@ pub const FRAMESET_SCHEMA: &str = "gpuwm-mapped-frameset-v1";
 /// `source_cycle_window_start_broadcast` (join.rs): a composition that
 /// declares it would be refused by an engine built before it as an
 /// unknown clock.
-pub const ABI_CONTRACT: &str = "gpuwm-mapped-engine-abi frameset=gpuwm-mapped-frameset-v1 height-interfaces=1 window-fields=omega bound-clocks=window-start grib2-drt=0,2,3,4,40,41,42,50,51,61,200";
+pub const ABI_CONTRACT: &str = "gpuwm-mapped-engine-abi frameset=gpuwm-mapped-frameset-v1 height-interfaces=1 window-fields=omega bound-clocks=window-start grib2-drt=0,2,3,4,40,41,42,50,51,61,200,40000,40010";
 pub const REFUSAL_SCHEMA: &str = "gpuwm-mapped-refusal-v1";
 pub const PROGRESS_SCHEMA: &str = "gpuwm-mapped-engine-progress-v1";
 pub const INSPECTION_SCHEMA: &str = "gpuwm-mapped-source-inspection-v1";

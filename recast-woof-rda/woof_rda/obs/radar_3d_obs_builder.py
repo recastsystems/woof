@@ -1,0 +1,1137 @@
+"""Full 3D Multi-Radar Quality Control, Background-Guided 3D Velocity Dealiasing,
+Multi-Doppler Cross-Beam Coverage Analysis, True 3D Clear-Air Builder, and NetCDF4 Observation Group Writer.
+"""
+from __future__ import annotations
+
+import json
+import math
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import netCDF4 as nc
+import numpy as np
+
+from .level2_decoder import DecodedRadarData, MomentGrid, SweepData
+
+R_EARTH_M = 6371000.0
+R_EFF_M = (4.0 / 3.0) * R_EARTH_M
+
+
+@dataclass
+class GridSpec3D:
+    south: float
+    north: float
+    west: float
+    east: float
+    dx_km: float = 3.0
+    dz_m: float = 500.0
+    z_min_m: float = 500.0
+    z_max_m: float = 15000.0
+    dt_sec: int = 120  # exact 2-minute sub-window bins
+
+    @property
+    def center_lat(self) -> float:
+        return 0.5 * (self.south + self.north)
+
+    @property
+    def center_lon(self) -> float:
+        return 0.5 * (self.west + self.east)
+
+    @property
+    def dlat(self) -> float:
+        return self.dx_km / 111.195
+
+    @property
+    def dlon(self) -> float:
+        return self.dx_km / (111.195 * max(0.2, math.cos(math.radians(self.center_lat))))
+
+    @property
+    def ny(self) -> int:
+        return max(1, int(math.ceil((self.north - self.south) / self.dlat)))
+
+    @property
+    def nx(self) -> int:
+        return max(1, int(math.ceil((self.east - self.west) / self.dlon)))
+
+    @property
+    def nz(self) -> int:
+        return max(1, int(math.ceil((self.z_max_m - self.z_min_m) / self.dz_m)))
+
+
+class WindBackground3D:
+    """3D wind background (u_bg, v_bg) for background-guided Doppler dealiasing."""
+
+    def __init__(
+        self,
+        z_levels_m: np.ndarray,
+        lats: Optional[np.ndarray] = None,
+        lons: Optional[np.ndarray] = None,
+        u_grid: Optional[np.ndarray] = None,
+        v_grid: Optional[np.ndarray] = None,
+        u_1d: Optional[np.ndarray] = None,
+        v_1d: Optional[np.ndarray] = None,
+        source: str = "vad",
+    ) -> None:
+        self.z_levels_m = np.asarray(z_levels_m, dtype=np.float32)
+        self.lats = None if lats is None else np.asarray(lats, dtype=np.float32)
+        self.lons = None if lons is None else np.asarray(lons, dtype=np.float32)
+        self.u_grid = None if u_grid is None else np.asarray(u_grid, dtype=np.float32)
+        self.v_grid = None if v_grid is None else np.asarray(v_grid, dtype=np.float32)
+        self.u_1d = None if u_1d is None else np.asarray(u_1d, dtype=np.float32)
+        self.v_1d = None if v_1d is None else np.asarray(v_1d, dtype=np.float32)
+        self.source = source
+
+    @classmethod
+    def from_npz(cls, path: Path) -> "WindBackground3D":
+        d = np.load(str(path))
+        return cls(
+            z_levels_m=d["z_m"],
+            lats=d["lats"],
+            lons=d["lons"],
+            u_grid=d["u"],
+            v_grid=d["v"],
+            source=str(d["source"]) if "source" in d else "hrrr_3d_npz",
+        )
+
+    def save_npz(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(
+            str(path),
+            z_m=self.z_levels_m,
+            lats=self.lats,
+            lons=self.lons,
+            u=self.u_grid,
+            v=self.v_grid,
+            source=self.source,
+        )
+
+    def eval_uv(
+        self,
+        lat: np.ndarray,
+        lon: np.ndarray,
+        h_m: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Vectorized fast 3D trilinear (or 1D vertical) wind interpolation."""
+        shape = h_m.shape
+        zf = np.clip(h_m.ravel().astype(np.float32), self.z_levels_m[0], self.z_levels_m[-1])
+        iz1 = np.clip(np.searchsorted(self.z_levels_m, zf, side="right"), 1, len(self.z_levels_m) - 1)
+        iz0 = iz1 - 1
+        wz = (zf - self.z_levels_m[iz0]) / np.maximum(1.0, self.z_levels_m[iz1] - self.z_levels_m[iz0])
+
+        if self.u_grid is not None and self.lats is not None and self.lons is not None:
+            laf = np.clip(lat.ravel().astype(np.float32), self.lats[0], self.lats[-1])
+            lof = np.clip(lon.ravel().astype(np.float32), self.lons[0], self.lons[-1])
+            iy1 = np.clip(np.searchsorted(self.lats, laf, side="right"), 1, len(self.lats) - 1)
+            iy0 = iy1 - 1
+            wy = (laf - self.lats[iy0]) / np.maximum(1e-6, self.lats[iy1] - self.lats[iy0])
+
+            ix1 = np.clip(np.searchsorted(self.lons, lof, side="right"), 1, len(self.lons) - 1)
+            ix0 = ix1 - 1
+            wx = (lof - self.lons[ix0]) / np.maximum(1e-6, self.lons[ix1] - self.lons[ix0])
+
+            def interp3(g: np.ndarray) -> np.ndarray:
+                c00 = g[iz0, iy0, ix0] * (1.0 - wx) + g[iz0, iy0, ix1] * wx
+                c01 = g[iz0, iy1, ix0] * (1.0 - wx) + g[iz0, iy1, ix1] * wx
+                c10 = g[iz1, iy0, ix0] * (1.0 - wx) + g[iz1, iy0, ix1] * wx
+                c11 = g[iz1, iy1, ix0] * (1.0 - wx) + g[iz1, iy1, ix1] * wx
+                c0 = c00 * (1.0 - wy) + c01 * wy
+                c1 = c10 * (1.0 - wy) + c11 * wy
+                return (c0 * (1.0 - wz) + c1 * wz).reshape(shape)
+
+            return interp3(self.u_grid), interp3(self.v_grid)
+
+        u = (self.u_1d[iz0] * (1.0 - wz) + self.u_1d[iz1] * wz).reshape(shape)
+        v = (self.v_1d[iz0] * (1.0 - wz) + self.v_1d[iz1] * wz).reshape(shape)
+        return u, v
+
+
+def fit_vad_background(decoded_list: Sequence[DecodedRadarData]) -> WindBackground3D:
+    """Estimate a smooth 1D vertical VAD wind profile (u(z), v(z)) directly from sweeps."""
+    z_bins = np.linspace(500.0, 14500.0, 29, dtype=np.float32)
+    u_prof = np.full_like(z_bins, np.nan)
+    v_prof = np.full_like(z_bins, np.nan)
+
+    A_sum = np.zeros((len(z_bins), 2, 2), dtype=np.float64)
+    b_sum = np.zeros((len(z_bins), 2), dtype=np.float64)
+    cnt = np.zeros(len(z_bins), dtype=np.int64)
+
+    for dec in decoded_list:
+        for sw in dec.sweeps:
+            if "VEL" not in sw.moments or sw.n_radials < 24:
+                continue
+            nyq_med = float(np.nanmedian(sw.nyquist_ms))
+            if not np.isfinite(nyq_med) or nyq_med < 12.0:
+                continue
+            vm = sw.moments["VEL"]
+            _nrad, ng = vm.data.shape
+            r = vm.first_gate_m + np.arange(ng, dtype=np.float32) * vm.gate_step_m
+            r_sel = np.arange(0, ng, max(1, ng // 120))
+            r_sub = r[r_sel]
+            ok_r = (r_sub >= 12000.0) & (r_sub <= 140000.0)
+            r_sel = r_sel[ok_r]
+            if r_sel.size == 0:
+                continue
+            vr = vm.data[:, r_sel]
+            az_r = np.radians(sw.az_deg)[:, None]
+            el_r = np.radians(sw.el_deg)[:, None]
+            rs = r[r_sel][None, :]
+            h = sw.site_alt_m + np.sqrt(rs * rs + R_EFF_M * R_EFF_M + 2.0 * rs * R_EFF_M * np.sin(el_r)) - R_EFF_M
+            good = np.isfinite(vr) & (np.abs(vr) < 0.72 * nyq_med)
+            if not np.any(good):
+                continue
+            h_g = h[good]
+            vr_g = vr[good].astype(np.float64)
+            cx = np.broadcast_to(np.sin(az_r) * np.cos(el_r), vr.shape)[good].astype(np.float64)
+            cy = np.broadcast_to(np.cos(az_r) * np.cos(el_r), vr.shape)[good].astype(np.float64)
+            bi = np.clip(np.rint((h_g - 500.0) / 500.0).astype(np.int32), 0, len(z_bins) - 1)
+            for k in np.unique(bi):
+                m = bi == k
+                if m.sum() < 10:
+                    continue
+                x, y, v = cx[m], cy[m], vr_g[m]
+                A_sum[k, 0, 0] += float(np.dot(x, x))
+                A_sum[k, 0, 1] += float(np.dot(x, y))
+                A_sum[k, 1, 0] += float(np.dot(x, y))
+                A_sum[k, 1, 1] += float(np.dot(y, y))
+                b_sum[k, 0] += float(np.dot(x, v))
+                b_sum[k, 1] += float(np.dot(y, v))
+                cnt[k] += int(m.sum())
+
+    for k in range(len(z_bins)):
+        if cnt[k] >= 25:
+            det = A_sum[k, 0, 0] * A_sum[k, 1, 1] - A_sum[k, 0, 1] ** 2
+            if det > 1e-3:
+                sol = np.linalg.solve(A_sum[k] + np.eye(2) * 1e-2, b_sum[k])
+                if np.hypot(sol[0], sol[1]) < 65.0:
+                    u_prof[k], v_prof[k] = float(sol[0]), float(sol[1])
+
+    valid = np.isfinite(u_prof)
+    if np.any(valid):
+        u_prof = np.interp(z_bins, z_bins[valid], u_prof[valid]).astype(np.float32)
+        v_prof = np.interp(z_bins, z_bins[valid], v_prof[valid]).astype(np.float32)
+    else:
+        u_prof = np.full_like(z_bins, 10.0)
+        v_prof = np.full_like(z_bins, 5.0)
+    return WindBackground3D(z_levels_m=z_bins, u_1d=u_prof, v_1d=v_prof, source="auto_vad")
+
+
+def beam_geometry_43earth(
+    site_lat_deg: float,
+    site_lon_deg: float,
+    site_alt_m: float,
+    az_deg: np.ndarray,
+    el_deg: np.ndarray,
+    slant_range_m: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Exact 4/3-Earth beam propagation geometry.
+
+    Returns (lat_deg, lon_deg, h_msl_m, ground_range_m, local_el_rad) with shape (nrad, ngate).
+    """
+    az_r = np.radians(az_deg.astype(np.float64))[:, None]
+    el_r = np.radians(el_deg.astype(np.float64))[:, None]
+    r = slant_range_m.astype(np.float64)[None, :]
+
+    sin_el = np.sin(el_r)
+    cos_el = np.cos(el_r)
+    h_msl = site_alt_m + np.sqrt(r * r + R_EFF_M * R_EFF_M + 2.0 * r * R_EFF_M * sin_el) - R_EFF_M
+    s_ground = R_EFF_M * np.arctan2(r * cos_el, R_EFF_M + r * sin_el)
+    local_el = el_r + s_ground / R_EFF_M
+
+    lat1 = math.radians(site_lat_deg)
+    lon1 = math.radians(site_lon_deg)
+    ang = s_ground / R_EARTH_M
+    sin_ang = np.sin(ang)
+    cos_ang = np.cos(ang)
+    sin_lat1 = math.sin(lat1)
+    cos_lat1 = math.cos(lat1)
+
+    sin_lat2 = sin_lat1 * cos_ang + cos_lat1 * sin_ang * np.cos(az_r)
+    lat2 = np.arcsin(np.clip(sin_lat2, -1.0, 1.0))
+    lon2 = lon1 + np.arctan2(
+        np.sin(az_r) * sin_ang * cos_lat1,
+        cos_ang - sin_lat1 * np.sin(lat2),
+    )
+    return (
+        np.degrees(lat2).astype(np.float32),
+        np.degrees(lon2).astype(np.float32),
+        h_msl.astype(np.float32),
+        s_ground.astype(np.float32),
+        local_el.astype(np.float32),
+    )
+
+
+def _speckle_filter_3x3(valid_mask: np.ndarray, min_neighbors: int = 2) -> np.ndarray:
+    """Fast vectorized 3x3 speckle filter wrapping azimuth cyclically (removes isolated gates)."""
+    if valid_mask.shape[0] < 3 or valid_mask.shape[1] < 3:
+        return valid_mask
+    m = valid_mask.astype(np.uint8)
+    p = np.pad(m, ((1, 1), (1, 1)), mode="constant", constant_values=0)
+    p[0, :] = p[-2, :]
+    p[-1, :] = p[1, :]
+    nbr_cnt = (
+        p[:-2, :-2] + p[:-2, 1:-1] + p[:-2, 2:]
+        + p[1:-1, :-2] + p[1:-1, 2:]
+        + p[2:, :-2] + p[2:, 1:-1] + p[2:, 2:]
+    )
+    return valid_mask & (nbr_cnt >= min_neighbors)
+
+
+def _resample_moment_to_target(
+    src: MomentGrid,
+    src_az: np.ndarray,
+    dst_az: np.ndarray,
+    dst_r0: float,
+    dst_dr: float,
+    dst_ng: int,
+) -> np.ndarray:
+    """Nearest-neighbor align one moment grid (e.g. RHO or REF) onto another moment's (az, gate) grid."""
+    idx_az = np.clip(np.searchsorted(src_az, dst_az), 0, len(src_az) - 1)
+    prev_az = np.clip(idx_az - 1, 0, len(src_az) - 1)
+    d_cur = np.abs(((src_az[idx_az] - dst_az + 180.0) % 360.0) - 180.0)
+    d_prv = np.abs(((src_az[prev_az] - dst_az + 180.0) % 360.0) - 180.0)
+    az_map = np.where(d_prv < d_cur, prev_az, idx_az)
+
+    dst_r = dst_r0 + np.arange(dst_ng, dtype=np.float32) * dst_dr
+    g_idx = np.rint((dst_r - src.first_gate_m) / max(1.0, src.gate_step_m)).astype(np.int32)
+    in_b = (g_idx >= 0) & (g_idx < src.data.shape[1])
+    g_idx_c = np.clip(g_idx, 0, src.data.shape[1] - 1)
+    out = src.data[az_map[:, None], g_idx_c[None, :]].astype(np.float32)
+    if not np.all(in_b):
+        out[:, ~in_b] = np.nan
+    return out
+
+
+def _find_paired_rho(sw: SweepData, all_sweeps: Sequence[SweepData]) -> Optional[Tuple[MomentGrid, np.ndarray]]:
+    """Return RHO moment from the same sweep or nearest split-cut surveillance sweep at matching tilt."""
+    if "RHO" in sw.moments:
+        return sw.moments["RHO"], sw.az_deg
+    best = None
+    best_de = 0.40
+    for other in all_sweeps:
+        if "RHO" not in other.moments:
+            continue
+        de = abs(other.elev_deg_mean - sw.elev_deg_mean)
+        if de < best_de:
+            best_de = de
+            best = (other.moments["RHO"], other.az_deg)
+    return best
+
+
+def _count_jumps(vr: np.ndarray, ok: np.ndarray, nyq: np.ndarray) -> int:
+    """Gate-to-gate steps along each radial larger than that radial's Nyquist velocity."""
+    both = ok[:, 1:] & ok[:, :-1]
+    step = np.abs(np.diff(np.where(ok, vr, 0.0), axis=1))
+    return int(np.sum(both & (step > nyq[:, None])))
+
+
+def _neighbour_mean(vr: np.ndarray, ok: np.ndarray, half: int = 2) -> Tuple[np.ndarray, np.ndarray]:
+    """Mean of the valid gates in the (2 half + 1)^2 box around each gate, the gate itself left out.
+
+    Azimuth wraps (the sweep is a circle); range does not."""
+    from scipy.ndimage import uniform_filter
+
+    size = 2 * half + 1
+    w = ok.astype(np.float64)
+    v = np.where(ok, vr, 0.0).astype(np.float64)
+    box = float(size * size)
+    sums = uniform_filter(v, size=size, mode=("wrap", "constant")) * box - v
+    counts = np.rint(uniform_filter(w, size=size, mode=("wrap", "constant")) * box - w)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.where(counts > 0, sums / np.maximum(counts, 1.0), np.nan)
+    return mean.astype(np.float32), counts.astype(np.int32)
+
+
+def _dealias_sweep_vr(
+    vr_raw: np.ndarray,
+    valid_mask: np.ndarray,
+    vr_bg: np.ndarray,
+    nyq_per_rad: np.ndarray,
+) -> Tuple[np.ndarray, Dict[str, Any]]:
+    """Unfold one sweep of radial velocity in two passes.
+
+    Written for WOOF-RDA from the published background-wind method (Gong, J., L. Wang and Q. Xu, 2003:
+    A three-step dealiasing method for Doppler velocity data quality control. J. Atmos. Oceanic
+    Technol., 20, 1738-1748):
+
+    1. Background: at each valid gate the whole number k of Nyquist intervals that brings
+       Vr + 2 k Vn nearest the background radial wind Vr_bg.
+    2. Continuity: a gate still farther than Vn from the mean of its valid neighbours (5 x 5 box,
+       at least 6 neighbours, azimuth wrapping) is moved by the 2 k Vn that brings it nearest that
+       mean; two passes.
+
+    Returns the unfolded sweep (NaN outside ``valid_mask``) and the pass counts.
+    """
+    nyq = np.asarray(nyq_per_rad, dtype=np.float32)
+    nyq = np.where(np.isfinite(nyq) & (nyq > 0.0), nyq, np.nan).astype(np.float32)
+    ok = np.asarray(valid_mask, dtype=bool) & np.isfinite(vr_raw) & np.isfinite(nyq)[:, None]
+    vr0 = np.where(ok, vr_raw, np.nan).astype(np.float32)
+    two_vn = (2.0 * nyq)[:, None].astype(np.float32)
+    jumps_before = _count_jumps(vr0, ok, nyq)
+    bg_ok = ok & np.isfinite(vr_bg)
+    d0 = (vr0 - vr_bg)[bg_ok]
+    bg_rmse_before = float(np.sqrt(np.mean(d0 * d0))) if d0.size else 0.0
+
+    with np.errstate(invalid="ignore"):
+        k_bg = np.where(bg_ok, np.rint((vr_bg - vr0) / two_vn), 0.0).astype(np.float32)
+    vr = np.where(ok, vr0 + k_bg * two_vn, np.nan).astype(np.float32)
+    n_unfolded_bg = int(np.sum(ok & (k_bg != 0)))
+
+    n_unfolded_spatial = 0
+    for _ in range(2):
+        ref, counts = _neighbour_mean(vr, ok)
+        with np.errstate(invalid="ignore"):
+            off = ok & (counts >= 6) & np.isfinite(ref) & (np.abs(vr - ref) > nyq[:, None])
+            k_sp = np.where(off, np.rint((ref - vr) / two_vn), 0.0).astype(np.float32)
+        moved = off & (k_sp != 0)
+        if not np.any(moved):
+            break
+        vr = np.where(moved, vr + k_sp * two_vn, vr).astype(np.float32)
+        n_unfolded_spatial += int(np.sum(moved))
+
+    jumps_after = _count_jumps(vr, ok, nyq)
+    d1 = (vr - vr_bg)[bg_ok]
+    bg_rmse_after = float(np.sqrt(np.mean(d1 * d1))) if d1.size else 0.0
+    return vr, {
+        "n_valid_gates": int(np.sum(ok)),
+        "n_unfolded_bg": n_unfolded_bg,
+        "n_unfolded_spatial": n_unfolded_spatial,
+        "jumps_before": jumps_before,
+        "jumps_after": jumps_after,
+        "bg_rmse_before": bg_rmse_before,
+        "bg_rmse_after": bg_rmse_after,
+    }
+
+
+_NC_WRITE_LOCK = threading.Lock()
+
+
+def write_obs_group_nc4(
+    out_path: Path,
+    metadata: Dict[str, Tuple[np.ndarray, str]],
+    obs_values: Dict[str, Tuple[np.ndarray, np.ndarray, str]],
+    global_attrs: Optional[Dict[str, Any]] = None,
+    channels: Optional[np.ndarray] = None,
+) -> int:
+    """Write hierarchical NetCDF4 observation group file (MetaData / ObsValue / ObsError)."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    nlocs = len(next(iter(metadata.values()))[0]) if metadata else 0
+    if nlocs == 0:
+        return 0
+
+    with _NC_WRITE_LOCK, nc.Dataset(str(out_path), "w", format="NETCDF4") as ds:
+        ds.createDimension("Location", nlocs)
+        ds.setncattr("obs_format", "woof_rda_obs_v1")
+        ds.setncattr("obs_format_version", np.int32(1))
+        for k, v in (global_attrs or {}).items():
+            ds.setncattr(k, v)
+        lv = ds.createVariable("Location", "i4", ("Location",))
+        lv[:] = np.arange(nlocs, dtype=np.int32)
+        if channels is not None:
+            ds.createDimension("Channel", len(channels))
+            cv = ds.createVariable("Channel", "i4", ("Channel",))
+            cv[:] = np.asarray(channels, dtype=np.int32)
+
+        md = ds.createGroup("MetaData")
+        for k, (arr, units) in metadata.items():
+            a = np.asarray(arr)
+            if a.dtype.kind in ("U", "S", "O"):
+                v = md.createVariable(k, str, ("Location",))
+                v[:] = np.array([str(x) for x in a], dtype=object)
+            else:
+                v = md.createVariable(k, a.dtype, ("Location",))
+                v[:] = a
+            if units:
+                v.units = units
+
+        ov = ds.createGroup("ObsValue")
+        oe = ds.createGroup("ObsError")
+        pq = ds.createGroup("PreQC")
+        fv = nc.default_fillvals["f4"]
+        for vname, (val, err, units) in obs_values.items():
+            va = np.asarray(val, dtype=np.float32)
+            ea = np.asarray(err, dtype=np.float32)
+            dims = ("Location", "Channel") if (channels is not None and va.ndim == 2) else ("Location",)
+            x = ov.createVariable(vname, "f4", dims, fill_value=fv)
+            x[:] = np.where(np.isfinite(va), va, fv)
+            if units:
+                x.units = units
+            e = oe.createVariable(vname, "f4", dims, fill_value=fv)
+            e[:] = np.where(np.isfinite(ea), ea, fv)
+            if units:
+                e.units = units
+            q = pq.createVariable(vname, "i4", dims)
+            q[:] = np.zeros(va.shape, dtype=np.int32)
+    return nlocs
+
+
+def build_multi_radar_3d_obs(
+    decoded_list: Sequence[DecodedRadarData],
+    grid: GridSpec3D,
+    t_start_utc: float,
+    t_end_utc: float,
+    wind_bg: Optional[WindBackground3D] = None,
+    sigma_z_dbz: float = 12.0,
+    min_gates_z: int = 2,
+    min_gates_vr: int = 2,
+    build_clear_air: bool = True,
+    clear_air_dx_km: float = 6.0,
+    clear_air_levels_m: Sequence[float] = (
+        1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0, 9000.0, 10000.0
+    ),
+) -> Dict[str, Any]:
+    """Process decoded multi-radar sweeps into superobbed 3D Z, dealiased 3D Vr,
+    true 3D Clear-Air Z=0, and full multi-Doppler cross-beam + dealiasing diagnostics.
+    """
+    if wind_bg is None:
+        wind_bg = fit_vad_background(decoded_list)
+
+    z_acc: Dict[int, List[float]] = {}
+    icaos = sorted({d.icao for d in decoded_list if d.icao})
+    icao_to_id = {s: i for i, s in enumerate(icaos)}
+    vr_acc: Dict[Tuple[int, int], List[float]] = {}
+    radar_meta: Dict[str, Dict[str, Any]] = {}
+
+    ca_dlat = clear_air_dx_km / 111.195
+    ca_dlon = clear_air_dx_km / (111.195 * max(0.2, math.cos(math.radians(grid.center_lat))))
+    ca_ny = max(1, int(math.ceil((grid.north - grid.south) / ca_dlat)))
+    ca_nx = max(1, int(math.ceil((grid.east - grid.west) / ca_dlon)))
+    ca_z_arr = np.asarray(clear_air_levels_m, dtype=np.float32)
+    ca_nz = len(ca_z_arr)
+    ca_echo_grid = np.zeros((ca_nz, ca_ny, ca_nx), dtype=bool)
+    ca_echo_by_radar: Dict[str, np.ndarray] = {}
+
+    ny, nx, nz = grid.ny, grid.nx, grid.nz
+    stride_y = nx
+    stride_z = nx * ny
+    stride_t = nx * ny * nz
+
+    dealias_totals = {
+        "wind_bg_source": wind_bg.source,
+        "n_sweeps_z": 0,
+        "n_sweeps_vr": 0,
+        "n_gates_z_raw": 0,
+        "n_gates_z_qc_pass": 0,
+        "n_gates_z_rejected_rhohv": 0,
+        "n_gates_z_rejected_speckle": 0,
+        "n_gates_vr_raw": 0,
+        "n_gates_vr_qc_pass": 0,
+        "n_gates_vr_rejected_rf": 0,
+        "n_gates_vr_rejected_lowz_or_sw": 0,
+        "n_gates_vr_unfolded_bg": 0,
+        "n_gates_vr_unfolded_spatial": 0,
+        "vr_jumps_before": 0,
+        "vr_jumps_after": 0,
+        "nyquist_min_ms": 999.0,
+        "nyquist_max_ms": 0.0,
+        "raw_vr_min_ms": 999.0,
+        "raw_vr_max_ms": -999.0,
+        "dealiased_vr_min_ms": 999.0,
+        "dealiased_vr_max_ms": -999.0,
+        "bg_sqerr_before_sum": 0.0,
+        "bg_sqerr_after_sum": 0.0,
+        "bg_count": 0,
+    }
+    per_radar_counts: Dict[str, Dict[str, int]] = {
+        s: {"sweeps": 0, "z_gates_qc": 0, "vr_gates_qc": 0, "vr_superobs": 0} for s in icaos
+    }
+
+    for dec in decoded_list:
+        if not dec.sweeps or not dec.icao:
+            continue
+        icao = dec.icao
+        iid = icao_to_id[icao]
+        rm = radar_meta.setdefault(
+            icao,
+            {
+                "lat": dec.site_lat,
+                "lon": dec.site_lon,
+                "alt_m": dec.site_alt_m,
+                "min_el": 90.0,
+                "max_el": 0.0,
+                "last_ts": t_end_utc - 60.0,
+            },
+        )
+        if icao not in ca_echo_by_radar:
+            ca_echo_by_radar[icao] = np.zeros((ca_nz, ca_ny, ca_nx), dtype=bool)
+
+        for sw in dec.sweeps:
+            if sw.elev_deg_mean < 0.25 or sw.elev_deg_mean > 20.0:
+                continue
+            sw_ts_med = float(np.median(sw.timestamps_utc))
+            if sw_ts_med < t_start_utc - 180.0 or sw_ts_med > t_end_utc + 180.0:
+                continue
+            rm["min_el"] = min(rm["min_el"], sw.elev_deg_mean)
+            rm["max_el"] = max(rm["max_el"], sw.elev_deg_mean)
+            rm["last_ts"] = max(rm["last_ts"], min(t_end_utc - 1.0, max(t_start_utc + 1.0, sw_ts_med)))
+            per_radar_counts[icao]["sweeps"] += 1
+
+            rho_pair = _find_paired_rho(sw, dec.sweeps)
+
+            # ---- 1. 3D Reflectivity (Z) QC & Superobbing ----
+            if "REF" in sw.moments:
+                dealias_totals["n_sweeps_z"] += 1
+                ref_m = sw.moments["REF"]
+                z_arr = ref_m.data
+                _nrad, ng = z_arr.shape
+                r_m = ref_m.first_gate_m + np.arange(ng, dtype=np.float32) * ref_m.gate_step_m
+                lat, lon, h_msl, _sg, _lel = beam_geometry_43earth(
+                    sw.site_lat, sw.site_lon, sw.site_alt_m, sw.az_deg, sw.el_deg, r_m
+                )
+
+                in_range = (r_m[None, :] >= 10000.0) & (r_m[None, :] <= 230000.0)
+                beam_bot = h_msl - r_m[None, :] * math.tan(math.radians(0.475))
+                unblocked = (beam_bot >= sw.site_alt_m - 150.0) & ~(
+                    (r_m[None, :] > 35000.0) & ((h_msl - sw.site_alt_m) < 150.0)
+                )
+
+                raw_echo = in_range & unblocked & np.isfinite(z_arr) & (z_arr >= 5.0) & (z_arr <= 75.0)
+                dealias_totals["n_gates_z_raw"] += int(np.sum(raw_echo))
+
+                if rho_pair is not None:
+                    rho_m, rho_az = rho_pair
+                    rho_aligned = _resample_moment_to_target(
+                        rho_m, rho_az, sw.az_deg, ref_m.first_gate_m, ref_m.gate_step_m, ng
+                    )
+                    bio_clutter = raw_echo & np.isfinite(rho_aligned) & (rho_aligned < 0.70) & (z_arr < 30.0)
+                    dealias_totals["n_gates_z_rejected_rhohv"] += int(np.sum(bio_clutter))
+                    qc_z = raw_echo & ~bio_clutter
+                else:
+                    qc_z = raw_echo
+
+                qc_z_sp = _speckle_filter_3x3(qc_z, min_neighbors=2)
+                dealias_totals["n_gates_z_rejected_speckle"] += int(np.sum(qc_z & ~qc_z_sp))
+                qc_z = qc_z_sp
+
+                in_dom = (
+                    qc_z
+                    & (lat >= grid.south) & (lat < grid.north)
+                    & (lon >= grid.west) & (lon < grid.east)
+                    & (h_msl >= grid.z_min_m) & (h_msl < grid.z_max_m)
+                )
+                n_pass = int(np.sum(in_dom))
+                dealias_totals["n_gates_z_qc_pass"] += n_pass
+                per_radar_counts[icao]["z_gates_qc"] += n_pass
+
+                if n_pass > 0:
+                    ri, gi = np.nonzero(in_dom)
+                    la_g = lat[ri, gi]
+                    lo_g = lon[ri, gi]
+                    hh_g = h_msl[ri, gi]
+                    zz_g = z_arr[ri, gi]
+                    ts_g = np.clip(sw.timestamps_utc[ri], t_start_utc + 1.0, t_end_utc - 1.0)
+
+                    if build_clear_air:
+                        cy = np.clip(((la_g - grid.south) / ca_dlat).astype(np.int32), 0, ca_ny - 1)
+                        cx = np.clip(((lo_g - grid.west) / ca_dlon).astype(np.int32), 0, ca_nx - 1)
+                        h_agl = hh_g - sw.site_alt_m
+                        cz = np.argmin(np.abs(h_agl[:, None] - ca_z_arr[None, :]), axis=1)
+                        ca_echo_grid[cz, cy, cx] = True
+                        ca_echo_by_radar[icao][cz, cy, cx] = True
+
+                    ix = np.clip(((lo_g - grid.west) / grid.dlon).astype(np.int64), 0, nx - 1)
+                    iy = np.clip(((la_g - grid.south) / grid.dlat).astype(np.int64), 0, ny - 1)
+                    iz = np.clip(((hh_g - grid.z_min_m) / grid.dz_m).astype(np.int64), 0, nz - 1)
+                    it = np.maximum(0, ((ts_g - t_start_utc) // grid.dt_sec).astype(np.int64))
+                    keys = it * stride_t + iz * stride_z + iy * stride_y + ix
+
+                    zlin = np.power(10.0, zz_g.astype(np.float64) * 0.1)
+                    order = np.argsort(keys)
+                    ks = keys[order]
+                    uniq, first_idx, counts = np.unique(ks, return_index=True, return_counts=True)
+                    zlin_s = np.add.reduceat(zlin[order], first_idx)
+                    lat_s = np.add.reduceat(la_g[order].astype(np.float64), first_idx)
+                    lon_s = np.add.reduceat(lo_g[order].astype(np.float64), first_idx)
+                    h_s = np.add.reduceat(hh_g[order].astype(np.float64), first_idx)
+                    t_s = np.add.reduceat(ts_g[order].astype(np.float64), first_idx)
+
+                    for k_u, zl_u, la_u, lo_u, h_u, t_u, c_u in zip(uniq, zlin_s, lat_s, lon_s, h_s, t_s, counts):
+                        ki = int(k_u)
+                        acc = z_acc.get(ki)
+                        if acc is None:
+                            z_acc[ki] = [float(zl_u), float(la_u), float(lo_u), float(h_u), float(t_u), float(c_u)]
+                        else:
+                            acc[0] += float(zl_u); acc[1] += float(la_u); acc[2] += float(lo_u)
+                            acc[3] += float(h_u); acc[4] += float(t_u); acc[5] += float(c_u)
+
+            # ---- 2. 3D Radial Velocity (Vr) QC, Dealiasing & Per-Radar Superobbing ----
+            if "VEL" in sw.moments:
+                nyq_med = float(np.nanmedian(sw.nyquist_ms))
+                if not np.isfinite(nyq_med) or nyq_med < 10.0:
+                    continue
+                dealias_totals["n_sweeps_vr"] += 1
+                dealias_totals["nyquist_min_ms"] = min(dealias_totals["nyquist_min_ms"], float(np.nanmin(sw.nyquist_ms)))
+                dealias_totals["nyquist_max_ms"] = max(dealias_totals["nyquist_max_ms"], float(np.nanmax(sw.nyquist_ms)))
+
+                vel_m = sw.moments["VEL"]
+                vr_raw = vel_m.data
+                _nrad, ng = vr_raw.shape
+                r_m = vel_m.first_gate_m + np.arange(ng, dtype=np.float32) * vel_m.gate_step_m
+                lat, lon, h_msl, _sg, local_el = beam_geometry_43earth(
+                    sw.site_lat, sw.site_lon, sw.site_alt_m, sw.az_deg, sw.el_deg, r_m
+                )
+
+                in_range = (r_m[None, :] >= 10000.0) & (r_m[None, :] <= 230000.0)
+                beam_bot = h_msl - r_m[None, :] * math.tan(math.radians(0.475))
+                unblocked = (beam_bot >= sw.site_alt_m - 150.0) & ~(
+                    (r_m[None, :] > 35000.0) & ((h_msl - sw.site_alt_m) < 150.0)
+                )
+
+                dealias_totals["n_gates_vr_rejected_rf"] += int(np.sum(in_range & vel_m.range_folded))
+                vr_valid = in_range & unblocked & np.isfinite(vr_raw) & (~vel_m.range_folded)
+                dealias_totals["n_gates_vr_raw"] += int(np.sum(vr_valid))
+
+                rej_mask = np.zeros_like(vr_valid)
+                if "REF" in sw.moments:
+                    z_al = _resample_moment_to_target(
+                        sw.moments["REF"], sw.az_deg, sw.az_deg, vel_m.first_gate_m, vel_m.gate_step_m, ng
+                    )
+                    rej_mask |= (~np.isfinite(z_al)) | (z_al < 5.0)
+                else:
+                    z_al = None
+
+                if "SW" in sw.moments:
+                    sw_al = _resample_moment_to_target(
+                        sw.moments["SW"], sw.az_deg, sw.az_deg, vel_m.first_gate_m, vel_m.gate_step_m, ng
+                    )
+                    rej_mask |= np.isfinite(sw_al) & (sw_al > 10.0)
+
+                if rho_pair is not None and z_al is not None:
+                    rho_m, rho_az = rho_pair
+                    rho_al = _resample_moment_to_target(
+                        rho_m, rho_az, sw.az_deg, vel_m.first_gate_m, vel_m.gate_step_m, ng
+                    )
+                    rej_mask |= np.isfinite(rho_al) & (rho_al < 0.70) & (z_al < 30.0)
+
+                dealias_totals["n_gates_vr_rejected_lowz_or_sw"] += int(np.sum(vr_valid & rej_mask))
+                vr_qc = _speckle_filter_3x3(vr_valid & (~rej_mask), min_neighbors=2)
+                if not np.any(vr_qc):
+                    continue
+
+                u_bg, v_bg = wind_bg.eval_uv(lat, lon, h_msl)
+                az_r = np.radians(sw.az_deg.astype(np.float32))[:, None]
+                cos_el = np.cos(local_el)
+                sin_el = np.sin(local_el)
+                vr_bg = u_bg * (np.sin(az_r) * cos_el) + v_bg * (np.cos(az_r) * cos_el)
+
+                vr_dealiased, dstat = _dealias_sweep_vr(vr_raw, vr_qc, vr_bg, sw.nyquist_ms)
+
+                dealias_totals["n_gates_vr_unfolded_bg"] += dstat["n_unfolded_bg"]
+                dealias_totals["n_gates_vr_unfolded_spatial"] += dstat["n_unfolded_spatial"]
+                dealias_totals["vr_jumps_before"] += dstat["jumps_before"]
+                dealias_totals["vr_jumps_after"] += dstat["jumps_after"]
+                n_vg = dstat["n_valid_gates"]
+                if n_vg > 0:
+                    dealias_totals["bg_sqerr_before_sum"] += (dstat["bg_rmse_before"] ** 2) * n_vg
+                    dealias_totals["bg_sqerr_after_sum"] += (dstat["bg_rmse_after"] ** 2) * n_vg
+                    dealias_totals["bg_count"] += n_vg
+                    dealias_totals["raw_vr_min_ms"] = min(dealias_totals["raw_vr_min_ms"], float(np.nanmin(vr_raw[vr_qc])))
+                    dealias_totals["raw_vr_max_ms"] = max(dealias_totals["raw_vr_max_ms"], float(np.nanmax(vr_raw[vr_qc])))
+                    dealias_totals["dealiased_vr_min_ms"] = min(dealias_totals["dealiased_vr_min_ms"], float(np.nanmin(vr_dealiased[vr_qc])))
+                    dealias_totals["dealiased_vr_max_ms"] = max(dealias_totals["dealiased_vr_max_ms"], float(np.nanmax(vr_dealiased[vr_qc])))
+
+                in_dom = (
+                    vr_qc
+                    & np.isfinite(vr_dealiased)
+                    & (np.abs(vr_dealiased) <= 75.0)
+                    & (lat >= grid.south) & (lat < grid.north)
+                    & (lon >= grid.west) & (lon < grid.east)
+                    & (h_msl >= grid.z_min_m) & (h_msl < grid.z_max_m)
+                )
+                n_vpass = int(np.sum(in_dom))
+                dealias_totals["n_gates_vr_qc_pass"] += n_vpass
+                per_radar_counts[icao]["vr_gates_qc"] += n_vpass
+
+                if n_vpass > 0:
+                    ri, gi = np.nonzero(in_dom)
+                    la_g = lat[ri, gi]
+                    lo_g = lon[ri, gi]
+                    hh_g = h_msl[ri, gi]
+                    vv_g = vr_dealiased[ri, gi]
+                    ts_g = np.clip(sw.timestamps_utc[ri], t_start_utc + 1.0, t_end_utc - 1.0)
+                    az_g = sw.az_deg[ri].astype(np.float64)
+                    el_g = np.degrees(local_el[ri, gi]).astype(np.float64)
+                    st_g = sin_el[ri, gi].astype(np.float64)
+                    cact_g = (np.cos(np.radians(az_g)) * np.cos(local_el[ri, gi])).astype(np.float64)
+                    sact_g = (np.sin(np.radians(az_g)) * np.cos(local_el[ri, gi])).astype(np.float64)
+
+                    ix = np.clip(((lo_g - grid.west) / grid.dlon).astype(np.int64), 0, nx - 1)
+                    iy = np.clip(((la_g - grid.south) / grid.dlat).astype(np.int64), 0, ny - 1)
+                    iz = np.clip(((hh_g - grid.z_min_m) / grid.dz_m).astype(np.int64), 0, nz - 1)
+                    it = np.maximum(0, ((ts_g - t_start_utc) // grid.dt_sec).astype(np.int64))
+                    keys = it * stride_t + iz * stride_z + iy * stride_y + ix
+
+                    order = np.argsort(keys)
+                    ks = keys[order]
+                    uniq, first_idx, counts = np.unique(ks, return_index=True, return_counts=True)
+                    vv_o = vv_g[order].astype(np.float64)
+                    vr_s = np.add.reduceat(vv_o, first_idx)
+                    vr2_s = np.add.reduceat(vv_o * vv_o, first_idx)
+                    lat_s = np.add.reduceat(la_g[order].astype(np.float64), first_idx)
+                    lon_s = np.add.reduceat(lo_g[order].astype(np.float64), first_idx)
+                    h_s = np.add.reduceat(hh_g[order].astype(np.float64), first_idx)
+                    t_s = np.add.reduceat(ts_g[order].astype(np.float64), first_idx)
+                    st_s = np.add.reduceat(st_g[order], first_idx)
+                    cact_s = np.add.reduceat(cact_g[order], first_idx)
+                    sact_s = np.add.reduceat(sact_g[order], first_idx)
+                    el_s = np.add.reduceat(el_g[order], first_idx)
+
+                    for idx_u in range(len(uniq)):
+                        kpair = (iid, int(uniq[idx_u]))
+                        vals = [
+                            float(vr_s[idx_u]), float(vr2_s[idx_u]),
+                            float(lat_s[idx_u]), float(lon_s[idx_u]),
+                            float(h_s[idx_u]), float(t_s[idx_u]),
+                            float(st_s[idx_u]), float(cact_s[idx_u]),
+                            float(sact_s[idx_u]), float(el_s[idx_u]),
+                            float(counts[idx_u]),
+                        ]
+                        acc = vr_acc.get(kpair)
+                        if acc is None:
+                            vr_acc[kpair] = vals
+                        else:
+                            for j in range(len(vals)):
+                                acc[j] += vals[j]
+
+    # ---- Finalize 3D Z Superobs ----
+    z_rows = [(k, v) for k, v in z_acc.items() if v[5] >= min_gates_z]
+    nz_obs = len(z_rows)
+    if nz_obs > 0:
+        z_arr_m = np.array([v for _, v in z_rows], dtype=np.float64)
+        cnt_z = z_arr_m[:, 5]
+        z_dbz = (10.0 * np.log10(np.maximum(1e-3, z_arr_m[:, 0] / cnt_z))).astype(np.float32)
+        z_lat = (z_arr_m[:, 1] / cnt_z).astype(np.float32)
+        z_lon = (z_arr_m[:, 2] / cnt_z).astype(np.float32)
+        z_h = (z_arr_m[:, 3] / cnt_z).astype(np.float32)
+        z_t = np.rint(z_arr_m[:, 4] / cnt_z).astype(np.int64)
+        z_err = np.full(nz_obs, sigma_z_dbz, dtype=np.float32)
+        z_is_ca = np.zeros(nz_obs, dtype=np.int32)
+        z_sid = np.array(["MULTI3D"] * nz_obs, dtype=object)
+    else:
+        z_dbz = z_lat = z_lon = z_h = z_err = np.zeros(0, dtype=np.float32)
+        z_t = np.zeros(0, dtype=np.int64)
+        z_is_ca = np.zeros(0, dtype=np.int32)
+        z_sid = np.zeros(0, dtype=object)
+
+    # ---- Finalize Per-Radar 3D Vr Superobs & Multi-Doppler Cross-Beam Analysis ----
+    vr_rows = [(k, v) for k, v in vr_acc.items() if v[10] >= min_gates_vr]
+    nvr_obs = len(vr_rows)
+    cell_radars: Dict[int, Dict[int, List[float]]] = {}
+    if nvr_obs > 0:
+        vr_m = np.array([v for _, v in vr_rows], dtype=np.float64)
+        cnt_v = vr_m[:, 10]
+        vr_mean = (vr_m[:, 0] / cnt_v).astype(np.float32)
+        vr_var = np.maximum(0.0, vr_m[:, 1] / cnt_v - (vr_m[:, 0] / cnt_v) ** 2)
+        vr_err = np.clip(np.sqrt(2.0 ** 2 + vr_var), 2.0, 5.0).astype(np.float32)
+        vr_lat = (vr_m[:, 2] / cnt_v).astype(np.float32)
+        vr_lon = (vr_m[:, 3] / cnt_v).astype(np.float32)
+        vr_h = (vr_m[:, 4] / cnt_v).astype(np.float32)
+        vr_t = np.rint(vr_m[:, 5] / cnt_v).astype(np.int64)
+        st_m = vr_m[:, 6] / cnt_v
+        cact_m = vr_m[:, 7] / cnt_v
+        sact_m = vr_m[:, 8] / cnt_v
+        vnorm = np.maximum(1e-6, np.sqrt(st_m * st_m + cact_m * cact_m + sact_m * sact_m))
+        vr_st = (st_m / vnorm).astype(np.float32)
+        vr_cact = (cact_m / vnorm).astype(np.float32)
+        vr_sact = (sact_m / vnorm).astype(np.float32)
+        vr_az = (np.degrees(np.arctan2(vr_sact, vr_cact)) % 360.0).astype(np.float32)
+        vr_el = np.degrees(np.arcsin(np.clip(vr_st, -1.0, 1.0))).astype(np.float32)
+
+        vr_sid_list = []
+        vr_se_list = []
+        for idx_r, ((iid, packed_k), _) in enumerate(vr_rows):
+            ic = icaos[iid]
+            vr_sid_list.append(ic)
+            vr_se_list.append(radar_meta[ic]["alt_m"])
+            per_radar_counts[ic]["vr_superobs"] += 1
+            spatial_cell = packed_k % stride_t
+            cell_radars.setdefault(spatial_cell, {}).setdefault(iid, []).append(float(vr_az[idx_r]))
+        vr_sid = np.array(vr_sid_list, dtype=object)
+        vr_se = np.array(vr_se_list, dtype=np.float32)
+    else:
+        vr_mean = vr_err = vr_lat = vr_lon = vr_h = vr_st = vr_cact = vr_sact = vr_az = vr_el = vr_se = np.zeros(0, dtype=np.float32)
+        vr_t = np.zeros(0, dtype=np.int64)
+        vr_sid = np.zeros(0, dtype=object)
+
+    total_3d_vr_cells = len(cell_radars)
+    cells_ge2 = 0
+    cells_ge2_cross25 = 0
+    cells_ge3 = 0
+    cells_ge3_cross25 = 0
+    cross_angles: List[float] = []
+    by_alt_km: Dict[str, Dict[str, int]] = {}
+
+    for scell, rmap in cell_radars.items():
+        iz = int(scell // stride_z)
+        alt_key = f"{(grid.z_min_m + (iz + 0.5) * grid.dz_m) / 1000.0:.1f}km"
+        ab = by_alt_km.setdefault(alt_key, {"total": 0, "ge2_radars": 0, "ge2_cross25": 0})
+        ab["total"] += 1
+        nrad_c = len(rmap)
+        if nrad_c >= 2:
+            cells_ge2 += 1
+            ab["ge2_radars"] += 1
+            azs = [float(np.mean(v)) for v in rmap.values()]
+            max_cross = 0.0
+            for i in range(len(azs)):
+                for j in range(i + 1, len(azs)):
+                    d = abs(azs[i] - azs[j]) % 180.0
+                    ang = min(d, 180.0 - d)
+                    if ang > max_cross:
+                        max_cross = ang
+            cross_angles.append(max_cross)
+            if max_cross >= 25.0:
+                cells_ge2_cross25 += 1
+                ab["ge2_cross25"] += 1
+                if nrad_c >= 3:
+                    cells_ge3_cross25 += 1
+            if nrad_c >= 3:
+                cells_ge3 += 1
+
+    # ---- True 3D Clear-Air / No-Echo Builder (Z_obs = 0 dBZ) ----
+    ca_lat = ca_lon = ca_h = ca_val = ca_err = np.zeros(0, dtype=np.float32)
+    ca_t = np.zeros(0, dtype=np.int64)
+    ca_sid = np.zeros(0, dtype=object)
+    ca_stats: Dict[str, Any] = {"enabled": build_clear_air, "n_obs": 0}
+
+    if build_clear_air and radar_meta:
+        padded = np.pad(ca_echo_grid, ((1, 1), (1, 1), (1, 1)), mode="constant", constant_values=False)
+        echo_halo = np.zeros_like(ca_echo_grid)
+        for dz_s in range(3):
+            for dy_s in range(3):
+                for dx_s in range(3):
+                    echo_halo |= padded[dz_s : dz_s + ca_nz, dy_s : dy_s + ca_ny, dx_s : dx_s + ca_nx]
+
+        lats_1d = grid.south + (np.arange(ca_ny, dtype=np.float64) + 0.5) * ca_dlat
+        lons_1d = grid.west + (np.arange(ca_nx, dtype=np.float64) + 0.5) * ca_dlon
+        la2, lo2 = np.meshgrid(lats_1d, lons_1d, indexing="ij")
+
+        cover_cnt = np.zeros((ca_nz, ca_ny, ca_nx), dtype=np.int16)
+        disagree = np.zeros((ca_nz, ca_ny, ca_nx), dtype=bool)
+        cos_c = math.cos(math.radians(grid.center_lat))
+
+        for ic, rm in radar_meta.items():
+            dy_m = (la2 - rm["lat"]) * 111195.0
+            dx_m = (lo2 - rm["lon"]) * 111195.0 * cos_c
+            s_m = np.hypot(dx_m, dy_m)
+            in_rng = (s_m >= 15000.0) & (s_m <= 180000.0)
+            if not np.any(in_rng):
+                continue
+            max_el = max(4.5, min(19.5, rm["max_el"] - 0.3))
+            min_el = max(0.3, rm["min_el"] - 0.2)
+            h_bot = rm["alt_m"] + s_m * math.tan(math.radians(min_el)) + (s_m * s_m) / (2.0 * R_EFF_M)
+            h_top = rm["alt_m"] + s_m * math.tan(math.radians(max_el)) + (s_m * s_m) / (2.0 * R_EFF_M)
+            for kz, z_agl in enumerate(ca_z_arr):
+                z_msl = float(z_agl) + rm["alt_m"]
+                cov_k = in_rng & (z_msl >= h_bot) & (z_msl <= h_top)
+                cover_cnt[kz] += cov_k.astype(np.int16)
+                disagree[kz] |= cov_k & ca_echo_by_radar[ic][kz]
+
+        valid_ca = (cover_cnt >= 1) & (~echo_halo) & (~disagree)
+        kz_i, ky_i, kx_i = np.nonzero(valid_ca)
+        n_ca = int(kz_i.size)
+        if n_ca > 0:
+            ca_lat = lats_1d[ky_i].astype(np.float32)
+            ca_lon = lons_1d[kx_i].astype(np.float32)
+            base_elev = float(np.median([rm["alt_m"] for rm in radar_meta.values()]))
+            ca_h = (ca_z_arr[kz_i] + base_elev).astype(np.float32)
+            ca_val = np.zeros(n_ca, dtype=np.float32)
+            ca_err = np.full(n_ca, sigma_z_dbz, dtype=np.float32)
+            ca_t = np.full(n_ca, int(round(t_end_utc - 60.0)), dtype=np.int64)
+            ca_sid = np.array(["CLEAR3D"] * n_ca, dtype=object)
+        ca_stats = {
+            "enabled": True,
+            "n_obs": n_ca,
+            "horizontal_spacing_km": clear_air_dx_km,
+            "levels_agl_m": [float(x) for x in ca_z_arr],
+            "min_range_km": 15.0,
+            "max_range_km": 180.0,
+            "covered_3d_cells_total": int(np.sum(cover_cnt >= 1)),
+            "covered_by_ge2_radars_cells": int(np.sum(cover_cnt >= 2)),
+            "excluded_echo_plus_halo_cells": int(np.sum((cover_cnt >= 1) & echo_halo)),
+        }
+
+    bg_cnt = max(1, dealias_totals["bg_count"])
+    dealias_summary = {
+        "wind_bg_source": dealias_totals["wind_bg_source"],
+        "n_sweeps_z": dealias_totals["n_sweeps_z"],
+        "n_sweeps_vr": dealias_totals["n_sweeps_vr"],
+        "n_gates_z_raw": dealias_totals["n_gates_z_raw"],
+        "n_gates_z_qc_pass": dealias_totals["n_gates_z_qc_pass"],
+        "n_gates_z_rejected_rhohv": dealias_totals["n_gates_z_rejected_rhohv"],
+        "n_gates_z_rejected_speckle": dealias_totals["n_gates_z_rejected_speckle"],
+        "n_gates_vr_raw": dealias_totals["n_gates_vr_raw"],
+        "n_gates_vr_qc_pass": dealias_totals["n_gates_vr_qc_pass"],
+        "n_gates_vr_rejected_rf": dealias_totals["n_gates_vr_rejected_rf"],
+        "n_gates_vr_rejected_lowz_or_sw": dealias_totals["n_gates_vr_rejected_lowz_or_sw"],
+        "n_gates_vr_unfolded_bg": dealias_totals["n_gates_vr_unfolded_bg"],
+        "n_gates_vr_unfolded_spatial": dealias_totals["n_gates_vr_unfolded_spatial"],
+        "nyquist_min_ms": round(dealias_totals["nyquist_min_ms"], 2) if dealias_totals["nyquist_min_ms"] < 900 else None,
+        "nyquist_max_ms": round(dealias_totals["nyquist_max_ms"], 2) if dealias_totals["nyquist_max_ms"] > 0 else None,
+        "raw_vr_min_ms": round(dealias_totals["raw_vr_min_ms"], 2) if dealias_totals["raw_vr_min_ms"] < 900 else None,
+        "raw_vr_max_ms": round(dealias_totals["raw_vr_max_ms"], 2) if dealias_totals["raw_vr_max_ms"] > -900 else None,
+        "dealiased_vr_min_ms": round(dealias_totals["dealiased_vr_min_ms"], 2) if dealias_totals["dealiased_vr_min_ms"] < 900 else None,
+        "dealiased_vr_max_ms": round(dealias_totals["dealiased_vr_max_ms"], 2) if dealias_totals["dealiased_vr_max_ms"] > -900 else None,
+        "bg_rmse_before_ms": round(math.sqrt(dealias_totals["bg_sqerr_before_sum"] / bg_cnt), 3),
+        "bg_rmse_after_ms": round(math.sqrt(dealias_totals["bg_sqerr_after_sum"] / bg_cnt), 3),
+        "spatial_jumps_gt_nyq_before": dealias_totals["vr_jumps_before"],
+        "spatial_jumps_gt_nyq_after": dealias_totals["vr_jumps_after"],
+    }
+
+    multi_doppler = {
+        "n_radars_active": len(icaos),
+        "radars": icaos,
+        "total_3d_vr_cells": total_3d_vr_cells,
+        "cells_ge2_radars": cells_ge2,
+        "cells_ge2_radars_cross_ge25deg": cells_ge2_cross25,
+        "cells_ge3_radars": cells_ge3,
+        "cells_ge3_radars_cross_ge25deg": cells_ge3_cross25,
+        "frac_dual_doppler_ge25deg": round(cells_ge2_cross25 / max(1, total_3d_vr_cells), 4),
+        "median_cross_angle_deg": round(float(np.median(cross_angles)), 2) if cross_angles else 0.0,
+        "per_radar": per_radar_counts,
+        "by_altitude": by_alt_km,
+    }
+
+    return {
+        "z": {
+            "latitude": z_lat, "longitude": z_lon, "height": z_h,
+            "dateTime": z_t, "stationIdentification": z_sid,
+            "isClearAir": z_is_ca, "reflectivity": z_dbz, "error": z_err,
+        },
+        "clear_air": {
+            "latitude": ca_lat, "longitude": ca_lon, "height": ca_h,
+            "dateTime": ca_t, "stationIdentification": ca_sid,
+            "isClearAir": np.ones(len(ca_lat), dtype=np.int32),
+            "reflectivity": ca_val, "error": ca_err,
+        },
+        "vr": {
+            "latitude": vr_lat, "longitude": vr_lon, "height": vr_h,
+            "stationElevation": vr_se, "beamAzimuthAngle": vr_az,
+            "beamTiltAngle": vr_el, "sinTilt": vr_st,
+            "cosAzimuthCosTilt": vr_cact, "sinAzimuthCosTilt": vr_sact,
+            "dateTime": vr_t, "stationIdentification": vr_sid,
+            "radialVelocity": vr_mean, "error": vr_err,
+        },
+        "dealiasing": dealias_summary,
+        "multi_doppler": multi_doppler,
+        "clear_air_stats": ca_stats,
+    }
+
+
+def write_radar_obs_bundle(
+    result: Dict[str, Any],
+    out_dir: Path,
+    prefix: str = "",
+    max_z_obs: int = 0,
+    max_vr_obs: int = 0,
+) -> Dict[str, Any]:
+    """Write grouped NetCDF4 radar obs files: radar_z_3d, radar_clear_air_3d, radar_z (combined), and radar_vr."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p = f"{prefix}_" if prefix else ""
+
+    def maybe_thin(d: Dict[str, np.ndarray], cap: int) -> Dict[str, np.ndarray]:
+        n = len(d["latitude"])
+        if cap <= 0 or n <= cap:
+            return d
+        idx = np.linspace(0, n - 1, cap, dtype=int)
+        return {k: v[idx] for k, v in d.items()}
+
+    z = maybe_thin(result["z"], max_z_obs)
+    ca = result["clear_air"]
+    vr = maybe_thin(result["vr"], max_vr_obs)
+
+    paths: Dict[str, str] = {}
+    counts: Dict[str, int] = {}
+
+    p_z = out_dir / f"{p}radar_z_3d.nc4"
+    counts["radar_z_echo"] = write_obs_group_nc4(
+        p_z,
+        {
+            "latitude": (z["latitude"], "degrees_north"),
+            "longitude": (z["longitude"], "degrees_east"),
+            "height": (z["height"], "m"),
+            "dateTime": (z["dateTime"], "seconds since 1970-01-01T00:00:00Z"),
+            "stationIdentification": (z["stationIdentification"], ""),
+            "isClearAir": (z["isClearAir"], "1"),
+        },
+        {"reflectivity": (z["reflectivity"], z["error"], "dBZ")},
+        {"source": "MULTI_NEXRAD_L2_3D_SUPEROB_ECHO"},
+    )
+    if counts["radar_z_echo"] > 0:
+        paths["radar_z_echo"] = str(p_z)
+
+    p_ca = out_dir / f"{p}radar_clear_air_3d.nc4"
+    counts["radar_clear_air"] = write_obs_group_nc4(
+        p_ca,
+        {
+            "latitude": (ca["latitude"], "degrees_north"),
+            "longitude": (ca["longitude"], "degrees_east"),
+            "height": (ca["height"], "m"),
+            "dateTime": (ca["dateTime"], "seconds since 1970-01-01T00:00:00Z"),
+            "stationIdentification": (ca["stationIdentification"], ""),
+            "isClearAir": (ca["isClearAir"], "1"),
+        },
+        {"reflectivity": (ca["reflectivity"], ca["error"], "dBZ")},
+        {"source": "MULTI_NEXRAD_L2_3D_CLEAR_AIR_0DBZ"},
+    )
+    if counts["radar_clear_air"] > 0:
+        paths["radar_clear_air"] = str(p_ca)
+
+    if len(z["latitude"]) + len(ca["latitude"]) > 0:
+        comb = {
+            k: np.concatenate([z[k], ca[k]])
+            for k in (
+                "latitude", "longitude", "height", "dateTime",
+                "stationIdentification", "isClearAir", "reflectivity", "error",
+            )
+        }
+        p_zc = out_dir / f"{p}radar_z.nc4"
+        counts["radar_z"] = write_obs_group_nc4(
+            p_zc,
+            {
+                "latitude": (comb["latitude"], "degrees_north"),
+                "longitude": (comb["longitude"], "degrees_east"),
+                "height": (comb["height"], "m"),
+                "dateTime": (comb["dateTime"], "seconds since 1970-01-01T00:00:00Z"),
+                "stationIdentification": (comb["stationIdentification"], ""),
+                "isClearAir": (comb["isClearAir"], "1"),
+            },
+            {"reflectivity": (comb["reflectivity"], comb["error"], "dBZ")},
+            {
+                "source": "MULTI_NEXRAD_L2_3D_ECHO_PLUS_CLEAR_AIR",
+                "echo_count": np.int32(len(z["latitude"])),
+                "clear_air_count": np.int32(len(ca["latitude"])),
+            },
+        )
+        paths["radar_z"] = str(p_zc)
+    else:
+        counts["radar_z"] = 0
+
+    p_vr = out_dir / f"{p}radar_vr.nc4"
+    counts["radar_vr"] = write_obs_group_nc4(
+        p_vr,
+        {
+            "latitude": (vr["latitude"], "degrees_north"),
+            "longitude": (vr["longitude"], "degrees_east"),
+            "height": (vr["height"], "m"),
+            "stationElevation": (vr["stationElevation"], "m"),
+            "beamAzimuthAngle": (vr["beamAzimuthAngle"], "degree"),
+            "beamTiltAngle": (vr["beamTiltAngle"], "degree"),
+            "sinTilt": (vr["sinTilt"], "1"),
+            "cosAzimuthCosTilt": (vr["cosAzimuthCosTilt"], "1"),
+            "sinAzimuthCosTilt": (vr["sinAzimuthCosTilt"], "1"),
+            "dateTime": (vr["dateTime"], "seconds since 1970-01-01T00:00:00Z"),
+            "stationIdentification": (vr["stationIdentification"], ""),
+        },
+        {"radialVelocity": (vr["radialVelocity"], vr["error"], "m s-1")},
+        {
+            "source": "MULTI_NEXRAD_L2_3D_DEALIASED_VR",
+            "wind_bg_source": str(result["dealiasing"]["wind_bg_source"]),
+        },
+    )
+    if counts["radar_vr"] > 0:
+        paths["radar_vr"] = str(p_vr)
+
+    return {"paths": paths, "counts": counts}

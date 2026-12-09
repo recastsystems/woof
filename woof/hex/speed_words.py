@@ -10,7 +10,7 @@ descriptor table is uploaded, which host copies are made, or when the parent pro
 reads.  Each word's proof (a two-rank forecast and cycle hour with the word on against off, every output word
 compared) was made before the word was turned on; a word whose proof is not identical stays off.
 
-  GPUWM_HEX_LIMITER_BATCH=N        multi-rank monotonic limiter: N species a pass, so ceil(species/N) round-E halo
+  WOOF_HEX_LIMITER_BATCH=N        multi-rank monotonic limiter: N species a pass, so ceil(species/N) round-E halo
                                    exchanges a step instead of one per species (cuda_transport_v841, mpi_v842);
                                    unset, 7, narrowed before the run where 7 does not fit the cards
                                    (choose_limiter_width)
@@ -21,8 +21,8 @@ compared) was made before the word was turned on; a word whose proof is not iden
                                    tables uploaded from pinned memory on the caller's stream
   WOOF_HEX_PUBLISH_LEAN=1         the last step of a moving route downloads the host pools only when something
                                    reads them (an export, a checkpoint, a tracker frame)
-  GPUWM_HEX_PUBLISH_FAST=1         a host-pool publication transposes on the card and streams through one reusable
-                                   pinned buffer, in place of one pageable Fortran-order download per field
+  WOOF_HEX_PUBLISH_FAST=1         a host-pool publication batches copies through one reusable pinned buffer
+                                   while retaining each resident field's layout until host assignment
   GPUWM_HEX_RESTART_RELEASE=1      a same-host resume lets go of the global carrier and the restored words once every
                                    rank's share of them is projected, before the rank processes start
 
@@ -31,7 +31,7 @@ its 3 h seal, from pickled and from raw shards, word on against off: every frame
 identical, 0 of 493,644,322 words; only halo columns of the next seal's physics pools hold the rank's own words in
 place of the owner's):
 
-  GPUWM_HEX_DIRECT_SHARD_RESTORE=1 a same-host resume from a checkpoint sealed as rank shards on the same ranks and the
+  WOOF_HEX_DIRECT_SHARD_RESTORE=1 a same-host resume from a checkpoint sealed as rank shards on the same ranks and the
                                    same partitions: each rank reads and restores its own shard; rank 0 no longer
                                    assembles the globe from every shard and projects it back (checkpoint_shards_v842)
 """
@@ -42,13 +42,13 @@ from typing import Any
 
 import numpy as np
 
-LIMITER_BATCH = "GPUWM_HEX_LIMITER_BATCH"
+LIMITER_BATCH = "WOOF_HEX_LIMITER_BATCH"
 HALO_PARALLEL_RECV = "WOOF_HEX_HALO_PARALLEL_RECV"
 HALO_TABLE_CACHE = "WOOF_HEX_HALO_TABLE_CACHE"
 PUBLISH_LEAN = "WOOF_HEX_PUBLISH_LEAN"
-PUBLISH_FAST = "GPUWM_HEX_PUBLISH_FAST"
+PUBLISH_FAST = "WOOF_HEX_PUBLISH_FAST"
 RESTART_RELEASE = "GPUWM_HEX_RESTART_RELEASE"
-DIRECT_SHARD_RESTORE = "GPUWM_HEX_DIRECT_SHARD_RESTORE"
+DIRECT_SHARD_RESTORE = "WOOF_HEX_DIRECT_SHARD_RESTORE"
 
 WORDS = (LIMITER_BATCH, HALO_PARALLEL_RECV, HALO_TABLE_CACHE, PUBLISH_LEAN, PUBLISH_FAST, RESTART_RELEASE,
          DIRECT_SHARD_RESTORE)
@@ -56,7 +56,7 @@ WORDS = (LIMITER_BATCH, HALO_PARALLEL_RECV, HALO_TABLE_CACHE, PUBLISH_LEAN, PUBL
 OPT_IN = ()
 
 _OFF = ("0", "off", "false", "no")
-#: GPUWM_HEX_LIMITER_BATCH when unset: 7 species a pass (13 tracers in 2 round-E exchanges), the audit's
+#: WOOF_HEX_LIMITER_BATCH when unset: 7 species a pass (13 tracers in 2 round-E exchanges), the audit's
 #: measured best on 8 x 96 GB (14 crossed the 15 % release headroom and churned the pool: +21.8 s of physics).
 #: Since 0.7.0 it is the cap: a door that prices the width narrows it, before the run, only where 7 does not fit
 #: (:func:`choose_limiter_width`).
@@ -97,7 +97,7 @@ def schedule_species_per_pass(species: int, width: int | None = None) -> int:
     every rank's round-E schedule is the same; None keeps the law below (a run no door priced: the MPI route, tests).
 
     The transport's own law first (cuda_transport_v841.limiter_species_per_pass with no exchanger and no shapes: one
-    species, or WOOF_HEX_LIMITER_SPECIES_PER_PASS); then, only when that override is not set, GPUWM_HEX_LIMITER_BATCH
+    species, or WOOF_HEX_LIMITER_SPECIES_PER_PASS); then, only when that override is not set, WOOF_HEX_LIMITER_BATCH
     widens it.  The ranks' exchangers declare ceil(species/width) round-E parts (fct_scale_parts) and the transport's
     passes follow them.  Every FCT kernel indexes tracer-major and never reads across tracers, so a pass of N species
     launches the same per-element work as N passes of one (the census-item-4 note in cuda_transport_v841).  The word
@@ -128,7 +128,7 @@ def pass_width(species: int, width: int) -> int:
 
 
 def limiter_word(species: int | None = None) -> tuple[int | None, str | None]:
-    """(width, words) when WOOF_HEX_LIMITER_SPECIES_PER_PASS or GPUWM_HEX_LIMITER_BATCH is set, else (None, None).
+    """(width, words) when WOOF_HEX_LIMITER_SPECIES_PER_PASS or WOOF_HEX_LIMITER_BATCH is set, else (None, None).
 
     The words keep the law they had: the first sets the transport's own width, the second widens it.  ``species``
     unknown (the MPAS-route door, which prices before the dycore names its scalars): the width the word asks."""
@@ -164,7 +164,7 @@ def choose_limiter_width(cards: Any, *, species: int | None = None, run_margin: 
     fits, 1 (the narrowest), and the door refuses at that price.  The width is one number for every rank: the ranks'
     exchangers declare ceil(species/width) round-E parts from it and must agree.
 
-    WOOF_HEX_LIMITER_SPECIES_PER_PASS and GPUWM_HEX_LIMITER_BATCH still decide when set.  ``several_hosts``: each
+    WOOF_HEX_LIMITER_SPECIES_PER_PASS and WOOF_HEX_LIMITER_BATCH still decide when set.  ``several_hosts``: each
     host admits only its own ranks, so a width chosen from one host's cards could differ between hosts; the width
     stays at today's law there.
 

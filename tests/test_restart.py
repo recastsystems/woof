@@ -1404,12 +1404,18 @@ def test_restore_normalizes_spec_zone_ring_microphysics(monkeypatch,
                 assert (got[ring] == 0.0).all(), slot
             else:
                 np.testing.assert_array_equal(got, src, err_msg=slot)
-        # refl_10cm is rebuild-classified (REBUILT_SCRATCH_PREFIXES
-        # "refl_"): checkpoints never serialize the stash, so it cannot
-        # carry pre-fix ring bytes across a restart -- the restored state
-        # has no refl_10cm slot at all.  h_diabatic IS serialized and is
-        # the dangerous carrier (it feeds every RK stage).
-        assert "refl_10cm" not in fresh._scratch
+        # Every checkpoint carries the held refl_10cm volume (the REFD_MAX
+        # windows read it on the first step after a frame;
+        # restart.HELD_OUTPUT_SCRATCH_SLOTS), so it is a ring carrier too
+        # and the restore normalizes its ring like the accumulators.
+        # h_diabatic is the dangerous carrier (it feeds every RK stage).
+        got, src = fresh._scratch["refl_10cm"], state._scratch["refl_10cm"]
+        np.testing.assert_array_equal(got[:, ~ring], src[:, ~ring],
+                                      err_msg="refl_10cm")
+        if boundary_forced:
+            assert (got[:, ring] == 0.0).all(), "refl_10cm"
+        else:
+            np.testing.assert_array_equal(got, src, err_msg="refl_10cm")
         got, src = fresh.h_diabatic, hd
         np.testing.assert_array_equal(got[:, ~ring], src[:, ~ring],
                                       err_msg="h_diabatic")
@@ -2955,6 +2961,34 @@ def test_sealed_tree_restart_extends_root_and_restores_rebuilt_child(
     assert np.array_equal(resumed_child.state.u, source_child.state.u,
                           equal_nan=True)
     assert resumed_child.coupler.valid is False
+
+
+def test_reproducible_single_domain_restart_keeps_unique_generation_paths(
+        monkeypatch, tmp_path):
+    from woof.stream import _checkpoint_set
+
+    def single_domain(seed):
+        model, start = _sealed_tree_fixture(
+            monkeypatch, forcing_count=2, run_seconds=3600.0, payload_seed=seed)
+        root = model.root
+        root.children.clear()
+        model.walk_parent_first = lambda: iter((root,))
+        model.nodes_by_grid_id.pop(2)
+        return model, start + timedelta(hours=1)
+
+    source, valid_time = single_domain(31)
+    first = restart.write_tree_restart(tmp_path / "a", source, valid_time,
+                                       reproducible=True)
+    second = restart.write_tree_restart(tmp_path / "b", source, valid_time,
+                                        reproducible=True)
+    assert first.name != second.name
+    assert first.read_bytes() == second.read_bytes()
+    assert len(_checkpoint_set(first, role_prefix="checkpoint")) == 1
+    resumed, _ = single_domain(91)
+    validated = restart._validate_restart(second, resumed.root.state,
+                                         resumed.root.cfg.run)
+    assert validated.header["elapsed_ticks"] == 3600
+    np.testing.assert_array_equal(validated.stored["state/u"], source.root.state.u)
 
 
 def test_tree_restart_at_exactly_the_stop_tick_reports_a_complete_run(

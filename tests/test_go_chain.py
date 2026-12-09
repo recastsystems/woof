@@ -240,7 +240,7 @@ def _a_card_whose_free_vram_this_file_decides(monkeypatch):
     from woof.core import preflight
     from types import SimpleNamespace
     from woof import doctor
-    monkeypatch.setattr(doctor, "_cuda_headers_check", lambda **kwargs: SimpleNamespace(status="verified"))
+    monkeypatch.setattr(doctor, "_cuda_headers_check", lambda **kwargs: SimpleNamespace(status="verified", brief=None, detail=""))
 
     monkeypatch.setattr(
         preflight, "device_memory_probe_subprocess",
@@ -2170,6 +2170,31 @@ def test_go_derives_the_statics_corridor_from_a_follow_config(tmp_path,
         manifest_sha256="a" * 64, cycle_stamp="2026-07-29_18:00:00",
         geog_root=tmp_path / "geog")
     assert "--statics-corridor" not in unchanged
+
+
+def test_go_and_prep_select_the_dormant_nests_for_statics(tmp_path, gfs_config):
+    import argparse
+
+    from woof.experiment import load_experiment
+    from woof.source_cli import _apply_configuration_statics_default
+
+    dt = load_experiment(gfs_config).root.run.dt
+    tree, _, _ = _write_follow_tree_config(gfs_config).partition("[relocation]")
+    config = tmp_path / "spawn.toml"
+    config.write_text(tree + f'spawn = {{ trigger = "time", at_s = {dt * 2:.1f} }}\n',
+                      encoding="utf-8")
+    plan = go_cli.plan_from_config(config, outdir=tmp_path / "go")
+    command = go_cli.prepare_command(
+        plan, tmp_path / "bridge", manifest=tmp_path / "m.json",
+        manifest_sha256="a" * 64, cycle_stamp="2026-07-29_18:00:00",
+        geog_root=tmp_path / "geog")
+    assert command[command.index("--statics-corridor") + 1] == "2"
+    args = argparse.Namespace(experiment_config=config, statics_corridor=None)
+    _apply_configuration_statics_default(args)
+    assert args.statics_corridor == "2"
+    args.statics_corridor = "all"
+    _apply_configuration_statics_default(args)
+    assert args.statics_corridor == "all"
 
 
 def _write_follow_tree_config(gfs_config) -> str:

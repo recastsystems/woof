@@ -85,13 +85,26 @@ fn native_default_source_label_uses_public_name_and_declared_version() {
     let end=frame(&root,96);
     let expected_title=root.join("expected-title.json");
     fs::write(&expected_title, r#"{"title":"24 h Kuchera snowfall ending Mon 12 Oct 18Z (d02 750 m)"}"#).unwrap();
+    let runtime_version = "3.0.14";
+    let public_label = format!("WOOF {runtime_version}");
     let mut pixels=Vec::new();
-    for (arm,label) in [("default",None),("public",Some(concat!("WOOF ",env!("GPUWM_ENGINE_VERSION")))),("expected-title",None)] {
+    for (arm,version_env,label) in [
+        ("default",Some(runtime_version),None),
+        ("public",Some(runtime_version),Some(public_label.as_str())),
+        ("expected-title",Some(runtime_version),None),
+        ("unset-default",None,None),
+        ("unset-public",None,Some("WOOF")),
+    ] {
         let out=root.join(arm);
         let mut cmd=Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"));
         cmd.args(["--products","snow_kuchera_window","--layout","fixed","--width","1000","--height","800"])
             .arg("--store-root").arg(root.join("store")).arg("--out-dir").arg(&out)
             .env("GPUWM_SNOW_SINCE","2026-10-11_18:00:00").env_remove("RUSTWX_THEME");
+        if let Some(version)=version_env {
+            cmd.env("GPUWM_ENGINE_VERSION",version);
+        } else {
+            cmd.env_remove("GPUWM_ENGINE_VERSION");
+        }
         if let Some(label)=label {cmd.args(["--source-label",label]);}
         if arm == "expected-title" {cmd.arg("--annotate").arg(&expected_title);}
         let output=cmd.arg(&end).output().unwrap();
@@ -101,5 +114,7 @@ fn native_default_source_label_uses_public_name_and_declared_version() {
     }
     assert_eq!(pixels[0],pixels[1],"bare native render must stamp WOOF and the actual engine version");
     assert!(pixels[0] == pixels[2], "bare whole-hour render must title its resolved 24 h window before the domain label");
+    assert_eq!(pixels[3],pixels[4],"native render without GPUWM_ENGINE_VERSION must stamp the bare WOOF label");
+    assert_ne!(pixels[3],pixels[0],"unset GPUWM_ENGINE_VERSION must differ from the versioned WOOF label");
     if retained.is_none() {fs::remove_dir_all(root).unwrap();}
 }

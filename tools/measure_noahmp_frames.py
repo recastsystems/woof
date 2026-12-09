@@ -2,8 +2,8 @@
 """Read the Noah-MP runtime units' per-thread local frames on THIS card.
 
   python tools/measure_noahmp_frames.py measure --output receipt.json \\
-      [--box "<host label>"] [--platform-family linux]
-  python tools/measure_noahmp_frames.py verify
+      [--box "<host label>"] [--platform-family linux] [--fast-libm]
+  python tools/measure_noahmp_frames.py verify [--fast-libm]
   python tools/measure_noahmp_frames.py resolve [--extra gpu-cu13]
 
 ``measure`` compiles all fifteen Noah-MP runtime translation units through
@@ -13,7 +13,11 @@ function attributes (no launch), writes the reading as JSON and prints the
 ``ComposedUnitFrameRecording`` row it becomes -- paste that row into
 ``woof/core/kernel_frame_recordings.py`` (``NOAHMP_COMPOSED_FRAME_RECORDINGS``)
 to make this card's compile platform a measured one instead of one priced
-from the ceiling over the recorded platforms.
+from the ceiling over the recorded platforms.  With ``--fast-libm`` it reads
+the images ``WOOF_REGIONAL_FAST_LIBM`` (and so ``GPUWM_FWD_SPEED`` and
+``WOOF_FWD_SPEED_ALL``) compiles instead, and the row belongs in
+``NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS``: runs with that switch are
+priced from those rows, the ordinary ones from the ordinary rows.
 
 ``verify`` takes the same reading and compares it with the row the tree
 already holds for this platform: exit 0 when every frame and every unit
@@ -80,9 +84,9 @@ def _fresh_subprocess(argv: list[str]) -> int:
             env=env, check=False).returncode
 
 
-def _take_reading() -> dict:
+def _take_reading(*, fast_libm: bool = False) -> dict:
     log = io.StringIO()
-    measurement = measure_live(log=log)
+    measurement = measure_live(log=log, fast_libm=fast_libm)
     measurement["nvrtc_log"] = log.getvalue()
     measurement["created_utc"] = datetime.now(timezone.utc).isoformat()
     measurement["host"] = _platform.node()
@@ -90,8 +94,9 @@ def _take_reading() -> dict:
     return measurement
 
 
-def measure_worker(out: Path, *, box: str, platform_family: str) -> int:
-    measurement = _take_reading()
+def measure_worker(out: Path, *, box: str, platform_family: str,
+                   fast_libm: bool = False) -> int:
+    measurement = _take_reading(fast_libm=fast_libm)
     row = render_row(measurement, box=box, platform_family=platform_family,
                      measured=measurement["created_utc"][:10])
     measurement["row"] = row
@@ -117,8 +122,8 @@ def measure_worker(out: Path, *, box: str, platform_family: str) -> int:
     return 0
 
 
-def verify_worker() -> int:
-    measurement = _take_reading()
+def verify_worker(*, fast_libm: bool = False) -> int:
+    measurement = _take_reading(fast_libm=fast_libm)
     differences = compare_with_tree(measurement)
     platform = measurement["platform"]
     where = (f"sm_{platform['device_compute_capability']} / NVRTC "
@@ -242,6 +247,11 @@ def main(argv: list[str] | None = None) -> int:
     measure.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
     verify = sub.add_parser("verify", help="compare the tree's row with this card")
     verify.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    for command in (measure, verify):
+        command.add_argument(
+            "--fast-libm", action="store_true",
+            help="read the images WOOF_REGIONAL_FAST_LIBM compiles (rows for "
+                 "NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS)")
     resolve = sub.add_parser(
         "resolve", help="compare the declared NVRTC pins with what the index "
                         "resolves for the GPU extras today (network)")
@@ -254,8 +264,9 @@ def main(argv: list[str] | None = None) -> int:
             return resolve_main(args.extra)
         if args.command == "verify":
             if not args.worker:
-                return _fresh_subprocess(["verify", "--worker"])
-            return verify_worker()
+                return _fresh_subprocess(
+                    ["verify", "--worker"] + (["--fast-libm"] if args.fast_libm else []))
+            return verify_worker(fast_libm=args.fast_libm)
         out = args.output.resolve()
         if out.exists():
             raise FileExistsError(
@@ -264,9 +275,11 @@ def main(argv: list[str] | None = None) -> int:
         if not args.worker:
             return _fresh_subprocess([
                 "measure", "--worker", "--output", str(out), "--box", args.box,
-                "--platform-family", args.platform_family])
+                "--platform-family", args.platform_family]
+                + (["--fast-libm"] if args.fast_libm else []))
         return measure_worker(out, box=args.box,
-                              platform_family=args.platform_family)
+                              platform_family=args.platform_family,
+                              fast_libm=args.fast_libm)
     except Exception as error:  # noqa: BLE001 -- the reason IS the output
         print(f"Noah-MP frame reading refused: {type(error).__name__}: {error}",
               file=sys.stderr)

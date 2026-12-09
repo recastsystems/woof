@@ -166,8 +166,17 @@ fn read_array(file: &NcFile, v: &netcdf_reader::NcVariable, frame: usize) -> Res
         NcType::UInt64 => numeric!(u64, "uint64"),
         NcType::Byte => numeric!(i8, "int8"),
         NcType::UByte => numeric!(u8, "uint8"),
-        NcType::Char => {
-            let all = file.read_variable_char_bytes(&v.name)?;
+        // NC_CHAR. A NetCDF-4 file (gpuwm-hex history is NETCDF4_CLASSIC) stores
+        // it as a one-byte fixed-length HDF5 string, which netcdf-reader types as
+        // String; read_variable_char_bytes takes exactly that and refuses a
+        // variable-length NC_STRING, whose elements have no fixed width here.
+        NcType::Char | NcType::String => {
+            let all = file.read_variable_char_bytes(&v.name).with_context(|| {
+                format!(
+                    "{} is a variable-length string, not NC_CHAR; refusing to omit a history field",
+                    v.name
+                )
+            })?;
             let n: usize = shape.iter().product();
             let offset = if v.dimensions.first().is_some_and(|d| is_time(&d.name)) {
                 frame * n
@@ -591,5 +600,45 @@ async fn main() {
     if let Err(e) = result {
         eprintln!("rw_icechunk: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gpuwm-hex history frame as the engine writes it: NETCDF4_CLASSIC, deflated,
+    /// with MPAS's `xtime(Time, StrLen)` NC_CHAR valid time.
+    fn hex_history() -> NcFile {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/hex_history_nc4_classic.nc");
+        NcFile::open(&path).expect("fixture opens")
+    }
+
+    #[test]
+    fn netcdf4_char_time_is_read_as_its_bytes() {
+        let file = hex_history();
+        let v = file.variable("xtime").expect("xtime");
+        assert_eq!(v.dtype, NcType::String, "netcdf-reader types NetCDF-4 NC_CHAR as String");
+        let array = read_array(&file, v, 0).expect("xtime is history, not refused");
+        assert_eq!(array.dtype, "uint8");
+        assert_eq!(array.dims, vec!["StrLen".to_string()]);
+        assert_eq!(array.bytes, b"2026-12-05_06:00:00".to_vec());
+        assert_eq!(times(&file).unwrap(), vec![1_796_450_400]);
+    }
+
+    #[test]
+    fn every_netcdf4_history_variable_is_read() {
+        let file = hex_history();
+        for v in file.variables().unwrap() {
+            let array = read_array(&file, v, 0)
+                .unwrap_or_else(|e| panic!("{} refused: {e:#}", v.name));
+            let n: usize = array.shape.iter().product();
+            assert_eq!(array.bytes.len(), n * array.width, "{}", v.name);
+        }
+        let t = file.variable("temperature").unwrap();
+        let temperature = read_array(&file, t, 0).unwrap();
+        assert_eq!(temperature.dims, vec!["nCells".to_string(), "nVertLevels".to_string()]);
+        let first = f32::from_le_bytes(temperature.bytes[..4].try_into().unwrap());
+        assert_eq!(first, 280.5);
     }
 }

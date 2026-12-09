@@ -5,63 +5,93 @@ import numpy as np
 
 
 def balance_regional_mass_flux(rho_u, rho_w, expected_total_divergence, vertical, arrays):
-    """Match the parent's mapped density tendency with minimum-gradient edge correction.
+    """Match mapped parent continuity in the free interior with the rim flux held.
 
-    The native continuity equation is D(ru) + diff(rw)/dzw. The provisional
-    terrain-coupled vertical flux is held. A dual-length graph projection
-    supplies the horizontal correction, with zero potential outside the open
-    regional boundary. It preserves resolved parent convergence, not zero
-    divergence. Physical w is recovered from the final pair by the caller.
+    Every edge incident on a prescribed or relaxed cell retains the directly
+    mapped parent momentum, including one-sided edges at the cut. The native
+    surface-coupled vertical mass flux is also held. The interior correction
+    therefore has zero normal flux at its boundary. On each connected interior
+    component, remove the area-weighted mean divergence mismatch so the
+    requested change is compatible with the fixed lateral flux.
     """
     from scipy.sparse import coo_matrix, diags
-    from scipy.sparse.linalg import splu
     from scipy.sparse.csgraph import connected_components
+    from scipy.sparse.linalg import splu
     from .moving_state import mass_flux_divergence
+
     cells = np.asarray(arrays['cellsOnEdge'])
     area = np.asarray(arrays['areaCell'], dtype=np.float64)
-    nc, ne = len(area), len(cells)
+    dc = np.asarray(arrays['dcEdge'], dtype=np.float64)
+    dv = np.asarray(arrays['dvEdge'], dtype=np.float64)
     if not np.any(cells < 0):
         raise ValueError('nested mass-flux balance requires an open regional boundary')
     if np.any(np.all(cells < 0, axis=1)):
         raise ValueError('regional edge has no adjacent cell')
-    rows, columns, signs = [], [], []
-    for side, sign in ((0, 1.), (1, -1.)):
-        valid = cells[:, side] >= 0
-        rows.extend(cells[valid, side]); columns.extend(np.flatnonzero(valid)); signs.extend(np.full(valid.sum(), sign))
-    incidence = coo_matrix((signs, (rows, columns)), shape=(nc, ne)).tocsr()
-    dc = np.asarray(arrays['dcEdge'], dtype=np.float64)
-    dv = np.asarray(arrays['dvEdge'], dtype=np.float64)
     if np.any(dc <= 0) or np.any(dv <= 0) or np.any(area <= 0):
         raise ValueError('mass-flux projection requires positive native geometry')
-    laplacian = incidence @ diags(dv / dc) @ incidence.T
-    count, labels = connected_components(laplacian, directed=False)
-    boundary = np.unique(cells[np.any(cells < 0, axis=1)])
-    boundary = boundary[boundary >= 0]
-    if len(np.unique(labels[boundary])) != count:
-        raise ValueError('a regional component has no open boundary anchor')
-    current = mass_flux_divergence(rho_u, arrays) + np.diff(rho_w.astype(np.float64), axis=0) / np.asarray(vertical.dzw)[:, None]
+
+    interior = np.asarray(arrays['bdyMaskCell']) == 0
+    interior_cells = np.flatnonzero(interior)
+    method = 'interior graph projection with fixed parent rim flux'
+    if not interior_cells.size:
+        return rho_u, dict(method=method, projected_cells=0, corrected_edges=0,
+                           vertical_mass_flux_changed=False)
+
+    # The native edge mask uses the lower ring of its adjacent cells. An
+    # interface edge can therefore have mask zero and still contribute to a
+    # forced cell's reconstructed wind. Require two interior neighbors.
+    free_edges = np.flatnonzero(np.all((cells >= 0) & interior[np.maximum(cells, 0)], axis=1))
+    cell_index = np.full(len(area), -1, dtype=np.int64)
+    cell_index[interior_cells] = np.arange(interior_cells.size)
+    adjacent = cell_index[cells[free_edges]]
+    n_cells, n_edges = interior_cells.size, free_edges.size
+    incidence = coo_matrix((np.tile([1., -1.], n_edges),
+                            (adjacent.ravel(), np.repeat(np.arange(n_edges), 2))),
+                           shape=(n_cells, n_edges)).tocsr()
+    lengths = dc[free_edges]
+    laplacian = incidence @ diags(dv[free_edges] / lengths) @ incidence.T
+    n_components, labels = connected_components(laplacian, directed=False)
+
+    vertical_divergence = np.diff(rho_w.astype(np.float64), axis=0) / np.asarray(vertical.dzw)[:, None]
+    current = mass_flux_divergence(rho_u, arrays)
+    current += vertical_divergence
     expected = np.asarray(expected_total_divergence, dtype=np.float64)
     if expected.shape != current.shape or not np.isfinite(expected).all():
         raise ValueError('mapped parent continuity field is invalid')
-    rhs = ((expected - current) * area).T
-    factor = splu(laplacian.tocsc())
-    potential = factor.solve(np.ascontiguousarray(rhs))
-    correction = ((incidence.T @ potential) / dc[:, None]).T
-    exact = rho_u.astype(np.float64) + correction
-    rounded = exact.astype(rho_u.dtype)
-    after_exact = mass_flux_divergence(exact, arrays) + np.diff(rho_w.astype(np.float64), axis=0) / np.asarray(vertical.dzw)[:, None]
-    residual = after_exact - expected
-    if np.max(np.abs(residual)) > 1e-9 * max(1., float(np.max(np.abs(expected)))):
-        raise ValueError('regional continuity projection did not converge to its mapped parent tendency')
-    after = mass_flux_divergence(rounded, arrays) + np.diff(rho_w.astype(np.float64), axis=0) / np.asarray(vertical.dzw)[:, None]
-    return rounded, dict(method='open-boundary graph projection matching mapped native mass continuity',
-        horizontal_flux_correction_rms=float(np.sqrt(np.mean(correction**2))),
-        horizontal_flux_correction_abs_max=float(abs(correction).max()),
-        total_divergence_error_before_rms=float(np.sqrt(np.mean((current-expected)**2))),
-        total_divergence_error_after_rms=float(np.sqrt(np.mean((after-expected)**2))),
-        total_divergence_error_after_abs_max=float(abs(after-expected).max()),
-        fp64_solve_residual_abs_max=float(abs(residual).max()),
-        vertical_mass_flux_changed=False, boundary_potential=0.)
+    interior_area = area[interior_cells]
+    rhs = expected[:, interior_cells] - current[:, interior_cells]
+    rhs *= interior_area
+    total_area = np.bincount(labels, weights=interior_area, minlength=n_components)
+    offsets = np.stack([np.bincount(labels, weights=row, minlength=n_components) for row in rhs]) / total_area
+    rhs -= offsets[:, labels] * interior_area
+
+    # Fix one gauge per connected component. This leaves every edge gradient unchanged.
+    _, anchors = np.unique(labels, return_index=True)
+    unknown = np.ones(n_cells, dtype=bool)
+    unknown[anchors] = False
+    potential = np.zeros((n_cells, rho_u.shape[0]), dtype=np.float64)
+    if unknown.any():
+        factor = splu(laplacian[unknown][:, unknown].tocsc())
+        potential[unknown] = factor.solve(np.ascontiguousarray(rhs[:, unknown].T))
+    residual = ((laplacian @ potential).T - rhs) / interior_area
+    if np.max(np.abs(residual)) > 1e-9 * max(1., float(np.max(np.abs(expected[:, interior_cells])))):
+        raise ValueError('regional interior continuity projection did not converge')
+
+    correction = (incidence.T @ potential).T / lengths
+    rounded = rho_u.copy()
+    rounded[:, free_edges] = rho_u[:, free_edges].astype(np.float64) + correction
+    after = mass_flux_divergence(rounded, arrays)[:, interior_cells] + vertical_divergence[:, interior_cells]
+    compatible = expected[:, interior_cells] - offsets[:, labels]
+    error = after - compatible
+    return rounded, dict(method=method, projected_cells=int(n_cells), corrected_edges=int(n_edges),
+        interior_components=int(n_components), interior_tendency_offset_abs_max=float(np.max(np.abs(offsets))),
+        horizontal_flux_correction_rms=float(np.sqrt(np.sum(correction**2) / max(1, rho_u.size))),
+        horizontal_flux_correction_abs_max=float(np.max(np.abs(correction), initial=0.)),
+        total_divergence_error_before_rms=float(np.sqrt(np.mean((current[:, interior_cells]-compatible)**2))),
+        total_divergence_error_after_rms=float(np.sqrt(np.mean(error**2))),
+        total_divergence_error_after_abs_max=float(np.max(np.abs(error))),
+        fp64_solve_residual_abs_max=float(np.max(np.abs(residual))),
+        vertical_mass_flux_changed=False)
 
 
 def cell_vertical_vorticity(mesh, normal_velocity):

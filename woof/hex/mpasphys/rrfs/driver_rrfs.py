@@ -9,6 +9,8 @@ from __future__ import annotations
 from woof.hex import numerics as _hex_numerics
 
 from dataclasses import dataclass, field, replace as _replace
+from fractions import Fraction
+import os
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping
 
@@ -28,6 +30,7 @@ StepFlags = shared.StepFlags
 NativeCalendarState = shared.NativeCalendarState
 SCHEMA = "mpas-port.physics-driver-rrfs/v1"
 TABLE_KEY = "mpasphys_rrfs"
+MYNN_CADENCE = "GPUWM_HEX_MYNN_CADENCE_SECONDS"
 
 
 def specification(config=None, *, table_key=TABLE_KEY) -> Mapping[str, Any]:
@@ -110,7 +113,14 @@ def stage_native_initialization_namelist(source, directory):
             if hashlib.file_digest(stream, 'sha256').hexdigest() != digest:
                 raise ValueError('native initialization namelist already differs: ' + str(target))
     else:
-        shutil.copyfile(source, target)
+        # Whole or absent, never half written: same-host rank threads stage into one directory, and a thread
+        # that found the file while another was still copying it read a short file as a different namelist
+        # ("already differs"; two rank threads of the 5,548-cell 30 km mesh on one card).
+        import os
+        import threading
+        partial = target.with_name(f'.{target.name}.{os.getpid()}.{threading.get_ident()}')
+        shutil.copyfile(source, partial)
+        os.replace(partial, target)
     return digest
 
 
@@ -237,6 +247,14 @@ class CorrectionInventoryGap:
 @dataclass(frozen=True)
 class DriverConfig(shared.DriverConfig):
     _table_key: str = field(default=TABLE_KEY, kw_only=True)
+    mynn_cadence_seconds: Fraction | None = field(default=None, kw_only=True)
+
+    @property
+    def held_mynn_rates(self) -> tuple[str, ...]:
+        """Cell rates that a checkpoint must preserve between MYNN calls."""
+        if self.mynn_cadence_seconds is None:
+            return ()
+        return (*_PBL_COMMON_TEND, *_PBL_NUMBER_TEND)
 
     @property
     def native_registry_prepare(self) -> str:
@@ -356,6 +374,8 @@ class DriverConfig(shared.DriverConfig):
         if getattr(self, "closure", None):
             # The surface or boundary-layer closure (rrfs/closures), only when one is on.
             result["closure"] = dict(self.closure)
+        if self.mynn_cadence_seconds is not None:
+            result["mynn_cadence_seconds"] = str(self.mynn_cadence_seconds)
         if self.mode != "exact":
             result.update(physics_mode=self.mode, corrections=sorted(self.corrections),
                           correct_skip=sorted(self.correct_skip), correct_mode=self.correct_mode_record())
@@ -574,6 +594,25 @@ def resolve_namelist(text: str, *, backends: Mapping[str, str] | None = None,
                           MappingProxyType(chosen), mode=mode, corrections=corrections, correct_skip=skip,
                           gaps=gaps, service_backends=MappingProxyType(chosen_services),
                           mynn_version=mynn_version, _table_key=table_key)
+    requested = os.environ.get(MYNN_CADENCE)
+    if requested:
+        try:
+            cadence = Fraction(requested)
+        except (ValueError, ZeroDivisionError) as error:
+            raise ValueError(f"{MYNN_CADENCE} requires positive seconds") from error
+        if cadence <= 0:
+            raise ValueError(f"{MYNN_CADENCE} requires positive seconds")
+        if (suite != "hrrrv5" or mode != "correct" or not config.active("pbl")
+                or not config.active("surface_layer") or not config.driver_physics or not config.moist_physics
+                or selectors["pbl"] != "bl_mynnedmf" or chosen["pbl"] != Backend.HEX_CUDA
+                or (config.active("gwdo") and chosen["gwdo"] != Backend.HEX_CUDA)
+                or config.active("ngw") or config.active("smoke") or options.get("config_dust_scheme", "off") != "off"
+                or options.get("config_anthro_scheme", "off") != "off" or options.get("do_sppt", False)):
+            raise ValueError(f"{MYNN_CADENCE} requires correct-mode hrrrv5 with CUDA MYNN, "
+                             "no chemistry, non-orographic drag, or in-place stochastic tendencies")
+        if shared.interval_seconds(options["config_pbl_interval"]) is not None:
+            raise ValueError(f"{MYNN_CADENCE} requires config_pbl_interval='none' for the surface and land timestep")
+        config = _replace(config, mynn_cadence_seconds=cadence)
     if library:
         return config
     return _replace(config, cpu_slots=shared.cpu_slot_record(config, table_key, cpu_reasons, explicit))
@@ -667,6 +706,18 @@ class PhysicsManager(shared.PhysicsManager):
         super().__init__(config, dt, streams=streams)
         self.scheme_dt["gwdo"] = self.scheme_dt["pbl"]
         self.scheme_dt["ngw"] = self.scheme_dt["pbl"]
+        cadence = config.mynn_cadence_seconds
+        if cadence is not None:
+            if cadence < self.dt or cadence % self.dt:
+                raise ValueError(f"{MYNN_CADENCE}={cadence} s must be a whole number of {self.dt} s steps")
+            self.alarms["mynn"] = shared.Alarm(cadence, Fraction(0))
+            self.scheme_dt["pbl"] = self.scheme_dt["gwdo"] = cadence
+
+    def advance(self, time_seconds: float) -> StepFlags:
+        flags = super().advance(time_seconds)
+        if self.config.mynn_cadence_seconds is not None:
+            self.pbl_due = self._ring("mynn", self.last_time)
+        return flags
 
     def native_timestep_state(self) -> Mapping[str, int | float]:
         """Clock metadata; MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_manager.F:737-762.
@@ -847,6 +898,9 @@ class PhysicsDriver(shared.PhysicsDriver):
         if not self._initialized or self._pending is not None or itimestep < 1:
             raise RuntimeError("physics step requires initialization and no pending step")
         c = self.config
+        if (c.mynn_cadence_seconds is not None
+                and 'MPAS_to_physics' not in getattr(self.hooks, 'resident_operations', ())):
+            raise ValueError('MYNN cadence requires resident CUDA physics pools to hold rates between calls')
         flags = self.manager.advance(time_seconds) if c.moist_physics else StepFlags()
         self.calls = []
         self._pending = itimestep, time_seconds, flags, pools
@@ -913,11 +967,13 @@ class PhysicsDriver(shared.PhysicsDriver):
             glue("allocate_smoke")
             run("smoke")
             glue("deallocate_smoke")
-        if c.active("pbl") and c.active("surface_layer"):
+        # Drag updates the boundary-layer momentum rates in place. Hold the
+        # combined rates in the resident pool through the intervening steps.
+        if self.manager.pbl_due and c.active("pbl") and c.active("surface_layer"):
             glue("allocate_pbl")
             run("pbl")
             glue("deallocate_pbl")
-        if c.active("gwdo"):
+        if self.manager.pbl_due and c.active("gwdo"):
             glue("allocate_gwdo")
             separate_ngw = c.active("ngw") and not c.native_embedded("ngw")
             if separate_ngw:
@@ -2845,6 +2901,105 @@ def resident_prepare(glue, call):
     prepared.run()
 
 
+_STRIDED_RK_SOURCE = None
+
+
+def _strided_rk_source() -> str:
+    """Strided copies of mpas_rk_cells_v842_f32 and mpas_rk_edges_v842_f32 for padded regional outputs.
+
+    THE BREAKAGE THIS PREVENTS (0.7.5 / 0.7.6 hrrrv5 3 km oscillation): ResidentDriverTendencies allocates
+    padded (nlev, ncells + 1) and (nlev, nedges + 1) outputs when glue.padded_dynamics_sources is True so the
+    single-process regional dycore can borrow them without copying. woof/hex/cuda_physics_v841.py is byte-pinned
+    at 0.7.1 for woof/ad/gfs_v17/PINS.json, so its mpas_rk_cells_v842_f32 and mpas_rk_edges_v842_f32 accept
+    only unstrided (ncells / nedges) outputs and silently ignore trailing stride arguments. Writing unstrided
+    rows into (ncells + 1) buffers shifted every physics tendency at level k by k cells (and every scalar species
+    by nlev * s + k cells), turning MYNN PBL diffusion into an out-of-phase 2*dz vertical oscillation that
+    stopped every 3 km regional hrrrv5 run at step 27-28.
+    """
+    global _STRIDED_RK_SOURCE
+    if _STRIDED_RK_SOURCE is None:
+        from ...cuda_fp32 import CUDA_FTZ_HELPERS
+        _STRIDED_RK_SOURCE = CUDA_FTZ_HELPERS + r"""
+extern "C" __global__ void mpas_rk_cells_strided_v842_f32(
+    const int nlev, const int ncells, const int nsolve, const int nspecies,
+    const int pbl, const int cu, const int lw, const int sw,
+    const int *pbl_indices, const int *cu_indices,
+    const float rvord, const float *mass, const float *theta_m,
+    const float *qv, const float *const *rates,
+    float *out_theta, float *out_q, float *out_rho, const int out_ncells)
+{
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= nlev * ncells || i % ncells >= nsolve) return;
+    const int k = i / ncells;
+    const int c = i - k * ncells;
+    const long long out_i = (long long)k * (long long)out_ncells + (long long)c;
+    const long long out_plane = (long long)nlev * (long long)out_ncells;
+    float th = 0.0f;
+    if (pbl) {
+        th = mpas_add(th, mpas_mul(rates[0][i], mass[i]));
+        for (int s = 0; s < 8; ++s) {
+            const int species = pbl_indices[s];
+            if (species >= 0) {
+                const long long si = (long long)species * out_plane + out_i;
+                out_q[si] = mpas_add(out_q[si], mpas_mul(rates[1+s][i], mass[i]));
+            }
+        }
+    }
+    if (cu) {
+        th = mpas_add(th, mpas_mul(rates[9][i], mass[i]));
+        for (int s = 0; s < 5; ++s) {
+            const int species = cu_indices[s];
+            if (species >= 0) {
+                const long long si = (long long)species * out_plane + out_i;
+                out_q[si] = mpas_add(out_q[si], mpas_mul(rates[10+s][i], mass[i]));
+            }
+        }
+    }
+    if (lw) th = mpas_add(th, mpas_mul(rates[15][i], mass[i]));
+    if (sw) th = mpas_add(th, mpas_mul(rates[16][i], mass[i]));
+    const float coeff = mpas_add(1.0f, mpas_mul(rvord, qv[i]));
+    const float vapor = out_q[(long long)pbl_indices[0] * out_plane + out_i];
+    const float coupled = mpas_add(mpas_mul(coeff, th),
+        mpas_div(mpas_mul(mpas_mul(rvord, theta_m[i]), vapor), coeff));
+    out_theta[out_i] = mpas_add(0.0f, coupled);
+    out_rho[out_i] = 0.0f;
+}
+
+extern "C" __global__ void mpas_rk_edges_strided_v842_f32(
+    const int nlev, const int nedges, const int nsolve,
+    const int pbl, const int cu_momentum, const int first,
+    const float *mass_edge, const float *pbl_edge, const float *cu_edge,
+    float *out_u, float *tend_u_phys, const int out_nedges)
+{
+    const int i = blockDim.x * blockIdx.x + threadIdx.x;
+    if (i >= nlev * nedges) return;
+    if (first) {
+        if (pbl) tend_u_phys[i] = pbl_edge[i];
+        if (cu_momentum) tend_u_phys[i] = mpas_add(tend_u_phys[i], cu_edge[i]);
+    }
+    const int k = i / nedges;
+    const int e = i - k * nedges;
+    if (e >= nsolve) return;
+    float u = 0.0f;
+    if (pbl) u = mpas_add(u, mpas_mul(pbl_edge[i], mass_edge[i]));
+    if (cu_momentum) u = mpas_add(u, mpas_mul(cu_edge[i], mass_edge[i]));
+    const long long out_i = (long long)k * (long long)out_nedges + (long long)e;
+    out_u[out_i] = u;
+}
+"""
+    return _STRIDED_RK_SOURCE
+
+
+def _launch_strided_rk(cache, name: str, count: int, args: tuple) -> None:
+    if count <= 0:
+        return
+    kernel = cache.raw_kernel(name, _strided_rk_source(),
+                              module_key="hexcore.mpasphys.rrfs.rk_strided")
+    threads = 256
+    blocks = (int(count) + threads - 1) // threads
+    kernel((blocks,), (threads,), args)
+
+
 class ResidentDriverTendencies:
     """Persistent coupling tables and one fill/pack plan, todynamics.F:98-552.
 
@@ -2865,10 +3020,6 @@ class ResidentDriverTendencies:
         mass_edge = p.field('diag', 'rho_edge')
         theta = p.field('state', 'theta_m')
         scalars = p.field('state', 'scalars')
-        rates = {row['pool_name']: p.field('tend_physics', row['pool_name'])
-                 for row in glue.session.layout.fields if row['pool'] == 'tend_physics'
-                 and (row['pool_name'].endswith('ten') or row['pool_name'] in ('rthratenlw', 'rthratensw'))}
-        rates.update(glue.local_rates)
         cfg, names = a.selectors, a.scalar_names
         pbl = cfg['config_pbl_scheme'] != 'off'
         cu_scheme = cfg['config_convection_scheme']
@@ -2906,6 +3057,21 @@ class ResidentDriverTendencies:
             required.add('rthratenlw')
         if sw:
             required.add('rthratensw')
+        projections = (
+            (pbl, 'physics:blten', 'rublten', 'rvblten', a.pbl_edge),
+            (cu_scheme in ('cu_tiedtke', 'cu_ntiedtke'),
+             'physics:cuten', 'rucuten', 'rvcuten', a.convection_edge),
+        )
+        used_rates = required | {name for active, _, zonal, meridional, _ in projections
+                                 if active for name in (zonal, meridional)}
+        # A first lookup uploads the native field for the rest of the run.
+        # Bind only rates read by this assembler. Other schemes and streams
+        # retain their own access to the independently initialized fields.
+        rates = {row['pool_name']: p.field('tend_physics', row['pool_name'])
+                 for row in glue.session.layout.fields
+                 if row['pool'] == 'tend_physics' and row['pool_name'] in used_rates
+                 and row['pool_name'] not in glue.local_rates}
+        rates.update(glue.local_rates)
         missing = required-set(rates)
         if missing:
             raise ValueError(f'MPAS coupling missing tendencies {sorted(missing)}')
@@ -2939,18 +3105,25 @@ class ResidentDriverTendencies:
         table = cp.asarray(np.array([array.data.ptr for array in table_arrays], dtype=np.uint64))
         self._table_ptrs = tuple(int(array.data.ptr) for array in table_arrays)
         self.table = table
-        self.result = CudaMpasStageSourcesV842(cp.empty_like(mass), cp.empty_like(mass_edge),
-                                             cp.empty_like(mass), p.field('tend', 'scalars_tend'))
+        if glue.padded_dynamics_sources:
+            # Match the dycore stride at the producer so staging can borrow
+            # these allocations. The Registry holds just the physical cells.
+            def with_garbage(value):
+                return cp.empty((*value.shape[:-1], value.shape[-1] + 1), dtype=value.dtype)
+
+            self.result = CudaMpasStageSourcesV842(with_garbage(mass), with_garbage(mass_edge),
+                                                 with_garbage(mass), with_garbage(scalars))
+            p.adopt_tendency('scalars_tend', self.result.scalars, padded=True)
+        else:
+            self.result = CudaMpasStageSourcesV842(cp.empty_like(mass), cp.empty_like(mass_edge),
+                                                 cp.empty_like(mass), p.field('tend', 'scalars_tend'))
         out = self.result
         for value in (out.rho, out.rho_u, out.rho_theta, out.scalars):
             plan.fill(value, 0)
         self.projections = []
         self.groups = []
         g = a.geometry
-        for active, group, zonal, meridional, target in (
-                (pbl, 'physics:blten', 'rublten', 'rvblten', a.pbl_edge),
-                (cu_scheme in ('cu_tiedtke', 'cu_ntiedtke'),
-                 'physics:cuten', 'rucuten', 'rvcuten', a.convection_edge)):
+        for active, group, zonal, meridional, target in projections:
             if not active:
                 continue
             self.groups.append(group)
@@ -2975,13 +3148,17 @@ class ResidentDriverTendencies:
         nz, nc = mass.shape
         ne = mass_edge.shape[1]
         from ...cuda_physics_prep_v841 import RV_OVER_RD_F32
-        self.cell_args = (np.int32(nz), np.int32(nc), np.int32(glue.ncells), np.int32(len(names)),
+        self._strided_cells = int(out.scalars.shape[-1]) != int(nc)
+        self._strided_edges = int(out.rho_u.shape[-1]) != int(ne)
+        cell_base = (np.int32(nz), np.int32(nc), np.int32(glue.ncells), np.int32(len(names)),
             np.int32(pbl), np.int32(cu), np.int32(lw), np.int32(sw), pbl_index, cu_index,
             RV_OVER_RD_F32, mass, theta, scalars[names.index('qv')], table,
             out.rho_theta, out.scalars, out.rho)
-        self.edge_args = (np.int32(nz), np.int32(ne), np.int32(glue.dimensions['nEdgesSolve']),
+        self.cell_args = (*cell_base, np.int32(out.scalars.shape[-1])) if self._strided_cells else cell_base
+        edge_base = (np.int32(nz), np.int32(ne), np.int32(glue.dimensions['nEdgesSolve']),
             np.int32(pbl), np.int32(cu_scheme in ('cu_tiedtke', 'cu_ntiedtke')), np.int32(1),
             mass_edge, a.pbl_edge, a.convection_edge, out.rho_u, a.tend_u_phys)
+        self.edge_args = (*edge_base, np.int32(out.rho_u.shape[-1])) if self._strided_edges else edge_base
         self.counts = nz*nc, nz*ne
         plan.build()
         p.commit()
@@ -3032,8 +3209,14 @@ class ResidentDriverTendencies:
         self.plan()
         for args in self.projections:
             _launch(g.cache, 'project_edges_v841_f32', g.assembler.geometry.n_edges, args)
-        _mpas_v842_launch(g.cache, 'mpas_rk_cells_v842_f32', self.counts[0], self.cell_args)
-        _mpas_v842_launch(g.cache, 'mpas_rk_edges_v842_f32', self.counts[1], self.edge_args)
+        if self._strided_cells:
+            _launch_strided_rk(g.cache, 'mpas_rk_cells_strided_v842_f32', self.counts[0], self.cell_args)
+        else:
+            _mpas_v842_launch(g.cache, 'mpas_rk_cells_v842_f32', self.counts[0], self.cell_args)
+        if self._strided_edges:
+            _launch_strided_rk(g.cache, 'mpas_rk_edges_strided_v842_f32', self.counts[1], self.edge_args)
+        else:
+            _mpas_v842_launch(g.cache, 'mpas_rk_edges_v842_f32', self.counts[1], self.edge_args)
 
     def run(self, call):
         if (call.pools['rk_step'], call.pools['dynamics_substep']) != (1, 1):

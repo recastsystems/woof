@@ -74,3 +74,13 @@ def test_manifest_pin_detects_mutation(tmp_path):
     path.write_text(json.dumps({"members": 19}))
     with pytest.raises(ValueError, match="pinned input changed"):
         campaign.load_pin(pin)
+
+
+def test_a_v3_manifest_with_member_perturbation_blocks_scores_as_v2():
+    """Schema v3 only adds an optional per-member perturbation block; the campaign scorer refused it."""
+    manifest, archive, members, clocks = contract()
+    expected = campaign.product_contract(manifest, archive, members, clocks)
+    manifest = dict(manifest, schema="gpuwm-ensemble-output.v3",
+                    member_metadata=[dict(row, perturbation={"method": "paired-random", "pair_id": 0, "sign": 1})
+                                     for row in manifest["member_metadata"]])
+    assert campaign.product_contract(manifest, archive, members, clocks) == expected

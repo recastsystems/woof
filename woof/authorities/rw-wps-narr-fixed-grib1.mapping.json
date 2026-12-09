@@ -1,0 +1,224 @@
+{
+ "schema": "rw-wps.mapping.v1",
+ "name": "ncep-narr-221-fixed-fields-grib1",
+ "format": "grib1",
+ "grid": {
+  "family": "lambert_conformal",
+  "wind_basis": "earth_relative",
+  "parameters": {
+   "latin1": 50.0,
+   "latin2": 50.0,
+   "lov": 253.0,
+   "lat1": 1.0,
+   "lon1": 214.5,
+   "dx_m": 32463.0,
+   "dy_m": 32463.0,
+   "nx": 338,
+   "ny": 246,
+   "earth_radius_m": 6371229.0,
+   "shape_of_earth": 6
+  }
+ },
+ "coordinates": {
+  "horizontal": {
+   "kind": "embedded_grid"
+  },
+  "vertical": {
+   "kind": "pressure",
+   "units": "hPa",
+   "positive": "down",
+   "levels": [
+    100,
+    125,
+    150,
+    175,
+    200,
+    225,
+    250,
+    275,
+    300,
+    350,
+    400,
+    450,
+    500,
+    550,
+    600,
+    650,
+    700,
+    725,
+    750,
+    775,
+    800,
+    825,
+    850,
+    875,
+    900,
+    925,
+    950,
+    975,
+    1000
+   ]
+  },
+  "time": {
+   "kind": "embedded_metadata"
+  }
+ },
+ "fields": {
+  "air_pressure": {
+   "selectors": [],
+   "units": {
+    "source": "hPa",
+    "target": "Pa",
+    "scale": 100.0
+   },
+   "source_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "vertical",
+    "y",
+    "x"
+   ],
+   "location": "mass",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   },
+   "derivation": "pressure-from-coordinate",
+   "dependency_only": true
+  },
+  "land_fraction": {
+   "selectors": [
+    {
+     "format": "grib1",
+     "parameter": 81,
+     "table_version": 131,
+     "center": 7,
+     "level_type": 1,
+     "level_value": 0
+    }
+   ],
+   "units": {
+    "source": "0/1 Flag",
+    "target": "1"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  },
+  "terrain_height": {
+   "selectors": [
+    {
+     "format": "grib1",
+     "parameter": 7,
+     "table_version": 131,
+     "center": 7,
+     "level_type": 1,
+     "level_value": 0
+    }
+   ],
+   "units": {
+    "source": "m",
+    "target": "m"
+   },
+   "source_axes": [
+    "y",
+    "x"
+   ],
+   "target_axes": [
+    "y",
+    "x"
+   ],
+   "location": "surface",
+   "staggering": "none",
+   "missing": {
+    "kind": "reject"
+   }
+  }
+ },
+ "derivations": [
+  {
+   "name": "pressure-from-coordinate",
+   "operation": "pressure_from_vertical_coordinate"
+  }
+ ],
+ "target": {
+  "name": "NARR fixed fields (terrain and land mask) lent to every valid time",
+  "physics_suite": "WSM6+YSU+classic-MM5+Noah4",
+  "max_dom": 4,
+  "require_lateral_boundaries": true,
+  "target_vertical_levels": 49,
+  "soil_layer_count": 0,
+  "boundary_interval_seconds": 10800,
+  "accept_boundary_interval_multiples": true,
+  "policy_controlled_fields": [
+   "cloud_water_mixing_ratio",
+   "rain_water_mixing_ratio",
+   "cloud_ice_mixing_ratio",
+   "snow_mixing_ratio",
+   "graupel_or_hail_mixing_ratio",
+   "vertical_velocity",
+   "snow_water_equivalent",
+   "snow_depth",
+   "sea_ice_fraction"
+  ],
+  "initialization_policies": {
+   "cloud_water_mixing_ratio": "explicit_zero_with_adapter_validation",
+   "rain_water_mixing_ratio": "explicit_zero_with_adapter_validation",
+   "cloud_ice_mixing_ratio": "explicit_zero_with_adapter_validation",
+   "snow_mixing_ratio": "explicit_zero_with_adapter_validation",
+   "graupel_or_hail_mixing_ratio": "explicit_zero_with_adapter_validation",
+   "vertical_velocity": "explicit_zero_with_adapter_validation",
+   "sea_ice_fraction": "explicit_zero_with_adapter_validation",
+   "snow_water_equivalent": "not_in_narr_fixed_file",
+   "snow_depth": "not_in_narr_fixed_file"
+  },
+  "required_fields": [
+   {
+    "name": "terrain_height",
+    "axes": [
+     "y",
+     "x"
+    ],
+    "location": "surface",
+    "target_units": "m"
+   },
+   {
+    "name": "land_fraction",
+    "axes": [
+     "y",
+     "x"
+    ],
+    "location": "surface",
+    "target_units": "1"
+   }
+  ],
+  "pending_composition_requirements": [
+   "air_temperature",
+   "air_temperature_2m",
+   "eastward_wind",
+   "eastward_wind_10m",
+   "geopotential_height",
+   "northward_wind",
+   "northward_wind_10m",
+   "skin_temperature",
+   "soil_temperature",
+   "specific_humidity",
+   "specific_humidity_2m",
+   "surface_pressure",
+   "volumetric_soil_moisture"
+  ]
+ }
+}

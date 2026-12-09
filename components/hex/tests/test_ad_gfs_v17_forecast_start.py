@@ -244,8 +244,12 @@ def test_the_radii_see_the_forecasts_binary32_theta_and_tempos_own_binary32_exne
 def test_the_temperature_handed_to_the_physics_is_the_binary64_product_the_forecast_host_forms():
     from woof.hex.ad import gfs_v17_coupled as C
     text = inspect.getsource(C.CoupledGfsV17Adjoint._prepare_atm_scal)
-    assert "prepared.th_p.astype(cp.float64) * prepared.pi_p.astype(cp.float64)" in text
+    assert "temp = WR.host_temperature(prepared.th_p, prepared.pi_p)" in text
     assert "temp = prepared.th_p * prepared.pi_p" not in text
+    # the kernel is the host statement in binary64 (tests/test_ad_window_rules.py holds its words to the host's)
+    from woof.hex.ad import window_rules as WR
+    assert "__dmul_rn(theta[i], exner[i])" in WR.HOST_TEMPERATURE_SOURCE
+    assert "const double* theta" in WR.HOST_TEMPERATURE_SOURCE
 
 
 def test_the_first_step_reads_the_diagnostics_the_start_was_loaded_with_in_the_forward_and_every_replay():

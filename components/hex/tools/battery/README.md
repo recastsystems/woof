@@ -34,6 +34,33 @@ reaches CuPy is auto-marked `gpu` by `tests/conftest.py` (by AST, not by
 trusting an author to remember a decorator) so it cannot leak into this tier
 by omission.
 
+## Tier 1 as the release gate runs it (G0) `g0.sh`
+
+```sh
+sh tools/battery/test_env.sh /path/venv-cpu
+HEX_TEST_ENV_CUPY=1 sh tools/battery/test_env.sh /path/venv-cupy      # adds cupy-cuda13x and torch
+G0_VENV=/path/venv-cpu G0_CUPY_VENV=/path/venv-cupy G0_ENGINE=/path/gpuwm-checkout \
+G0_LEASE="<card lease command> --" bash tools/battery/g0.sh OUT
+```
+
+The same `cpu_files.txt` and selector, run twice and joined:
+
+- **leg A**, the CPU leg above (`WOOF_HEX_NO_LOCAL_GPU=1`, no CuPy): what a GitHub-hosted runner proves;
+- **leg B**, in a venv with `cupy-cuda13x` and `torch` and one CUDA card visible through `G0_LEASE`: the tests
+  that need CuPy or torch only to import, or a small device array, run here instead of skipping;
+- **pairing**, the engine tests in `engine_pair_tests.txt`, which the engine's own battery skips because they
+  need `woof.hex`: run from the paired engine checkout with this tree's `src` first on the path.
+
+Both legs and the pairing get the Rust programs the tests drive (`rw_mpas_geometry`, `rw_mpas_mesh`, `rw_mpas_stream`,
+`rw_mpas_words`, `rw_netcdf`, the CPU preprocess library, `gpuwm-hex-netcdf-copy`, `host-prep`,
+`history-deflate`, the S2S reducer `rw_s2s`), built by `rust_test_tools.sh` from the paired engine checkout and from `rust/`, and
+exported through `OUT/rust/g0-rust-env.sh`. A program that does not build is named there and its tests keep
+skipping by name. `g0_summary.py` joins the three junit files: a test failed in any leg is failed; it is
+skipped only when every leg skipped it. Exit 1 on any failure.
+
+Breakage it prevents: 0.7.1's G0 ran leg A alone with no Rust programs exported, so about 94 CuPy, 15 torch
+and 88 Rust-program tests skipped on every gate and 5 engine tests ran nowhere, while the gate read green.
+
 ## Tier 2 (`asset_gates.txt`) needs the byte-pinned authority files
 
 ```sh

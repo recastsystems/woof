@@ -41,8 +41,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::projection::{
-    AlbersEqualAreaProjection, GeographicProjection, LambertConformal, MercatorProjection,
-    PolarStereographic, ProjectionProjector, ProjectionSpec, RobinsonProjection,
+    AlbersEqualAreaProjection, CartesianPlane, GeographicProjection, LambertConformal,
+    MercatorProjection, PolarStereographic, ProjectionProjector, ProjectionSpec,
+    RobinsonProjection,
 };
 use crate::request::ProjectedExtent;
 
@@ -92,9 +93,21 @@ pub enum ResolvedProjection {
         latitude_of_true_scale_deg: f64,
         central_meridian_deg: f64,
     },
+    /// A flat model plane (an idealized grid): projected units are metres
+    /// east and north of the domain's south-west corner, and the plane has
+    /// no place on the earth.  It is resolved so a panel says what it was
+    /// drawn on, and it is never published as a georeference
+    /// (`panel_georeference_for_save` withholds it by name): a lat/lon
+    /// transform for it would be made up.
+    Cartesian { dx_m: f64, dy_m: f64 },
 }
 
 impl ResolvedProjection {
+    /// Whether this panel was drawn on a flat model plane.
+    pub fn is_cartesian(self) -> bool {
+        matches!(self, Self::Cartesian { .. })
+    }
+
     pub(crate) fn from_projector(projector: ProjectionProjector) -> Self {
         match projector {
             ProjectionProjector::Geographic(inner) => Self::Geographic {
@@ -123,6 +136,10 @@ impl ResolvedProjection {
             ProjectionProjector::Mercator(inner) => Self::Mercator {
                 latitude_of_true_scale_deg: inner.latitude_of_true_scale_deg(),
                 central_meridian_deg: inner.central_meridian_deg(),
+            },
+            ProjectionProjector::Cartesian(inner) => Self::Cartesian {
+                dx_m: inner.dx_m,
+                dy_m: inner.dy_m,
             },
         }
     }
@@ -173,6 +190,9 @@ impl ResolvedProjection {
                 latitude_of_true_scale_deg,
                 central_meridian_deg,
             )),
+            Self::Cartesian { dx_m, dy_m } => {
+                ProjectionProjector::Cartesian(CartesianPlane { dx_m, dy_m })
+            }
         }
     }
 
@@ -244,6 +264,7 @@ impl ResolvedProjection {
                 latitude_of_true_scale_deg,
                 central_meridian_deg,
             },
+            Self::Cartesian { dx_m, dy_m } => ProjectionSpec::Cartesian { dx_m, dy_m },
         }
     }
 }

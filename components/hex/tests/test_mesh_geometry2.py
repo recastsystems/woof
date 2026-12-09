@@ -764,3 +764,24 @@ def test_plan_only_through_the_door_prints_the_geometry_2_price(tmp_path, capsys
                  "--global-mesh", "--plan-only", "--geometry", "2", "--json"]) == 0
     planned = json.loads(capsys.readouterr().out)
     assert planned["generator"]["words"] == WORDS and planned["background"]["built_km"] == 60.0
+
+
+def test_a_regional_point_plan_says_the_row_step_the_regional_forecast_runs(monkeypatch) -> None:
+    """THE BREAKAGE (0.7.6 walk, a 3 km Montana region, 8 Dec 2026): `woof hex regional` passes --dt row, so the
+    forecast logged "MPAS suite timestep 18 s (row: ...)", while its plan said "step hrrrv5 ... the forecast runs
+    20 s: hrrrv5 deck row conus3km" and priced the card at 20 s.  The plan's step is now the row's."""
+    _fake_dry_run(monkeypatch, [])
+    words = ("--point=46.5,-111.0", "--fine-dx-m", "3000", "--radius-km", "280", "--background-km", "96")
+    plan = mesh_point.plan_point(mesh_point.request_from_arguments(_parse(*words, "--geometry", "2")))
+    assert plan["step"]["dt_seconds"] == 18.0
+    assert plan["forecast_step"]["hrrrv5"]["dt_seconds"] == 18.0
+    assert "--dt row" in plan["forecast_step"]["hrrrv5"]["source"]
+    assert "would ask 20 s" in plan["forecast_step"]["hrrrv5"]["source"]       # the deck step is named, not run
+    assert plan["forecast_step"]["convection_permitting"]["dt_seconds"] == 18.0
+    text = "\n".join(mesh_point._report(plan))
+    assert "the forecast runs 18 s" in text and "the forecast runs 20 s" not in text
+    # A region row through mesh-plan --spec runs through the same door, so it says the same step; a globe keeps
+    # the deck step its door runs (test_the_plan_counts_under_geometry_2_and_says_the_step_that_will_run).
+    region = mesh_ask.plan(g2(domain={"kind": "region", "rim_km": 300.0}), samples=200_000)
+    assert region["forecast_step"]["hrrrv5"]["dt_seconds"] == 18.0
+    assert mesh_ask.plan(g2(), samples=200_000)["forecast_step"]["hrrrv5"]["dt_seconds"] == 20.0

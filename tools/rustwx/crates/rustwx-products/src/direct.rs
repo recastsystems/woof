@@ -1014,6 +1014,8 @@ fn render_direct_recipe(
         if let Some(annotations) = titles::recipe_annotations(request, item.recipe.slug, item.recipe.title) {
             annotations.apply(&mut render_request);
         }
+        // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+        crate::plot_design::apply_user_scale(item.recipe.slug, &mut render_request);
         let save_timing = save_png_profile_with_options(
             &render_request,
             &output_path,

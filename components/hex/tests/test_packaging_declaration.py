@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.7.3", (
-        "0.7.3 follows 0.7.2 (paired with woof 3.0, from 3.0.9); "
+    assert declared == "0.7.6", (
+        "0.7.6 follows 0.7.5 (paired with woof 3.0, from 3.0.14); "
         "moving it is a release decision, not an edit"
     )
 
@@ -114,6 +114,25 @@ def test_the_manual_names_the_declared_version_and_no_other(
         f"installed {wrong_wheel} wheel while this cut is {declared}.  That "
         "sentence is the manual's whole warranty; it has to name this cut."
     )
+
+
+def test_every_manual_chapter_states_the_declared_engine_range(
+    declaration: dict,
+) -> None:
+    """Every ``woof>=X,<Y`` a manual chapter or the README writes is the declared one.
+
+    THE BREAKAGE THIS PREVENTS (0.7.6 walk, 2026-12-08): chapters 9 and 4 still
+    stated ``gpuwm>=3.0.10,<4`` while the wheel declared ``gpuwm>=3.0.13,<4``,
+    because the floor moved in pyproject.toml, the README and the quickstart
+    only.  A reader of the reference chapter installs an engine pip refuses.
+    """
+    declared = next(r for r in declaration["project"]["dependencies"] if r.startswith("woof>="))
+    # A what's-new chapter records the range an earlier release declared; it stays as written.
+    pages = [ROOT / "README.md", *sorted(p for p in (ROOT / "docs" / "manual").glob("*.md") if "whats-new" not in p.name)]
+    wrong = sorted({(page.name, found) for page in pages
+                    for found in re.findall(r"woof>=[0-9.]+,<[0-9.]+", page.read_text(encoding="utf-8"))
+                    if found != declared})
+    assert wrong == [], f"pages state an engine range other than the declared {declared}: {wrong}"
 
 
 def test_the_runtime_version_agrees_with_the_declaration(declaration: dict) -> None:
@@ -279,7 +298,8 @@ def test_the_import_namespace_carries_no_other_project_name() -> None:
 #: dotted subpackage under hexcore -> (the extra's distributions it may import at module scope, the modules of it that
 #: other hexcore modules may import; "" is its __init__; none of them imports the extra at module scope)
 _EXTRA_SUBPACKAGES: dict[str, tuple[set[str], frozenset[str]]] = {
-    "torch_bridge": ({"torch"}, frozenset()),
+    # The torch extra installs woof hex[ad], so its modules have cupy too (the training tools use it at line one).
+    "torch_bridge": ({"torch", "cupy"}, frozenset()),
     "ad.compiled": ({"cupy", "cupyx"}, frozenset({"", "door", "forward_forms"})),
 }
 

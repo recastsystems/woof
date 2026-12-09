@@ -5,7 +5,9 @@ from datetime import datetime
 import numpy as np
 import pytest
 
-from woof.ingest.cpu_backend import CpuPreprocessBackend, SURFACE_MATCH_COUNT_KEYS
+from woof.ingest.cpu_backend import (
+    CpuPreprocessBackend, SURFACE_MATCH_COUNT_KEYS, SURFACE_MATCH_ENTRY,
+)
 from woof.ingest.grib import Era5Snapshot
 from woof.ingest.horiz import (
     _coastal_regular_geometry, _WPS_FULL_CHAIN, _WPS_SNOW_CHAIN,
@@ -20,7 +22,7 @@ def _backend():
     except (FileNotFoundError, OSError) as error:
         pytest.skip(f"native CPU bridge is not built: {error}")
     if not backend.surface_match_entry:
-        pytest.fail("the selected Rust bridge lacks gpuwm_surface_match_f32")
+        pytest.fail(f"the selected Rust bridge lacks {SURFACE_MATCH_ENTRY}")
     return backend
 
 
@@ -105,6 +107,123 @@ def test_missing_matching_surface_preserves_original_with_receipt():
         _WPS_FULL_CHAIN)
     assert answer.tobytes() == original.tobytes()
     assert counts[0, SURFACE_MATCH_COUNT_KEYS.index("no_matching_surface")] == 1
+
+
+def test_inland_water_beyond_the_reach_keeps_its_original_air():
+    """Water flagged inland takes no source water beyond its reach.
+
+    The far corner's water is another basin's air (296 K); the land air
+    around the targets is 287 K.  Without a reach both water targets take
+    the far corner, which is the shipped chain's answer and the cause of
+    the 2026-12-03 12Z hour-0 dots (a Kansas reservoir given the Gulf of
+    Mexico's 2 m air).  With a one-cell reach the inland target keeps its
+    original value and is counted; open water still searches.
+    """
+    backend = _backend()
+    land = np.ones((9, 9), dtype=bool)
+    land[0, 0] = False
+    source = np.where(land, 287.0, 296.0).astype(np.float32)
+    y, x = np.array([[4.5, 4.5]]), np.array([[4.5, 4.5]])
+    geometry = _geometry(y, x, source.shape)
+    original = np.full((1, 2), 287.0, dtype=np.float32)
+    water = np.zeros((1, 2), dtype=bool)
+    unlimited, _ = backend.surface_match(
+        source, original, land, *geometry, water, _WPS_FULL_CHAIN)
+    np.testing.assert_array_equal(unlimited, [[296.0, 296.0]])
+    answer, counts, beyond = backend.surface_match(
+        source, original, land, *geometry, water, _WPS_FULL_CHAIN,
+        reach=(np.array([[True, False]]), 1.0))
+    assert answer[0, 0].view(np.uint32) == original[0, 0].view(np.uint32)
+    assert answer[0, 1] == np.float32(296.0)
+    assert beyond.tolist() == [1]
+    assert counts[0, :3].tolist() == [2, 1, 0]
+    # Water within the reach is this water's own and is still taken.
+    near, _, beyond = backend.surface_match(
+        source, original, land, *geometry, water, _WPS_FULL_CHAIN,
+        reach=(np.array([[True, True]]), 6.5))
+    np.testing.assert_array_equal(near, [[296.0, 296.0]])
+    assert beyond.tolist() == [0]
+
+
+def test_regular_route_lake_keeps_the_air_the_source_has_over_it():
+    """A lake a 0.25 degree source does not resolve starts with that source's
+    air over it, as WPS metgrid gives every target of the 2 m fields, not
+    with the air of the nearest source water two degrees away.  Water at
+    the domain's edge is open water and keeps the whole-source search,
+    unless the route names it a lake (the GFS route's reservoir on the
+    domain's southern row, 2026-12-03 12Z)."""
+    backend = _backend()
+    grid = LambertGrid(e_we=5, e_sn=5, dx=3000.0, dy=3000.0,
+                       ref_lat=38.0, ref_lon=-97.5,
+                       truelat1=29.0, truelat2=49.0, stand_lon=-98.0)
+    latitude = np.arange(36.0, 40.001, 0.25)
+    longitude = np.arange(-100.0, -94.999, 0.25)
+    shape = (len(latitude), len(longitude))
+    landsea = np.ones(shape)
+    landsea[:2, :2] = 0.0
+    fields = {
+        "T": np.full((2, *shape), 280.0),
+        "T2": np.where(landsea > 0.5, 287.0, 296.0),
+        "Q2": np.where(landsea > 0.5, 0.006, 0.016),
+        "LANDSEA": landsea,
+    }
+    snapshot = Era5Snapshot(valid_time=datetime(2026, 12, 3, 12),
+                            latitude=latitude, longitude=longitude,
+                            levels_hpa=np.array([850.0, 1000.0]), fields=fields)
+    target = np.ones((4, 4))
+    target[1, 1] = 0.0  # an enclosed lake
+    target[0, 3] = 0.0  # water on the domain's edge
+    target[3, 0] = 0.0  # a land-use lake on the domain's edge
+    lake = np.zeros((4, 4), dtype=bool)
+    lake[1, 1] = lake[3, 0] = True
+    mapped = interpolate_era5_to_lambert(
+        snapshot, grid, target_landmask=target, backend="cpu",
+        cpu_bridge=backend.path, relative_humidity_convention="water",
+        target_lake=lake)
+    y, x = grid.latlon_mass()
+    plan = backend.regular_plan(latitude, longitude, y, x)
+    for name, method, far in (("T2", "parabolic", 296.0), ("Q2", "bilinear", 0.016)):
+        baseline = plan.apply(fields[name], method=method, source_support=True)
+        for cell in ((1, 1), (3, 0)):
+            assert mapped.fields[name][cell].view(np.uint32) == baseline[cell].view(np.uint32)
+        assert mapped.fields[name][0, 3] == np.float32(far)
+        assert mapped.masked_field_repairs[name]["inland_beyond_reach"] == 2
+
+
+def test_native_route_inland_water_keeps_the_hrrr_air_over_it():
+    """The native HRRR route's 2 m air follows the same inland-water rule."""
+    backend = _backend()
+    from dataclasses import replace
+    from woof.ingest.hrrr import (
+        hrrr_source_grid, interpolate_hrrr_to_lambert,
+    )
+    from test_hrrr_island_donor import _window_snapshot
+
+    base = _window_snapshot()
+    land = np.ones((base.ny, base.nx), dtype=bool)
+    land[:, :10] = False
+    fields = dict(base.fields)
+    fields["LANDSEA"] = land.astype(np.float32)
+    fields["T2"] = np.where(land, 287.0, 296.0).astype(np.float32)
+    fields["Q2"] = np.where(land, 0.006, 0.016).astype(np.float32)
+    snapshot = replace(base, fields=fields)
+    source_grid = hrrr_source_grid()
+    ref_lat, ref_lon = source_grid.ij_to_latlon(
+        base.i_start + 50.75 + 1, base.j_start + 50.25 + 1)
+    grid = LambertGrid(
+        ref_lat=float(ref_lat), ref_lon=float(ref_lon),
+        truelat1=source_grid.truelat1, truelat2=source_grid.truelat2,
+        stand_lon=source_grid.stand_lon, dx=1000.0, dy=1000.0,
+        e_we=4, e_sn=4, known_x=2.0, known_y=2.0)
+    target = np.ones((3, 3))
+    target[1, 1] = 0.0
+    mapped = interpolate_hrrr_to_lambert(
+        snapshot, grid, target_landmask=target,
+        backend="cpu", cpu_bridge=backend.path, workers=1)
+    assert mapped.fields["T2"][1, 1] == np.float32(287.0)
+    assert mapped.fields["Q2"][1, 1] == np.float32(0.006)
+    for name in ("T2", "Q2"):
+        assert mapped.masked_field_repairs[name]["inland_beyond_reach"] == 1
 
 
 def test_open_crop_cannot_establish_no_matching_source():

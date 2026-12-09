@@ -301,6 +301,30 @@ def _module_fixture_calls_device_helper(entry, fixture_name, helper, name):
     assert _helper_opens_cuda(helper, name, REPOSITORY_ROOT / "tests"), entry
 
 
+def _declares_requires_gpu(path) -> bool:
+    """Whether a module decorates a test, or its module, with conftest's requires_gpu."""
+    import ast
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    imported = any(isinstance(node, ast.ImportFrom) and node.module in ("conftest", "tests.conftest")
+                   and any(alias.name == "requires_gpu" for alias in node.names)
+                   for node in tree.body)
+    if not imported:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if any(isinstance(d, ast.Name) and d.id == "requires_gpu" for d in node.decorator_list):
+                return True
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "pytestmark"
+                                                for t in node.targets):
+            if any(isinstance(n, ast.Name) and n.id == "requires_gpu" for n in ast.walk(node.value)):
+                return True
+        # a parametrized case marked by it: pytest.param(..., marks=requires_gpu)
+        if isinstance(node, ast.keyword) and node.arg == "marks":
+            if any(isinstance(n, ast.Name) and n.id == "requires_gpu" for n in ast.walk(node.value)):
+                return True
+    return False
+
+
 @pytest.mark.parametrize("entry", _entries())
 def test_every_entry_is_actually_gpu_bound(entry: str) -> None:
     """The property that earns a place here, checked rather than asserted.
@@ -364,6 +388,10 @@ def test_every_entry_is_actually_gpu_bound(entry: str) -> None:
                 helper, name, REPOSITORY_ROOT / "tests"), entry
         return
     whole, functions = _cupy_scope(str(REPOSITORY_ROOT / entry))
+    if not (whole or functions) and _declares_requires_gpu(REPOSITORY_ROOT / entry):
+        # conftest marks every requires_gpu test ``gpu`` (3.0.11), so the file
+        # contributes card tests to this leg by conftest's own rule.
+        return
     if entry in DEVICE_ORACLE_IMPORTS:
         # The compiled-WRF suites call device adapters transitively. Keep
         # CPU provenance rows selectable and verify the imported adapter's

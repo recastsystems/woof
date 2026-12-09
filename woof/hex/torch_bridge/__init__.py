@@ -16,4 +16,15 @@ engine; PyTorch (BSD) is needed only when this package is.
 """
 from .engine import SLOT_FIELDS, WindowSpec
 
-__all__ = ["SLOT_FIELDS", "WindowSpec"]
+__all__ = ["SLOT_FIELDS", "WindowSpec", "SegmentSpec", "split_window_into_segments"]
+
+
+def __getattr__(name):
+    """The segmented trainer's names, imported when asked for: segmented.py needs PyTorch, and importing this package
+    (engine.py, hex.py: the slot's engine side) does not. THE BREAKAGE THIS PREVENTS: an eager import made every
+    submodule of the package need PyTorch, so the CPU tier (no PyTorch) stopped collecting
+    test_torch_bridge_shadow_spans.py."""
+    if name in ("SegmentSpec", "split_window_into_segments"):
+        from . import segmented
+        return getattr(segmented, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

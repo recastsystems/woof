@@ -162,7 +162,7 @@ SPAWN_LAND_SOURCE = (
 
 def spawn_land_state_from_parent(child_dc, parent_node, *, static_fields,
                                  parent_static_fields, landuse_attrs,
-                                 names=None) -> dict[str, object]:
+                                 names=None, window=None) -> dict[str, object]:
     """Interpolate the live parent's land-surface state onto the newborn.
 
     THE ESTABLISHED PRACTICE, and the one WRF has no alternative to here.
@@ -237,6 +237,7 @@ def spawn_land_state_from_parent(child_dc, parent_node, *, static_fields,
         "i_parent_start": int(child_dc.i_parent_start),
         "j_parent_start": int(child_dc.j_parent_start),
         "child_landuse": child_lu, "parent_landuse": parent_lu,
+        "window": window,
     }
 
     fields: dict[str, np.ndarray] = {}
@@ -293,7 +294,7 @@ def spawn_land_state_from_parent(child_dc, parent_node, *, static_fields,
 
 def _adopt_own_terrain(initialized: ChildInitResult, child_dc,
                        static_fields, *, blend_width: int,
-                       vertical=None) -> dict[str, object]:
+                       vertical=None, window=None) -> dict[str, object]:
     """Swap the parent-SINT ground for the own-grid statics, WRF-order.
 
     Runs the real-path adjustment sequence on the parent_only_init
@@ -304,6 +305,10 @@ def _adopt_own_terrain(initialized: ChildInitResult, child_dc,
 
     state = initialized.state
     cfg = child_dc.run
+    if window is not None:
+        from dataclasses import replace
+        ny, nx = state.ht.shape
+        cfg = replace(cfg, ny=ny, nx=nx)
     # The experiment's ONE shared coordinate when the route hands it over,
     # exactly the coordinate a relocation re-derives this nest's base state
     # on (woof.ingest.relocation_init: _shared_vertical_coord).  The SINT
@@ -377,9 +382,15 @@ def _adopt_own_terrain(initialized: ChildInitResult, child_dc,
     # (_blend_terrain_triple), so the re-derived base keeps its EOS
     # correction over the rim too.
     spec_width = int(cfg.spec_bdy_width)
+    blend_geometry = {}
+    if window is not None:
+        sy, sx = window
+        blend_geometry = dict(domain_shape=(child_dc.run.ny, child_dc.run.nx),
+                              origin=(sy.start, sx.start))
     blended = _blend_terrain_triple(
         state, (ht_capture, mub_capture, phb_capture), fine_base,
-        spec_bdy_width=spec_width, blend_width=int(blend_width))
+        spec_bdy_width=spec_width, blend_width=int(blend_width),
+        **blend_geometry)
 
     # theta/qv adjustment for the column-mass change, start_domain
     # base/EOS re-derivation, then the real-nest press_adj MU correction

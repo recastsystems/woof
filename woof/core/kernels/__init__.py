@@ -481,7 +481,8 @@ _EXTRA_HEADERS: dict[str, tuple[str, ...]] = {
     "topo_radiation": ("glibc_flt32.cuh", "glibc_trig_flt32.cuh",
                        "atan_scalar_flt32.cuh"),
     "thompson_classic": ("glibc_flt32.cuh", "glibc_flt32_extra.cuh",
-                         "glibc_flt64.cuh", "thompson_classic_constants.cuh"),
+                         "glibc_flt32_fma.cuh", "glibc_flt64.cuh",
+                         "thompson_classic_constants.cuh"),
     "morrison": ("glibc_flt32.cuh", "glibc_flt32_extra.cuh", "glibc_flt64.cuh",
                  "glibc_trig_flt32.cuh", "morrison_constants.cuh"),
     "gsd_initial_reflectivity": ("glibc_flt32.cuh", "glibc_flt64.cuh",
@@ -608,18 +609,34 @@ def _is_fast_libm_eligible(name: str) -> bool:
     from woof.core import regional_speed
     return (
         name in regional_speed.ALL_KERNEL_FAST_LIBM_MODULES
+        or name in regional_speed.LES_FAST_LIBM_MODULES
         or name.startswith("noahmp_")
     )
 
 
 def _resolve_fast_libm(name: str, fast_libm: bool | None = None) -> bool:
-    """Resolve fast_libm deterministically once; validate strict refusal before exact short-circuits."""
+    """Resolve fast_libm deterministically once; validate strict refusal before exact short-circuits.
+
+    An explicit or captured ``True`` is refused in a WRF-exact process, as the
+    environment switch is: explicit ``module_source(name, fast_libm=True)``
+    otherwise composed fast source under GPUWM_WRF_EXACT=1.
+    """
+    from woof.core import regional_speed
     if fast_libm is not None:
-        return bool(fast_libm) and _is_fast_libm_eligible(name)
+        use = bool(fast_libm) and _is_fast_libm_eligible(name)
+        if use:
+            regional_speed.refuse_under_wrf_exact(f"fast_libm=True for {name!r}")
+        return use
     captured = _CAPTURED_FAST_LIBM.get()
     if captured is not None:
-        return captured and _is_fast_libm_eligible(name)
-    from woof.core import regional_speed
+        use = bool(captured) and _is_fast_libm_eligible(name)
+        if use:
+            regional_speed.refuse_under_wrf_exact(f"fast_libm=True for {name!r}")
+        return use
+    if name in regional_speed.LES_FAST_LIBM_MODULES:
+        # Their own switch: WOOF_REGIONAL_FAST_LIBM / GPUWM_FWD_SPEED leave
+        # the large-eddy closure as 3.0.9 compiled it.
+        return regional_speed.les_fast_libm_enabled()
     # Always validate requested regional switches (no-op & zero numerics.mode()
     # touch when unset/0; raises ValueError if requested under strict/WRF_EXACT).
     if not regional_speed.fast_libm_enabled():
@@ -686,6 +703,9 @@ def _extra_header_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool |
             if use_fast_libm and header == "noahmp_leaves.cu":
                 from woof.core import regional_speed
                 header_text = regional_speed.rewrite_noahmp_fast_libm(header_text)
+            if use_fast_libm and header in ("sfclay.cu", "sfclay_classic.cuh"):
+                from woof.core import regional_speed
+                header_text = regional_speed.rewrite_sfclay_rescue_fast_libm(header_text)
             if name == "sfs_output" and header == "smag2d.cu":
                 # Reuse the production geometry verbatim without compiling
                 # every diffusion entry point for a diagnostic-only module.
@@ -849,6 +869,9 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool | None = 
     elif use_fast_libm and source_name == "acoustic":
         from woof.core import regional_speed
         source = regional_speed.rewrite_acoustic_fast_libm(source)
+    elif use_fast_libm and unit_path.name == "sfclay.cu":
+        from woof.core import regional_speed
+        source = regional_speed.rewrite_sfclay_rescue_fast_libm(source)
     if name == "slab":
         from woof.numerics import is_strict
         source = f"#define GPUWM_SLAB_STRICT {int(is_strict())}\n" + source
@@ -898,6 +921,11 @@ def module_source(name: str, *, kernel_dir: Path = _KDIR, fast_libm: bool | None
     tools/literal_division_census.py gates the tree it scans, which need not
     be the imported package (A193).
     """
+    if name == "thompson_f32":
+        # WOOF_THOMPSON_F32's unit (opt-in, experimental): the classic Thompson
+        # unit with binary32 tables, rates and literals; "thompson" is unchanged.
+        from woof.core.thompson_f32 import rewrite_source
+        return rewrite_source(module_source("thompson", kernel_dir=kernel_dir))
     if name == "smag2d_wfaces":
         # GPUWM_SMAG_W_STRESS_CACHE's unit (opt-in): smag2d's whole module
         # source, then the face-deformation W route, so the route reuses
@@ -1218,7 +1246,7 @@ def _load_diffusion_module(name: str, defines=()):
     if ENABLED:
         options = effective_options(options)
     tier = ",".join(f"{key}={value}" for key, value in defines)
-    key = f"{MODULE_KEY_ROOT}:{name}" + (f"[{tier}]" if tier else "")
+    key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}" + (f"[{tier}]" if tier else ""), name)
     module = compile_diffusion_source(source, key, options)
     note_compiled(name, module)
     return module
@@ -1290,7 +1318,7 @@ def _load_urban_module_without_ftz(name: str, src: str):
     options = module_options(name)
     mod = cp.RawModule(code=src, options=options,
                        name_expressions=None)
-    _compile_observed(mod, f"{MODULE_KEY_ROOT}:{name}")
+    _compile_observed(mod, _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}", name))
     from woof.physics_params import note_compiled
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
@@ -1304,7 +1332,7 @@ def _load_keps_register_limited(name: str, src: str):
     import cupy as cp
     mod = cp.RawModule(code=src, options=("-std=c++17", "--maxrregcount=112"),
                        name_expressions=None)
-    _compile_observed(mod, f"{MODULE_KEY_ROOT}:{name}")
+    _compile_observed(mod, _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}", name))
     from woof.physics_params import note_compiled
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
@@ -1586,12 +1614,15 @@ def load_module_int_defines(
         return _load_module_int_defines_without_fmad(name, src, normalized)
     options = module_options(name) if name == "keps" else ("-std=c++17",)
     mod = cp.RawModule(code=src, options=options, name_expressions=None)
-    _compile_observed(mod, f"{MODULE_KEY_ROOT}:{name}")
+    # The compile notice carries the key the manifest records (tier and
+    # fast-libm suffix included); with the bare key a fast integer-tier YSU
+    # compile was announced as the ordinary unit (Track 6 audit P2-1).
+    tier = ",".join(f"{key}={value}" for key, value in normalized)
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}[{tier}]", name)
+    _compile_observed(mod, effective_key)
     from woof.physics_params import note_compiled
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
-    tier = ",".join(f"{key}={value}" for key, value in normalized)
-    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}[{tier}]", name)
     record_module(effective_key,
                   source=src, options=options, module=mod)
     return mod
@@ -1610,12 +1641,12 @@ def _load_module_int_defines_without_fmad(name: str, src: str, normalized):
     import cupy as cp
     mod = cp.RawModule(code=src, options=("-std=c++17", "--fmad=false"),
                        name_expressions=None)
-    _compile_observed(mod, f"{MODULE_KEY_ROOT}:{name}")
+    tier = ",".join(f"{key}={value}" for key, value in normalized)
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}[{tier}]", name)
+    _compile_observed(mod, effective_key)
     from woof.physics_params import note_compiled
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
-    tier = ",".join(f"{key}={value}" for key, value in normalized)
-    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}[{tier}]", name)
     record_module(effective_key,
                   source=src, options=("-std=c++17", "--fmad=false"),
                   module=mod)
@@ -1762,9 +1793,32 @@ def module_source_int_defines(
                 + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
     source = (_preamble(kernel_dir)
               + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
-              + prefix + "\n" + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
+              + prefix + "\n" + lift_in_file_limits(
+                  _unit_text(name, kernel_dir, fast_libm=use_fast_libm), defines))
     from woof.core.kernel_shape import specialize_source
     return specialize_source(name, source, tuple(defines))
+
+
+#: Level guards a unit defines without ``#ifndef``.  When the caller passes
+#: one of these as an integer define (a column deeper than the shipped
+#: guard), the unit's own ``#define KEY <n>`` line is dropped so the caller's
+#: value stands.  With no such define the source is byte-identical, so every
+#: run admitted before compiles exactly what it compiled (refusal audit,
+#: 3 Dec 2026).
+LIFTABLE_LIMIT_DEFINES = frozenset(("YSU_KMAX", "MSKF_KMAX"))
+
+
+def lift_in_file_limits(text: str, defines) -> str:
+    keys = {str(key) for key, _ in defines} & LIFTABLE_LIMIT_DEFINES
+    if not keys:
+        return text
+    import re
+    for key in sorted(keys):
+        text, count = re.subn(r"(?m)^#define " + key + r" \d+[ \t]*$",
+                              "/* " + key + ": set by the caller */", text)
+        if count != 1:
+            raise ValueError(f"expected one in-file #define {key}, found {count}")
+    return text
 
 
 @cuda_cache(maxsize=None)

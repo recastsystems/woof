@@ -344,6 +344,26 @@ def domain_physics_setup(state, cfg, *, latitude=None, longitude=None) -> dict:
 # the header
 # --------------------------------------------------------------------------
 
+def strict_mass_header(manifest, scalars: Mapping[str, Any]) -> dict:
+    """The strict mass-carrier keys of a streamed checkpoint header.
+
+    ``manifest`` is the checkpoint's member names.  A checkpoint holding
+    ``scratch/wrf_exact_muts`` records whether those carriers were produced
+    (``strict_mass_carriers``) and, as the resident writer does, marks a
+    store primed but not yet stepped (``wrf_mass_carriers_cold``), which
+    :func:`restart_scalars` reads back: absent means warm.
+    """
+    if "scratch/wrf_exact_muts" not in manifest:
+        return {}
+    header: dict[str, Any] = {"strict_mass_carriers": {
+        "ready": bool(scalars.get("wrf_mass_carriers_ready", True)),
+        "start_diagnostics_carried": bool(scalars.get(
+            "wrf_start_diagnostics_carried", False))}}
+    if scalars.get("wrf_mass_carriers_cold", False):
+        header["wrf_mass_carriers_cold"] = True
+    return header
+
+
 def restart_scalars(header: Mapping[str, Any]) -> dict:
     """``physics_inventory.carrier_scalars`` shape, read out of a header.
 
@@ -356,7 +376,16 @@ def restart_scalars(header: Mapping[str, Any]) -> dict:
     """
     scalars: dict[str, Any] = {
         "elapsed_seconds": float(header["elapsed_seconds"])}
-    if "wrf_mass_carriers_cold" in header:
+    if ("wrf_mass_carriers_cold" in header
+            or "scratch/wrf_exact_muts" in header.get("array_manifest", {})):
+        # A checkpoint that carries the strict mass carriers is warm unless
+        # its header says cold, as the resident reader has it
+        # (woof.io.restart: an absent marker restores False).  Set only when
+        # the marker was present, a resumed [tiles] or split run kept the
+        # cold flag its fresh store was primed with (streaming.prime_*), so
+        # its first step re-diagnosed the carried mass instead of reading it:
+        # 209 of 313 checkpoint arrays differed from the uninterrupted strict
+        # run at the next frame.
         scalars["wrf_mass_carriers_cold"] = _restart.validate_strict_mass_cold(header)
     if "scratch/wrf_exact_muts" in header.get("array_manifest", {}):
         mass = header.get("strict_mass_carriers", {})

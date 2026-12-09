@@ -1,8 +1,6 @@
-diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
-index 5b6a496a..979edede 100644
 --- a/tools/rustwx/crates/rustwx-products/src/direct.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
-@@ -40,6 +40,69 @@ mod rendering;
+@@ -40,6 +40,69 @@
  mod titles;
  mod types;
  pub use titles::{local_accumulation_window, local_accumulation_window_from_cycle};
@@ -70,42 +68,11 @@ index 5b6a496a..979edede 100644
 +    }
 +}
  pub use types::AccumulationWindow;
- pub(crate) use batch::{
-     prepare_direct_batch_from_loaded, run_direct_batch_from_loaded, run_direct_batch_from_prepared,
-diff --git a/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs b/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
-index eb1d2aa9..83946629 100644
+ 
+ /// The component slugs of a product drawn as a composed canvas of several panels (`cloud_cover_levels`,
 --- a/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
 +++ b/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
-@@ -27,6 +27,12 @@ pub struct ProductRow {
- pub struct CfScale {
-     pub levels: Vec<f64>,
-     pub colors: Vec<[u8; 3]>,
-+    /// Values under this (display units) are left blank instead of clamped into the first colour. Without it a
-+    /// dry precipitation window (a field of zeros) painted the whole domain in the first band, which reads as
-+    /// rain (WOOF-NAM qpf_1h dry hours on gpuwm 2.9.11/2.9.12, 2026-11-05: the key was silently dropped; the map
-+    /// kit's rain and IVT rows carry it, render-anywhere item 62). Absent = no mask, as before.
-+    #[serde(default)]
-+    pub mask_below: Option<f64>,
- }
- impl CfScale {
-     fn color_scale(&self) -> Result<ColorScale, String> {
-@@ -35,11 +41,14 @@ impl CfScale {
-             || self.levels.windows(2).any(|v| v[0] >= v[1]) {
-             return Err("CF scale needs increasing finite levels and one RGB color per interval".into());
-         }
-+        if self.mask_below.is_some_and(|v| !v.is_finite()) {
-+            return Err("CF scale mask_below must be a finite value in display units".into());
-+        }
-         Ok(ColorScale::Discrete(DiscreteColorScale {
-             levels: self.levels.clone(),
-             colors: self.colors.iter().map(|[r,g,b]| Color::rgba(*r,*g,*b,255)).collect(),
-             extend: ExtendMode::Both,
--            mask_below: None,
-+            mask_below: self.mask_below,
-         }))
-     }
- }
-@@ -76,6 +85,14 @@ impl ProductRow {
+@@ -120,6 +120,14 @@
                      .filled
                      .selector
                      .ok_or("recipe has no fill selector")?;
@@ -120,7 +87,7 @@ index eb1d2aa9..83946629 100644
                  Ok(
                      rustwx_products::plot_design::operational_fill_scale_for_recipe(
                          recipe, selector,
-@@ -560,6 +577,44 @@ mod tests {
+@@ -726,6 +734,45 @@
              std::fs::remove_file(path).unwrap();
          }
      }
@@ -144,6 +111,7 @@ index eb1d2aa9..83946629 100644
 +            contour_level: None,
 +            observation_product: None,
 +            scale: None,
++            half_range: None,
 +        };
 +        let colour_at = |scale: &ColorScale, v: f64| {
 +            let d = scale.resolved_discrete();
@@ -165,16 +133,3 @@ index eb1d2aa9..83946629 100644
      #[test]
      fn cf_table_resolves_names_and_arbitrary_standard_name() {
          let rows = product_rows(None).unwrap();
-@@ -588,10 +643,10 @@ mod cf_physical_scale_tests {
-     use super::*;
-     #[test]
-     fn signed_physical_ladder_validates_before_render() {
--        let scale = CfScale { levels: vec![-1., 0., 1.], colors: vec![[0,0,255],[255,0,0]] };
-+        let scale = CfScale { levels: vec![-1., 0., 1.], colors: vec![[0,0,255],[255,0,0]], mask_below: None };
-         assert!(scale.color_scale().is_ok());
-         for levels in [vec![0., 0., 1.], vec![0., f64::NAN, 1.], vec![0., 1.]] {
--            assert!(CfScale { levels, colors: scale.colors.clone() }.color_scale().is_err());
-+            assert!(CfScale { levels, colors: scale.colors.clone(), mask_below: None }.color_scale().is_err());
-         }
-     }
- }

@@ -289,8 +289,8 @@ def test_a_stranger_gpuwm_on_the_path_refuses_only_where_nothing_owns_the_code(
 # refusal (b): a renderer bridge from a tree that is not this one
 # ---------------------------------------------------------------------------
 
-def test_a_silently_discovered_foreign_bridge_refuses(tmp_path,
-                                                      monkeypatch):
+def test_a_silently_discovered_foreign_bridge_is_named_and_used(tmp_path,
+                                                               monkeypatch, capsys):
     """#106: the shared staging directory belongs to no tree.
 
     ``find_renderer`` returns the first candidate that is a FILE, and
@@ -318,9 +318,13 @@ def test_a_silently_discovered_foreign_bridge_refuses(tmp_path,
     # Both routes out are named: build it here, or declare that one.
     assert "cargo build" in refusal
     assert f"{ENV}=" in refusal
-    with pytest.raises(ValueError, match="REFUSING"):
-        provenance_gate.require_matched_renderer(bridge, env_var=ENV,
-                                                 prov=prov)
+    # Refusal audit, 3 Dec 2026: the ABI handshake is the contract, so a
+    # foreign engine renders with one line naming it, and the verdict is
+    # returned for the receipt.
+    provenance_gate._FOREIGN_NOTED.clear()
+    seen = provenance_gate.require_matched_renderer(bridge, env_var=ENV, prov=prov)
+    assert seen.verdict == "foreign"
+    assert str(bridge) in capsys.readouterr().err
 
 
 def test_a_bridge_built_from_this_head_passes(tmp_path, monkeypatch):

@@ -1,6 +1,7 @@
 """Native sealed checkpoint export, restore and original-clock admission."""
 from fractions import Fraction
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 import json
 import xml.etree.ElementTree as ET
@@ -60,20 +61,97 @@ def member():
     return (mesh, grid, None, state, reference, saved, ('qv', 'qc', 'tke')), layout, session, dycore
 
 
-def write_checkpoint(tmp_path):
+def checkpoint_member():
     inputs, layout, session, dycore = member()
     arguments = SimpleNamespace(checkpoint_hours='0.1,0.2', history_every_minutes=6)
     route, text = resolve_route(arguments, TEXT)
     assert route.resolve_schedule(Fraction(720), Fraction(60), []) == 720
     route.begin('2026-10-17_00:00:00')
     route.bind_inputs(inputs, CONFIG)
-    assert not route.after_step(6, steps=12, dt=60, session=session, dycore=dycore,
+    values = dict(steps=12, dt=60, session=session, dycore=dycore,
         mesh=inputs[0], vertical=inputs[1].vertical_grid, names=inputs[6],
-        layout=layout, out=tmp_path, columns=None)
+        layout=layout, columns=None)
+    return route, values, inputs
+
+
+def write_checkpoint(tmp_path):
+    route, values, inputs = checkpoint_member()
+    assert not route.after_step(6, out=tmp_path, **values)
     path = tmp_path/'checkpoint.t00000360.pkl'
     assert path.is_file()
     assert len(route.receipt()['native_checkpoints']) == 1
-    return path, inputs, layout, session
+    return path, inputs, values['layout'], values['session']
+
+
+def test_checkpoint_background_writer_releases_the_forecast_and_keeps_carrier_bytes(tmp_path, monkeypatch):
+    default, _, _, _ = write_checkpoint(tmp_path / 'default')
+    route, values, _ = checkpoint_member()
+    path = tmp_path / 'background' / default.name
+    began, release = Event(), Event()
+    encode = route._encode_checkpoint
+
+    def hold_encoder(*args):
+        began.set()
+        assert release.wait(10)
+        return encode(*args)
+
+    monkeypatch.setenv('WOOF_HEX_ASYNC_CHECKPOINT', '1')
+    monkeypatch.setattr(route, '_encode_checkpoint', hold_encoder)
+    route.open_checkpoint_writer()
+    try:
+        assert not route.after_step(6, out=path.parent, **values)
+        assert began.wait(10)
+        assert not route.after_step(7, out=path.parent, **values)
+        assert not path.exists()
+        assert not route.receipt()['native_checkpoints']
+    finally:
+        release.set()
+        route.close_checkpoint_writer()
+    assert path.read_bytes() == default.read_bytes()
+    receipt, = route.receipt()['native_checkpoints']
+    published = json.loads(path.with_suffix('.pkl.json').read_text())
+    assert published['sha256'] == receipt['sha256']
+    assert published['checkpoint'] == receipt['checkpoint']
+    assert published['checkpoint_export']['capture_seconds'] >= 0
+
+
+def test_checkpoint_background_writer_reports_failure_at_close(tmp_path, monkeypatch):
+    route, values, _ = checkpoint_member()
+
+    def fail_encode(*args):
+        raise OSError('simulated writer failure')
+
+    monkeypatch.setenv('WOOF_HEX_ASYNC_CHECKPOINT', '1')
+    monkeypatch.setattr(route, '_encode_checkpoint', fail_encode)
+    route.open_checkpoint_writer()
+    assert not route.after_step(6, out=tmp_path, **values)
+    with pytest.raises(OSError, match='simulated writer failure'):
+        route.close_checkpoint_writer()
+    assert not route.receipt()['native_checkpoints']
+
+
+def test_only_fixed_mesh_background_checkpoint_defers_midrun_publication(monkeypatch):
+    route, values, _ = checkpoint_member()
+    context = {name: values[name] for name in ('steps', 'dt', 'session', 'dycore')}
+    assert not route.defer_pool_publication(6, **context)
+    monkeypatch.setenv('WOOF_HEX_ASYNC_CHECKPOINT', '1')
+    route.open_checkpoint_writer()
+    try:
+        assert route.defer_pool_publication(6, **context)
+        assert not route.defer_pool_publication(5, **context)
+        assert not route.defer_pool_publication(12, **context)
+        for attribute in ('control', 'shock', 'restart_output'):
+            with monkeypatch.context() as patch:
+                patch.setattr(route, attribute, object())
+                assert not route.defer_pool_publication(6, **context)
+        with monkeypatch.context() as patch:
+            patch.setattr(route, 'cycling', SimpleNamespace(backgrounds=[]))
+            assert route.defer_pool_publication(6, **context)
+        with monkeypatch.context() as patch:
+            patch.setattr(values['session'], 'wave_binding', object(), raising=False)
+            assert not route.defer_pool_publication(6, **context)
+    finally:
+        route.close_checkpoint_writer()
 
 
 def test_native_checkpoint_roundtrip_keeps_physics_levels_and_precipitation_window(tmp_path):

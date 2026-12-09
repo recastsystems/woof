@@ -296,6 +296,7 @@ Derivative kernels keep the terms of the forward kernel they differentiate:
   ad/phys/g3/cuda/, ad/phys/held/mpas_*      physics driver glue   MPAS
   ad/phys/held/rlw_*, rsw_*, ad/phys/p7/     RRTMG                 AER, MPAS, WRF
   ad/phys/held/tempo_*, ad/phys/tempo/       TEMPO                 NCAR TEMPO Apache-2.0
+  src/hexcore/ad/compiled/tempo_fast.py      TEMPO                 NCAR TEMPO Apache-2.0
   ad/phys/grell_freitas/          Grell-Freitas cumulus   WRF public domain, MPAS (NOTICE sections 1, 3)
   ad/phys/held/mynn_rp1/          MYNN RP1 driver glue    WRF public domain, MPAS (NOTICE sections 1, 3)
   ad/phys/mynn/, ad/phys/p4/, ad/phys/held/oracle_*, ad/phys/p6/

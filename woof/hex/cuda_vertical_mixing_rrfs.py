@@ -60,8 +60,12 @@ def apply_vertical_mixing_cuda_rrfs(mesh,context,config,*,zgrid,normal,vertical,
     cells=nc if cell_solve_count is None else cell_solve_count;edges=ne if edge_solve_count is None else edge_solve_count
     vm=np.float32(config.config_v_mom_eddy_visc2);vt=np.float32(config.config_v_theta_eddy_visc2)
     if vm>0 and edges and nl>2:
+        # Full-field mixing does not read the two reference pointers.
+        cosine = normal if edge_cos is None else edge_cos
+        sine = normal if edge_sin is None else edge_sin
         kernel(_SOURCE,'hexcore.cuda_vertical_mixing_rrfs','vertical_u_rrfs',kernel_cache)(((edges*(nl-2)+127)//128,),(128,),
-            (np.int32(nl),np.int32(nc),np.int32(ne),np.int32(edges),np.int32(config.config_mix_full),vm,mesh.cells_on_edge,zgrid,normal,rho_edge,context.u_init,context.v_init,edge_cos,edge_sin,tend_u))
+            (np.int32(nl),np.int32(nc),np.int32(ne),np.int32(edges),np.int32(config.config_mix_full),vm,mesh.cells_on_edge,zgrid,normal,rho_edge,context.u_init,context.v_init,cosine,sine,tend_u))
     if (vm>0 or vt>0) and cells and nl>1:
+        initial = theta if theta_init is None else theta_init
         kernel(_SOURCE,'hexcore.cuda_vertical_mixing_rrfs','vertical_cells_rrfs',kernel_cache)(((cells*(nl-1)+127)//128,),(128,),
-            (np.int32(nl),np.int32(nc),np.int32(cells),np.int32(config.config_mix_full),vm,vt,zgrid,vertical,theta,theta_init,rho,rdzw,rdzu,tend_w,tend_theta))
+            (np.int32(nl),np.int32(nc),np.int32(cells),np.int32(config.config_mix_full),vm,vt,zgrid,vertical,theta,initial,rho,rdzw,rdzu,tend_w,tend_theta))

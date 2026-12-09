@@ -473,6 +473,18 @@ def write_heartbeat(path: str | Path, heartbeat: Heartbeat, *,
         durable=durable)
 
 
+#: The worker's step log (woof.progress_log.STEP_LOG_FILENAME), one line
+#: per domain step; named here so the monitor imports nothing of the run.
+_STEP_LOG_FILENAME = "progress.jsonl"
+
+
+def _file_size_or_minus_one(path: Path) -> int:
+    try:
+        return int(path.stat().st_size)
+    except OSError:
+        return -1
+
+
 class RollingStepWall:
     """Bounded rolling wall-time history with a nearest-rank p99."""
 
@@ -496,7 +508,45 @@ class RollingStepWall:
 
     @property
     def stale_threshold_seconds(self) -> float:
+        """The fixed cost every work-sized phase pays (finalization, writes).
+
+        Not the model-step bound: see :attr:`integration_hang_seconds`.
+        """
         return max(3.0 * self.p99, 120.0)
+
+    @property
+    def timed_steps(self) -> int:
+        return len(self._values)
+
+    @property
+    def integration_hang_seconds(self) -> float:
+        """How long an ``integrating`` record may stay newest before the worker is
+        taken to be hung.
+
+        No bound until :data:`HANG_MIN_TIMED_STEPS` steps have been timed: until
+        then the worker is still compiling, spawning, relocating or settling a
+        two-card seam, which is preparation and has no step deadline.  After
+        that, only a long silence counts: ``max(HANG_P99_FACTOR x p99,
+        HANG_FLOOR_SECONDS)``.  THE BREAKAGE the old ``max(3 x p99, 120 s)``
+        caused: it stopped a healthy split tree whose parent step took over
+        two minutes before any step had been timed.  The aim it keeps is a
+        hung worker holding its card forever.
+        """
+        if self.timed_steps < HANG_MIN_TIMED_STEPS:
+            return math.inf
+        return max(HANG_P99_FACTOR * self.p99, HANG_FLOOR_SECONDS)
+
+    @property
+    def integration_warning_seconds(self) -> float:
+        """Silence after which one warning line is printed before the hang bound."""
+        return max(3.0 * self.p99, 120.0)
+
+
+#: Steps timed before an integrating worker has a hang bound at all.
+HANG_MIN_TIMED_STEPS = 3
+#: A hung worker is one silent for ``max(HANG_P99_FACTOR x p99, HANG_FLOOR_SECONDS)``.
+HANG_P99_FACTOR = 10.0
+HANG_FLOOR_SECONDS = 900.0
 
 
 def stale_threshold_seconds(step_wall_seconds: list[float] | tuple[float, ...]
@@ -1218,6 +1268,46 @@ def _visible_single_gpu(identities, visibility: str | None) -> GPUIdentity | Non
     return matches[0]
 
 
+def _card_lock_is_free(gpu_uuid: str) -> bool:
+    """Whether this run could take the card's lock now (probe, then release)."""
+    try:
+        lock = card_lock(gpu_uuid)
+        lock.acquire()
+    except GPUAlreadyLockedError:
+        return False
+    except (OSError, SupervisorError, RuntimeError):
+        return True  # the real acquisition reports it by name
+    lock.release()
+    return True
+
+
+def _pick_free_gpu(identities) -> GPUIdentity:
+    """Choose a card for a run that named none on a box with several.
+
+    The first card whose lock is free and which holds no other CUDA process;
+    else the first whose lock is free; else the first card, whose lock then
+    refuses by name.  One line says which card and how to pin another.  The
+    card is still priced against its free memory before the worker starts.
+    """
+    ordered = sorted(identities, key=lambda gpu: (gpu.index is None, gpu.index or 0))
+    free = [gpu for gpu in ordered if _card_lock_is_free(gpu.uuid)]
+    chosen = None
+    for gpu in free:
+        try:
+            if not any(process.process_type == "C"
+                       for process in query_compute_processes(gpu.uuid)):
+                chosen = gpu
+                break
+        except GPUPreflightError:
+            continue
+    if chosen is None:
+        chosen = free[0] if free else ordered[0]
+    print(f"woof run: {len(identities)} cards present and none named; using card "
+          f"{chosen.index} {chosen.uuid} (pass --gpu-uuid or set CUDA_VISIBLE_DEVICES "
+          "to pin another)", file=sys.stderr, flush=True)
+    return chosen
+
+
 def select_gpu(requested_uuid: str | None = None) -> GPUIdentity:
     identities = query_gpus()
     if requested_uuid is None:
@@ -1226,10 +1316,7 @@ def select_gpu(requested_uuid: str | None = None) -> GPUIdentity:
         visible = _visible_single_gpu(
             identities, os.environ.get("CUDA_VISIBLE_DEVICES"))
         if visible is None:
-            raise GPUPreflightError(
-                "multiple GPUs are present; pass --gpu-uuid or set "
-                "CUDA_VISIBLE_DEVICES to one card to avoid ambiguous locking: "
-                + ", ".join(f"{gpu.index} {gpu.uuid}" for gpu in identities))
+            return _pick_free_gpu(identities)
         return visible
     matches = [gpu for gpu in identities if gpu.uuid == requested_uuid]
     if len(matches) != 1:
@@ -1237,6 +1324,34 @@ def select_gpu(requested_uuid: str | None = None) -> GPUIdentity:
             f"requested GPU UUID {requested_uuid!r} was not reported by "
             "nvidia-smi")
     return matches[0]
+
+
+def _ranked_device_lease(options, identities, *, visibility, requested_uuid):
+    """Lock the cards addressed by the worker's unchanged logical ordinals."""
+    from woof.core.devices import validate_device_count
+
+    if requested_uuid is not None:
+        raise GPUPreflightError(
+            "woof run with [devices] count > 1 selects cards by [devices] ids "
+            "in CUDA_VISIBLE_DEVICES order. Remove --gpu-uuid and list the "
+            "visible card UUIDs in CUDA_VISIBLE_DEVICES if you need a mask.")
+    if visibility is None:
+        if (len({gpu.name for gpu in identities}) > 1
+                and os.environ.get("CUDA_DEVICE_ORDER") != "PCI_BUS_ID"):
+            raise GPUPreflightError(
+                "woof run with [devices] on different card models needs "
+                "CUDA_VISIBLE_DEVICES GPU UUIDs or CUDA_DEVICE_ORDER=PCI_BUS_ID "
+                "to resolve logical card numbers.")
+        visible = tuple(sorted(identities, key=lambda gpu: gpu.index))
+    else:
+        visible = tuple(
+            _visible_single_gpu(identities, value.strip())
+            for value in visibility.split(",") if value.strip())
+        if len(set(visible)) != len(visible):
+            raise GPUPreflightError("[devices] needs distinct cards in CUDA_VISIBLE_DEVICES")
+    validate_device_count(options, len(visible))
+    return (tuple(visible[card] for card in dict.fromkeys(options.device_ids())),
+            ",".join(gpu.uuid for gpu in visible))
 
 
 def _memory_mib(value: str) -> int | None:
@@ -1361,7 +1476,7 @@ def _warn_once(action: str, *, why: str) -> None:
 
 
 def shared_gpu_admission(gpu_uuid: str, conflicts, reservation_bytes=None, *,
-                         decide: bool = True) -> dict:
+                         decide: bool = True, ranked_worker: bool = False) -> dict:
     """Price one shared card rather than refusing it for being shared.
 
     Sharing a GPU is not a policy question, it is a VRAM question, and the
@@ -1417,6 +1532,14 @@ def shared_gpu_admission(gpu_uuid: str, conflicts, reservation_bytes=None, *,
         "basis": basis,
         "verdict": "admitted",
     }
+    if ranked_worker:
+        capacity = "" if free is None else f" with {_gib(free)} free"
+        _warn_once(
+            f"GPU {gpu_uuid} is shared with CUDA compute process(es) "
+            f"({detail}){capacity}. The forecast worker prices the [devices] "
+            "allocation on each card.", why=basis)
+        receipt["verdict"] = "ranked-worker-prices-card"
+        return receipt
     if free is None:
         _warn_once(
             f"GPU {gpu_uuid} is shared with CUDA compute process(es) "
@@ -1436,6 +1559,21 @@ def shared_gpu_admission(gpu_uuid: str, conflicts, reservation_bytes=None, *,
         receipt["verdict"] = "admitted-unpriced-run"
         return receipt
     reservation = int(reservation_bytes)
+    from woof.core.resident_admission import memory_gate_overridden
+    if reservation > free and decide and memory_gate_overridden():
+        # The reservation is a priced upper bound that sits above the true
+        # peak by design; --no-memory-gate lets the card's own allocation
+        # decide, here as at every other envelope door.
+        receipt["verdict"] = "admitted-memory-gate-overridden"
+        _warn_once(
+            f"GPU {gpu_uuid} is shared with CUDA compute process(es) "
+            f"({detail}); this run's priced reservation of "
+            f"{_gib(reservation)} exceeds the {_gib(free)} free on the device, "
+            "and --no-memory-gate runs it anyway: the reservation is an upper "
+            "bound, and a run whose real peak does not fit stops with an "
+            "out-of-memory error part way",
+            why=basis)
+        return receipt
     if reservation <= free or not decide:
         receipt["verdict"] = ("admitted" if reservation <= free
                               else "admitted-already-started")
@@ -1455,7 +1593,9 @@ def shared_gpu_admission(gpu_uuid: str, conflicts, reservation_bytes=None, *,
         f"and the device reports {_gib(free)} free "
         f"({_gib(total)} total minus {_gib(used)} used device-wide). "
         f"Stop the co-tenant(s), or run this configuration on a device with "
-        f"more free memory, or make it smaller. Basis: {basis}")
+        f"more free memory, or make it smaller; --no-memory-gate (or "
+        f"WOOF_NO_MEMORY_GATE=1) runs it anyway, because the reservation is a "
+        f"priced upper bound. Basis: {basis}")
 
 
 def preflight_exclusive_gpu(gpu_uuid: str, *,
@@ -1464,7 +1604,7 @@ def preflight_exclusive_gpu(gpu_uuid: str, *,
                             COMPUTE_MEMORY_THRESHOLD_MIB,
                             allow_shared_gpu: bool = False,
                             reservation_bytes: int | None = None,
-                            decide: bool = True) -> dict:
+                            decide: bool = True, ranked_worker: bool = False) -> dict:
     """Verify identity and price the card against this run's reservation.
 
     The UUID file lock is authoritative for excluding other woof runs.
@@ -1505,7 +1645,8 @@ def preflight_exclusive_gpu(gpu_uuid: str, *,
             "the device's free memory, not by a flag",
             why="")
     return shared_gpu_admission(
-        gpu_uuid, conflicts, reservation_bytes, decide=decide)
+        gpu_uuid, conflicts, reservation_bytes, decide=decide,
+        ranked_worker=ranked_worker)
 
 
 def machine_lock_root() -> Path:
@@ -1662,7 +1803,14 @@ class GPUFileLock:
             stream.close()
             if _is_lock_contention(exc):
                 raise GPUAlreadyLockedError(
-                    f"GPU {self.gpu_uuid} lock is held: {self.path}") from exc
+                    f"GPU {self.gpu_uuid} lock is held: {self.path}. Another woof "
+                    "run holds this card; a second run priced against free memory "
+                    "now would not see the memory the first has reserved but not "
+                    "yet allocated, and either can then run out part way. To share "
+                    f"one card between runs, set {GPU_SLOTS_ENV}=N (or "
+                    "[card_sharing] runs_per_card in woof multi-run) for every run "
+                    "on it: each run is then priced against the others' recorded "
+                    "reservations") from exc
             raise
         self._stream = stream
         owner = json.dumps({"gpu_uuid": self.gpu_uuid, "pid": os.getpid(),
@@ -1696,6 +1844,196 @@ class GPUFileLock:
     def __exit__(self, *exc: Any) -> None:
         self.release()
 
+
+
+#: EXPERIMENTAL, opt-in: how many woof runs may share one card.  Unset or
+#: 1 is the ordinary exclusive card lock, unchanged.  ``woof multi-run``
+#: sets it for the runs of a plan with ``[card_sharing] runs_per_card``.
+GPU_SLOTS_ENV = "WOOF_GPU_SLOTS"
+
+
+def requested_card_slots(environment: Any = None) -> int:
+    """Runs per card asked for by ``WOOF_GPU_SLOTS`` (1 when unset)."""
+
+    value = (os.environ if environment is None else environment).get(GPU_SLOTS_ENV, "")
+    if not value.strip():
+        return 1
+    try:
+        slots = int(value)
+    except ValueError:
+        raise SupervisorError(
+            f"{GPU_SLOTS_ENV}={value!r} must be a whole number of runs per card") from None
+    if slots < 1:
+        raise SupervisorError(f"{GPU_SLOTS_ENV}={value!r} must be at least 1")
+    return slots
+
+
+class GPUSlotLock:
+    """EXPERIMENTAL counted card lock: up to ``slots`` woof runs on one card.
+
+    Each holder takes a SHARED lock on the card's ordinary lock file and an
+    EXCLUSIVE lock on one of ``slots`` slot files beside it, where it writes
+    its pid and priced reservation.  An ordinary run's exclusive lock
+    (:class:`GPUFileLock`) and slot holders still exclude each other at
+    once, exactly as two ordinary runs do.  The reservations recorded in the
+    other slots are what this run prices against: a run that is still
+    preparing has not used its card memory yet, so free memory alone cannot
+    see it (the reason the ordinary lock is exclusive).  POSIX only.
+    """
+
+    def __init__(self, gpu_uuid: str, *, slots: int,
+                 reservation_bytes: int | None = None,
+                 path: str | Path | None = None, run_id: str | None = None):
+        if slots < 2:
+            raise ValueError("a counted card lock needs at least 2 slots; use GPUFileLock")
+        self.gpu_uuid = gpu_uuid
+        self.slots = int(slots)
+        self.reservation_bytes = reservation_bytes
+        self.path = default_lock_path(gpu_uuid) if path is None else Path(path)
+        self.run_id = run_id
+        self.slot = None
+        self._base = None
+        self._stream = None
+
+    def slot_path(self, index: int) -> Path:
+        return self.path.with_name(f"{self.path.name}.slot{index}")
+
+    def acquire(self) -> "GPUSlotLock":
+        if os.name == "nt":
+            raise SupervisorError(
+                "card sharing between runs (WOOF_GPU_SLOTS) needs POSIX file "
+                "locks; on Windows each run keeps a card of its own")
+        import fcntl
+        if self._base is not None:
+            raise RuntimeError("GPU slot lock is already held by this object")
+        base = _open_shared_lock(self.path)
+        try:
+            base.seek(0, os.SEEK_END)
+            if base.tell() == 0:
+                base.write(b"\0")
+                base.flush()
+            fcntl.flock(base.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError as exc:
+            base.close()
+            if _is_lock_contention(exc):
+                raise GPUAlreadyLockedError(
+                    f"GPU {self.gpu_uuid} lock is held by a run that does not "
+                    f"share its card: {self.path}") from exc
+            raise
+        for index in range(self.slots):
+            stream = _open_shared_lock(self.slot_path(index))
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                stream.close()
+                if _is_lock_contention(exc):
+                    continue
+                fcntl.flock(base.fileno(), fcntl.LOCK_UN)
+                base.close()
+                raise
+            owner = json.dumps({
+                "gpu_uuid": self.gpu_uuid, "pid": os.getpid(), "run_id": self.run_id,
+                "slot": index, "slots": self.slots,
+                "reservation_bytes": self.reservation_bytes,
+                "acquired_at_utc": utc_now()}, sort_keys=True).encode("utf-8")
+            stream.seek(0)
+            stream.truncate()
+            stream.write(b"\0" + owner)
+            stream.flush()
+            os.fsync(stream.fileno())
+            self._base, self._stream, self.slot = base, stream, index
+            return self
+        fcntl.flock(base.fileno(), fcntl.LOCK_UN)
+        base.close()
+        raise GPUAlreadyLockedError(
+            f"GPU {self.gpu_uuid}: all {self.slots} run slots are held "
+            f"({self.slot_path(0)} ...)")
+
+    def others(self) -> list[dict]:
+        """The other live slot holders' records (pid, reservation)."""
+        import fcntl
+        records = []
+        for index in range(self.slots):
+            if index == self.slot:
+                continue
+            path = self.slot_path(index)
+            if not path.exists():
+                continue
+            with path.open("rb") as probe:
+                try:
+                    fcntl.flock(probe.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError as exc:
+                    if not _is_lock_contention(exc):
+                        raise
+                    text = probe.read()[1:].decode("utf-8", "replace")
+                    try:
+                        records.append(json.loads(text))
+                    except ValueError:
+                        # A holder between its lock and its record: price it
+                        # as unknown, which admission treats as unmeasured.
+                        records.append({"slot": index, "pid": None, "reservation_bytes": None})
+                else:
+                    fcntl.flock(probe.fileno(), fcntl.LOCK_UN)
+        return records
+
+    def admission_reservation(self, reservation_bytes: int | None) -> int | None:
+        """This run's reservation plus what the other holders have not yet used.
+
+        A holder's unused part is its recorded reservation less the card
+        memory its process holds now (nvidia-smi); what it holds is already
+        out of the free memory the admission measures.
+        """
+        if reservation_bytes is None:
+            return None
+        used = {process.pid: int(process.used_gpu_memory_mib or 0) * 2**20
+                for process in query_compute_processes(self.gpu_uuid)}
+        pending = 0
+        for record in self.others():
+            reserved = record.get("reservation_bytes")
+            if reserved is None:
+                continue
+            pending += max(0, int(reserved) - used.get(record.get("pid"), 0))
+        return int(reservation_bytes) + pending
+
+    def release(self) -> None:
+        import fcntl
+        stream, self._stream = self._stream, None
+        base, self._base = self._base, None
+        for handle in (stream, base):
+            if handle is None:
+                continue
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            finally:
+                handle.close()
+        self.slot = None
+
+    def __enter__(self) -> "GPUSlotLock":
+        return self.acquire()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.release()
+
+
+def card_lock(gpu_uuid: str, *, path: str | Path | None = None,
+              run_id: str | None = None,
+              reservation_bytes: int | None = None):
+    """The card lock this process should take: the ordinary exclusive lock,
+    or a counted slot when ``WOOF_GPU_SLOTS`` asks for card sharing."""
+
+    slots = requested_card_slots()
+    if slots == 1:
+        return GPUFileLock(gpu_uuid, path=path, run_id=run_id)
+    return GPUSlotLock(gpu_uuid, slots=slots, reservation_bytes=reservation_bytes,
+                       path=path, run_id=run_id)
+
+
+def lock_admission_reservation(lock, reservation_bytes: int | None) -> int | None:
+    """Reservation to price this run at, given the card lock it holds."""
+
+    if isinstance(lock, GPUSlotLock):
+        return lock.admission_reservation(reservation_bytes)
+    return reservation_bytes
 
 def _is_lock_contention(exc: OSError) -> bool:
     """Distinguish a held byte-range/flock from disk, ACL, or FD errors."""
@@ -2262,6 +2600,8 @@ def _capsule_headline(payload: dict | None) -> str:
     if kind in _SUPERVISOR_AUTHORED_CAPSULE_TYPES:
         return ""
     action, _ = explain_split(str(exception.get("message") or ""))
+    if kind == "DevicesRefused":
+        return _shorten_headline_paths(action).strip()
     first = next((line.strip() for line in action.splitlines()
                   if line.strip()), "")
     # A headline is fused into the middle of a longer sentence, so its
@@ -2537,6 +2877,10 @@ def supervise_experiment(
     from woof.ensemble.door import request_for_payload
     ensemble_request = request_for_payload(config_bytes, members=members,
                                           keep_member_files=keep_member_files)
+    import tomllib
+    from woof.core.devices import DeviceOptions, DevicesRefused
+    device_options = DeviceOptions.from_mapping(
+        tomllib.loads(config_bytes.decode()).get("devices"), source=str(config_path))
     digest = hashlib.sha256(config_bytes).hexdigest()
     inputs = resolved_input_hashes(
         config_path, directory_hash=directory_hash,
@@ -2549,7 +2893,14 @@ def supervise_experiment(
             config_path, config_bytes=config_bytes, input_hashes=inputs,
             snapshot_root=authority_root)
     config_payload = _capture_config_payload(outdir, run_id, config_bytes)
-    if ensemble_request is None:
+    if device_options.enabled:
+        if ensemble_request is not None:
+            raise DevicesRefused("woof run with an ensemble does not support [devices] count > 1")
+        locked_gpus, cuda_mask = _ranked_device_lease(
+            device_options, query_gpus(), requested_uuid=gpu_uuid,
+            visibility=os.environ.get("CUDA_VISIBLE_DEVICES"))
+        gpu = locked_gpus[0]
+    elif ensemble_request is None:
         gpu = select_gpu(gpu_uuid)
         locked_gpus, cuda_mask = (gpu,), gpu.uuid
     else:
@@ -2566,23 +2917,29 @@ def supervise_experiment(
     stderr_logs: list[Path] = []
     attempts = 0
 
-    reservation_bytes = priced_reservation_bytes(config_path)
+    # Ranked runs apply the per-card forecast gate in the worker.
+    reservation_bytes = (None if device_options.enabled
+                         else priced_reservation_bytes(config_path))
+    ranked_preflight = {"ranked_worker": True} if device_options.enabled else {}
 
     with contextlib.ExitStack() as gpu_locks:
+        held = {}
         for selected_gpu in sorted(locked_gpus, key=lambda item: item.uuid):
             path = lock_path if len(locked_gpus) == 1 else None
             if lock_path is not None and len(locked_gpus) > 1:
                 path = Path(lock_path).with_name(Path(lock_path).name + "." + selected_gpu.uuid)
-            gpu_locks.enter_context(GPUFileLock(selected_gpu.uuid, path=path, run_id=run_id))
-        # The admission decision is taken ONCE, here, before the first
-        # worker exists.  It used to sit inside the recovery loop, where a
-        # co-tenant that appeared mid-run could refuse a run that had
-        # already produced output.
+            held[selected_gpu.uuid] = gpu_locks.enter_context(card_lock(
+                selected_gpu.uuid, path=path, run_id=run_id,
+                reservation_bytes=reservation_bytes))
+        # Price the resident reservation before the first worker. Ranked
+        # admission prices the cards together in the forecast worker.
         for selected_gpu in locked_gpus:
             preflight_exclusive_gpu(
                 selected_gpu.uuid, approved_pids={os.getpid()},
                 allow_shared_gpu=allow_shared_gpu,
-                reservation_bytes=reservation_bytes)
+                reservation_bytes=lock_admission_reservation(
+                    held[selected_gpu.uuid], reservation_bytes),
+                **ranked_preflight)
         while True:
             if attempts:
                 # A recovery attempt re-measures the device, so a co-tenant
@@ -2592,7 +2949,8 @@ def supervise_experiment(
                     preflight_exclusive_gpu(
                         selected_gpu.uuid, approved_pids={os.getpid()},
                         allow_shared_gpu=allow_shared_gpu,
-                        reservation_bytes=reservation_bytes, decide=False)
+                        reservation_bytes=reservation_bytes, decide=False,
+                        **ranked_preflight)
             attempts += 1
             # Every fresh process gets fresh preparation and step clocks.  A
             # recovery launch can never inherit the dead worker's stale age or
@@ -2664,7 +3022,21 @@ def supervise_experiment(
 
             last_heartbeat: Heartbeat | None = None
             last_signal_monotonic = time.monotonic()
+            # A nest's steps are liveness too.  The heartbeat beats once per
+            # ROOT step, and one root step of a deep tree is many nest steps:
+            # 45 steps of a 200 m d04 under a 9 km d01, 66 s at 1.47 s each,
+            # plus a newborn nest's first step (51 s of kernel builds).  The
+            # stale-integration bound, max(3*p99, 120 s) of ROOT steps taken
+            # while the nest was unborn (3 s each), stopped a healthy
+            # two-card 1505x1135x118 forecast 120 s after its d04 was born
+            # (4x RTX PRO 6000, 2026-12-03).  The worker writes one line per
+            # domain step to the step log, so while integrating a growing
+            # step log is a signal; a hung worker writes none and is still
+            # stopped by the same bound.
+            step_log_path = outdir / _STEP_LOG_FILENAME
+            step_log_bytes = _file_size_or_minus_one(step_log_path)
             integrating_seen = False
+            integration_warned = False
             effective_worker_pid: int | None = None
             monitor_failure: str | None = None
             monitor_failure_kind: str | None = None
@@ -2723,6 +3095,12 @@ def supervise_experiment(
                     integrating_seen |= current.status == "integrating"
                     if on_progress is not None:
                         on_progress(current)
+                grown = _file_size_or_minus_one(step_log_path)
+                if grown > step_log_bytes:
+                    step_log_bytes = grown
+                    if (integrating_seen and last_heartbeat is not None
+                            and last_heartbeat.status == "integrating"):
+                        last_signal_monotonic = time.monotonic()
                 silent_seconds = time.monotonic() - last_signal_monotonic
                 status = (None if last_heartbeat is None
                           else last_heartbeat.status)
@@ -2781,14 +3159,39 @@ def supervise_experiment(
                         monitor_failure = f"worker {reason}"
                         _terminate_fresh_worker(process)
                         break
-                elif (integrating_seen and not finished
-                        and silent_seconds > history.stale_threshold_seconds):
-                    monitor_failure_kind = "stale-integration"
-                    monitor_failure = (
-                        "worker integrating heartbeat became stale after "
-                        f"{silent_seconds:.1f} s")
-                    _terminate_fresh_worker(process)
-                    break
+                elif integrating_seen and not finished:
+                    hang = history.integration_hang_seconds
+                    if (not math.isfinite(hang)
+                            and prep_timeout_seconds is not None
+                            and silent_seconds > prep_timeout_seconds):
+                        # Before steps are timed the worker is still
+                        # preparing, and is timed as a preparation is.
+                        monitor_failure_kind = "prep-timeout"
+                        monitor_failure = (
+                            "worker preparation timed out before its first "
+                            f"timed steps after {silent_seconds:.1f} s "
+                            "without a heartbeat")
+                        _terminate_fresh_worker(process)
+                        break
+                    warn_at = history.integration_warning_seconds
+                    if (math.isfinite(hang) and silent_seconds > warn_at
+                            and not integration_warned):
+                        integration_warned = True
+                        print(f"woof run: no step for {silent_seconds:.0f} s "
+                              f"(recent p99 {history.p99:.1f} s); the worker is "
+                              f"stopped as hung at {hang:.0f} s of silence",
+                              file=sys.stderr, flush=True)
+                    if silent_seconds <= warn_at:
+                        integration_warned = False
+                    if silent_seconds > hang:
+                        monitor_failure_kind = "stale-integration"
+                        monitor_failure = (
+                            "worker integrating heartbeat became stale after "
+                            f"{silent_seconds:.1f} s (hang bound {hang:.1f} s: "
+                            f"{HANG_P99_FACTOR:g} x p99 {history.p99:.1f} s, "
+                            f"floor {HANG_FLOOR_SECONDS:.0f} s)")
+                        _terminate_fresh_worker(process)
+                        break
             return_code = process.wait()
             if monitor_failure is None:
                 try:
@@ -2942,9 +3345,11 @@ def _success_receipts(outdir: Path, summary) -> dict[str, Any]:
     # The hydro decision/cost/products the run route stated, kept for the
     # same reason (an ERA5 run's supervised capsule dropped them).
     hydro = getattr(summary, "hydro_receipts", None)
+    devices = getattr(summary, "devices_receipt", None)
     return {"run_progress": {"path": str((outdir / HEARTBEAT_NAME).resolve())},
             **(dict(floors) if floors else {}),
-            **(dict(hydro) if hydro else {})}
+            **(dict(hydro) if hydro else {}),
+            **({"devices": devices} if devices else {})}
 
 
 def _worker_main(args: argparse.Namespace) -> int:
@@ -3095,7 +3500,8 @@ def register_cli(subparsers: argparse._SubParsersAction,
         help="run the experiment in this process (escape hatch; disables "
              "fresh-process recovery and exclusive-GPU supervision)")
     run.add_argument("--gpu-uuid", default=None, metavar="GPU-UUID",
-                     help="physical GPU UUID to lock (required on multi-GPU hosts)")
+                     help="physical GPU UUID to lock for a one-card run. With "
+                          "[devices] count > 1 use ids in CUDA_VISIBLE_DEVICES order")
     run.add_argument("--supervisor-max-restarts", type=nonnegative_int, default=3,
                      metavar="N", help="fresh-process recovery attempts (default 3)")
     run.add_argument(

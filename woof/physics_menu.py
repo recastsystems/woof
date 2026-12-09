@@ -193,20 +193,40 @@ SPACING_DEFAULTS: tuple[dict[str, Any], ...] = (
 CONVECTION_PERMITTING_BELOW_M = 4000.0
 
 
-def _convection_permitting_recommendation(source: str) -> str | None:
+def _convection_permitting_recommendation(source: str, *,
+                                          route_fallback: bool = True
+                                          ) -> str | None:
+    """The source's own storm-scale row, else the HRRR route's suite.
+
+    THE BREAKAGE THIS PREVENTS: a
+    plain 3 km regional run from RRFS (or any source with no row of its own)
+    took the coarse-grid Morrison default, whose WRF-verbatim wet-snow
+    REFL_10CM drew a 45-55 dBZ shield over stratiform rain that MRMS saw at
+    20-35 dBZ (MO/IL 25 Nov 2026 18Z, +2 to +6 h: 84,000-121,000 km2 at or
+    above 40 dBZ against MRMS 0-585), with the same rain as Thompson.  The
+    same suite already serves add-nest, hex-global children and nest-downs
+    (:func:`convection_permitting_child_profile`).
+
+    ``route_fallback=False`` gives the source's own row only, as every
+    door read it through 3.0.9 (`woof cyclone-setup`).
+    """
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
     from woof.source_adapters import source_adapters
-    return next((adapter.convection_permitting_physics_profile
-                 for adapter in source_adapters()
-                 if adapter.source_id == source), None)
+    own = next((adapter.convection_permitting_physics_profile
+                for adapter in source_adapters()
+                if adapter.source_id == source), None)
+    return own or (ROUTE_DEFAULT_PHYSICS_PROFILE if route_fallback else None)
 
 
 def convection_permitting_default(source: str, finest_dx_m: float | None,
-                                  domains: int = 1) -> str | None:
+                                  domains: int = 1, *,
+                                  route_fallback: bool = True) -> str | None:
     """The source's convection-permitting row, when it binds this grid."""
 
     if finest_dx_m is None or float(finest_dx_m) >= CONVECTION_PERMITTING_BELOW_M:
         return None
-    profile = _convection_permitting_recommendation(source)
+    profile = _convection_permitting_recommendation(
+        source, route_fallback=route_fallback)
     if profile is None or profile_route_blocker(profile, source,
                                                 domains=domains) is not None:
         return None
@@ -626,7 +646,7 @@ def spacing_default_rows(source: str, domains: int = 1
 
     rows = []
     offered = set(shipped_profiles())
-    for row in SPACING_DEFAULTS:
+    for row in (*SPACING_DEFAULTS, _convection_permitting_row(source)):
         profile = row["profile_id"]
         why_not = (profile_route_blocker(profile, source, domains=domains)
                    if profile in offered else
@@ -635,6 +655,31 @@ def spacing_default_rows(source: str, domains: int = 1
             why_not = day_only_reason(profile)
         rows.append({**row, "admitted": why_not is None, "why_not": why_not})
     return rows
+
+
+#: Why a run finer than :data:`CONVECTION_PERMITTING_BELOW_M` takes the
+#: source's storm-scale suite (:func:`default_basis` reads it).
+CONVECTION_PERMITTING_BASIS = (
+    "the source's convection-permitting recommendation below "
+    f"{CONVECTION_PERMITTING_BELOW_M / 1000:g} km; other implemented suites "
+    "remain selectable")
+
+
+def _convection_permitting_row(source: str) -> dict[str, Any]:
+    """The convection-permitting line as a spacing row, after the finer rows.
+
+    THE BREAKAGE THIS PREVENTS: every front end that shows the default for
+    a spacing (the menu's ``spacing_defaults``, `woof run-plan
+    --physics-profiles`, New forecast's assistant, the kernel warm-up)
+    reads these rows, and with the line outside them a 3 km draft from RRFS
+    or GFS was shown Morrison while `woof domain` bound the storm-scale
+    suite (:func:`convection_permitting_default`).
+    """
+
+    return {"finest_dx_below_m": CONVECTION_PERMITTING_BELOW_M,
+            "profile_id": _convection_permitting_recommendation(source),
+            "basis": CONVECTION_PERMITTING_BASIS,
+            "storm_scale": True}
 
 
 def spacing_default_menu_rows(source: str) -> list[dict[str, Any]]:
@@ -653,12 +698,20 @@ def spacing_default_menu_rows(source: str) -> list[dict[str, Any]]:
 
 
 def spacing_default(source: str, finest_dx_m: float | None,
-                    domains: int = 1) -> dict[str, Any] | None:
-    """The :data:`SPACING_DEFAULTS` row that binds this grid, or ``None``."""
+                    domains: int = 1, *, storm_scale: bool = True
+                    ) -> dict[str, Any] | None:
+    """The spacing row that binds this grid, or ``None``.
+
+    ``storm_scale=False`` leaves the convection-permitting row out: the
+    rule a door whose physics must keep the MM5 surface layer binds
+    (`woof cyclone-setup`).
+    """
 
     if finest_dx_m is None:
         return None
     for row in spacing_default_rows(source, domains):
+        if row.get("storm_scale") and not storm_scale:
+            continue
         if float(finest_dx_m) < float(row["finest_dx_below_m"]) \
                 and row["admitted"]:
             return row
@@ -666,7 +719,8 @@ def spacing_default(source: str, finest_dx_m: float | None,
 
 
 def default_profile_for(source: str, finest_dx_m: float | None = None,
-                        domains: int = 1) -> str | None:
+                        domains: int = 1, *, storm_scale: bool = True
+                        ) -> str | None:
     """Prefer the spacing row, then source metadata, then the global default.
 
     ``finest_dx_m`` is the finest grid spacing the run asks for.  Given,
@@ -685,11 +739,14 @@ def default_profile_for(source: str, finest_dx_m: float | None = None,
     declared = DEFAULT_PHYSICS_PROFILE
     if declared is None:
         return None
-    by_spacing = spacing_default(source, finest_dx_m, domains)
+    by_spacing = spacing_default(source, finest_dx_m, domains,
+                                 storm_scale=storm_scale)
     if by_spacing is not None:
         return by_spacing["profile_id"]
+    # storm_scale=False leaves out the 4 km line, not a source's own
+    # storm-scale row: hex-global's bound a plain cyclone setup through 3.0.9.
     convection_permitting = convection_permitting_default(
-        source, finest_dx_m, domains)
+        source, finest_dx_m, domains, route_fallback=storm_scale)
     if convection_permitting is not None:
         return convection_permitting
     preferred = _recommended_profile(source) or declared
@@ -714,9 +771,7 @@ def default_basis(source: str, finest_dx_m: float | None = None,
     if by_spacing is not None:
         return by_spacing["basis"]
     if convection_permitting_default(source, finest_dx_m, domains) is not None:
-        return ("the source's convection-permitting recommendation below "
-                f"{CONVECTION_PERMITTING_BELOW_M / 1000:g} km; other "
-                "implemented suites remain selectable")
+        return CONVECTION_PERMITTING_BASIS
     recommendation = _recommended_profile(source)
     if recommendation is not None and default_profile_for(source) == recommendation:
         return "the source's declared recommendation; other implemented suites remain selectable"

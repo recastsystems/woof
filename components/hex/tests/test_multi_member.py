@@ -22,10 +22,9 @@ def test_admission_sums_solo_floors_and_names_midrun_breakage():
     # Global meshes have their own rows since the resident global ensemble (B5); a mesh past the
     # 30 km x1.655362 still has none, so it stays one member per card.
     assert admit_co_tenancy(members=4, **{**args, "mesh_kind": "global"})["maximum_members"] == 4
-    with pytest.raises(MemoryError, match="table limit 1"):
-        admit_co_tenancy(members=2, **{**args, "mesh_kind": "global", "cells": 2_621_442})
-    with pytest.raises(MemoryError, match="table limit 1"):
-        admit_co_tenancy(members=2, **{**args, "levels": 59})
+    # 0.7.3: past the table's rows the priced memory decides (two full solo floors fit here), with one line
+    assert admit_co_tenancy(members=2, **{**args, "mesh_kind": "global", "cells": 2_621_442})["members"] == 2
+    assert admit_co_tenancy(members=2, **{**args, "levels": 59})["table_maximum_members"] == 1
 
 
 def test_resident_admission_preserves_heterogeneous_stochastic_arrays_on_readmit():
@@ -252,6 +251,21 @@ def test_netcdf_members_serialize_real_library_and_restore_alias(tmp_path):
     assert netCDF4.Dataset is original
     assert np.array_equal(values[0], np.arange(10))
     assert np.array_equal(values[1], np.arange(10) + 1)
+
+
+def test_netcdf_opened_without_with_reads_by_name_inside_the_roster(tmp_path):
+    """The gfs_v17 aerosol reader opens a Dataset plainly and reads ds["lat"]; inside a roster that failed."""
+    import netCDF4
+    path = tmp_path / "plain.nc"
+    with netCDF4.Dataset(path, "w", format="NETCDF3_CLASSIC") as dataset:
+        dataset.createDimension("lat", 3)
+        dataset.createVariable("lat", "f8", ("lat",))[:] = [-1.0, 0.0, 1.0]
+    with mm.serial_netcdf():
+        dataset = netCDF4.Dataset(path)
+        dataset.set_auto_maskandscale(False)
+        values = np.asarray(dataset["lat"][:])
+        dataset.close()
+    assert np.array_equal(values, [-1.0, 0.0, 1.0])
 
 
 def test_roster_presets_use_the_existing_door_resolver(tmp_path):

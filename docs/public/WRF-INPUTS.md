@@ -111,6 +111,46 @@ with no species in this build is QNBCA: under `mp_physics = 28` the door refuses
 `FLAG_QNBCA = 1` by name, so regenerate the met_em without QNBCA. Likewise, a request for WRF's sea-level-pressure reconstruction is
 distinct from the implemented source-pressure/terrain reconstruction.
 
+### What an ERA5 met_em needs, and what is optional
+
+What `woof run --met-em` needs in a met_em (the surface-pressure rules are
+`real.exe`'s, the same in WRF 4.6.1 and 4.8.0):
+
+- **Required:** the pressure-level `TT`, `GHT`, `UU`, `VV` and `RH` (or
+  `SPECHUMD`), the surface pseudo-level metgrid writes from the 2 m and 10 m
+  fields, `PSFC` (ERA5 `surface_pressure`), and the geogrid fields metgrid
+  copies in (`HGT_M`, `LANDMASK`, `LU_INDEX`, the soil categories and monthly
+  fields). For the land model: `SKINTEMP`, `LANDSEA`, and the soil layers
+  (`ST000007`/`SM000007` and the three deeper ERA5 layers become metgrid's
+  `ST`/`SM` stacks).
+- **Either `SOILHGT` or `PMSL`.** `real.exe` forms the surface pressure on the
+  WRF terrain from the driving model's surface pressure and terrain (`sfcprs3`,
+  or `sfcprs2` with `sfcp_to_sfcp = .true.`), or, when the driving model's
+  terrain is absent, from the sea-level pressure (`sfcprs`). With neither, both
+  `real.exe` and WOOF-ArWen stop.
+- **Optional: `SOILHGT`, the driving model's terrain.** ERA5 supplies it only
+  through its invariant surface geopotential (parameter 129 on the surface),
+  which ungrib turns into `SOILHGT`. A met_em made without it starts as
+  `real.exe` starts it: surface pressure from `PMSL` through `sfcprs`, and the
+  skin and soil temperatures are not adjusted for the height difference between
+  the ERA5 terrain and the WRF terrain. The run log says so in one line.
+  `smooth_cg_topo = .true.` needs `SOILHGT`, as it does in WRF.
+
+To give the run the driving model's terrain, ungrib the ERA5 surface
+geopotential once and hand it to metgrid as a constant:
+
+```text
+# 1. a GRIB file holding only the ERA5 surface geopotential (single levels,
+#    'geopotential', one time; it does not change), then ./link_grib.csh it
+# 2. ungrib it alone, with start_date = end_date = that time:
+&share  start_date = 'YYYY-MM-DD_HH:00:00', end_date = 'YYYY-MM-DD_HH:00:00' /
+&ungrib prefix = 'ERA5_INV' /
+# 3. put the run's dates back and run metgrid as before, with one line added:
+&metgrid fg_name = 'FILE', constants_name = 'ERA5_INV:YYYY-MM-DD_HH' /
+```
+
+The met_em then carries `SOILHGT` with `FLAG_SOILHGT = 1`.
+
 Moving nests need forcing and static coverage at their future positions. A
 directory containing only initial footprints cannot supply that coverage;
 prepare a native statics corridor for those requests. These rectangular WRF

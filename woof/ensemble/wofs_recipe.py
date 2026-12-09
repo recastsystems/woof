@@ -27,10 +27,13 @@ Pure planning: no download, no CUDA.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 import hashlib
 import json
+from pathlib import Path
 
 CONTRACT = "gpuwm-ensemble-wofs-ladder.v1"
 DEFAULT_MEMBERS = 36
@@ -546,6 +549,68 @@ def ladder_for_payload(raw, options) -> WofsLadder:
                        per_member_sources=per_member)
 
 
+#: The expansion scope of the ``woof go`` / ``woof ensemble`` call in
+#: progress (:func:`expansion_scope`): the files :func:`expand_config` wrote
+#: beside the user's config, and whether a run folder was claimed.
+_EXPANSION = ContextVar("gpuwm_wofs_expansion", default=None)
+
+
+@contextmanager
+def expansion_scope(args):
+    """Remove the expanded ladder files of a launch that claimed no run folder.
+
+    :func:`prepare_launch` writes the expanded config (and its ladder, and
+    the companion namelist copy) beside the user's config, so that relative
+    paths in it stay valid and a real run's receipt can name it.  A dry run,
+    and a launch refused before its run folder is claimed, run nothing that
+    reads them afterwards.  Breakage it prevents: every dry run, and every
+    refused run, left two files with a fresh random name beside the user's
+    config (`woof ensemble CONFIG --members 1000 --dry-run`, 8 Dec 2026).
+    A launch that claimed its run folder keeps them: its receipt names the
+    expanded config.
+    """
+    import sys
+
+    state = {"written": [], "claimed": False}
+    token = _EXPANSION.set(state)
+    try:
+        yield state
+    except BaseException:
+        _remove_unclaimed(state)
+        raise
+    else:
+        written = _remove_unclaimed(state)
+        if written and getattr(args, "dry_run", False):
+            names = ", ".join(path.name for path in written)
+            print(f"wofs ladder: dry run: a real run writes {names} beside "
+                  f"{written[0].parent} (a new name each run); this dry run left none there",
+                  file=sys.stderr, flush=True)
+    finally:
+        _EXPANSION.reset(token)
+
+
+def _remove_unclaimed(state):
+    written = [Path(path) for path in state["written"]]
+    if state["claimed"]:
+        return []
+    for path in written:
+        path.unlink(missing_ok=True)
+    return written
+
+
+def expansion_claimed():
+    """A run folder was claimed: the expanded files of this launch stay."""
+    state = _EXPANSION.get()
+    if state is not None:
+        state["claimed"] = True
+
+
+def _expansion_wrote(*paths):
+    state = _EXPANSION.get()
+    if state is not None:
+        state["written"].extend(Path(path) for path in paths if Path(path) not in state["written"])
+
+
 def expand_config(config, options, *, into=None):
     """Write a copy of ``config`` whose ``[ensemble]`` table runs the ladder.
 
@@ -572,9 +637,11 @@ def expand_config(config, options, *, into=None):
     # member_variants until this ladder writes them, so loading the source config refused it ("member_variants must
     # contain one named record for every requested member"; 3 km Iowa wofs check, 26 Nov 2026).
     target.write_text(emit_experiment_toml(changed), encoding="utf-8")
+    _expansion_wrote(target)
     companion = config.with_name(config.stem + ".namelist.wps")
     if companion.is_file():
         shutil.copyfile(companion, target.with_name(target.stem + ".namelist.wps"))
+        _expansion_wrote(target.with_name(target.stem + ".namelist.wps"))
     try:
         experiment = load_experiment(target)
         for family in ladder.source_specs():
@@ -638,6 +705,7 @@ def expand_config(config, options, *, into=None):
     target.write_text(emit_experiment_toml(changed), encoding="utf-8")
     (target.with_name(target.stem + ".ladder.json")).write_text(
         json.dumps(ladder.describe(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _expansion_wrote(target.with_name(target.stem + ".ladder.json"))
     return target, ladder
 
 

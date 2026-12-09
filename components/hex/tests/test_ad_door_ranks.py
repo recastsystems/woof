@@ -82,9 +82,9 @@ def test_n_cards_on_a_split_row_run_as_n_ranks_with_every_card_admitted(cards, t
     monkeypatch.setattr(d, "refuse_rank_pkg_not_pinned", lambda *a: None)   # the package is pinned (not yet: owed)
     monkeypatch.setattr(d, "refuse_row_not_in_pinned_assets", lambda *a: None)
     given = ",".join(str(i) for i in range(n))
-    _context(["--cards", given, "--out", str(tmp_path / "o")], "adjoint-test")
+    _context(["--cards", given, "--out", str(tmp_path / "o")], "sensitivity")
     ctx = cards["seen"]["ctx"]
-    split = d._ranks.choose(d.load_table()["rank_splits"][ROW], ROW, n, "adjoint-test")
+    split = d._ranks.choose(d.load_table()["rank_splits"][ROW], ROW, n, "sensitivity")
     assert ctx.split["ranks"] == n and ctx.cards == [str(i) for i in range(n)]
     assert admitted == [(str(i), split["need_free_mib_rank"]) for i in range(n)]
     assert ctx.need_host_mib() == n * split["need_host_mib_rank"]
@@ -96,7 +96,7 @@ def test_n_cards_on_a_split_row_run_as_n_ranks_with_every_card_admitted(cards, t
 
 def test_eight_cards_on_a_row_with_no_eight_rank_plan_are_refused_by_name(cards, tmp_path):
     with pytest.raises(d.AdDoorError, match=r"no 8-rank plan package for this row \(it has 2, 4\)"):
-        _context(["--cards", "0,1,2,3,4,5,6,7", "--out", str(tmp_path / "o")], "adjoint-test")
+        _context(["--cards", "0,1,2,3,4,5,6,7", "--out", str(tmp_path / "o")], "sensitivity")
     assert "ctx" not in cards["seen"]
 
 
@@ -104,7 +104,7 @@ def test_more_cards_than_the_row_splits_over_are_refused(cards, tmp_path, monkey
     table = d.load_table()
     table["rank_splits"][ROW]["cards_max"] = 4
     monkeypatch.setattr(d, "load_table", lambda path=None: table)
-    with pytest.raises(d.AdDoorError, match="8 cards given; this row splits over at most 4"):
+    with pytest.raises(d.AdDoorError, match="no 8-rank plan package for this row"):
         _context(["--cards", "0,1,2,3,4,5,6,7", "--out", str(tmp_path / "o")], "sensitivity")
 
 
@@ -112,11 +112,11 @@ def test_a_card_too_small_for_a_rank_is_refused_before_any_download(cards, tmp_p
     monkeypatch.setattr(d, "refuse_rank_pkg_not_pinned", lambda *a: None)
     cards["total"]["1"] = 49140   # a 48 GB card beside a 96 GB one
     with pytest.raises(d.AdDoorError, match="card 1 has 49140 MiB in all; this row's window needs 60745 MiB"):
-        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "adjoint-test")
+        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "sensitivity")
     cards["total"]["1"] = 97887
     cards["free"]["1"] = 30000    # the second card held by another job
     with pytest.raises(d.AdDoorError, match="card 1 has 30000 MiB free; this row's window needs 60745 MiB"):
-        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "adjoint-test")
+        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "sensitivity")
     assert not (tmp_path / "o").exists()
 
 
@@ -124,21 +124,31 @@ def test_a_host_or_dev_shm_too_small_for_the_ranks_is_refused(cards, tmp_path, m
     monkeypatch.setattr(d, "refuse_rank_pkg_not_pinned", lambda *a: None)
     monkeypatch.setattr(d, "host_available_mib", lambda meminfo=None: 100000)
     with pytest.raises(d.HostMemoryError, match="needs about 107,724 MiB"):
-        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "adjoint-test")
+        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "sensitivity")
     monkeypatch.setattr(d, "host_available_mib", lambda meminfo=None: 500000)
     cards["shm"] = 10000
     with pytest.raises(d.AdDoorError, match="/dev/shm has 10,000 MiB free .* about 22,888 MiB"):
-        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "adjoint-test")
+        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "sensitivity")
 
 
 def test_a_rank_package_the_downloads_do_not_hold_is_refused_before_any_download(cards, tmp_path):
     with pytest.raises(d.AdDoorError, match="rank plan package ranks/hrrrv5-x1.40962-r2/pk120-r2 is not in the files"):
+        _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "sensitivity")
+
+
+def test_adjoint_test_over_cards_says_what_to_run_instead_before_any_download(cards, tmp_path):
+    """Its Taylor and finite-difference rows replay perturbed forwards, which a rank plan does not exchange: the
+    runner refused them at the first window line, after the door had admitted the cards and started the ranks."""
+    with pytest.raises(d.AdDoorError, match=r"adjoint-test does not run over several cards.*--card N.*run sensitivity "
+                                             r"with the same --cards"):
         _context(["--cards", "0,1", "--out", str(tmp_path / "o")], "adjoint-test")
+    assert "ctx" not in cards["seen"] and not (tmp_path / "o").exists()
+    assert all("adjoint-test" not in v["doors"] for v in d.load_table()["rank_splits"].values() if isinstance(v, dict))
 
 
 def test_tangent_and_param_grad_on_a_split_row_say_they_do_not_run_as_ranks_yet(cards, tmp_path):
     for door in ("tangent", "param-grad"):
-        with pytest.raises(d.AdDoorError, match=f"the {door} door does not run as ranks yet"):
+        with pytest.raises(d.AdDoorError, match=f"the {door} door has no gather of its ranks' outputs"):
             _context(["--cards", "0,1", "--out", str(tmp_path / "o")], door)
 
 
@@ -340,3 +350,13 @@ def test_a_made_row_with_rank_plans_takes_the_made_split_and_drops_the_one_proce
     assert out["window_env"] == {"AD_ANCHORS_AHEAD": "0"}
     with pytest.raises(rk.RankSplitError):
         rk.choose(split, "hrrrv5-made", 9, "sensitivity")
+
+
+def test_ranks_sharing_a_card_take_their_share_of_a_rows_fixed_budgets():
+    """--cards 0,0 on the made row: each rank took the row's whole fixed budgets and both ran the card out."""
+    argv = ["ad-binder", "window", "--scratch-gib", "24", "--tape-gib", "6", "--tempo-arena-gib", "8", "--steps", "2"]
+    out, env, said = d.share_fixed_budgets(argv, {"AD_P3_AD_BUDGET_GIB": "15.75", "X": "1"}, 2)
+    assert out == ["ad-binder", "window", "--scratch-gib", "12", "--tape-gib", "3", "--tempo-arena-gib", "4",
+                   "--steps", "2"]
+    assert env == {"AD_P3_AD_BUDGET_GIB": "7.875", "X": "1"} and said["--tape-gib"] == (6.0, 3.0)
+    assert d.share_fixed_budgets(["--tape-gib", "1"], {}, 4)[0] == ["--tape-gib", "1"]   # never below 1 GiB

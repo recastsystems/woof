@@ -56,7 +56,7 @@ No timing is stated for this release: the chain has not been timed on a card res
 
 ## Proof (column)
 
-Reference: the Fortran itself (`tools/samf_ccpp_reference` in a source checkout of the release, not in the wheel or
+Reference: the Fortran itself (`tools/samf_ccpp_reference` in the source checkout of the installed woof version, not in the wheel or
 sdist: `build.sh`, the driver `samf_ref.F90` calling
 `samfdeepcnv_run`, `GFS_DCNV_generic_post_run`, `samfshalcnv_run`, `GFS_SCNV_generic_post_run` with GFS v17's
 arguments), on 2,048 real columns of the 60 km case (x1.163842, L55, 03Z frame of the GFS 2024-05-21 00Z run), 341

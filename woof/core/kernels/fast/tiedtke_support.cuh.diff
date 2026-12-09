@@ -1,0 +1,30 @@
+--- a/tiedtke_support.cuh
++++ b/tiedtke_support.cuh
+@@ -5,10 +5,17 @@
+ #define TK_TRACE(line, value)
+ #endif
+ 
++#ifdef TIEDTKE_FAST_MATH
++__device__ inline float tk_add(float a, float b) { return a + b; }
++__device__ inline float tk_sub(float a, float b) { return a - b; }
++__device__ inline float tk_mul(float a, float b) { return a * b; }
++__device__ inline float tk_div(float a, float b) { return a / b; }
++#else
+ __device__ inline float tk_add(float a, float b) { return __fadd_rn(a, b); }
+ __device__ inline float tk_sub(float a, float b) { return __fsub_rn(a, b); }
+ __device__ inline float tk_mul(float a, float b) { return __fmul_rn(a, b); }
+ __device__ inline float tk_div(float a, float b) { return __fdiv_rn(a, b); }
++#endif
+ template<class T> __device__ inline T tk_min(T a, T b) { return a < b ? a : b; }
+ template<class T> __device__ inline T tk_max(T a, T b) { return a > b ? a : b; }
+ __device__ inline float tk_abs(float a) { return fabsf(a); }
+@@ -186,5 +193,9 @@
+ // The exp of F:588 for this column: libmvec in a vectorized lane, glibc's
+ // scalar expf otherwise.
+ __device__ inline float tk_lane_exp(TkArena arena, float x) {
++    #ifdef TIEDTKE_FAST_MATH
++    return expf(x);
++#else
+     return arena.mvec ? tk_mvec_expf(x) : gfk_exp(x);
++#endif
+ }

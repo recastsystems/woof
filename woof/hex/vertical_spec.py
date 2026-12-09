@@ -458,6 +458,17 @@ def resolve_spec_path(value: str | Path) -> Path:
     return path.resolve()
 
 
+def packaged_spec_names() -> list[str]:
+    """The packaged declarations a bare ``--vertical-spec`` name reaches, sorted (file names without .json)."""
+    return sorted(path.name[:-len(".json")] for path in PACKAGED_SPECS.glob("*.json"))
+
+
+def missing_spec_words(value: str | Path) -> str:
+    """The refusal for a ``--vertical-spec`` value that is neither a file nor a packaged declaration."""
+    return (f"--vertical-spec {value}: no such file, and no packaged declaration of that name; the packaged ones are "
+            + ", ".join(packaged_spec_names()))
+
+
 def _sha256_file(path: Path) -> str:
     # The real SHA-256, computed once per file version (woof.hex.file_digest).
     from .file_digest import sha256_file as file_version_sha256

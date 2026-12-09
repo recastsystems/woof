@@ -1,0 +1,29 @@
+{
+ "schema": "gpuwm-narr-fixed-fields-provenance-v1",
+ "source": "NCEP North American Regional Reanalysis fixed fields (rr-fixed.grb, AWIPS grid 221, GRIB1)",
+ "fields": [
+  "terrain_height",
+  "land_fraction"
+ ],
+ "selectors": {
+  "terrain_height": {
+   "format": "grib1",
+   "parameter": 7,
+   "table_version": 131,
+   "center": 7,
+   "level_type": 1,
+   "level_value": 0
+  },
+  "land_fraction": {
+   "format": "grib1",
+   "parameter": 81,
+   "table_version": 131,
+   "center": 7,
+   "level_type": 1,
+   "level_value": 0
+  }
+ },
+ "time_policy": "one record per field, broadcast to every valid time of the window",
+ "member_policy": "NARR is deterministic; no member identity exists",
+ "input_identity": "dynamic file paths and SHA-256 values are owned by gpuwm-mapped-composition-inputs-v1"
+}

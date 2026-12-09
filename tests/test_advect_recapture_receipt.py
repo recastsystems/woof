@@ -279,6 +279,25 @@ def test_a_compiler_capture_is_recorded_beside_the_card_receipt(tool, tmp_path):
     assert (status, record["mode"], record["production_reproduced"]) == (0, "compiler", True)
 
 
+def test_a_compiler_recapture_keeps_the_receipts_compiler(tool, tmp_path):
+    """A compiler's receipt recaptured in place (mode "compiler") keeps its
+    ``nvrtc`` field.  The capture itself does not carry it, and an install
+    that rewrote the receipt from the capture alone dropped it: the NVRTC
+    13.2 receipt of the HRRR fork fixture lost it that way, and the index
+    test then failed on ``KeyError: 'nvrtc'``."""
+    fixture = _fixture(tmp_path, "wrf_legacy_advect", {"Card A": "gpu-receipt.json"},
+                       {"12.0": "gpu-receipt.json"},
+                       {"gpu-receipt.json": ("Card A", (12, 0), "gpu-words")})
+    receipt, words = _capture(tmp_path, "Card A", (12, 0), production={"case_a": 1.0, "case_b": 2.5})
+    status, record = tool.settle(fixture, receipt, words, install=True, nvrtc="13.2", as_compiler=True)
+    assert (status, record["mode"]) == (0, "compiler-first")
+    status, record = tool.settle(fixture, receipt, words, install=True, nvrtc="13.2")
+    assert (status, record["mode"], record["installed"]) == (0, "compiler", True)
+    written = json.loads((fixture / "gpu-receipt-sm120-nvrtc13.2.json").read_text(encoding="ascii"))
+    assert written["nvrtc"] == [13, 2]
+    assert written["words_directory"] == "gpu-words-sm120-nvrtc13.2"
+
+
 def test_a_capture_whose_mutation_was_not_rejected_is_refused(tool, tmp_path):
     fixture = _fixture(tmp_path, "wrf471_advect", {"Card A": "gpu-receipt.json"}, {},
                        {"gpu-receipt.json": ("Card A", (8, 9), "gpu-words")})

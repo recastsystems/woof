@@ -1978,8 +1978,10 @@ fn carve(collection: &mut DecodedCollection, key: &crate::assemble::TimeKey) -> 
 ///     earns assembly's "no GRIB messages match the mapping selectors"
 ///     rather than the GRIB2 arm's producer-identity diagnosis (which
 ///     reads section-1 octets edition 1 does not carry);
-///   * there is no grid DECLARATION cross-check.  A GRIB1 mapping declares
-///     `embedded_grid`; the lambert declaration path is GRIB2-only.
+///   * a regular GRIB1 mapping has no grid DECLARATION cross-check (it
+///     declares `embedded_grid`); a `lambert_conformal` one is checked
+///     against each object's grid description (type 3) and takes the
+///     declared projected axes, as the GRIB2 arm does.
 ///
 /// Objects are decoded one at a time, in input-list order — the messages
 /// inside one object are what the work is parallel over — so record
@@ -1991,6 +1993,9 @@ fn decode_grib1_collection(
     progress: &mut dyn FnMut(Value),
 ) -> Result<DecodedCollection> {
     let mut records: Vec<GribRecord> = Vec::new();
+    // A Lambert declaration (NARR, AWIPS grid 221) is checked against each
+    // object's GRIB1 grid description; a regular mapping declares none.
+    let declaration = mapping.grid_declaration()?;
     for source in files {
         let raw = std::fs::read(source)
             .map_err(|error| missing_input(format!("cannot read {source}: {error}")))?;
@@ -1998,7 +2003,8 @@ fn decode_grib1_collection(
         // object is what the caller hashed, the decompressed twin is what
         // the parser reads, and provenance stays bound to the supplied path.
         let payload = crate::codec::decoded_payload(raw, source)?;
-        let (messages, decoded) = crate::grib1::grib1_records(&payload, source)?;
+        let (messages, decoded) =
+            crate::grib1::grib1_records_on(&payload, source, &declaration)?;
         progress(json!({
             "event": "inventory",
             "source": source,
@@ -2149,6 +2155,9 @@ pub fn run_decode(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> R
     ) {
         verify_input_manifest(manifest, expected, &mapping, &files, &digests)?;
     }
+    // A mapping that cannot materialize alone is refused before the
+    // inventory asks for host memory (see `frames::refuse_composition_bound`).
+    crate::frames::refuse_composition_bound(&mapping)?;
     let mut stream = DecodeStream::open_within(
         &mapping,
         &files,

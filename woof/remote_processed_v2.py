@@ -30,9 +30,12 @@ MAX_METADATA_BYTES = 512 * 1024
 MAX_QUEUED = 32
 MAX_PREFETCH = 8
 MAX_ENTRIES = 100_000
-#: The node's own viewer bound, as the node's viewer profile states it: a
-#: request naming more than this many products fails the whole frame there.
-NODE_PRODUCT_LIMIT = 128
+#: The node's own viewer bound, as the node's viewer profile states it.  It
+#: was 128, a number of our own that named no breakage (the renderer serves
+#: about 168 products and draws panels one at a time); it is now the entry
+#: bound every other list here has.  The selection's byte envelope
+#: (MAX_SELECTION_BYTES) still bounds the request itself.
+NODE_PRODUCT_LIMIT = MAX_ENTRIES
 #: The node's own per-product spelling bound, from the same profile.
 MAX_SELECTOR_CHARS = 128
 #: A selection also has to fit inside the fixed RPC envelope the worker reads,
@@ -170,7 +173,7 @@ def _products(value):
         raise ValueError(f"This product selection is {measured} bytes and a selection may use at "
                          f"most {MAX_SELECTION_BYTES} of the node's {MAX_BYTES} byte request "
                          "envelope, because the rest of the envelope carries the request built "
-                         "around it. Ask for fewer products.")
+                         "around it. Ask for fewer products." + _catalog_note())
     for item in value:
         if not isinstance(item, str) or not SELECTOR.fullmatch(item) or len(item) > MAX_SELECTOR_CHARS:
             raise ValueError(f"Viewer products contain an invalid product slug: {str(item)[:120]!r}. "

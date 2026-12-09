@@ -315,6 +315,12 @@ def test_a_sealed_inventory_is_admitted_by_its_structure(scalars, admitted):
     assert admissible_boundary_inventory(_cfg(), scalars) is admitted
 
 
+def test_a_dry_sealed_inventory_has_no_scalars():
+    cfg = _cfg(moist=False, mp_physics=0)
+    assert admissible_boundary_inventory(cfg, ())
+    assert not admissible_boundary_inventory(cfg, ("qv",))
+
+
 def test_mp28_admits_the_aerosol_pair_beside_the_hydrometeors():
     cfg = _cfg(mp_physics=28)
     assert admissible_boundary_inventory(

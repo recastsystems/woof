@@ -136,15 +136,20 @@ def _runtime(cfg, nz: int):
         return _RUNTIME[key]
     from woof.tempo_assets import ensure_tempo_tables, tempo_table_root
 
-    default_key = ("tables", str(tempo_table_root()), nz, version, mixed)
+    # WOOF_TEMPO_REGIONAL_DRY=1 under GPUWM_FWD_SPEED=1 (experimental): the dry-column skip
+    # (woof.core.tempo_regional_dry).  Unset, the key and the runtime are the published ones.
+    from woof.core import tempo_regional_dry
+    dry = ("regional-dry",) if tempo_regional_dry.enabled() else ()
+    runtime_class = tempo_regional_dry.RegionalDryTempoRuntime if dry else TempoRuntime
+    default_key = ("tables", str(tempo_table_root()), nz, version, mixed) + dry
     cached = _RUNTIME.get(default_key)
     if cached is not None:
         return cached
     root = ensure_tempo_tables()
-    key = ("tables", str(root), nz, version, mixed)
+    key = ("tables", str(root), nz, version, mixed) + dry
     if key not in _RUNTIME:
-        _RUNTIME[key] = TempoRuntime(table_dir=root, nz_max=nz, max_work_bytes=work,
-                                     version=version, precision=precision)
+        _RUNTIME[key] = runtime_class(table_dir=root, nz_max=nz, max_work_bytes=work,
+                                      version=version, precision=precision)
     return _RUNTIME[key]
 
 

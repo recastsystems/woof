@@ -144,6 +144,40 @@ fn a_range_or_ladder_redraws_the_bar_from_every_door_and_nothing_else_moves() {
     assert_ne!(themed, default, "a theme keyed by the product's slug reaches the product");
 }
 
+/// The PNG a render of `product` writes.
+fn render_product(root: &Path, arm: &str, input: &Path, product: &str, args: &[&str]) -> Vec<u8> {
+    let out = root.join(arm);
+    let output = Command::new(env!("CARGO_BIN_EXE_rw_wrfbatch"))
+        .args(["--products", product, "--layout", "fixed", "--width", "900", "--height", "700"])
+        .arg("--store-root")
+        .arg(root.join(format!("store-{arm}")))
+        .arg("--out-dir")
+        .arg(&out)
+        .args(args)
+        .env_remove("RUSTWX_THEME")
+        .env_remove("RUSTWX_RANGES")
+        .env_remove("RUSTWX_LADDERS")
+        .arg(input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{arm}: {}", String::from_utf8_lossy(&output.stderr));
+    let pngs: Vec<PathBuf> = walk(&out).into_iter().filter(|p| p.extension().is_some_and(|e| e == "png")).collect();
+    assert_eq!(pngs.len(), 1, "{arm}: one map, got {pngs:?}\n{}", String::from_utf8_lossy(&output.stdout));
+    fs::read(&pngs[0]).unwrap()
+}
+
+#[test]
+fn a_range_reaches_a_generic_product_whose_name_is_spelled_with_escapes() {
+    // `var:T@k1` (the lowest model level of T) is filed by the generic lane
+    // as `var_-54-40k1`; a range named the way the user typed it must reach it.
+    let scratch = Scratch::new("scale-override-var", "");
+    let root = scratch.0.clone();
+    let input = frame(&root);
+    let plain = render_product(&root, "plain", &input, "var:T@k1", &[]);
+    let ranged = render_product(&root, "ranged", &input, "var:T@k1", &["--range", "var:T@k1=-5:5"]);
+    assert_ne!(plain, ranged, "the range reached var:T@k1");
+}
+
 #[test]
 fn a_bad_range_or_ladder_is_refused_before_any_work() {
     let scratch = Scratch::new("scale-override-bad", "");

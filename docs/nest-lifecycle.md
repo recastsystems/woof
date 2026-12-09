@@ -98,7 +98,7 @@ rearm  = { max_firings = 2, cooldown_s = 300.0 }
 `retire`'s `at_s` is EPISODE AGE in seconds, not model time: the slot
 above is born 300 s in, retires 900 s later at t = 1200, re-arms after
 its cooldown at t = 1500 and retires again at t = 2400. `spawn`'s `at_s`
-is model time and must land on a whole number of parent steps. A `time`
+is model time and must land on a whole number of parent steps. The walk asks at its leg boundaries, which are the root's history interval unless a `[relocation]` cadence or a dormant slot's `cadence_s` sets them, and an instant between two boundaries is taken at the next one: with the root writing every 3600 s, `at_s = 300.0` births the nest at 3600 s, and in a run shorter than that never (the spawn receipt lists the slot under `never_fired`). Set the root's `history_interval_s` to a divisor of `at_s` for the birth to land on it. A `time`
 trigger refuses `threshold` (it reads no field) and a field trigger
 refuses `at_s` (the field chooses its own instant); every key is honored
 or refused, never ignored.

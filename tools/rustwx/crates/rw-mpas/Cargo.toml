@@ -110,6 +110,16 @@ path = "src/bin/rw_mpas_lbc.rs"
 name = "rw_mpas_mesh"
 path = "src/bin/rw_mpas_mesh.rs"
 
+# A referee tool, on no run path: the quality numbers of any MPAS grid file.
+[[bin]]
+name = "rw_mpas_meshq"
+path = "src/bin/rw_mpas_meshq.rs"
+
+# A referee tool, on no run path: forecast noise by mesh spacing band, from history frames.
+[[bin]]
+name = "rw_mpas_ringq"
+path = "src/bin/rw_mpas_ringq.rs"
+
 # The writer the mesh registry pins, and the one `gpuwm mesh` runs. It is
 # also five more tools that used to be binaries of their own: `bounded`
 # (rw_mpas_static_bounded), `words` (rw_mpas_static_words), `gwd-replace`

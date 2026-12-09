@@ -125,7 +125,8 @@ def misses(shown: dict, target: dict, check_start: bool = True) -> list[str]:
 
 
 def shown_target(comp: dict, target: dict, check_start: bool = True) -> dict:
-    """The shown target ``target`` lies inside, or a named refusal listing every shown target."""
+    """The shown target ``target`` lies inside, or (0.7.3) a record of the misses with one line listing every shown
+    target; until 0.7.3 a target outside every shown one was refused."""
     shown = comp.get("shown") or []
     best = None
     for entry in shown:
@@ -134,9 +135,13 @@ def shown_target(comp: dict, target: dict, check_start: bool = True) -> dict:
             return entry
         if best is None or len(why) < len(best):
             best = why
+    # 0.7.3: one line, not a refusal.  The user asked for the coarse route by name, and the receipt and file names say
+    # the gradient was made on the companion mesh and carried; the shown list is the record of where it was compared.
     listed = "; ".join(describe(s) for s in shown) or "none yet"
-    raise GradientMeshError(f"the coarse route was not shown on this target: {', '.join(best or ['no shown target'])}. "
-                            f"It was shown on: {listed}")
+    print(f"woof hex: coarse route: this target is not among the shown ones ({', '.join(best or ['no shown target'])}); "
+          f"shown on: {listed}. The gradient is made on the companion mesh and carried, and labelled so", flush=True)
+    return {"what": "not among the shown targets (" + ", ".join(best or ["no shown target"]) + ")",
+            "not_shown": list(best or []), "shown_on": listed}
 
 
 # ------------------------------------------------------------------------------------------------------ plans

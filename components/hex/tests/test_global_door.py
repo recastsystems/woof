@@ -672,9 +672,9 @@ def test_tempo_on_the_arwen_route_takes_its_long_step_cap_until_the_engine_names
     assert under["dt_seconds"] == 150.0 and under["under_arm"]["arm"] == "arwen"
     assert under["mesh_dt_seconds"] == 600.0
     # An explicit longer step is refused by name; one at or under the cap runs as given.
-    with pytest.raises(GlobalDoorError, match="mp_tempo on the WOOF-ArWen route at a 600 s step"):
-        microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, tempo, radiation_seconds=1800.0,
-                              engine=frozenset(), table=table)
+    # 0.7.4: an explicit longer step runs sub-stepped, with one line (it was refused)
+    assert microphysics_step_cap({"dt_seconds": 600.0, "source": "explicit"}, tempo, radiation_seconds=1800.0,
+                              engine=frozenset(), table=table)["microphysics_cap_explicit"]
     for step in (150.0, 50.0):
         assert microphysics_step_cap({"dt_seconds": step, "source": "explicit"}, tempo,
                                      radiation_seconds=1800.0, engine=frozenset(),
@@ -733,3 +733,37 @@ def test_resume_aside_rewrites_only_restart_from_not_out(tmp_path):
     rf = [a for a in rewritten if a.startswith("--restart-from=")][0].split("=", 1)[1]
     assert Path(rf).exists() and Path(rf).read_bytes() == b"ckpt"
     assert ".resumed-from-" in rf
+
+
+def test_a_misspelled_vertical_spec_names_the_packaged_declarations(tmp_path, monkeypatch, capsys):
+    """--vertical-spec l127-v9 (no such file, no packaged name) is refused naming the value and every packaged
+    declaration, instead of a bare '[Errno 2] No such file or directory'."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
+    code = main(["global", "--row", "global-120km", "--cycle", "2024-05-21T00", "--work-dir", str(tmp_path / "run"),
+                 "--cache-dir", str(tmp_path / "cache"), "--stage", "plan", "--vertical-spec", "l127-v9"])
+    err = capsys.readouterr().err
+    assert code == 2
+    assert "--vertical-spec l127-v9" in err and "Errno" not in err
+    for name in ("gfs-v17-l127", "l127-v2", "l127-v3", "s2s80-v1"):
+        assert name in err
+
+
+def test_list_prints_the_suite_a_plain_run_takes_and_the_estimate_matches_the_suite(capsys):
+    """--list printed physics=mpas for global-120km while a plain run of it from gfs resolves gfs_v17, the gfs_v17
+    suite row read 'Experimental, opt-in', and wall_estimate gave a gfs_v17 run the arwen_mpas_column row's 5.5 s/h."""
+    assert main(["global", "--list"]) == 0
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines() if line.strip()}
+    assert "physics=gfs_v17" in lines["global-120km"] and "physics=mpas" not in lines["global-120km"]
+    assert "physics=arwen" in lines["global-120km-high-top"]
+    assert "physics=morrison" in lines["global-120km-morrison"]
+    table = global_door.load_table()
+    on_5070 = ["NVIDIA GeForce RTX 5070 Ti"]
+    assert global_door.wall_estimate(table, "x1.40962", 1, 24.0, card_names=on_5070, suite="gfs_v17") is None
+    assert global_door.wall_estimate(table, "x1.40962", 1, 24.0, card_names=on_5070,
+                                     suite="arwen_mpas_column")["per_forecast_hour"] == 5.5
+    assert global_door.named_forecast_suite(["forecast", "--physics-suite", "a", "--physics-suite=gfs_v17"]) == "gfs_v17"
+    suites = json.loads((Path(global_door.__file__).parent / "data" / "profiles" / "mpas-physics-suites.v1.json")
+                        .read_text(encoding="utf-8"))
+    text = json.dumps(suites)
+    assert "Experimental, opt-in: NOAA GFS v17" not in text

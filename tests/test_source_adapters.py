@@ -82,6 +82,8 @@ EXPECTED_SOURCE_IDS = (
     "earth2",
     "rap-native",
     "hrrr-native",
+    "nam218",
+    "narr",
     "rap",
     "nam",
     "hiresw",
@@ -92,6 +94,9 @@ EXPECTED_SOURCE_IDS = (
     "nbm",
     "rrfs",
     "rrfs-ens",
+    "rrfs-ens-ak",
+    "rrfs-ens-hi",
+    "rrfs-ens-pr",
     "rrfs-a",
     "rrfs-public",
     "refs",
@@ -157,6 +162,7 @@ def test_registry_covers_bound_inventory_and_external_source_routes_including_ea
         "icon-global",
         "icon-eu",
         "icon-d2",
+        "hrrr-ak",
         "gfs",
         "gfs-pressure",
         "hafs-a",
@@ -176,9 +182,15 @@ def test_registry_covers_bound_inventory_and_external_source_routes_including_ea
         "earth2",
         "rap-native",
         "hrrr-native",
+        "nam218",
         "rap",
+        "nam",
         "rrfs",
         "rrfs-ens",
+        "rrfs-ens-ak",
+        "rrfs-ens-hi",
+        "rrfs-ens-pr",
+        "rrfs-public",
         "era5",
         "era5-l137",
         "20crv3",
@@ -204,6 +216,12 @@ def test_registry_covers_bound_inventory_and_external_source_routes_including_ea
         if state == "pending_cross_source":
             assert adapter.runnable is False
             assert adapter.composition_requirement
+        elif adapter.source_id == "narr":
+            # The second narrowing (3.0.10): a profile that decodes but whose
+            # start is refused by name (NARR's fixed-file terrain), and its
+            # row says why.
+            assert adapter.runnable is False
+            assert "NARR starts are refused" in adapter.composition_requirement
         else:
             assert adapter.runnable is True
     hrrr = get_source_adapter("HRRR")
@@ -565,17 +583,20 @@ def test_cli_exposes_fail_closed_public_support_matrix(capsys):
 
 
 def test_cli_refuses_unimplemented_source_before_touching_files(capsys):
-    assert main(["--source", "nam"]) == EXIT_CONFIG
+    # `nam` was this example until 3.0.10 made it a runnable source; NARR
+    # is refused by name there (its terrain and surface pressure disagree).
+    assert main(["--source", "narr"]) == EXIT_CONFIG
     error = capsys.readouterr().err
-    assert "REFUSED source=nam" in error
+    assert "REFUSED source=narr" in error
+    assert "NARR starts are refused" in error
     # The refusal and the adapter's own reason print by default; the
     # certification-gate paragraph is the mechanism half.
     assert "stock-wrf evidence is a separate certification gate" not in error
     assert "--explain" in error
 
-    assert main(["--source", "nam", "--explain"]) == EXIT_CONFIG
+    assert main(["--source", "narr", "--explain"]) == EXIT_CONFIG
     explained = capsys.readouterr().err
-    assert "REFUSED source=nam" in explained
+    assert "REFUSED source=narr" in explained
     assert "stock-wrf evidence is a separate certification gate" in explained
 
 
@@ -590,16 +611,30 @@ def test_a_refusal_with_nothing_to_add_does_not_echo_its_own_status(capsys, monk
     source-agnostically: bare rows (and every adapter added later
     with nothing yet to say) were still echoing.  `rap` and then
     `gdas` left this test when they became runnable packaged
-    profiles; `nam` and `rrfs-public` are the remaining bare
-    MAPPING_REQUIRED rows.
+    profiles; `nam` and `rrfs-public` were the last bare
+    MAPPING_REQUIRED rows until 3.0.10 made them sources, so the bare row
+    is now a registered row with its reasons taken off (the refusal path
+    is the same one every adapter takes).
     """
 
     # The once-per-process provenance banner precedes the refusal in
     # whichever test of this worker first runs a front door; this test is
     # about the refusal line, so the banner is off here.
+    from dataclasses import replace
+    from woof import source_adapters as registry
     from woof.provenance_gate import BANNER_ENV
     monkeypatch.setenv(BANNER_ENV, "0")
-    for source in ("nam", "rrfs-public"):
+    bare = replace(get_source_adapter("narr"), composition_requirement=None,
+                   notes="")
+    real_get = registry.get_source_adapter
+    monkeypatch.setattr(
+        registry, "get_source_adapter",
+        lambda name, *a, **k: bare if name == "narr" else real_get(name, *a, **k))
+    import woof.source_cli as source_cli
+    monkeypatch.setattr(
+        source_cli, "get_source_adapter",
+        lambda name, *a, **k: bare if name == "narr" else real_get(name, *a, **k))
+    for source in ("narr",):
         assert main(["--source", source]) == EXIT_CONFIG
         error = capsys.readouterr().err
         first = error.splitlines()[0]
@@ -615,12 +650,13 @@ def test_a_refusal_with_nothing_to_add_does_not_echo_its_own_status(capsys, monk
 
     # An adapter that has something to say still says it, on the same
     # line and in the same shape.
-    assert main(["--source", "hrrr-ak"]) == EXIT_CONFIG
+    # (hrrr-ak was the example until 3.0.10 gave it a packaged profile.)
+    assert main(["--source", "rrfs-a"]) == EXIT_CONFIG
     error = capsys.readouterr().err
     assert error.splitlines()[0].startswith(
-        "REFUSED source=hrrr-ak status="
-        f"{get_source_adapter('hrrr-ak').status.value}: ")
-    assert "Alaska grid/projection and field contract" in error
+        "REFUSED source=rrfs-a status="
+        f"{get_source_adapter('rrfs-a').status.value}: ")
+    assert "WRF state/soil mapping remains gated" in error
 
 
 def test_cli_reports_the_runnable_20crv3_netcdf_route(capsys):

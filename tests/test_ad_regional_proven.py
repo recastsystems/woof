@@ -28,7 +28,9 @@ def test_every_regional_kernel_file_is_as_it_was_proven():
 
 def test_every_family_the_session_loads_is_proven_on_both_architectures_under_both_majors():
     """Every family attach() loads has an entry; the regenerated derivative kernels (surface layer, YSU, Noah,
-    Thompson) and every other family are proven on sm_89 and sm_120 under CUDA 12 and 13."""
+    Thompson) and every other family are proven on sm_89 and sm_120 under CUDA 12 and 13.  sm_90 is listed, under
+    CUDA 13, only by families whose files are as they were on its card run (1 Dec 2026): a family changed since
+    was proven again on sm_89 and sm_120 only, and its record must not keep sm_90."""
     from woof.ad.regional import proven, session
     rec = json.loads(proven.RECORD.read_text(encoding="utf-8"))["families"]
     for fam in session.FAMILIES:
@@ -40,8 +42,10 @@ def test_every_family_the_session_loads_is_proven_on_both_architectures_under_bo
     for fam in session.FAMILIES:
         if fam in proven.SEPARATELY_PROVEN:
             continue
-        assert set(rec[fam]["proven_on"]) == {"sm_89", "sm_90", "sm_120"}, fam
-        assert set(rec[fam]["proven_with"]["sm_90"]) == {13}, fam
+        assert set(rec[fam]["proven_on"]) - {"sm_90"} == {"sm_89", "sm_120"}, fam
+        if "sm_90" in rec[fam]["proven_on"]:
+            assert set(rec[fam]["proven_with"]["sm_90"]) == {13}, fam
+            assert any("sm_90" in c and "1 Dec 2026" in c for c in rec[fam]["checks"]), fam
         assert all(set(rec[fam]["proven_with"][a]) == {12, 13} for a in ("sm_89", "sm_120")), fam
     files = rec["pbl_sfclay_noah"]["files"]
     for stem in ("sfclay", "ysu_480", "noah_column"):
@@ -50,52 +54,76 @@ def test_every_family_the_session_loads_is_proven_on_both_architectures_under_bo
     assert "regional/families/thompson_mp/generated/thompson_ad_generated.cu" in rec["thompson_mp"]["files"]
 
 
-def test_an_unchecked_architecture_runs_and_warns_once(monkeypatch, caplog):
-    """3.0.9 refused it by name; since 3.0.10 it runs, one warning line says so, and the flag silences it."""
-    import logging
+def test_an_unmeasured_architecture_runs_with_one_line(monkeypatch, capsys):
     from woof.ad import kernels
     from woof.ad.regional import proven
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_86")
-    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
-    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
-        assert proven.require(["pbl_sfclay_noah"]) == "sm_86"
-        assert proven.require(["pbl_sfclay_noah", "thompson_mp"]) == "sm_86"
-    lines = [r.getMessage() for r in caplog.records if r.name == "woof.ad.kernels"]
-    assert len(lines) == 1, lines
-    assert "derivative kernels were checked on sm_89, sm_90, sm_120 only; this card is sm_86" in lines[0]
-    assert "woof adjoint-test" in lines[0]
-    caplog.clear()
-    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
-    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
-        assert proven.require(["pbl_sfclay_noah"], allow_unproven_arch=True) == "sm_86"
-    assert not [r for r in caplog.records if r.name == "woof.ad.kernels"]
+    kernels._UNMEASURED_NOTED.clear()
+    assert proven.require(["pbl_sfclay_noah"]) == "sm_86"
+    err = capsys.readouterr().err
+    assert ("the regional adjoint's pbl_sfclay_noah derivative kernels (woof.ad.regional): card "
+            "architecture sm_86 is not among the measured ones (sm_89, sm_120)") in err
+    assert proven.require(["pbl_sfclay_noah"], allow_unproven_arch=True) == "sm_86"
+    assert capsys.readouterr().err == ""          # once per family and architecture
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
     monkeypatch.setattr(proven, "nvrtc_major", lambda: 13)
     assert proven.require(["pbl_sfclay_noah"]) == "sm_89"
+    assert capsys.readouterr().err == ""
 
 
-def test_a_family_missing_from_the_record_runs_and_warns(monkeypatch, caplog):
-    import logging
+#: Modules outside the family folders that family handlers import and that are not derivative rules: the
+#: recorder's own machinery, the suite's refusal type and the options switchboard, shared by every family.
+SHARED_MACHINERY = {"recorder", "suite", "options"}
+
+
+def test_a_module_outside_its_family_that_its_rules_are_built_from_is_in_its_record():
+    """Breakage this prevents: woof/ad/regional/smag_branches.py compiles the kernel whose binary32 decisions
+    diff_lbc's Smagorinsky tangent and reverse follow, but it sits outside families/diff_lbc, so the record did not
+    hash it; a change to it would have shipped as proven on every architecture with no card run behind it.
+    Every woof.ad.regional module a family's handlers import is either in that family's record or named here as
+    shared machinery."""
+    from woof.ad.regional import proven
+    rec = json.loads(proven.RECORD.read_text(encoding="utf-8"))["families"]
+    for fam in proven.family_names():
+        src = "\n".join(p.read_text(encoding="utf-8") for p in (proven.FAMILIES_DIR / fam).rglob("*.py"))
+        for mod in sorted(set(re.findall(r"from woof\.ad\.regional\.([a-z_]+) import", src))):
+            if mod == "families" or mod in SHARED_MACHINERY:
+                continue
+            rel = f"regional/{mod}.py"
+            assert rel in proven.kernel_files(fam), (fam, rel)
+            assert rel in rec[fam]["files"], (fam, rel)
+    assert "regional/smag_branches.py" in proven.kernel_files("diff_lbc")
+
+
+def test_a_family_missing_from_the_record_is_measured_on_nothing(monkeypatch, capsys):
     from woof.ad import kernels
     from woof.ad.regional import proven
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
-    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
+    kernels._UNMEASURED_NOTED.clear()
     assert proven.proven_on("no_such_family") == ()
-    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
-        assert proven.require(["no_such_family"]) == "sm_120"
-    assert any("checked on no card architecture only" in r.getMessage() for r in caplog.records)
+    assert proven.require(["no_such_family"]) == "sm_120"
+    assert "no_such_family" in capsys.readouterr().err
 
 
-def test_attach_is_not_refused_on_an_unchecked_card(monkeypatch):
+def test_attach_does_not_refuse_an_unmeasured_architecture(monkeypatch, capsys):
     from woof.ad import kernels
-    from woof.ad.regional import proven
+    from woof.ad.regional import proven, session
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
-    monkeypatch.setattr(proven, "nvrtc_major", lambda: 13)
-    assert proven.require(sorted(proven._record()["families"])) == "sm_75"
+    kernels._UNMEASURED_NOTED.clear()
+    seen = []
+    monkeypatch.setattr(proven, "require", lambda fams, **kw: seen.append(list(fams)) or "sm_75")
+    monkeypatch.setitem(session._SESSION, "recorder", None)
+    try:
+        session.attach()
+    except kernels.UnprovenArchitecture:  # pragma: no cover - the gate this test retires
+        pytest.fail("attach refused an unmeasured architecture")
+    except Exception:
+        pass  # past the architecture: what a CPU host cannot do is not this gate
+    assert seen and "les" not in seen[0]
 
 
 @pytest.mark.parametrize("door", ["adjoint-test", "sensitivity"])
-def test_the_doors_take_the_flag_as_a_warning_switch(monkeypatch, door):
+def test_the_doors_still_accept_the_old_flag(monkeypatch, door):
     from woof.ad import kernels
     from woof.ad.cli import register_cli
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
@@ -103,12 +131,11 @@ def test_the_doors_take_the_flag_as_a_warning_switch(monkeypatch, door):
     register_cli(p.add_subparsers())
     argv = ["adjoint-test", "storm32"] if door == "adjoint-test" else ["sensitivity", "storm32", "--steps", "1",
                                                                          "--measure", "thp"]
-    assert not p.parse_args(argv).allow_unproven_arch
     assert p.parse_args(argv + ["--allow-unproven-arch"]).allow_unproven_arch
     assert kernels.require_proven("x", ("sm_89",)) == "sm_75"
 
 
-def test_a_cuda_major_the_family_was_not_proven_under_is_refused_by_name(monkeypatch):
+def test_a_cuda_major_the_family_was_not_measured_under_runs_with_one_line(monkeypatch, capsys):
     """Breakage this prevents: rrtmgp_sw_2stream_pair's adjoint compiled by NVRTC 12.9 for sm_120 gave a G2
     relative difference near 1 where NVRTC 13.4 on the same card gave 1e-14; an architecture alone does
     not key that proof."""
@@ -119,9 +146,10 @@ def test_a_cuda_major_the_family_was_not_proven_under_is_refused_by_name(monkeyp
     monkeypatch.setattr(proven, "_record", lambda: rec)
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
     monkeypatch.setattr(proven, "nvrtc_major", lambda: 12)
-    with pytest.raises(kernels.UnprovenArchitecture, match="fam_x .*proven on sm_89 under CUDA 13; this install "
-                                                           "compiles them with CUDA 12"):
-        proven.require(["fam_x"])
+    kernels._UNMEASURED_NOTED.clear()
+    assert proven.require(["fam_x"]) == "sm_89"
+    err = capsys.readouterr().err
+    assert "fam_x" in err and "sm_89 under CUDA 12's NVRTC is not among the measured ones (sm_89 under CUDA 13)" in err
     assert proven.require(["fam_x"], allow_unproven_arch=True) == "sm_89"
     assert proven.require(["fam_y"]) == "sm_89"          # no proven_with: the architecture is the key
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")

@@ -31,6 +31,28 @@ def _upload(seq, src, n, sha, step=1):
             {"type": "HostUploadBytes", "sequence": seq + 1, "source": src, "bytes": n, "sha256": sha, "step": step}]
 
 
+
+def test_cindexer_round_accepts_a_proof_after_a_failed_hypothesis(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from woof.hex.ad.record import chain
+
+    work = tmp_path / "work"
+    run = chain.Run(work)
+    old = dict(function="hex_transport_species_words", rank=2, image_sha256="a" * 64,
+               source_sha256="b" * 64, kind="copy", set_before_get=False, line=0)
+    valid = {**old, "kind": "reduction_in", "set_before_get": True, "line": 33}
+    pairs = work / "cindexer-pairs.json"
+    pairs.write_text(json.dumps({"pairs": [old]}))
+    monkeypatch.setattr(chain, "_run", lambda *args, **kwargs: 0)
+    for round_ in (1, 2):
+        (work / f"pairs-new{round_}.json").write_text(json.dumps({"pairs": [valid]}))
+        chain.prove_pairs(SimpleNamespace(work=work), run, {"a": {"observer": "observer"}},
+                          pairs, round_)
+    result = json.loads(pairs.read_text())
+    assert result["pairs"] == [old, valid]
+    assert [r["pairs"] for r in result["added"]] == [1, 0]
+
+
 def test_retention_takes_only_named_uploads_equal_in_both(tmp_path):
     const, table_a, table_b = "c" * 64, "a" * 64, "b" * 64
     a = _trace(tmp_path / "rec-a-recorder", _upload(10, 0x1000, 4096, const) + _upload(20, 0x2000, 64, table_a))
@@ -370,15 +392,20 @@ def test_the_sealer_finds_its_output_step_sites_by_text_in_the_shipped_hexcore(t
     by_site = {}
     for shipped, site in alias.items():
         by_site.setdefault(site, []).append(shipped)
-    # one shipped line a site, but for the history stream: its two downloads are both lines of _queue_download
+    # one shipped line a site, but for the history stream: its downloads are the lines of _queue_download and of
+    # _queue_ordered_download (woof hex 0.7.4: the compact path's ordered downloads, contiguous and by slab)
     history = "mpasphys/streams_output_v842.py:426"
     assert "woof/hex/" + history in stage2.HISTORY_OUTPUT_SITES
-    assert {site: len(lines) for site, lines in by_site.items() if len(lines) != 1} == {history: 2}
     source = (hexcore / "mpasphys" / "streams_output_v842.py").read_text()
-    body = source[source.index("def _queue_download(self, cp, queued):"):]
-    body = body[:body.index("\n    def ", 10)]
-    for text in stage2.SITE_TEXTS[history]:
-        assert body.count(text) == 1 and source.count(text) == 1, text
+    present = [text for text in stage2.SITE_TEXTS[history] if text in source]
+    assert {site: len(lines) for site, lines in by_site.items() if len(lines) != 1} == {history: len(present)}
+    assert len(present) >= 2
+    bodies = ""
+    for name in ("def _queue_download(self, cp, queued):", "def _queue_ordered_download(self, cp, queued, stream):"):
+        body = source[source.index(name):]
+        bodies += body[:body.index("\n    def ", 10)]
+    for text in present:
+        assert bodies.count(text) == 1 and source.count(text) == 1, text
     # the rule itself: a download whose stack starts at either shipped line is an output-only download
     op = {"kind": "device_to_host", "stream": 1, "source": {"allocation": 7, "offset": 0}, "bytes": 64,
           "asynchronous": True, "recorded_sequence": 5}

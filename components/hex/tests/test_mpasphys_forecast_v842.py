@@ -89,6 +89,32 @@ def test_native_overrides_keep_other_namelist_groups_and_bool_kinds(tmp_path):
     assert 'config_dt=450' in text
 
 
+@pytest.mark.parametrize('dx, seconds, interval', [(1000, '12', '00:00:12'), (1250, '12.5', '00:00:12.5')])
+def test_hrrrv5_radiation_seconds_sets_both_native_intervals(monkeypatch, dx, seconds, interval):
+    import argparse
+    from woof.hex import forecast_door
+    from woof.hex.mpasphys.forecast_v842 import namelist_option
+
+    parser = argparse.ArgumentParser()
+    forecast_door.add_forecast_arguments(parser)
+    monkeypatch.setattr(forecast_door, 'mesh_nominal_dx_m', lambda arguments: dx)
+    arguments = parser.parse_args(['--physics-suite', 'hrrrv5', '--radiation-seconds', seconds])
+    config, text = native_route(arguments, default_mode='correct')
+    for key in ('config_radtlw_interval', 'config_radtsw_interval'):
+        assert config.options[key] == interval
+        assert namelist_option(text, 'physics', key) == interval
+
+
+def test_hrrrv5_radiation_seconds_refuses_conflicting_native_interval(tmp_path):
+    a = arguments(tmp_path, suite='hrrrv5', physics=['config_radtsw_interval=00:00:18'])
+    a.radiation_seconds = 12.0
+    with pytest.raises(ValueError, match='--radiation-seconds.*config_radtsw_interval'):
+        native_route(a)
+    a.physics = ['config_radtsw_interval=0_00:00:12.00']
+    config, _ = native_route(a)
+    assert config.options['config_radtsw_interval'] == '0_00:00:12.00'
+
+
 @pytest.mark.parametrize('option,slot',[('config_oml_backend','oml'),
     ('config_sfclayer_backend','surface_layer'),('config_microp_backend','microphysics')])
 def test_backend_cli_overlay_preserves_native_namelist_bytes(tmp_path,option,slot):
@@ -236,6 +262,34 @@ def test_native_held_sources_upload_before_contiguous_and_are_cached():
     kwargs['rk_step']=2
     assert coupling.stage(**kwargs) is result
     assert len(uploads)==5 and len(calls)==2
+
+
+def test_regional_staging_reuses_padded_assembly_outputs():
+    import numpy as np
+    from woof.hex.cuda_physics_v841 import CudaMpasStageSourcesV842
+    from woof.hex.mpasphys.runtime_v842 import ResidentNativeCoupling
+
+    cells = np.zeros((2, 4), np.float32)
+    edges = np.zeros((2, 8), np.float32)
+    scalars = np.zeros((3, 2, 4), np.float32)
+    heating = np.ones((2, 3), np.float32)
+    sources = CudaMpasStageSourcesV842(cells.copy(), edges.copy(), cells.copy(), scalars.copy())
+    coupling = ResidentNativeCoupling.__new__(ResidentNativeCoupling)
+    coupling.cp = np
+    coupling.regional = object()
+    coupling.sources = None
+    coupling.widen_sources = coupling.exchange_sources = None
+    coupling.session = SimpleNamespace(put=lambda *args, **kwargs: None,
+        driver=SimpleNamespace(physics_get_tend=lambda **kwargs: sources), field=lambda *args: heating)
+
+    result = coupling.stage(rk_step=1, dynamics_substep=1,
+        state=SimpleNamespace(rho=cells, scalars=scalars), saved=SimpleNamespace(normal_velocity=edges),
+        diagnostics=SimpleNamespace(h_edge=edges))
+
+    for name in ('rho', 'rho_u', 'rho_theta', 'scalars'):
+        assert getattr(result, name) is getattr(sources, name)
+    np.testing.assert_array_equal(result.diabatic_theta[..., :-1], heating)
+    assert not np.any(result.diabatic_theta[..., -1])
 
 
 def test_native_accumulated_reflectivity_resets_after_all_streams():
@@ -435,3 +489,15 @@ def test_init_pin_check_passes_its_own_producer_and_unreceipted_inits(tmp_path):
     init_pin_refusal(None, key, route, 'hrrrv5')
     with pytest.raises(ValueError, match='--physics-pin-set rrfs-44c0849'):
         init_pin_refusal(_rrfs_init(tmp_path, 'rrfs-mpas-1d6e370e'), key, route, 'hrrrv5')
+
+
+def test_an_init_from_the_other_rrfs_pin_runs_with_one_line_under_fast_numerics(tmp_path, monkeypatch, capsys):
+    """0.7.3: under the default (fast) numerics the run starts from the other pin's init with one line; the tests'
+    strict numerics (conftest) keep the refusal above."""
+    from woof.hex import numerics
+    from woof.hex.mpasphys.forecast_v842 import init_pin_refusal
+    from woof.hex.physics_suites import load_table
+    key = 'mpasphys_rrfs_44c0849'
+    monkeypatch.setattr(numerics, 'is_strict', lambda: False)
+    init_pin_refusal(_rrfs_init(tmp_path, 'rrfs-mpas-1d6e370e'), key, load_table()[key], 'hrrrv5')
+    assert 'rrfs-mpas-1d6e370e' in capsys.readouterr().out

@@ -44,6 +44,8 @@
 #     Fixed where it belongs, in pyproject.toml's `include`/`exclude`,
 #     and gated by tests/test_package_data_coverage.py.
 prune recast-woof-data
+# (1.2.3) the WOOF-RDA distribution's folder, for the same reason
+prune recast-woof-rda
 prune gpuwm-kernels
 prune gpuwm-kernels-startup
 # The test suite stays in the repository and out of the sdist.  setuptools'
@@ -100,6 +102,8 @@ recursive-exclude tilestream test_*.py skeptic_*.py
 # or the internal campaign documents elsewhere under docs/.
 include install.sh install.ps1
 recursive-include docs/public *.md
+# The NCEP suite page the 3.0.14 release note names.
+include docs/ncep-suite.md
 # A draft is not documentation: the announcement draft carries the
 # project's own attribution text, which the packet's attribution gate
 # refuses in a public asset (2.9.2 cut, packet verifier).  It stays
@@ -112,9 +116,11 @@ include docs/public/receipts/surface-moisture-ledger-accounting.json
 include docs/2.7.5-development-record.md docs/2.7.6-development-record.md
 include docs/ADAPTIVE-TIMESTEP.md docs/AUTOMATIC-STREAMING-SEARCH.md
 include docs/ENSEMBLE_PROVIDERS.md docs/SFIRE-IDEAL.md docs/SFIRE-STATIC.md
+include docs/ensemble-family-products.md
 include docs/adapt-validation-contract.md docs/arbitrary-verified-adapters.md
 include docs/amd-backend.md docs/rocm-license-audit.json
 include docs/ad.md
+include docs/colour-scales.md docs/regional-fast.md docs/storm-scale-fast.md
 # The pages the release note and the README send readers to (tests/test_sdist_carries_named_docs.py).
 include docs/receipts/gfs-v17-columns.json
 include docs/receipts/gfs-v17-precipitation-transpose.json
@@ -138,7 +144,7 @@ include docs/native-mapped-source-authoring.md docs/obs-goes-cwp-operator-spec.m
 include docs/rrtmg-controls-proof.md docs/shallow-wrf471.md docs/solar-products.md docs/storm-nests.md
 include docs/wdm6_oracle_known_deltas.md docs/wind-farms.md docs/wrf_ruc_runtime_admission.md
 include tools/amd_qualification.sh
-include docs/benchmark.md docs/cells.md docs/cumulus-new-tiedtke.md
+include docs/benchmark.md docs/benchmarks.md docs/cells.md docs/cumulus-new-tiedtke.md
 include docs/public-cumulus-aerosol.md docs/cumulus-mskf.md docs/mp40-aerosol-status.md
 include docs/desktop-package-launcher.md
 include docs/dev/a65-preparation-peaks.md docs/dev/mynn-gsd41.md docs/dev/verify-exact.md

@@ -5,7 +5,7 @@
 //! next plane is opened.  Peak source memory is therefore O(tile_x*tile_y),
 //! independent of the size of the WPS_GEOG tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -527,6 +527,61 @@ impl GeogDataset {
         };
         let y = self.index.known_y + (lat_deg - self.index.known_lat) / self.index.dy;
         (x, y)
+    }
+
+    /// Group nearest source pixels by tile for cells that received no raster votes.
+    /// Returns the tile index and (cell, interior column, interior row) hits.
+    /// Missing and short tiles yield no hits.
+    pub(crate) fn centre_pixels(
+        &self,
+        latitudes: &[f64],
+        longitudes: &[f64],
+        cells: &[usize],
+    ) -> BTreeMap<usize, Vec<(usize, usize, usize)>> {
+        let mut by_tile = BTreeMap::<_, Vec<_>>::new();
+        if cells.is_empty() || self.tiles.is_empty() {
+            return by_tile;
+        }
+        let (tx, ty) = (self.index.tile_x, self.index.tile_y);
+        let tile_slot = |x: i64, y: i64| ((x - 1).div_euclid(tx), (y - 1).div_euclid(ty));
+        let tiles: HashMap<_, _> = self.tiles
+            .iter()
+            .enumerate()
+            .map(|(k, tile)| (tile_slot(tile.xs, tile.ys), k))
+            .collect();
+        let declared = self.plane_bytes() * self.index.nz() as u64;
+        let mut complete = HashMap::new();
+        for &c in cells {
+            // WPS source pixels have integer center coordinates starting at 1.
+            let (x, y) = self.latlon_rad_to_source_xy(latitudes[c], longitudes[c]);
+            if !(x.is_finite() && y.is_finite()) {
+                continue;
+            }
+            let mut ix = x.round() as i64;
+            if self.wraps_x && self.nx_global > 0 {
+                ix = (ix - 1).rem_euclid(self.nx_global) + 1;
+            }
+            let ix = ix.clamp(1, self.nx_global.max(1));
+            let iy = (y.round() as i64).clamp(1, self.ny_global.max(1));
+            let Some(&k) = tiles.get(&tile_slot(ix, iy)) else {
+                continue;
+            };
+            let tile = &self.tiles[k];
+            if ix < tile.xs || ix > tile.xe || iy < tile.ys || iy > tile.ye {
+                continue;
+            }
+            let whole = *complete.entry(k).or_insert_with(|| {
+                std::fs::metadata(&tile.path).is_ok_and(|metadata| metadata.len() >= declared)
+            });
+            if whole {
+                by_tile.entry(k).or_default().push((
+                    c,
+                    (ix - tile.xs) as usize,
+                    (iy - tile.ys) as usize,
+                ));
+            }
+        }
+        by_tile
     }
 
     pub fn plane_bytes(&self) -> u64 {

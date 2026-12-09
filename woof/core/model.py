@@ -1292,8 +1292,8 @@ def _adapt_experiment_vertical_for_case(exp, case_data, catalog):
     return adapted
 
 
-def build_experiment(exp, case_data) -> ExperimentState:
-    """Build the all-resident domain tree parent before child.
+def build_experiment(exp, case_data, *, ranks=None) -> ExperimentState:
+    """Build the domain tree parent before child.
 
     The real root follows the existing Task-2 preparation path.  Each child
     then follows Task 12's WRF-order initialization and receives its own
@@ -1341,6 +1341,17 @@ def build_experiment(exp, case_data) -> ExperimentState:
         snapshots = runtime.forcing_snapshots(case_data, catalog)
     forcing_times = runtime.forcing_schedule(exp, case_data, snapshots)
     lbc_interval_s = _forcing_cadence_seconds(catalog)
+    resident_exp = exp
+    resident_domains = exp.domains
+    if ranks is not None:
+        from dataclasses import replace
+        ranks.admit_tree(exp, forcing_times, lbc_interval_s)
+        resident_domains = tuple(dc for dc in exp.domains if dc.grid_id not in ranks.split_ids)
+        # The resident sub-tree splits nothing: a [devices] domains list
+        # naming only split grids would name grids it no longer has.
+        from woof.core.devices import DEVICES_OFF
+        resident_exp = (replace(exp, domains=resident_domains, devices=DEVICES_OFF)
+                        if resident_domains else None)
     # Dormant (spawn-declared) nests are RESERVED but not INTEGRATED:
     # the memory plan, the shared arenas and the fingerprint below price
     # and bind the FULL experiment (a declared-but-never-triggered nest
@@ -1367,11 +1378,11 @@ def build_experiment(exp, case_data) -> ExperimentState:
                         else None))
     schedule = build_schedule(active, tick_clock)
     clocks = tick_clock.clocks()
-    estimate = estimate_experiment(
-        exp, forcing_interval_seconds=lbc_interval_s)
+    estimate = (estimate_experiment(resident_exp, forcing_interval_seconds=lbc_interval_s)
+                if resident_exp is not None else None)
     dycore_state_workspace = (
-        build_shared_dycore_state_workspace(exp.domains)
-        if len(exp.domains) > 1 else None)
+        build_shared_dycore_state_workspace(resident_domains)
+        if len(resident_domains) > 1 else None)
     if (dycore_state_workspace is not None
             and dycore_state_workspace.nbytes
             != estimate.dycore_state_workspace_bytes):
@@ -1379,8 +1390,8 @@ def build_experiment(exp, case_data) -> ExperimentState:
             "runtime shared dycore-state workspace drifted from the memory "
             f"ledger: {dycore_state_workspace.nbytes} != "
             f"{estimate.dycore_state_workspace_bytes} bytes")
-    arena = (build_shared_scratch_arena(exp.domains)
-             if len(exp.domains) > 1 else None)
+    arena = (build_shared_scratch_arena(resident_domains)
+             if len(resident_domains) > 1 else None)
     if arena is not None and arena.nbytes != estimate.scratch_arena_bytes:
         raise RuntimeError(
             "runtime scratch arena drifted from the memory ledger: "
@@ -1395,12 +1406,12 @@ def build_experiment(exp, case_data) -> ExperimentState:
         SharedRRTMGPChunkWorkspace(
             nz=exp.root.run.nz, column_chunk=exp.column_chunk,
             p_top=exp.vertical.p_top)
-        if uses_modern_rrtmgp_workspace(exp) else None)
+        if resident_exp is not None and uses_modern_rrtmgp_workspace(resident_exp) else None)
     flg_storage = 0
-    if any(radiation_scheme_ids(dc.run)[0] == 7 for dc in exp.domains):
+    if any(radiation_scheme_ids(dc.run)[0] == 7 for dc in resident_domains):
         from woof.core.flg_radiation import flg_radiation_vram_bytes
         flg_storage = sum(flg_radiation_vram_bytes(dc.run.nx*dc.run.ny,dc.run.nz)
-                          for dc in exp.domains if radiation_scheme_ids(dc.run)[0] == 7)
+                          for dc in resident_domains if radiation_scheme_ids(dc.run)[0] == 7)
     if (radiation_workspace is not None
             and radiation_workspace.nbytes + flg_storage != estimate.workspace_bytes):
         raise RuntimeError(
@@ -1412,7 +1423,7 @@ def build_experiment(exp, case_data) -> ExperimentState:
         shared_dycore_state_workspace_bytes=(
             0 if dycore_state_workspace is None
             else dycore_state_workspace.nbytes),
-        radiation_workspace=radiation_workspace)
+        radiation_workspace=radiation_workspace) if estimate is not None else None
 
     # Numbered among the grids that start with the run, the grid id said
     # beside it: a dormant (spawn-declared) nest ahead of an active one
@@ -1427,11 +1438,22 @@ def build_experiment(exp, case_data) -> ExperimentState:
                           index=grid_place[int(grid_id)], count=grid_count,
                           grid_id=int(grid_id), stderr=False)
 
+    from tempfile import TemporaryDirectory
+    from pathlib import Path
+
     with grid_step(exp.root.grid_id):
-        prepared_root = runtime.prepare_root_experiment_case(
-            exp, case_data, input_catalog=catalog,
-            forcing_by_time=snapshots, scratch_arena=arena,
-            dycore_state_workspace=dycore_state_workspace)
+        split_root = ranks is not None and exp.root.grid_id in ranks.split_ids
+        if split_root:
+            with TemporaryDirectory(prefix="initialization-", dir=ranks.outdir) as staging:
+                prepared_root = runtime.prepare_root_experiment_case(
+                    exp, case_data, input_catalog=catalog, forcing_by_time=snapshots,
+                    store_request=ranks.case_request(Path(staging) / f"d{exp.root.grid_id:02d}"))
+                prepared_root = ranks.restore_tree_case(prepared_root, exp.start_time)
+        else:
+            prepared_root = runtime.prepare_root_experiment_case(
+                exp, case_data, input_catalog=catalog,
+                forcing_by_time=snapshots, scratch_arena=arena,
+                dycore_state_workspace=dycore_state_workspace)
     # The raw decode is spent: the root's initial state and every
     # boundary frame are built from it above, and nothing below reads it.
     # The children about to be initialized -- and the mid-run delayed
@@ -1467,16 +1489,20 @@ def build_experiment(exp, case_data) -> ExperimentState:
     # The former frozen-Phase-4 anchor bytes encode the retired
     # semantics; the N-series ratchets regenerate against the seam-
     # closure anchor epoch (PROVENANCE.md "Root external-boundary dtbc").
-    bind_lateral_boundary_clock(root.state, root.clock)
+    if split_root:
+        ranks.attach_tree_grid(root, prepared_root)
+    else:
+        bind_lateral_boundary_clock(root.state, root.clock)
     nodes: dict[int, DomainNode] = {root_dc.grid_id: root}
     prepared_by_id = {root_dc.grid_id: prepared_root}
 
     from woof.core.cam_ozone import configure_cam_ozone
-    configure_cam_ozone(root.state, root_dc.run, exp=exp, dc=root_dc, grid=root.grid)
-    root_radiation = (root.state.physics.radiation_callable
-                      if root.state.physics is not None else None)
     from woof.core.radiation_composition import attach_modern_workspace
-    attach_modern_workspace(root_radiation, radiation_workspace)
+    if not split_root:
+        configure_cam_ozone(root.state, root_dc.run, exp=exp, dc=root_dc, grid=root.grid)
+        root_radiation = (root.state.physics.radiation_callable
+                          if root.state.physics is not None else None)
+        attach_modern_workspace(root_radiation, radiation_workspace)
 
     initial_perturbation_receipts = []
     if exp.perturbation is not None:
@@ -1493,14 +1519,18 @@ def build_experiment(exp, case_data) -> ExperimentState:
         # bubble by then -- so it takes no fresh analytic bubble.
         with grid_step(dc.grid_id):
             child_starts_at_t0 = clocks[dc.grid_id].spec.start_ticks == 0
+            split_child = ranks is not None and dc.grid_id in ranks.split_ids
             initialized = initialize_child(
                 dc, parent, catalog, exp.vertical,
                 source_orography=case_data.source_orography,
-                scratch_arena=arena,
-                dycore_state_workspace=dycore_state_workspace,
+                scratch_arena=None if split_child else arena,
+                dycore_state_workspace=None if split_child else dycore_state_workspace,
                 sfcp_to_sfcp=case_data.sfcp_to_sfcp,
                 initial_perturbation=(
-                    exp.perturbation if child_starts_at_t0 else None))
+                    exp.perturbation if child_starts_at_t0 else None),
+                **({"state_backend": "cpu",
+                    "preprocess_backend": case_data.preprocess_backend or "cpu"}
+                   if split_child else {}))
             if exp.perturbation is not None:
                 initial_perturbation_receipts.append(
                     dict(initialized.real.initial_perturbation)
@@ -1511,23 +1541,35 @@ def build_experiment(exp, case_data) -> ExperimentState:
                                   "from the analysis at its activation time, "
                                   "after the perturbation instant",
                     })
-            prepared = runtime.prepare_child_case(
-                initialized, dc, exp=exp, data=case_data,
-                forcing_times=forcing_times,
-                radiation_workspace=radiation_workspace,
-                # Legacy-RRTMG ozone routing (WRF computes o33d on the root
-                # domain only; children receive parent-interpolated fields):
-                # the child's adapter takes the parent's radiation callable
-                # as its ozone provider.  Inert for every other variant.
-                radiation_parent=parent.state.physics.radiation_callable)
+            parent_prepared = prepared_by_id[parent.cfg.grid_id]
+            parent_store = getattr(parent_prepared, "streamed_store", None)
+            parent_state = parent.state if parent_store is None else parent_store.template
+            radiation_parent = parent_state.physics.radiation_callable
+            if split_child:
+                from woof.ingest.case_store import seal_child_case
+                with TemporaryDirectory(prefix="initialization-", dir=ranks.outdir) as staging:
+                    prepared = seal_child_case(
+                        ranks.case_request(Path(staging) / f"d{dc.grid_id:02d}"), initialized, dc,
+                        exp=exp, data=case_data, forcing_times=forcing_times,
+                        radiation_parent=radiation_parent)
+                    del initialized
+                    prepared = ranks.restore_tree_case(prepared, exp.domain_start_time(dc.grid_id))
+            else:
+                prepared = runtime.prepare_child_case(
+                    initialized, dc, exp=exp, data=case_data,
+                    forcing_times=forcing_times,
+                    radiation_workspace=radiation_workspace,
+                    radiation_parent=radiation_parent)
         node = DomainNode(
-            cfg=dc, grid=initialized.grid, state=initialized.state,
+            cfg=dc, grid=prepared.grid, state=prepared.initial_result.state,
             clock=clocks[dc.grid_id], parent=parent,
             children=[], coupler=None)
         node.coupler = ConcreteNestCoupler(
             node, feedback=exp.feedback,
             smooth_option=exp.smooth_option)
         node._started = clocks[dc.grid_id].spec.start_ticks == 0
+        if split_child:
+            ranks.attach_tree_grid(node, prepared)
         parent.children.append(node)
         # The marker is present both before and after FORCE.  It makes the
         # restart setup fingerprint independent of rolling table contents.
@@ -2393,10 +2435,6 @@ def execute_experiment(
                         and clock.history_rings_within_step()),
                     **({"fire_history_due": clock.history_rings_within_step()}
                        if node.cfg.run.ifire == 2 else {}))
-            if step_ledger is not None:
-                # One read for every scheme site of this step; raises the
-                # first site's own refusal.  Before anything downstream.
-                step_ledger.drain()
             if node.cfg.run.p_lev_diags or node.cfg.run.z_lev_diags:
                 committed_ticks = clock.ticks + clock.step_ticks
                 if io_manager is not None:
@@ -2617,6 +2655,8 @@ def execute_experiment(
             from woof.spectral_nudging import check_owners_at_seam
             check_owners_at_seam(node.state)
             from woof.wrf_exact import ENABLED as wrf_exact
+            if wrf_exact and getattr(node.state, "_streamed_domain", None) is not None:
+                node.state._wrf_history_has_children = bool(node.children)
             if wrf_exact and node.parent is not None:
                 # WRF writes a nest's frame at an instant it shares with its
                 # parent after the parent's next med_nest_force, whose

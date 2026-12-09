@@ -17,10 +17,16 @@ from woof.ensemble.member_weights import roster_weights, weight_receipt, unequal
 
 from woof.ensemble.batch_products import (FieldProducts, prepare_product_frame,
                                            write_product_frame, product_memory_plan,
+                                           without_neighbourhood,
                                            PRODUCT_CONTRACT, default_product_requests,
                                            DEFAULT_THRESHOLDS, ThresholdCondition,
                                            PreparedCompoundField, compound_memory_plan)
 from woof.ensemble.physical_fields import sha256_of_file as _sha
+
+#: Capability: ``HeadlineDiagnosticCollector(..., masked_rain_counters=True)`` takes a static off-domain mask of
+#: nonfinite rain counters (a limited-area mesh remapped onto a product lattice is NaN off the mesh) and keeps every
+#: rain product NaN there.  Off by default: a collector built without it refuses any nonfinite counter as before.
+MASKED_RAIN_COUNTERS = True
 
 REQUESTS = (FieldProducts("rain_total", "mm", (1.0, 5.0)),
             FieldProducts("wind10", "m s-1", (10.0, 15.0)),
@@ -160,13 +166,95 @@ def replay_memory_plan_for_shape(requests, shape, *, members, tile_rows=32, memb
     rows = min(tile_rows, shape[0])
     plans = []
     for request in requests:
-        tile_request = replace(request, postage_stamp=False)
+        tile_request = without_neighbourhood(replace(request, postage_stamp=False))
         plan = product_memory_plan((tile_request,), {request.field: (rows, shape[1])}, members=members, member_weights=member_weights)
         plans.append(BatchMemoryPlan((BatchArraySpec(f"{request.field}:replay", (rows, shape[1]), "member"),)
                                      + plan.arrays, reserved_bytes=0))
     if not plans:
         raise ValueError("product replay needs at least one requested field")
     return max(plans, key=lambda plan: plan.required_bytes(members))
+
+
+OUTPUT_SCHEMA_V2 = "gpuwm-ensemble-output.v2"
+OUTPUT_SCHEMA_V3 = "gpuwm-ensemble-output.v3"
+OUTPUT_SCHEMAS = (OUTPUT_SCHEMA_V2, OUTPUT_SCHEMA_V3)
+
+
+def _member_perturbation_block(member):
+    if not isinstance(member, dict):
+        return None
+    if "perturbation" in member and member["perturbation"] is not None:
+        return member["perturbation"]
+    prov = member.get("provenance")
+    if isinstance(prov, dict) and "perturbation" in prov and prov["perturbation"] is not None:
+        return prov["perturbation"]
+    return None
+
+
+def validate_perturbation_block(block):
+    """Validate an optional per-member perturbation provenance mapping (schema v3)."""
+    if not isinstance(block, dict):
+        raise ValueError("member perturbation provenance must be a JSON object")
+    if "method" in block and block["method"] is not None:
+        if not isinstance(block["method"], str) or not block["method"].strip():
+            raise ValueError("member perturbation method must be a non-empty string")
+    if "pair_id" in block and block["pair_id"] is not None:
+        pair_id = block["pair_id"]
+        if isinstance(pair_id, bool) or not (isinstance(pair_id, int) or (isinstance(pair_id, str) and pair_id.strip())):
+            raise ValueError("member perturbation pair_id must be an integer or non-empty string")
+    if "sign" in block and block["sign"] is not None:
+        sign = block["sign"]
+        if isinstance(sign, bool) or sign not in (-1, 0, 1, -1.0, 0.0, 1.0, "+", "-"):
+            raise ValueError("member perturbation sign must be -1, 0, 1, '+' or '-'")
+    for key in ("bg_seed", "obs_seed", "seed"):
+        if key in block and block[key] is not None:
+            val = block[key]
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(f"member perturbation {key} must be an integer")
+    for key, val in block.items():
+        if key == "rms_scale" or key.startswith("rms_"):
+            if val is None:
+                continue
+            if isinstance(val, dict):
+                for sub_k, sub_v in val.items():
+                    if isinstance(sub_v, bool) or not isinstance(sub_v, (int, float)) or not np.isfinite(float(sub_v)):
+                        raise ValueError(f"member perturbation {key}.{sub_k} must be a finite number")
+            elif isinstance(val, bool) or not isinstance(val, (int, float)) or not np.isfinite(float(val)):
+                raise ValueError(f"member perturbation {key} must be a finite number")
+    try:
+        json.dumps(block, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"member perturbation provenance must be finite JSON: {exc}") from None
+    return block
+
+
+def has_perturbation_provenance(member_metadata):
+    """Validate any perturbation blocks in member_metadata and return True if any are present."""
+    found = False
+    for row in member_metadata or ():
+        block = _member_perturbation_block(row)
+        if block is not None:
+            validate_perturbation_block(block)
+            found = True
+    return found
+
+
+def _normalize_product_descriptions(rows):
+    from woof.ensemble.batch_products import FieldProducts
+    return [FieldProducts.from_description(row).describe() for row in (rows or ())]
+
+
+def read_ensemble_output_manifest(path):
+    """Read and validate a gpuwm-ensemble-output.v2 or v3 domain manifest."""
+    path = Path(path)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(document, dict):
+        raise ValueError(f"{path}: ensemble output manifest must be a JSON object")
+    schema = document.get("schema")
+    if schema not in OUTPUT_SCHEMAS:
+        raise ValueError(f"{path}: unsupported ensemble output schema {schema!r}; expected one of {OUTPUT_SCHEMAS}")
+    has_perturbation_provenance(document.get("member_metadata", ()))
+    return document
 
 
 class NativeDiagnosticSpool:
@@ -178,21 +266,26 @@ class NativeDiagnosticSpool:
     published probability. Only files created by this object are removed.
     """
 
-    CONTRACT = "gpuwm-ensemble-output.v2"
+    CONTRACT = OUTPUT_SCHEMA_V2
+    CONTRACT_V3 = OUTPUT_SCHEMA_V3
+    SUPPORTED_CONTRACTS = OUTPUT_SCHEMAS
 
     def __init__(self, root, *, members, requests, latitude, longitude,
                  renderer, domain="d01", keep_member_files=False,
                  unavailable_products=(), tile_rows=32, events=None,
                  member_order=None, member_metadata=(), export_coordinates=False,
-                 gpu_replay=False, resume=False):
+                 gpu_replay=False, resume=False, source_label=None):
         from woof.ensemble.batch_products import _positive_int
         self.root = Path(root)
+        # The words in the source slot of the maps; None keeps the renderer stamp.
+        self.source_label = source_label
         self._lock = threading.RLock()
         self.root.mkdir(parents=True, exist_ok=True)
         self.members = _positive_int(members, "members")
         self.member_order = _member_order(self.members, member_order)
         self.member_positions = {member: position for position, member in enumerate(self.member_order)}
         self.member_metadata = tuple(member_metadata)
+        self.manifest_schema = self.CONTRACT_V3 if has_perturbation_provenance(self.member_metadata) else self.CONTRACT
         self.member_weights = roster_weights(self.member_order, self.member_metadata)
         self.gpu_replay = bool(gpu_replay)
         self.requests = tuple(requests)
@@ -223,9 +316,10 @@ class NativeDiagnosticSpool:
             if not resume:
                 raise FileExistsError("ensemble manifest already exists; use a new run output directory")
             record = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-            if (record.get("schema") != self.CONTRACT or record.get("member_order") != list(self.member_order)
+            if (record.get("schema") not in self.SUPPORTED_CONTRACTS
+                    or record.get("member_order") != list(self.member_order)
                     or record.get("member_metadata") != list(self.member_metadata)
-                    or record.get("products") != [request.describe() for request in self.requests]):
+                    or _normalize_product_descriptions(record.get("products")) != [request.describe() for request in self.requests]):
                 raise ValueError("retained ensemble spool belongs to another member or product roster")
             self.deleted, self.member_files = record["deleted_scratch"], record["member_files"]
             from woof.ensemble.product_worker import _identity, _owned_path
@@ -290,7 +384,7 @@ class NativeDiagnosticSpool:
                     for pack in frame["packs"]]
             frames.append(row)
         from woof.ensemble.ice_accretion import CONTRACT as ICE_CONTRACT, FIELDS as ICE_FIELDS
-        record = {"schema": self.CONTRACT, "members_requested": self.members,
+        record = {"schema": getattr(self, "manifest_schema", self.CONTRACT), "members_requested": self.members,
                   **weight_receipt(self.member_order, self.member_weights),
                   "gridded_aggregate_policy": "unavailable when member coordinates differ; member products retain native coordinates",
                   "member_order": list(self.member_order),
@@ -504,7 +598,9 @@ class NativeDiagnosticSpool:
                         *(("probability",) if r.thresholds else ()),
                         *(("pmm",) if r.field in ("refl", "rain_total") else ()),
                         *(("paintball",) if r.paintball else ()),
-                        *(("spaghetti",) if r.spaghetti else ()))])
+                        *(("spaghetti",) if r.spaghetti else ()),
+                        *(("nmep",) if r.nmep_km else ()),
+                        *(("lpmm",) if r.lpmm_km is not None else ()))])
             self._manifest()
             for pack in frame["packs"]:
                 path = pack["path"]
@@ -561,21 +657,33 @@ class NativeDiagnosticSpool:
         started = time.perf_counter()
         plan = product_memory_plan(requests, {r.field: self.shape for r in requests},
                                    members=self.members, include_pmm=True)
+        # NMEP/LPMM (opt-in per request) are GPU reductions over the whole
+        # grid; the row tiles and the Rust CPU reduction carry the rest.
+        plain = tuple(without_neighbourhood(r) for r in requests)
+        neighbourhood = tuple(r for r in requests if r.nmep_km or r.lpmm_km is not None)
+        render_products = tuple(render_products) + tuple(kind for kind, asked in (
+            ("nmep", any(r.nmep_km for r in neighbourhood)),
+            ("lpmm", any(r.lpmm_km is not None for r in neighbourhood))) if asked and kind not in render_products)
         if self.gpu_replay:
             outputs = self._gpu_reference_replay(frame, requests, plan,
                 available_bytes=available_bytes, array_module=xp)
         else:
             outputs, retired = rustwx.reduce_ensemble_diagnostics(self.renderer,
                 packs=frame["packs"], member_order=self.member_order, shape=self.shape,
-                valid_time=valid, requests=requests, inventory=plan.inventory(self.members),
+                valid_time=valid, requests=plain, inventory=(plan if plain == requests else product_memory_plan(
+                    plain, {r.field: self.shape for r in plain}, members=self.members,
+                    include_pmm=True)).inventory(self.members),
                 scratch_directory=frame["packs"][0]["path"].parent,
                 **({"member_weights": self.member_weights} if self.member_weights is not None else {}))
             self.deleted.extend({"path": self._relative(row["path"]), "bytes": row["bytes"]}
                                 for row in retired)
+        if neighbourhood:
+            self._neighbourhood_replay(frame, neighbourhood, outputs, available_bytes=available_bytes)
         reduction_seconds = time.perf_counter() - started
         metadata = {r.field: SimpleNamespace(shape=(self.members,) + self.shape) for r in requests}
         product = SimpleNamespace(calls=1, _xp=np, fields=metadata, requests=requests,
-            members=self.members, outputs=outputs, member_order=self.member_order, member_weights=self.member_weights)
+            members=self.members, outputs=outputs, member_order=self.member_order, member_weights=self.member_weights,
+            member_metadata=self.member_metadata)
         token = valid.replace(":", "-").replace("/", "-").replace("\\", "-")
         directory = self.root / self.domain / "ensemble" / "products"
         directory.mkdir(parents=True, exist_ok=True)
@@ -611,14 +719,15 @@ class NativeDiagnosticSpool:
         started = time.perf_counter()
         maps, transcript = rustwx.run_ensemble_product_renderer(self.renderer, render_source or path,
             out_dir=self.root / "maps", fields=tuple(r.field for r in requests),
-            domain=self.domain, products=render_products)
+            domain=self.domain, products=render_products, source_label=self.source_label)
         frame.update(status="complete", products=[self._relative(path)], maps=[self._relative(p) for p in maps],
             reduction_seconds=reduction_seconds, write_seconds=write_seconds,
             render_seconds=time.perf_counter() - started, renderer_transcript=transcript,
             weighting=weight_receipt(self.member_order, self.member_weights, frame["members_received"]),
             product_availability=[dict(field=r.field, product=kind, status="complete",
                 **weight_receipt(self.member_order, self.member_weights, frame["members_received"]))
-                for r in requests for kind in ("mean", "spread", "min", "max", "probability", "pmm", "paintball", "spaghetti")
+                for r in requests for kind in ("mean", "spread", "min", "max", "probability", "pmm", "paintball", "spaghetti",
+                                               "nmep", "lpmm")
                 if f"{r.field}:{kind}" in outputs],
             replay_backend="cuda_reference" if self.gpu_replay else "rust_cpu",
             gpu_replay_required_bytes=self.replay_memory_plan().required_bytes(self.members) if self.gpu_replay else 0,
@@ -668,6 +777,8 @@ class NativeDiagnosticSpool:
                 "coordinate_file": coordinate, "frame": frame, "tile_rows": self.tile_rows,
                 "available_bytes": int(available_bytes), "renderer": str(self.renderer.resolve()),
                 "render_products": list(render_products)}
+            if getattr(self, "source_label", None) is not None:
+                request["source_label"] = self.source_label
             request_path.write_text(json.dumps(request, sort_keys=True) + "\n", encoding="utf-8")
             environment = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1")
             consumer.run_owned([sys.executable, "-m", "woof.ensemble.product_worker",
@@ -720,6 +831,46 @@ class NativeDiagnosticSpool:
                 with self._lock:
                     self._processing.remove(valid)
 
+    def _neighbourhood_replay(self, frame, requests, outputs, *, available_bytes):
+        """NMEP and LPMM of the committed packs on this process's GPU.
+
+        These are whole-grid reductions (a disc crosses every row tile), so the
+        complete member field of one request is resident at a time. A process
+        without a card stops here with one line; there is no CPU fallback.
+        """
+        from woof import rustwx
+        from woof.ensemble.batch_products import reduce_neighbourhood
+        fields = ", ".join(r.field for r in requests)
+        try:
+            import cupy as cp
+            cards = int(cp.cuda.runtime.getDeviceCount())
+        except Exception as error:  # no driver, no device, CUDA_VISIBLE_DEVICES=""
+            cards, reason = 0, type(error).__name__
+        else:
+            reason = "no visible device"
+        if not cards:
+            raise RuntimeError(f"NMEP/LPMM for {fields} run on the GPU and this product process has none "
+                               f"({reason}); finish the frame where a card is visible, or drop nmep_km/lpmm_km")
+        ny, nx = self.shape
+        for request in requests:
+            planes = ((len(request.nmep_km) * len(request.thresholds) * 4 if request.nmep_km else 0)
+                      + (12 if request.lpmm_km is not None else 0))
+            need = self.members * ny * nx * 4 + planes * ny * nx
+            if need > available_bytes:
+                raise MemoryError(f"NMEP/LPMM for {request.field} need {need} device bytes; {available_bytes} are available")
+            stack = np.empty((self.members, ny, nx), np.float32)
+            for pack in frame["packs"]:
+                words = rustwx.read_ensemble_diagnostic_rows(self.renderer, pack["path"], request.field, row=0, rows=ny)
+                if words.shape != (len(pack["member_ids"]), ny, nx):
+                    raise ValueError("native diagnostic replay does not match the submitted member pack")
+                for local, member in enumerate(pack["member_ids"]):
+                    stack[self.member_positions[member]] = words[local]
+            device = cp.asarray(stack)
+            for name, array in reduce_neighbourhood(device, request, cp, member_weights=self.member_weights).items():
+                outputs[name] = cp.asnumpy(array)
+            del device, stack
+        cp.cuda.get_current_stream().synchronize()
+
     def _gpu_reference_replay(self, frame, requests, plan, *, available_bytes, array_module):
         """Keep the existing CUDA implementation only as an exact test oracle."""
         from dataclasses import replace
@@ -733,7 +884,7 @@ class NativeDiagnosticSpool:
                 outputs[f"{request.field}:thresholds"][:] = request.thresholds
             rows = min(self.tile_rows, ny)
             values = xp.empty((self.members, rows, nx), dtype=np.float32)
-            tile_request = replace(request, postage_stamp=False)
+            tile_request = without_neighbourhood(replace(request, postage_stamp=False))
             tile = prepare_product_frame({request.field: values}, (tile_request,),
                 available_bytes=available_bytes - ((values.nbytes + 511) // 512) * 512, array_module=xp,
                 member_weights=self.member_weights)
@@ -868,7 +1019,7 @@ class HeadlineDiagnosticCollector:
                  tile_rows=32, render_products=("mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti"),
                  events=None, array_module=None, member_order=None, member_metadata=(),
                  retain_member_diagnostics=False, defer_replay=False, gpu_replay=False, resume=False,
-                 columns_end_time=None):
+                 columns_end_time=None, masked_rain_counters=False, source_label=None):
         if array_module is None:
             import cupy as array_module
         self.xp, self.root, self.members = array_module, Path(root), index(members)
@@ -910,6 +1061,11 @@ class HeadlineDiagnosticCollector:
         self.ice = SavedFrameIce(self.xp)
         self.rain_initial_ticks = {}
         self.rain_relocations = []
+        self.masked_rain_counters = bool(masked_rain_counters)
+        self.rain_masks = {}
+        # The words in the source slot of every ensemble map (for example the init and member count of a hex
+        # ensemble); None keeps the renderer stamp.
+        self.source_label = source_label
         self.output_ticks = set()
         self.member_files = []
         self._lock = threading.RLock()
@@ -1038,7 +1194,16 @@ class HeadlineDiagnosticCollector:
             if tick in history and cumulative.tobytes() != history[tick].tobytes():
                 raise ValueError("resumed member precipitation differs at a retained clock")
             return history
-        if not np.isfinite(cumulative).all():
+        if self.masked_rain_counters:
+            # Cells off a limited-area mesh are nonfinite in every frame of the member and stay NaN in every rain
+            # product.  THE BREAKAGE THIS STILL PREVENTS: a counter that turns nonfinite during the run (a member
+            # blowing up), or an off-domain mask that moves, would put invalid QPF on the maps.
+            off = ~np.isfinite(cumulative)
+            mask = self.rain_masks.setdefault(key, off)
+            if mask.shape != off.shape or not np.array_equal(mask, off):
+                raise ValueError("member cumulative precipitation is nonfinite outside its static off-domain mask; "
+                                 "QPF would be invalid")
+        elif not np.isfinite(cumulative).all():
             raise ValueError("member cumulative precipitation is nonfinite; QPF would be invalid")
         if tick in history:
             if cumulative.tobytes() != history[tick].tobytes():
@@ -1446,7 +1611,7 @@ class HeadlineDiagnosticCollector:
                 renderer=self.renderer, domain=domain, keep_member_files=self.keep_member_files,
                 member_order=self.member_order, member_metadata=self.member_metadata,
                 export_coordinates=self.defer_replay,
-                gpu_replay=self.gpu_replay,
+                gpu_replay=self.gpu_replay, source_label=self.source_label,
                 tile_rows=self.tile_rows, events={name: [{"field": c.field, "units": c.units,
                     "threshold": c.threshold, "comparison": c.comparison} for c in conditions]
                     for name, conditions in self.events.items()})
@@ -1533,6 +1698,13 @@ class HeadlineDiagnosticCollector:
                     difference(((cells + 255) // 256,), (256,),
                                (get("cumulative"), get("earlier"), get(name), np.uint64(cells)))
                     diagnosed[name] = get(name)
+        mask = self.rain_masks.get(rain_key)
+        if mask is not None and mask.any():
+            # The difference kernel clamps at zero (fmaxf(0, NaN) is 0): put the off-domain mask back.
+            off = xp.asarray(mask)
+            for name in ("rain_total", "qpf_1h", "qpf_3h", "qpf_6h"):
+                if name in diagnosed:
+                    diagnosed[name][off] = np.float32(np.nan)
         if has_rain:
             diagnosed.update(self.ice.submit(rain_key, tick, fields, get("cumulative")))
         else:

@@ -116,7 +116,7 @@ fn render(request:Request,output:&Path)->Result<(),String>{
         run_slug:result.frame.run_slug.clone(),hours:BatchHourScope::Current(result.frame.storage_slot),
         product_spec:request.products.join(","),out_dir:out_dir.clone(),domain:BatchRenderDomain::NativeGrid,
         native_domain_slug:super::native_domain_slug(&identity),subtitle_spacing:request.spacing_m.and_then(super::spacing_subtitle),
-        source_label:Some(concat!("WOOF ", env!("GPUWM_ENGINE_VERSION")).into()),title_provenance:TitleProvenance::LocalImport{grid_label:super::domain_title_label(&identity)},
+        source_label:Some(crate::default_source_label()),title_provenance:TitleProvenance::LocalImport{grid_label:super::domain_title_label(&identity)},
         date_yyyymmdd:None,cycle_utc:None,source:None,output_width:width,output_height:height,limits,
         geographic_overlays:None,panel_annotations:None};
     let mut georefs=Vec::new();let mut panels=Vec::new();let mut failures=Vec::new();

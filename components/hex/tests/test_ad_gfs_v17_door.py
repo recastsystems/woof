@@ -268,3 +268,124 @@ def test_the_random_pair_reaches_every_field_of_the_window_state():
     again, _ = g.random_pair(x0, xN, 3)
     other, _ = g.random_pair(x0, xN, 4)
     assert np.array_equal(again["rho"], d["rho"]) and not np.array_equal(other["rho"], d["rho"])
+
+
+def test_adjoint_batch_fits_both_card_and_host_budgets():
+    mesh = (10242, 30720, 55)
+    base = g.need_card_mib(*mesh, 512, tangent=True)
+    host = g.host_need_mib(*mesh, 1, batch_lanes=15)
+    two = g.batch_card_extra_mib(*mesh, 2)
+    assert g.batch_card_extra_mib(*mesh, 15) == g.batch_card_extra_mib(*mesh, w.AD_TAPE_BATCH)
+    assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=two) == 2
+    assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=two - 1) == 1
+    assert g.choose_ad_batch_lanes(*mesh, 1, None, card_headroom_mib=two - 1) == 1
+    host_two = g.host_need_mib(*mesh, 1, batch_lanes=2)
+    assert g.choose_ad_batch_lanes(*mesh, 1, host_two, card_headroom_mib=30_000 - base) == 2
+    assert g.choose_ad_batch_lanes(*mesh, 1, host, card_headroom_mib=30_000 - base) == 15
+
+
+def test_adjoint_test_prints_and_admits_its_selected_batch(monkeypatch, tmp_path, capsys):
+    import argparse
+    from datetime import datetime
+    from woof.hex import ad_doors
+    from woof.hex.ad import rows
+
+    mesh = (10242, 30720, 55)
+    args = argparse.Namespace(mesh="x1.10242", out=tmp_path, steps=1, dt=1200, chunk_cols=512, card="0")
+    monkeypatch.setattr(rows, "find_mesh", lambda *a: {"mesh": args.mesh, "grid": tmp_path})
+    monkeypatch.setattr(rows, "mesh_facts", lambda *a: dict(zip(("cells", "edges", "levels"), mesh)))
+    monkeypatch.setattr(g, "resolve_case", lambda *a: {"init": tmp_path, "start_time": datetime(2024, 5, 21)})
+    monkeypatch.setattr(ad_doors, "refuse_no_local_gpu", lambda: None)
+    monkeypatch.setattr(ad_doors, "card_of", lambda a: "0")
+    monkeypatch.setattr(ad_doors, "total_mib", lambda card: 32149)
+    monkeypatch.setattr(g, "card_free_mib", lambda card: 30000)
+    monkeypatch.setattr(ad_doors, "host_available_mib", lambda: 100000)
+    monkeypatch.setenv(g.OFFLOAD_ENV, "0")
+    monkeypatch.delenv(g.FAST_AD_ENV, raising=False)
+    monkeypatch.setenv("WOOF_HEX_CARD_SHARE_MIB", "15300")
+    small = g.Run(args, "adjoint-test")
+    assert 1 <= small.ad_batch_lanes < 15 and small.need_mib <= 15300
+    assert small.price["card_free_mib"] == 15300
+    assert f"needs about {small.need_mib:,} MiB" in capsys.readouterr().out
+
+    monkeypatch.delenv("WOOF_HEX_CARD_SHARE_MIB")
+    large = g.Run(args, "adjoint-test")
+    assert large.ad_batch_lanes == 15 and small.need_mib < large.need_mib <= 30000
+    assert large.price["card_need_mib"] == large.need_mib
+    assert large.need_mib == large.price["need_tape_on_card_mib"] + large.price["ad_batch_card_extra_mib"]
+    assert f"needs about {large.need_mib:,} MiB" in capsys.readouterr().out
+
+    monkeypatch.setattr(g, "card_free_mib", lambda card: 10000)
+    admitted = []
+    monkeypatch.setattr(ad_doors, "admit_card", lambda card, need, wait: admitted.append(need))
+    waiting = g.Run(args, "adjoint-test")
+    assert waiting.ad_batch_lanes == 1 and admitted == [waiting.price["card_need_mib"]]
+
+    monkeypatch.setenv("WOOF_HEX_CARD_SHARE_MIB", "10000")
+    with pytest.raises(ad_doors.CardMemoryError, match="WOOF_HEX_CARD_SHARE_MIB"):
+        g.Run(args, "adjoint-test")
+
+
+def test_window_retries_only_unfinished_seeds_and_releases_failed_batches(monkeypatch, capsys):
+    import gc
+    from types import SimpleNamespace
+    import weakref
+
+    class OutOfMemoryError(MemoryError):
+        pass
+
+    cp = SimpleNamespace(cuda=SimpleNamespace(memory=SimpleNamespace(OutOfMemoryError=OutOfMemoryError)),
+                         asnumpy=np.asarray)
+    monkeypatch.setattr(w, "_cp", lambda: cp)
+    win = object.__new__(w.Window)
+    from woof.hex.ad.compiled.dycore import PROG_KEYS
+    win.x0 = {key: np.ones(2) for key in PROG_KEYS}
+    attempts, freed, singles = [], [], []
+    allocation = None
+
+    def reverse(batch, *, tape_batch):
+        nonlocal allocation
+        start = batch[0]["seed"]
+        attempts.append((start, len(batch), tape_batch))
+        held = np.ones(1)
+        allocation = weakref.ref(held)
+        if len(batch) > 4:
+            raise OutOfMemoryError()
+        if start >= 4 and len(batch) > 1:
+            try:
+                raise OutOfMemoryError()
+            except OutOfMemoryError as exc:
+                raise RuntimeError("Reverse callback failed") from exc
+        return list(batch)
+
+    def release():
+        gc.collect()
+        assert allocation() is None  # a retry inside the handler would still hold the allocation
+        freed.append(attempts[-1])
+
+    def single(seed):
+        assert all(np.array_equal(seed[key], np.zeros(2)) for key in PROG_KEYS)
+        singles.append(seed["seed"])
+        return seed
+
+    monkeypatch.setattr(win, "_run_ad_batch", reverse)
+    monkeypatch.setattr(win, "_release_failed_ad_batch", release)
+    monkeypatch.setattr(win, "run_ad", single)
+    seeds = [{"seed": i} for i in range(9)]
+    assert [v["seed"] for v in win.run_ad_many(seeds, tape_batch=3)] == list(range(9))
+    assert attempts == [(0, 9, 3), (0, 4, 1), (4, 4, 1), (4, 2, 1)]
+    assert freed == [(0, 9, 3), (4, 4, 1), (4, 2, 1)]
+    assert singles == list(range(4, 9))
+    assert capsys.readouterr().out.count("out of card memory") == 3
+
+    def unrelated(*args, **kwargs):
+        raise RuntimeError("unhandled kernel")
+    monkeypatch.setattr(win, "_run_ad_batch", unrelated)
+    with pytest.raises(RuntimeError, match="unhandled kernel"):
+        win.run_ad_many(seeds)
+
+    def single_oom(seed):
+        raise OutOfMemoryError("single seed")
+    monkeypatch.setattr(win, "run_ad", single_oom)
+    with pytest.raises(OutOfMemoryError, match="single seed"):
+        win.run_ad_many(seeds[:1])

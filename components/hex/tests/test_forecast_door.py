@@ -417,7 +417,6 @@ def _admission_message(verdict: door.AdmissionVerdict) -> str:
         ("--grid", "grid"),
         ("--static", "static"),
         ("--init", "init"),
-        ("--init-source", "init_source"),
         ("--hours", "hours"),
         ("--history-every-minutes", "history_every_minutes"),
         ("--out", "out"),
@@ -429,6 +428,14 @@ def test_a_missing_required_flag_is_refused_by_name(
     message = _refusal(_namespace(tmp_path, **{attribute: None}))
     assert flag in message
     assert len(message) > 80, "a refusal states the breakage, not just the flag"
+
+
+def test_a_missing_init_source_defaults_to_the_init_file(tmp_path: Path) -> None:
+    """0.7.3: --init-source was refused when absent; it is a record, and defaults to the init file's path."""
+    try:
+        door.resolve_request(_namespace(tmp_path, init_source=None), registry=_registry())
+    except door.ForecastDoorRefusal as error:
+        assert "--init-source" not in str(error)
 
 
 def test_an_unregistered_mesh_names_the_registered_ones(tmp_path: Path) -> None:
@@ -1501,3 +1508,9 @@ def test_resident_member_publishes_standard_forecast_discovery_receipt(tmp_path)
     assert receipt['history'] == [str(history)]
     assert receipt['schedule']['start_time'] == request.start_time
     assert receipt['door_seconds'] == 7.25 and receipt['status'] == 'passed'
+
+
+def test_gfs_v17_with_local_time_stepping_is_refused_by_name(tmp_path: Path) -> None:
+    # 0.7.4: the local-time-stepping driver has no gfs_v17 wiring, so the door stops before anything is built.
+    message = _refusal(_namespace(tmp_path, local_timestep=True, physics_suite="gfs_v17"))
+    assert "gfs_v17 does not run with local time stepping" in message

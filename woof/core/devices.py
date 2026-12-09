@@ -15,8 +15,8 @@ THE SURFACE
 the same ``count``/``grid``/``ids``; a grid left out runs resident on the
 first card of ``ids``.  Absent, every grid of the tree is split.  The
 parent's forcing reaches a split nest through the nest coupler's rolling
-tables, windowed per slab, and a split parent serves its nest's FORCE and
-takes its feedback through the parent's host store.
+tables, windowed per slab. Forcing reads owned slab windows. Two-way
+feedback updates the split parent's host store.
 
 ``count = 1`` (the default, and what an experiment that never mentions the
 table carries) is the one-card run, unchanged: no builder, no wrapper, no
@@ -49,21 +49,50 @@ shared clock, the joined output) except the physical link between two cards.
 WHAT IT CONTRIBUTES TO THE RESTART IDENTITY: NOTHING
 ----------------------------------------------------
 Same law as ``[tiles]`` (:func:`woof.core.streaming.identity_payload_entry`):
-the split is an execution choice whose whole claim is that it changes no
-byte, so a checkpoint written on two cards must resume on one and back again.
+the split is an execution choice outside the checkpoint identity. The
+experimental live birth route currently refuses to rebuild an already-born
+split nest from a checkpoint.
 """
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
 
 
 #: The keys a ``[devices]`` table may carry.
-DEVICE_KEYS = frozenset({"count", "grid", "ids", "transport", "domains"})
+DEVICE_KEYS = frozenset({"count", "grid", "ids", "transport", "domains", "shares"})
 
 #: The transports ``transport`` may name; see the module docstring.
 DEVICE_TRANSPORTS = ("auto", "peer", "staged", "host")
+
+
+#: Opt-in for the split nest birth, which is refused by default in 3.0.11.
+SPLIT_BIRTH_ENV = "WOOF_EXPERIMENTAL_SPLIT_BIRTH"
+
+
+def split_birth_refusal(grid_ids) -> str:
+    """Why a nest born after the start may not be split over cards (3.0.11).
+
+    THE BREAKAGE THIS PREVENTS: a nest born mid-run on a split domain does
+    not match the same nest on one card.  Measured on a 16 GB sm_120 card (ERA5 12/3/1 km
+    tree, d03 born at 300 s, strict numerics, one arm on one card and one
+    split over two slabs of the same card): the born state matched in every
+    history field, and from the first minute after the birth every interior
+    cell differed (dry mass 0.07 Pa, temperature 6e-4 K), growing to 0.1 K
+    in temperature ten minutes later; the multi-card record measured 0.30 K
+    on the south boundary row.  A nest split from the start matches one card.
+    """
+    names = ", ".join(f"d{int(gid):02d}" for gid in grid_ids)
+    return (
+        f"[devices] splits {names}, a nest born after the start (spawn): refused "
+        "in this release. A nest born on a split domain differs from the same nest "
+        "on one card (up to 0.30 K measured), so the split birth is not offered. "
+        f"Leave {names} out of [devices] domains (it is then born on one card), or "
+        "start it with the run (no spawn) to split it. "
+        f"{SPLIT_BIRTH_ENV}=1 runs the experimental split birth anyway.")
+
 
 def parse_grid(value) -> tuple[int, int] | None:
     """``"GYxGX"`` (or a two-item list) as ``(gy, gx)``; ``None`` passes."""
@@ -103,6 +132,12 @@ class DeviceOptions:
     ids: tuple[int, ...] | None = None
     transport: str = "auto"
     domains: tuple[int, ...] | None = None
+    #: EXPERIMENTAL, opt-in: relative widths of the slabs along the one split
+    #: axis, in rank order (``[2, 3]`` gives the first card two fifths of the
+    #: columns).  Absent, the axis is cut as evenly as the division allows.
+    #: For a tree whose resident grids live on the first card, a smaller first
+    #: share moves split columns off the card that also carries the parents.
+    shares: tuple[float, ...] | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.count, bool) or not isinstance(self.count, int):
@@ -140,12 +175,21 @@ class DeviceOptions:
                 raise ValueError(f"[devices] domains = {list(self.domains)} "
                                  "names a grid twice")
             object.__setattr__(self, "domains", tuple(int(v) for v in self.domains))
+        if self.shares is not None:
+            if (not isinstance(self.shares, (list, tuple)) or len(self.shares) < 2
+                    or any(isinstance(v, bool) or not isinstance(v, (int, float))
+                           or not (float(v) > 0.0) or float(v) == float("inf")
+                           for v in self.shares)):
+                raise ValueError(
+                    f"[devices] shares = {self.shares!r} must list one positive "
+                    "finite width per slab along the split axis")
+            object.__setattr__(self, "shares", tuple(float(v) for v in self.shares))
         if self.count == 1:
             # A SURFACE THAT IS OFF MUST BE EMPTY, the [tiles] and
             # [relocation] discipline.  The breakage it prevents: a table
             # inherited with grid/ids/transport set and count flipped to 1
             # somewhere else would read as a split that is not running.
-            stray = [k for k in ("grid", "ids", "domains")
+            stray = [k for k in ("grid", "ids", "domains", "shares")
                      if getattr(self, k) is not None]
             if self.transport != "auto":
                 stray.append("transport")
@@ -159,6 +203,15 @@ class DeviceOptions:
             raise ValueError(
                 f"[devices] grid = '{grid[0]}x{grid[1]}' makes "
                 f"{grid[0] * grid[1]} slabs but count = {self.count}")
+        if self.shares is not None and len(self.shares) != self.count:
+            raise ValueError(
+                f"[devices] shares = {list(self.shares)} gives {len(self.shares)} "
+                f"width(s) for count = {self.count} slabs; shares cut one axis, "
+                "so give one width per slab")
+        if self.shares is not None and grid is not None and min(grid) > 1:
+            raise ValueError(
+                f"[devices] shares cut one axis; grid = '{grid[0]}x{grid[1]}' "
+                "splits both")
         if self.ids is not None and len(self.ids) != self.count:
             raise ValueError(
                 f"[devices] ids = {list(self.ids)} names {len(self.ids)} "
@@ -211,6 +264,8 @@ class DeviceOptions:
             if self.count % gy:
                 continue
             gx = self.count // gy
+            if self.shares is not None and min(gx, gy) > 1:
+                continue
             seam = (gx - 1) * int(ny) + (gy - 1) * int(nx)
             phases = int(gx > 1) + int(gy > 1)
             key = (seam, phases)
@@ -245,6 +300,8 @@ class DeviceOptions:
             out["transport"] = self.transport
         if self.domains is not None:
             out["domains"] = list(self.domains)
+        if self.shares is not None:
+            out["shares"] = list(self.shares)
         return out
 
     def to_json(self) -> dict[str, object]:
@@ -256,6 +313,8 @@ class DeviceOptions:
                "transport": self.transport}
         if self.domains is not None:
             out["domains"] = list(self.domains)
+        if self.shares is not None:
+            out["shares"] = list(self.shares)
         return out
 
 
@@ -267,8 +326,8 @@ DEVICES_OFF = DeviceOptions()
 def identity_payload_entry(options: "DeviceOptions | None") -> dict:
     """What ``[devices]`` contributes to the restart identity: NOTHING.
 
-    See the module docstring.  A checkpoint written on two cards resumes on
-    one and back again, because the split changes no byte.
+    See the module docstring for the restriction on resuming a split nest
+    after its experimental live birth.
     """
     return {}
 
@@ -303,18 +362,17 @@ def validate_ranked_physics(cfg):
             "radiation-time state that resident slabs do not carry. "
             "Run this grid resident (leave it out of [devices] domains), "
             "or set slope_rad = 0.")
-    if int(getattr(cfg, "sf_surface_mosaic", 0) or 0) == 1:
-        raise DevicesRefused(
-            f"[devices] grid_id = {grid} sets sf_surface_mosaic = 1: the "
-            "rank factory does not build Noah's land-use tiles from LANDUSEF, "
-            "so its first Noah step would have no mosaic state. Run this "
-            "grid resident (leave it out of [devices] domains), or set "
-            "sf_surface_mosaic = 0.")
+    # sf_surface_mosaic = 1 is accepted: the rank factory
+    # (woof.core.streaming.prepared_tile_state_factory) builds each slab's
+    # land-use tiles with the initialization door's builder, and the slab
+    # gather fills them from the domain's store.
 
 
 def validate_device_road(options, tiles=None, domains=()):
     if not options.enabled:
         return
+    from woof.core.storm_scale_fast import refuse_if_split_or_streamed
+    refuse_if_split_or_streamed(road="[devices]")
     if (getattr(tiles, "enabled", False)
             or any(getattr(getattr(dc, "tiles", None), "enabled", False)
                    for dc in domains)):
@@ -349,9 +407,8 @@ def validate_tree_devices(exp):
       the nest from a full SINT of the live parent and rebuilds its domain;
       nothing rebuilds a split nest's slabs, so they would keep stepping the
       old position.
-    * a split grid that starts after the run does: its birth restore rebuilds
-      a ``[tiles]`` store domain (``_restore_streamed_child_at_start``), not
-      slabs, so the grid would come up unsplit on one card.
+    * a split grid with a delayed analysis start: this restore does not
+      rebuild the slabs. Time-triggered nests use a separate live birth.
     * a split parent with a resident nest: the nest coupler serves a resident
       nest from its parent's resident device arrays, and a split parent has
       none (its arrays are host store arrays).  MEASURED on the SF tree with
@@ -361,6 +418,8 @@ def validate_tree_devices(exp):
     options = getattr(exp, "devices", DEVICES_OFF)
     if not options.enabled:
         return ()
+    from woof.core.storm_scale_fast import refuse_if_split_or_streamed
+    refuse_if_split_or_streamed(road="[devices]")
     domains = tuple(exp.domains)
     split = options.split_grid_ids(dc.grid_id for dc in domains)
     for dc in domains:
@@ -374,6 +433,36 @@ def validate_tree_devices(exp):
             "re-initialized from a full SINT of its live parent and its domain "
             "rebuilt at each move, and nothing rebuilds a split grid's slabs, so "
             "they would keep stepping the old position")
+    spawned = {int(dc.grid_id): dc for dc in domains
+               if int(dc.grid_id) in split and getattr(dc, "spawn", None) is not None}
+    if spawned and os.environ.get(SPLIT_BIRTH_ENV) != "1":
+        raise DevicesRefused(split_birth_refusal(sorted(spawned)))
+    for gid, dc in spawned.items():
+        prefix = f"[devices] experimental spawn for d{gid:02d}"
+        parent = next(candidate for candidate in domains
+                      if int(candidate.grid_id) == int(dc.parent_id))
+        if options.domains is None or gid not in options.domains:
+            raise DevicesRefused(
+                f"{prefix} requires explicit selection in [devices] domains")
+        if dc.spawn.trigger != "time" or getattr(dc, "retire", None) is not None:
+            raise DevicesRefused(f"{prefix} supports a single time-triggered birth")
+        if dc.parent_id in split or getattr(parent, "spawn", None) is not None:
+            raise DevicesRefused(
+                f"{prefix} needs an established resident parent d{dc.parent_id:02d} "
+                "to supply live donors")
+        if any(candidate.parent_id == gid for candidate in domains):
+            raise DevicesRefused(f"{prefix} requires a leaf nest")
+        if int(exp.feedback) != 0:
+            raise DevicesRefused(f"{prefix} requires one-way nesting (feedback = 0)")
+        cfg = dc.run
+        if cfg.mp_physics != parent.run.mp_physics:
+            raise DevicesRefused(f"{prefix} needs the parent's microphysics scheme "
+                                 "for live donor reconstruction on every card")
+        if cfg.ifire or cfg.chem_sets:
+            raise DevicesRefused(f"{prefix} cannot initialize fire or chemistry owners")
+        from woof.core.streaming import _periodic_axes
+        if any(_periodic_axes(cfg)):
+            raise DevicesRefused(f"{prefix} requires nonperiodic slab windows")
     resident_under_split = [int(dc.grid_id) for dc in domains
                             if int(dc.parent_id) in split
                             and int(dc.grid_id) not in split]
@@ -387,7 +476,7 @@ def validate_tree_devices(exp):
     start = getattr(exp, "start_time", None)
     timing = getattr(exp, "domain_start_time", None)
     if timing is not None:
-        late = [gid for gid in split if timing(gid) != start]
+        late = [gid for gid in split if gid not in spawned and timing(gid) != start]
         if late:
             raise DevicesRefused(
                 f"[devices] splits grid(s) {late} that start after the run does: "

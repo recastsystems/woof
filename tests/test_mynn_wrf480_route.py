@@ -39,9 +39,13 @@ def test_default_and_471_doors_do_not_select_480():
     ("bl_mynn_edmf", 0), ("bl_mynn_cloudpdf", 1), ("bl_mynn_closure", 2.5),
     ("bl_mynn_mixlength", 2), ("tke_budget", 1), ("bl_mynn_output", 1),
 ])
-def test_wrf480_refuses_unqualified_settings(key, value):
-    with pytest.raises(ConfigurationRefused, match="wrf_480"):
-        validate_run_config(config(bl_mynn_version="wrf_480", **{key: value}))
+def test_wrf480_runs_settings_not_yet_replayed_with_one_line(key, value, capsys):
+    # Each option reaches the transcribed 4.8.0 driver; only the default identity
+    # has a native 4.8.0 replay, which is a note, not a refusal (refusal audit 3 Dec 2026).
+    import woof.config as C
+    C._UNMEASURED_NOTED.clear()
+    validate_run_config(config(bl_mynn_version="wrf_480", **{key: value}))
+    assert "wrf_480" in capsys.readouterr().err
 
 
 def test_wrf480_refuses_mixscalars_key():
@@ -51,9 +55,17 @@ def test_wrf480_refuses_mixscalars_key():
                                    bl_mynn_mixscalars=1))
 
 
-def test_wrf480_refuses_aerosol_microphysics_until_staged():
-    with pytest.raises(ConfigurationRefused, match="aerosol"):
-        validate_run_config(config(bl_mynn_version="wrf_480", mp_physics=28))
+def test_wrf480_with_aerosol_microphysics_runs_with_mixing_off(capsys):
+    # HRRR/RRFS Thompson aerosol-aware with 4.8.0 MYNN at woof's default
+    # bl_mynn_mixaerosols=0: WRF 4.8.0's own branch with aerosol mixing off.
+    import woof.config as C
+    C._UNMEASURED_NOTED.clear()
+    validate_run_config(config(bl_mynn_version="wrf_480", mp_physics=28))
+    assert "does not mix qnwfa/qnifa" in capsys.readouterr().err
+    # Mixing them is still refused: the engine does not stage them into the 4.8.0 column.
+    with pytest.raises(ConfigurationRefused, match="wrf_480"):
+        validate_run_config(config(bl_mynn_version="wrf_480", mp_physics=28,
+                                   bl_mynn_mixaerosols=1))
 
 
 def test_selector_comment_carries_wrf480():

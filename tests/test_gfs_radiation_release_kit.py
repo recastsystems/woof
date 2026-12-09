@@ -12,7 +12,7 @@ from woof.core import gfs_radiation_fix as grf
 
 # Re-pinned at the GFS v17 fold (1 Dec 2026): record_module beside the compile (kernel manifest) moved the
 # file; the radiation twin is re-pinned to the same bytes (woof/ad/gfs_v17/radiation/twin.py).
-PINNED_GFS_RADIATION_PY_SHA256 = "024764cec553e65c368176f959fe953752243c5e8b5fb362eaca3455bc4d3594"
+PINNED_GFS_RADIATION_PY_SHA256 = "b1d3eb808b36c59eed1291bf624e3df1ec86a64e14fb2cf723a90b17518104d6"
 
 
 def _sha256(path: Path) -> str:

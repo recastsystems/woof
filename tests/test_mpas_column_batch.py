@@ -187,13 +187,25 @@ def test_positive_bldt_keeps_the_raw_ysu_retention_on():
     assert physics_retains_ysu_output(cfg)
 
 
-@pytest.mark.parametrize('seconds', [130.0])
-def test_incommensurate_or_nonpositive_cadences_refuse(seconds):
+@pytest.mark.parametrize('seconds', [0.0, -120.0])
+def test_nonpositive_cadences_refuse(seconds):
     with pytest.raises(ValueError):
         mcb.resolve_column_batch_cadences(
             dt=120.0, radiation_seconds=seconds,
             surface_pbl_seconds=120.0, cumulus_seconds=None,
             cumulus_scheme=None)
+
+
+@pytest.mark.parametrize('dt, seconds, steps', [(120.0, 130.0, 1), (720.0, 1800.0, 3),
+                                                (108.0, 1800.0, 17)])
+def test_an_incommensurate_cadence_runs_at_the_wrf_nint_step(dt, seconds, steps, capsys):
+    # Refusal audit, 3 Dec 2026: MPAS-A's own dt 720 s with 1800 s radiation starts.
+    resolved = mcb.resolve_column_batch_cadences(
+        dt=dt, radiation_seconds=seconds, surface_pbl_seconds=dt,
+        cumulus_seconds=None, cumulus_scheme=None)
+    assert resolved["stepra"] == steps
+    assert resolved["radt_minutes"] == steps * dt / 60.0
+    assert "not a multiple of dt" in capsys.readouterr().err
 
 
 def test_gf_refuses_any_cadence_but_the_model_step():

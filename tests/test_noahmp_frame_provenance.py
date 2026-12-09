@@ -1270,3 +1270,100 @@ def test_existing_estimator_inventories_match_the_baseline(lsm, mp, monkeypatch)
         row.update(frames=pf.kernel_local_frame_bytes(exp), estimate=as_dict,
                    alloc=estimate.alloc_estimate_bytes, peak=estimate.peak_envelope_bytes)
         assert snapshot(row) == fixture["full_estimate_sha256"][key], row
+
+
+# ---------------------------------------------------------------------------
+# WOOF_REGIONAL_FAST_LIBM (and so GPUWM_FWD_SPEED / WOOF_FWD_SPEED_ALL)
+# compiles other sources for the same Noah-MP units.  Until 3.0.14 those
+# images had no reading, so every Noah-MP run with the switch was priced at
+# the assumed frame bound (65,136 B a thread): a 200 x 160 x 49 3 km domain
+# reserved 17.08 GiB of free card memory instead of 2.09 and was refused on
+# a 24 GB and a 16 GB card although the run fits either.
+# ---------------------------------------------------------------------------
+
+#: An RTX 4090 as the estimator sees it, on the compile platform its
+#: fast-libm row was read on.
+RTX_4090_FAST_ROW_PROFILE = replace(
+    pf.MEASURED_LOCAL_MEMORY_PROFILE, name="NVIDIA GeForce RTX 4090",
+    multiprocessor_count=128, compile_platform=("89", "13.4.92"))
+
+
+def _fast_numerics(monkeypatch):
+    """Fast numerics, as a plain `woof go` runs, with every fast-libm switch
+    unset; the battery's conftest names strict, which refuses the switches."""
+    from woof import numerics
+    for name in ("WOOF_REGIONAL_FAST_LIBM", "GPUWM_FWD_SPEED", "WOOF_FWD_SPEED_ALL",
+                 "GPUWM_WRF_EXACT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GPUWM_NUMERICS", "fast")
+    monkeypatch.setattr(numerics, "_mode", None)
+
+
+def _paper_shape_noahmp():
+    """The 600 km 3 km domain (200 x 160 x 49) with Noah-MP, Thompson, YSU
+    and the legacy RRTMG pair, as `woof domain` writes it."""
+    return experiment(lsm=4, nx=200, ny=160, nz=49, dt=15., mp_physics=8,
+                      ra_physics=0, ra_lw_physics=4, ra_sw_physics=4)
+
+
+def test_fast_libm_rows_describe_the_fast_images():
+    rows = kfr.NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS
+    assert {row.platform_key for row in rows} >= {("89", "13.4.92"), ("120", "13.4.92")}
+    fast = prov.unit_identities(fast_libm=True)
+    ordinary = prov.unit_identities(fast_libm=False)
+    assert fast != ordinary, "the fast-libm units compile the ordinary sources"
+    for row in rows:
+        assert prov.stale_units(row, fast) == [], (
+            f"the fast-libm row for sm_{row.compute_capability} / NVRTC "
+            f"{row.nvrtc_build} no longer describes the fast images; re-read it "
+            "with `python tools/measure_noahmp_frames.py measure --fast-libm`")
+        # A fast row can never price an ordinary run, nor an ordinary row a fast one.
+        assert prov.stale_units(row, ordinary)
+    for row in kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS:
+        assert prov.stale_units(row, fast)
+
+
+def test_switch_off_pricing_reads_only_the_ordinary_rows(monkeypatch):
+    _fast_numerics(monkeypatch)
+    assert prov.recordings_for() is kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS
+    basis = prov.frame_basis_for_profile(RTX_4090_FAST_ROW_PROFILE)
+    assert not basis.fast_libm and not basis.assumed_bound
+    assert all(any(row is ordinary for ordinary in kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS)
+               for row in basis.ceiling_over)
+    assert basis.sentence().startswith("Noah-MP local frames priced from the ceiling")
+
+
+@pytest.mark.parametrize("switch", ["WOOF_REGIONAL_FAST_LIBM", "GPUWM_FWD_SPEED",
+                                    "WOOF_FWD_SPEED_ALL"])
+def test_fast_libm_admission_of_a_3km_noahmp_domain_is_its_reading(monkeypatch, switch):
+    """The admission price with the switch is the price of what the run
+    allocates: the fast images' frames (456 B at most, inside the 1 KiB
+    default stack, so the driver reserves nothing more), and the whole plan
+    within 5 % of the same run without the switch -- the difference is the
+    switch's own reuse planes (2.6 % here under GPUWM_FWD_SPEED).  On a card whose platform was not read the
+    ceiling over the fast rows prices it the same way."""
+    exp = _paper_shape_noahmp()
+    _fast_numerics(monkeypatch)
+    off = {}
+    for label, profile in (("read", RTX_4090_FAST_ROW_PROFILE),
+                           ("unread", replace(RTX_4090_FAST_ROW_PROFILE,
+                                              compile_platform=SYNTHETIC_PLATFORM))):
+        off[label] = (pf.non_pool_device_bytes(exp, profile=profile),
+                      pf.estimate_experiment(exp, profile=profile).alloc_estimate_bytes)
+    monkeypatch.setenv(switch, "1")
+    for label, profile in (("read", RTX_4090_FAST_ROW_PROFILE),
+                           ("unread", replace(RTX_4090_FAST_ROW_PROFILE,
+                                              compile_platform=SYNTHETIC_PLATFORM))):
+        basis = prov.frame_basis_for_profile(profile)
+        assert basis.fast_libm and not basis.assumed_bound, basis.sentence()
+        assert basis.measured == (label == "read"), basis.sentence()
+        assert max(basis.frames.values()) <= profile.default_stack_limit_bytes
+        non_pool = pf.non_pool_device_bytes(exp, profile=profile)
+        alloc = pf.estimate_experiment(exp, profile=profile).alloc_estimate_bytes
+        assert non_pool == off[label][0], (
+            f"{switch}=1 reserves {(non_pool - off[label][0]) / GIB:.2f} GiB more "
+            f"device memory outside the pool on a {label} platform than the "
+            "same run without it, for kernels whose frames read the same")
+        assert off[label][1] <= alloc <= 1.05 * off[label][1], (
+            f"{switch}=1 prices {alloc / GIB:.2f} GiB against "
+            f"{off[label][1] / GIB:.2f} GiB without it")

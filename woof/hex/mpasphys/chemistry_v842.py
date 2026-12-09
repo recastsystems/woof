@@ -122,6 +122,9 @@ class SuiteChemistry:
         # attach binds the emission/boundary update to model time since the provider's start; a restart's
         # dycore clock counts from the case start too (the carried time_seconds), so the update is the same.
         runtime.provider_receipt = chem_emissions.attach(SimpleNamespace(chemistry=runtime), host)
+        if getattr(getattr(self, 'dycore', None), 'regional_v841', None) is not None:
+            from ..chem_transport import mark_zero_inflow
+            mark_zero_inflow(self.dycore)
         if (runtime.restart_provider_receipt is not None
                 and runtime.restart_provider_receipt != runtime.provider_receipt):
             raise ValueError('chemistry restart source-file identity differs')

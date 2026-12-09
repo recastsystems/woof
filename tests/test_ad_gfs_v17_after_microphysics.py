@@ -26,6 +26,36 @@ from woof.core import gfs_v17_bind as B
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _exact_snow_fraction_weights(snow0, ice0, graupel0, rain0, rainc, warm, rainmin):
+    """(d s / d shared, d s / d liquid) of the snow fraction s = N / D per column, in exact rational arithmetic at
+    the given binary64 inputs (the forward's active test ``total > rainmin`` is the binary64 sum, as it runs).
+    Shared inputs are snow0, ice0, graupel0 and, when cold, rainc; liquid ones are rain0 and, when warm, rainc."""
+    from fractions import Fraction as Fr
+    ws, wd = [], []
+    for c in range(len(rain0)):
+        total = ((((snow0[c] + ice0[c]) + graupel0[c]) + rain0[c]) + rainc[c])
+        if not total > rainmin:
+            ws.append(0.0)
+            wd.append(0.0)
+            continue
+        frozen = Fr(float(snow0[c])) + Fr(float(ice0[c])) + Fr(float(graupel0[c]))
+        liq = Fr(float(rain0[c])) + (Fr(float(rainc[c])) if warm[c] else 0)
+        num = frozen + (0 if warm[c] else Fr(float(rainc[c])))
+        d2 = (num + liq) ** 2
+        ws.append(_as_float(liq / d2))
+        wd.append(_as_float(-num / d2))
+    return np.array(ws), np.array(wd)
+
+
+def _as_float(x) -> float:
+    """A rational as a binary64, +-inf where it is beyond the largest finite one (a subnormal total's 1 / total)."""
+    import math
+    try:
+        return float(x)
+    except OverflowError:
+        return math.inf if x > 0 else -math.inf
+
+
 # ------------------------------------------------------------------------------------------------- no card needed
 def test_generated_kernels_name_the_forward_they_were_made_from():
     manifest = json.loads((AM.GENERATED / "MANIFEST.json").read_text())
@@ -101,7 +131,20 @@ def test_the_counted_rewrites_still_find_their_words_in_the_forward():
     spec.loader.exec_module(gen)
     text = gen.derivative_copy()
     assert "q[(long long)c * levs * ncol + ik]" in text and "q[c][ik]" not in text
+    sr_call = (
+        "        double _ad_frozen = __dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]));\n"
+        "        double sr_out = gfs_snow_ratio(_ad_frozen, rain0[i], rainc[i], tsfc[i], rainmin);"
+    )
+    assert text.count(sr_call) == 1
     assert "gfs_interface_tke" not in text
+    sr_gen_call = (
+        "        ad_t _ad_frozen = __dadd_rn((__dadd_rn((snow0[i]),(ice0[i]))),(graupel0[i]));\n"
+        "        ad_t sr_out = gfs_snow_ratio(_ad_frozen, rain0[i], rainc[i], tsfc[i], rainmin);"
+    )
+    for mode in ("tl", "ad"):
+        gen_src = (AM.GENERATED / f"gfs_mp_post_{mode}.cu").read_text(encoding="utf-8")
+        assert gen_src.count(sr_gen_call) == 1
+        assert gen_src.count(gen.SR_GENERATED_RULE) == 1
 
 
 # ------------------------------------------------------------------------------------------------------ on a card
@@ -423,3 +466,262 @@ def test_the_registered_names_pass_the_slot_gate_on_the_bound_calls(reflectivity
     if reflectivity:
         # the merge ran and its derivative was read: the reflectivity answers the convective rain somewhere
         assert any(p["input"] == n["rainc"] and p["output"] == n["refl_10cm"] and "best" in p for p in rows[0]["pairs"])
+
+
+@pytest.mark.gpu
+def test_frozen_convective_rain_snow_fraction_has_no_cotangent_interference():
+    """THE BREAKAGE THIS PREVENTS: GFS_MP_generic_post's snow-fraction quotient reads snow0+ice0+graupel0 (and, when
+    tsfc < 273.15 K, rainc) in both numerator and denominator.  Naively differentiating num / total splits each shared
+    input across +1/total and -s/total, which (a) corrupts downstream rainc cotangents by O(ulp(gy_sr/rainc)) on pure
+    frozen columns (measured 182.54x independent-pair floor at 120 km step 1 col 53) while matched squares stay blind
+    because d(srflag) == 0, and (b) breaks TL/AD transpose on near-one snow fractions (0 < rain0 << rainc) and mixed
+    directions (d_rain0 << d_rainc).  The generated gfs_snow_ratio rule uses identical (1 - s)/total and -s/total
+    weights in TL and AD while preserving the exact forward binary64 primal."""
+    cp = _card(pytest.importorskip("cupy"))
+    from woof.ad.gfs_v17.pool import DerivPool
+
+    tw = AM.AfterMicrophysics()
+    n = B.local_to_standard("GFS_MP_generic_post")
+    # 1. Direct kernel check across 10 targeted columns covering pure-frozen, near-one, warm boundary, mixed-direction,
+    #    and control regimes.
+    ncol, levs, nncl, nb = 10, 4, 2, 2
+    rc_s1 = 3.882866807123821e-05
+    rc_s2 = 4.1550285410099465e-05
+    one_ulp_s1 = float(np.nextafter(rc_s1, np.inf) - rc_s1)
+    # Cols:
+    # 0: 120 km step-1 col 53 (cold, rainc only)
+    # 1: 120 km step-2 col 53 (cold, rainc only)
+    # 2: cold tiny rainc=1e-10 only
+    # 3: cold near-one (rainc=1e-10, rain0=1e-18)
+    # 4: cold step-1 col 53 rainc + 1 ULP liquid rain0
+    # 5: warm boundary tsfc==273.15 K, near-one (snow0=1e-10, rain0=1e-18)
+    # 6: cold mixed-direction (rainc=1e-10, rain0=1e-28 -> primal s==1.0)
+    # 7: cold mixed frozen species (rainc, snow0, ice0, graupel0 > 0; rain0 == 0)
+    # 8: warm control (tsfc=275 K, rainc + rain0)
+    # 9: cold mixed liquid+frozen control
+    rainc_v = np.array([rc_s1, rc_s2, 1e-10, 1e-10, rc_s1, 0.0, 1e-10, 1e-8, 1e-5, 2e-4], np.float64)
+    rain0_v = np.array([0.0, 0.0, 0.0, 1e-18, one_ulp_s1, 1e-18, 1e-28, 0.0, 5e-5, 1e-4], np.float64)
+    snow0_v = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 1e-10, 0.0, 1e-8, 0.0, 5e-5], np.float64)
+    ice0_v = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1e-8, 0.0, 1e-5], np.float64)
+    graupel0_v = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1e-8, 0.0, 2e-5], np.float64)
+    rain1_v = rain0_v + snow0_v + ice0_v + graupel0_v
+    tsfc_v = np.array([272.2819886190545, 272.2798172450106, 270.0, 270.0, 272.2819886190545,
+                       273.15, 270.0, 270.0, 275.0, 272.0], np.float64)
+    z1 = lambda: cp.zeros(ncol, cp.float64)
+    values = {
+        "rainc": cp.asarray(rainc_v), "rain1": cp.asarray(rain1_v), "rain0": cp.asarray(rain0_v),
+        "snow0": cp.asarray(snow0_v), "ice0": cp.asarray(ice0_v), "graupel0": cp.asarray(graupel0_v),
+        "tsfc": cp.asarray(tsfc_v), "t2m": cp.full(ncol, 272.5, cp.float64),
+        "dpt2m": cp.full(ncol, 270.0, cp.float64), "u10m": cp.full(ncol, 3.0, cp.float64),
+        "v10m": cp.full(ncol, -2.0, cp.float64), "lsmask": cp.ones(ncol, cp.float64),
+        "prsl": cp.full(ncol, 100000.0, cp.float64), "del": cp.full((levs, ncol), 1000.0, cp.float64),
+        "q": cp.full((1 + nncl, levs, ncol), 1e-3, cp.float64), "phil": cp.zeros((levs, ncol), cp.float64),
+        "gt0": cp.zeros((levs, ncol), cp.float64), "htop": cp.zeros(ncol, cp.int32),
+        "refl_10cm": cp.zeros((levs, ncol), cp.float64),
+        "rain": z1(), "tprcp": z1(), "ice": z1(), "snow": z1(), "graupel": z1(), "srflag": z1(), "pwat": z1(),
+        "prv": cp.zeros((len(mp_post.PRV), ncol), cp.float64),
+        "acc": cp.zeros((len(mp_post.ACC), ncol), cp.float64),
+        "buckets": cp.zeros((2 * nb, ncol), cp.float64),
+    }
+    scalars = {"ncol": ncol, "levs": levs, "nncl": nncl, "nbuckets": nb,
+               "dtp": 720.0, "dtf": 720.0, "frain": 1.0, "rainmin": 1e-13,
+               "con_g": 9.80665, "con_t0c": 273.15}
+    grid, block = tw._grid(ncol)
+
+    rng = np.random.default_rng(123)
+    gy_sr = 1.3019946523578145
+    y = {
+        "srflag": cp.full(ncol, gy_sr, cp.float64),
+        "acc": cp.asarray(rng.standard_normal(values["acc"].shape)),
+        "buckets": cp.asarray(rng.standard_normal(values["buckets"].shape)),
+        "prv": cp.asarray(rng.standard_normal(values["prv"].shape)),
+        "rain": cp.asarray(rng.standard_normal(ncol)),
+        "tprcp": cp.asarray(rng.standard_normal(ncol)),
+        "ice": cp.asarray(rng.standard_normal(ncol)),
+        "snow": cp.asarray(rng.standard_normal(ncol)),
+        "graupel": cp.asarray(rng.standard_normal(ncol)),
+        "pwat": cp.asarray(rng.standard_normal(ncol)),
+    }
+    outs, _ = tw._dk().tangent(AM.K_POST, grid, block, values, {}, scalars)
+    sr_primal = outs["srflag"].get()
+    # Independent exact IEEE-754 reference for primal srflag and branch-aware coefficients on all 10 columns.
+    warm_mask = tsfc_v >= 273.15
+    frz_ref = (snow0_v + ice0_v) + graupel0_v
+    tot_ref = (frz_ref + rain0_v) + rainc_v
+    num_ref = frz_ref + np.where(warm_mask, 0.0, rainc_v)
+    sr_ref = np.where(tot_ref > 1e-13, num_ref / tot_ref, 0.0)
+    assert np.array_equal(sr_primal, sr_ref), (sr_primal, sr_ref)
+    for c in (0, 1, 2, 6, 7):
+        assert sr_primal[c] == 1.0, (c, sr_primal[c])
+    for c in (3, 4, 5, 9):
+        assert 0.0 < sr_primal[c] < 1.0, (c, sr_primal[c])
+    assert sr_primal[8] == 0.0
+
+    g_all = tw._adjoint(AM.K_POST, values, y, scalars, ncol)
+    g_nosr = tw._adjoint(AM.K_POST, values, {k: v for k, v in y.items() if k != "srflag"}, scalars, ncol)
+    g_only_sr = tw._adjoint(AM.K_POST, values, {"srflag": y["srflag"]}, scalars, ncol)
+
+    # The coefficients, computed independently of the kernel's formula: the exact derivative of N / D at the binary64
+    # inputs in rational arithmetic (N = frozen [+ rainc when cold], D = N + liquid, liquid = rain0 [+ rainc when
+    # warm]): d s / d shared = liquid / D**2, d s / d liquid = -N / D**2.  A rule that rounds 1 - s to 0 on a
+    # near-one column (cols 3, 4, 5, 6) or zeroes either coefficient fails against these.
+    w_shared_ref, w_denom_ref = _exact_snow_fraction_weights(
+        snow0_v, ice0_v, graupel0_v, rain0_v, rainc_v, warm_mask, 1e-13)
+    liquid_zero = (0, 1, 2, 7)               # no liquid at all: the shared inputs' srflag derivative is exactly 0
+    assert all(w_shared_ref[c] == 0.0 for c in liquid_zero) and w_shared_ref[6] > 0.0
+    for key in ("rainc", "snow0", "ice0", "graupel0", "rain0"):
+        _, douts = tw._dk().tangent(AM.K_POST, grid, block, values, {key: cp.ones(ncol, cp.float64)}, scalars)
+        tl_sr = (douts["srflag"] * y["srflag"]).get()
+        ad_sr = g_only_sr[key].get()
+        if key == "rain0":
+            want_sr = gy_sr * w_denom_ref
+        elif key == "rainc":
+            want_sr = gy_sr * np.where(warm_mask, w_denom_ref, w_shared_ref)
+        else:
+            want_sr = gy_sr * w_shared_ref
+        # TL and AD each match the exact coefficient to a few roundings, relative to the coefficient itself, on every
+        # column (prevents silent zeroing or a rounded-away direction on the near-one cols 3-6).
+        ref_tol = 1.0e-14 * np.abs(want_sr)
+        assert np.all(np.abs(tl_sr - want_sr) <= ref_tol), (key, tl_sr, want_sr)
+        assert np.all(np.abs(ad_sr - want_sr) <= ref_tol), (key, ad_sr, want_sr)
+        assert np.all(np.abs(tl_sr - ad_sr) <= ref_tol), (key, tl_sr, ad_sr, np.abs(tl_sr - ad_sr))
+        # On columns with no liquid (0, 1, 2, 7), shared inputs have exact 0 srflag derivative & 0 joint interference;
+        # liquid rain0 retains full -gy_sr / total sensitivity.
+        if key == "rain0":
+            for c in (0, 1, 2, 6, 7):
+                tot = float(rainc_v[c] + snow0_v[c] + ice0_v[c] + graupel0_v[c] + rain0_v[c])
+                want = -gy_sr / tot
+                assert abs(ad_sr[c] - want) <= 4.0e-15 * abs(want), (c, ad_sr[c], want)
+        else:
+            for c in liquid_zero:
+                assert float(douts["srflag"][c]) == 0.0 and ad_sr[c] == 0.0, (key, c, float(douts["srflag"][c]), ad_sr[c])
+                assert float(abs(g_all[key][c] - (g_nosr[key][c] + g_only_sr[key][c]))) == 0.0, (key, c)
+        # Joint TL vs AD across ALL 10 columns matches at binary64 rounding floor.
+        tl_dot = cp.zeros(ncol, cp.float64)
+        for out_k, w_out in y.items():
+            tl_dot += (douts[out_k] * w_out).reshape(-1, ncol).sum(axis=0)
+        tl_v, ad_v = tl_dot.get(), g_all[key].get()
+        tot_tol = 2.0e-14 * np.maximum(1.0, np.abs(tl_v))
+        assert np.all(np.abs(tl_v - ad_v) <= tot_tol), (key, np.abs(tl_v - ad_v), tot_tol)
+
+    # Mixed-direction test on col 6 (cold rainc=1e-10, rain0=1e-28, d_rainc=1, d_rain0=1e-17): the primal s rounds
+    # to 1.0, yet the exact derivative keeps BOTH terms: rainc's liquid / D**2 (about +1e-8) and rain0's -N / D**2
+    # times 1e-17 (about -1e-7).  A rule built on 1 - s loses the first (it reads -1e-7, 10 % off).
+    d_mix = {"rainc": cp.zeros(ncol, cp.float64), "rain0": cp.zeros(ncol, cp.float64)}
+    d_mix["rainc"][6] = 1.0
+    d_mix["rain0"][6] = 1.0e-17
+    _, douts_mix = tw._dk().tangent(AM.K_POST, grid, block, values, d_mix, scalars)
+    tl_mix = float(douts_mix["srflag"][6] * y["srflag"][6])
+    ad_mix = float(g_only_sr["rainc"][6] * 1.0 + g_only_sr["rain0"][6] * 1.0e-17)
+    want_mix = gy_sr * (w_shared_ref[6] * 1.0 + w_denom_ref[6] * 1.0e-17)
+    assert want_mix < -1.1e-7 and want_mix > -1.2e-7, want_mix
+    assert abs(tl_mix - want_mix) <= 1.0e-14 * abs(want_mix), (tl_mix, ad_mix, want_mix)
+    assert abs(ad_mix - want_mix) <= 1.0e-14 * abs(want_mix), (tl_mix, ad_mix, want_mix)
+    assert abs(tl_mix - ad_mix) <= 1.0e-14 * abs(want_mix), (tl_mix, ad_mix)
+
+    # 2. Full AfterMicrophysics twin per-column independent-pair check seeding BOTH pool rainc AND surface outputs.
+    ncol_tw = 6
+    f, _ = _pool(cp, ncol=ncol_tw)
+    f[n["rainc"]] = cp.array([rc_s1, rc_s2, 1e-10, 1e-8, 1e-5, 2e-4], cp.float64)
+    f[n["tsfc"]] = cp.array([272.2819886190545, 272.2798172450106, 270.0, 270.0, 275.0, 272.0], cp.float64)
+    sfc = {
+        "rain_precip": cp.array([0.0, 0.0, 0.0, 0.0, 0.05, 0.2], cp.float64),
+        "ice_liquid_equiv_precip": cp.array([0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.01], cp.float64),
+        "snow_liquid_equiv_precip": cp.array([0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.05], cp.float64),
+        "graupel_liquid_equiv_precip": cp.array([0.0, 0.0, 0.0, 1.0e-5, 0.0, 0.02], cp.float64),
+        "frozen_fraction": cp.array([1.0, 1.0, 1.0, 1.0, 0.0, 0.4], cp.float64),
+    }
+    _, snap = _run(cp, f, sfc, kdt=1, dt=720.0)
+    am = tw._amounts(snap)
+    # Confirm reconstructed liquid rain0 is exact 0 on pure-frozen cols 0..3 and positive on warm/mixed cols 4..5.
+    assert np.all(am["rain0"].get()[:4] == 0.0) and np.all(am["rain0"].get()[4:] > 0.0)
+    dpool = {n["rainc"]: cp.asarray(rng.standard_normal(ncol_tw))}
+    dsfc = {k: cp.asarray(rng.standard_normal(ncol_tw)) for k in AM.SURFACE}
+    d = _tl(cp, snap, dpool, dsfc)
+    w = DerivPool(snap["shapes"])
+    for std in list(d):
+        w(std)[...] = cp.asarray(rng.standard_normal(d[std].shape))
+    w(n["srflag"])[...] = gy_sr
+    lhs_col = np.zeros(ncol_tw, np.float64)
+    for k in d:
+        lhs_col += (w[k] * d[k]).reshape(-1, ncol_tw).sum(axis=0).get()
+    a = w.copy()
+    asfc = tw.ad(snap, a)
+    rhs_col = (a[n["rainc"]] * dpool[n["rainc"]]).get()
+    for k in AM.SURFACE:
+        rhs_col += (asfc[k] * dsfc[k]).get()
+    col_tol = 4.0e-14 * np.maximum(1.0, np.abs(lhs_col))
+    assert np.all(np.abs(lhs_col - rhs_col) <= col_tol), (lhs_col, rhs_col, np.abs(lhs_col - rhs_col))
+
+
+def _post_values(cp, rainc, rain0, snow0, ice0, graupel0, tsfc, rainmin=1e-13, levs=4, nncl=2, nb=2):
+    """The GFS_MP_generic_post kernel's arguments for the given per-column amounts (all other fields plain)."""
+    ncol = len(rainc)
+    z1 = lambda: cp.zeros(ncol, cp.float64)
+    a = lambda v: cp.asarray(np.asarray(v, np.float64))
+    values = {
+        "rainc": a(rainc), "rain1": a(np.asarray(rain0) + snow0 + ice0 + graupel0), "rain0": a(rain0),
+        "snow0": a(snow0), "ice0": a(ice0), "graupel0": a(graupel0), "tsfc": a(tsfc),
+        "t2m": cp.full(ncol, 272.5, cp.float64), "dpt2m": cp.full(ncol, 270.0, cp.float64),
+        "u10m": cp.full(ncol, 3.0, cp.float64), "v10m": cp.full(ncol, -2.0, cp.float64),
+        "lsmask": cp.ones(ncol, cp.float64), "prsl": cp.full(ncol, 100000.0, cp.float64),
+        "del": cp.full((levs, ncol), 1000.0, cp.float64), "q": cp.full((1 + nncl, levs, ncol), 1e-3, cp.float64),
+        "phil": cp.zeros((levs, ncol), cp.float64), "gt0": cp.zeros((levs, ncol), cp.float64),
+        "htop": cp.zeros(ncol, cp.int32), "refl_10cm": cp.zeros((levs, ncol), cp.float64),
+        "rain": z1(), "tprcp": z1(), "ice": z1(), "snow": z1(), "graupel": z1(), "srflag": z1(), "pwat": z1(),
+        "prv": cp.zeros((len(mp_post.PRV), ncol), cp.float64), "acc": cp.zeros((len(mp_post.ACC), ncol), cp.float64),
+        "buckets": cp.zeros((2 * nb, ncol), cp.float64),
+    }
+    scalars = {"ncol": ncol, "levs": levs, "nncl": nncl, "nbuckets": nb, "dtp": 720.0, "dtf": 720.0, "frain": 1.0,
+               "rainmin": rainmin, "con_g": 9.80665, "con_t0c": 273.15}
+    return values, scalars
+
+
+@pytest.mark.gpu
+def test_a_zero_cutoff_with_a_subnormal_total_gives_a_finite_snow_fraction_derivative():
+    """THE BREAKAGE THIS PREVENTS: with ``rainmin <= 0`` a column whose only precipitation is a subnormal amount is
+    active, and the snow fraction's coefficients (about 1 / total) overflow: the derivative went to inf, and to NaN
+    for a zero direction (0 * inf).  Such a derivative is not representable; the rule gives 0 for that column in both
+    modes, and the other columns keep theirs."""
+    cp = _card(pytest.importorskip("cupy"))
+    tiny = float(np.nextafter(0.0, 1.0))                        # 2**-1074
+    rainc = [tiny, 1e-10, 0.0]
+    rain0 = [0.0, 1e-18, tiny]
+    snow0 = [0.0, 0.0, 0.0]
+    tsfc = [270.0, 270.0, 275.0]
+    values, scalars = _post_values(cp, rainc, rain0, snow0, snow0, snow0, tsfc, rainmin=0.0)
+    tw = AM.AfterMicrophysics()
+    grid, block = tw._grid(3)
+    rng = np.random.default_rng(5)
+    for key in ("rainc", "rain0", "snow0"):
+        for d in (cp.ones(3, cp.float64), cp.zeros(3, cp.float64)):
+            _, douts = tw._dk().tangent(AM.K_POST, grid, block, values, {key: d}, scalars)
+            for k, v in douts.items():
+                assert bool(cp.all(cp.isfinite(v))), (key, k, v)
+            sr = douts["srflag"].get()
+            assert sr[0] == 0.0 and sr[2] == 0.0, (key, sr)
+    seeds = {"srflag": cp.asarray(rng.standard_normal(3)), "rain": cp.asarray(rng.standard_normal(3))}
+    g = tw._adjoint(AM.K_POST, values, seeds, scalars, 3)
+    for k, v in g.items():
+        assert bool(cp.all(cp.isfinite(v))), (k, v)
+    # the normal near-one column keeps its exact derivative
+    ws, wd = _exact_snow_fraction_weights(np.array(snow0), np.array(snow0), np.array(snow0), np.array(rain0),
+                                          np.array(rainc), np.array(tsfc) >= 273.15, 0.0)
+    gsr = tw._adjoint(AM.K_POST, values, {"srflag": cp.ones(3, cp.float64)}, scalars, 3)
+    assert abs(float(gsr["rainc"][1]) - ws[1]) <= 1e-14 * abs(ws[1]) and ws[1] > 0.0
+    assert abs(float(gsr["rain0"][1]) - wd[1]) <= 1e-14 * abs(wd[1])
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("mode", ["tl", "ad"])
+def test_the_generated_kernels_compile_in_their_default_float_build(mode):
+    """THE BREAKAGE THIS PREVENTS: the generated files default to ``AD_REAL float`` when compiled on their own; a
+    derivative rule with only binary64 overloads made that build fail.  The engine compiles them with
+    ``-DAD_REAL=double``; this compiles them as they stand, with the forward module's options and no AD_REAL."""
+    cp = _card(pytest.importorskip("cupy"))
+    from woof.ad.kernels import HEADER_DIR, forward_options
+    options = tuple(forward_options("gfs_mp_post")) + ("-diag-suppress=177,550,549", f"--pre-include={AM.GLIBC64}",
+                                                       f"-I{HEADER_DIR}")
+    code = (AM.GENERATED / f"gfs_mp_post_{mode}.cu").read_text(encoding="utf-8")
+    assert "-DAD_REAL" not in " ".join(options)
+    cp.RawModule(code=code, options=options).compile()

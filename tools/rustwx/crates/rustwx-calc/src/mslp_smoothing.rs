@@ -493,6 +493,30 @@ pub fn display_mslp(
     )
 }
 
+/// [`display_mslp`] on a Cartesian model plane (an idealized grid whose
+/// coordinates are kilometres, not degrees): smoothed on the plane's own
+/// spacing `dx_m`.  Handed the plane's kilometres, [`display_mslp`] took the
+/// rows for a latitude-longitude grid and smoothed a 120 m LES box as if
+/// its points were 13 km apart.
+pub fn display_mslp_on_plane(
+    values: &mut [f32],
+    terrain: &[f32],
+    nx: usize,
+    ny: usize,
+    dx_m: f64,
+) -> usize {
+    if !(dx_m.is_finite() && dx_m > 0.0) {
+        return 0;
+    }
+    smooth_over_high_terrain(
+        values,
+        terrain,
+        nx,
+        ny,
+        passes_for(effective_length_m(smoothing_length_m(), dx_m), dx_m),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

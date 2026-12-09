@@ -151,6 +151,15 @@ def test_a_dormant_nest_reaches_its_whole_frame_and_says_why():
     assert reach_clamp_for(exp, 2) is None
 
 
+def test_a_fixed_time_spawn_uses_its_declared_statics_footprint():
+    exp = _exp([_dc(1, 0, 1, 1, 1, 100, 100, 9000.0),
+                _dc(2, 1, 40, 41, 3, 60, 66, 3000.0,
+                    spawn=SimpleNamespace(trigger="time"))], 3600.0)
+    record = corridor_reach(exp, exp.domains[1])
+    assert record["window_child_cells"] == [117, 120, 60, 66]
+    assert record["whole_frame"] is False
+
+
 # ---------------------------------------------------------------------------
 # THE CORRIDOR IS THE REACH: sized, priced and verified at one window
 # ---------------------------------------------------------------------------

@@ -166,6 +166,10 @@ KNOWN_CARD_VRAM_GIB = {
     "a6000": 48.0, "a5000": 24.0, "a4000": 16.0, "a40": 48.0,
     "a30": 24.0, "a10": 24.0, "a100": 40.0, "h100": 80.0, "h200": 141.0,
     "l40s": 48.0, "l40": 48.0, "l4": 24.0, "t4": 16.0, "v100": 16.0,
+    # RTX PRO 6000 Blackwell (Server, Workstation and Max-Q editions): the
+    # card reports 97,887 MiB, 95.6 GiB (measured on a 4-card host,
+    # 3 Dec 2026), under the 96 GB on the box.
+    "pro6000": 95.6,
 }
 
 _CARD_SIZE_IN_NAME = re.compile(r"(\d+(?:\.\d+)?)\s*gi?b\b")
@@ -549,6 +553,69 @@ def point_extent_argument(value: str) -> float:
             f"--point-extent-km must be a finite positive number of "
             f"kilometres, got {value!r}")
     return extent
+
+
+def root_grid_argument(value: str) -> tuple[int, int]:
+    """``--grid NXxNY`` as two whole numbers of root cells (west-east, south-north)."""
+
+    import argparse as _argparse
+
+    m = re.fullmatch(r"\s*(\d+)\s*[xX]\s*(\d+)\s*", str(value))
+    if m is None:
+        raise _argparse.ArgumentTypeError(
+            f"--grid takes the root grid as NXxNY in cells (e.g. 500x500), "
+            f"got {value!r}")
+    return int(m.group(1)), int(m.group(2))
+
+
+def forced_root_grid(projection: dict, ratios, grid: tuple[int, int], *,
+                     source: str, root_dx_m: float,
+                     profile: str | None) -> list[tuple[int, int]]:
+    """The root at exactly ``grid`` cells, in place of the fitted size.
+
+    For a reader who needs a stated grid rather than the largest one the
+    card holds (the square grids of a scaling series, a grid copied from
+    another record).  Until this option the grid was set by editing ``nx``
+    and ``ny`` in the TOML and ``e_we`` and ``e_sn`` in the WPS namelist
+    after the wizard, and every figure the wizard derives from the grid --
+    the forcing area, the memory check, the printed extent -- described the
+    fitted grid, not the edited one.  Here every one of them is derived
+    from this grid.  Refused, each by the breakage it prevents:
+
+    * a ladder with nests: their placement is computed inside the fitted
+      root, and a root of another size would put them elsewhere;
+    * an axis below the smallest the authored boundary tables and
+      advection stencil hold (:func:`polygon_minimum_axis`);
+    * a root the source does not cover, or whose forcing box no single
+      crop serves -- the same two refusals the fit applies to its own
+      candidates.
+
+    The memory check of the written file (``woof check``, run by the
+    wizard as for every emission) is what admits the grid on the card.
+    """
+
+    nx, ny = (int(v) for v in grid)
+    if ratios:
+        raise ValueError(
+            f"--grid {nx}x{ny} sets one root domain, and this ladder has "
+            f"{len(ratios) + 1} domains whose nests are placed inside the "
+            "fitted root; give --root-dx KM with no --chain for one domain")
+    floor = polygon_minimum_axis(profile)
+    if min(nx, ny) < floor:
+        raise ValueError(
+            f"--grid {nx}x{ny}: each axis needs at least {floor} cells for "
+            "this suite's boundary zones and advection stencil")
+    refusal = source_coverage_refusal(
+        projection, nx, ny, source=source, root_dx_m=root_dx_m,
+        target_option="--point")
+    if refusal is None and not _footprint_contains_pole(
+            projection, nx, ny, root_dx_m):
+        refusal = fetch_crop_refusal(
+            projection, nx, ny, source=source, root_dx_m=root_dx_m,
+            target_option="--point")
+    if refusal is not None:
+        raise ValueError(f"--grid {nx}x{ny}: {refusal}")
+    return [(nx, ny)]
 
 
 def refuse_point_extent_on_polygon(point_extent_km, polygon) -> None:
@@ -6836,16 +6903,17 @@ def _profile_help_default_note() -> str:
     for the rest rather than pretending to enumerate them.
     """
 
-    from woof.physics_menu import SPACING_DEFAULTS
+    from woof.physics_menu import spacing_default_rows
 
     default = resolved_physics_profile(DEFAULT_WIZARD_SOURCE, None)
-    # The default by grid spacing, from its own table, so a row added
-    # there is a clause here with no edit.
+    # The default by grid spacing, from its own rows (the sub-km row, then
+    # the convection-permitting line), so a row added there is a clause
+    # here with no edit.
     by_spacing = "".join(
         f"; a run whose finest grid is under "
         f"{float(row['finest_dx_below_m']) / 1000.0:g} km binds "
         f"{row['profile_id']} instead, on every source whose route admits it"
-        for row in SPACING_DEFAULTS)
+        for row in spacing_default_rows(DEFAULT_WIZARD_SOURCE))
     return (f"(--source {DEFAULT_WIZARD_SOURCE}, the default source, "
             f"binds {default}{by_spacing}; every source has its own "
             "computed default and its own admissible set -- `woof run-plan "
@@ -7290,6 +7358,11 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
             getattr(args, "buffer_km", None))
     point_extent_km = getattr(args, "point_extent_km", None)
     refuse_point_extent_on_polygon(point_extent_km, polygon)
+    root_grid = getattr(args, "grid", None)
+    if root_grid is not None and polygon is not None:
+        raise ValueError(
+            "--grid sets the root around a --point; a --polygon root is "
+            "sized to the drawing.  Give --point LAT,LON with --grid")
     if point_extent_km is None:
         point_extent_km = POINT_FIT_MAX_EXTENT_KM
     if args.card is not None and args.vram_gib is not None:
@@ -7733,6 +7806,13 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
                                      None)) from shallowest_refusal
         ladder, dims, level_buffers, profile = chosen
         ratios = LADDER_RATIOS[ladder]
+    if root_grid is not None:
+        # The fit above chose the ladder, suite and clock; the grid is the
+        # one asked for, and no request bound stopped it.
+        dims = forced_root_grid(projection, ratios, root_grid,
+                                source=args.source, root_dx_m=root_dx_m,
+                                profile=profile)
+        fit_stop.clear()
     # A named suite asked again now the domain count is known, before a
     # byte is written: a route whose nests are built by a stage a single
     # domain never meets refuses there (the nested HRRR route's certified
@@ -8043,7 +8123,10 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
               f"({'-'.join(f'{v:g}' for v in _ladder_dx_km(ratios, root_dx_m))} km), "
               f"card {vram_gib:g} GiB, root extent "
               f"{max(dims[0]) * root_dx_m / 1000.0:.0f} km "
-              f"(--point-extent-km {point_extent_km:g}){clock_words}")
+              + (f"({dims[0][0]} x {dims[0][1]} cells, --grid)"
+                 if root_grid is not None
+                 else f"(--point-extent-km {point_extent_km:g})")
+              + clock_words)
         # A point carries no extent, so the fit chose one and bounded
         # its own choice.  Stated as fact, once, beside the sizing line
         # that prints the envelope it is under -- never as a warning:
@@ -8552,6 +8635,14 @@ def register_cli(subparsers) -> None:
              "the card still bound the fit; an extent below the smallest "
              "root the ladder hosts gets that root.  The plan summary "
              "states the extent used")
+    parser.add_argument(
+        "--grid", type=root_grid_argument, default=None, metavar="NXxNY",
+        help="root grid in cells, west-east x south-north (e.g. 500x500), "
+             "written exactly instead of the size the fit chooses around "
+             "--point; the forcing area and the memory check of the "
+             "written file follow this grid, and the projection, suite and "
+             "time step are the wizard's own.  One domain only: give "
+             "--root-dx KM and no --chain")
     target.add_argument(
         "--polygon", type=Path, metavar="GEOJSON",
         help="local GeoJSON Polygon, MultiPolygon, Feature, or "
@@ -8891,7 +8982,7 @@ __all__ = [
     "POINT_FIT_BAND_SCOPE", "POINT_FIT_FLOOR_SCOPE",
     "point_extent_argument", "point_extent_note", "point_fit_cap_note",
     "point_request_bound",
-    "refuse_point_extent_on_polygon",
+    "refuse_point_extent_on_polygon", "root_grid_argument", "forced_root_grid",
     "polygon_ladder_dims", "radiation_cadence_advisory",
     "radt_ladder_minutes", "register_cli", "render_config",
     "render_wps_namelist", "root_time_step_s", "seconds_per_km",

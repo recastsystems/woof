@@ -9,6 +9,65 @@ from woof.hex.mpasphys import SlotRegistry, resolve_namelist, SlotCall, StepFlag
 from woof.hex.mpasphys.device_pools_v842 import NativeDevicePoolViews, register_cuda_slots
 
 
+def test_fast_publish_keeps_words_for_all_device_orders(monkeypatch):
+    from ctypes import addressof, c_char, memmove
+
+    class Array(np.ndarray):
+        @property
+        def data(self):
+            return SimpleNamespace(ptr=self.ctypes.data)
+
+    class Stream(nullcontext):
+        ptr = 4
+
+        def __init__(self, non_blocking=False):
+            super().__init__(self)
+
+        def wait_event(self, event):
+            pass
+
+        def synchronize(self):
+            pass
+
+    class Block(bytearray):
+        @property
+        def ptr(self):
+            return addressof(c_char.from_buffer(self))
+
+    def copy(destination, source, size, direction, stream):
+        assert (direction, stream) == (1, Stream.ptr)
+        memmove(destination, source, size)
+
+    p = provider()
+    allocations = []
+
+    def empty(size, dtype):
+        allocations.append(size)
+        return np.empty(size, dtype=dtype).view(Array)
+
+    p.cp = SimpleNamespace(uint8=np.uint8, uint32=np.uint32, empty=empty, cuda=SimpleNamespace(
+        Stream=Stream, Event=lambda **_: SimpleNamespace(record=lambda stream: None),
+        get_current_stream=Stream, alloc_pinned_memory=Block,
+        runtime=SimpleNamespace(memcpyAsync=copy, memcpyDeviceToHost=1)))
+    p.FAST_PUBLISH_BYTES = 64
+    monkeypatch.delenv('WOOF_HEX_PUBLISH_FAST', raising=False)
+    pattern = np.resize(np.array([0x80000000, 0x7fc12345, 1, 0x3f800000], np.uint32), (5, 11))
+    arrays = (pattern.copy(), np.asfortranarray(pattern), pattern[::-1, ::2],
+              pattern[:2, :4].copy(), np.asfortranarray(pattern[:2, :4]))
+    for index, array in enumerate(arrays):
+        name = f'field{index}'
+        host = np.zeros((array.shape[0], array.shape[1] + 1), dtype=np.uint32, order='F')
+        p.native._fields['state', name] = (None, None, 1)
+        p.resident_buffers['state', name, 1] = (
+            host.view(np.float32), array.view(np.float32).view(Array), (..., slice(0, -1)))
+    p.publish()
+    for index, array in enumerate(arrays):
+        actual = p.native.fields['state', f'field{index}', 1].view(np.uint32)
+        assert np.array_equal(actual[..., :-1], array)
+        assert np.all(actual[..., -1] == 0)
+    assert allocations == [64]
+
+
 @pytest.fixture(autouse=True)
 def host_only_memory_release(monkeypatch):
     # These ABI checks use NumPy stand-ins. Pool-release hooks otherwise import
@@ -118,6 +177,63 @@ def test_adopted_tendency_keeps_words_halos_and_replaces_old_owner():
                     np.zeros((1, 6), np.float32)[:, ::2]):
         with pytest.raises(ValueError, match='shape/dtype/layout'):
             p.adopt_tendency('scalars_tend', invalid)
+
+
+def test_regional_projection_uploads_only_its_final_geometry(monkeypatch):
+    from woof.hex.mpasphys.resident_v842 import regional_physics_geometry
+
+    p = provider()
+    p.cp = np
+    p.resident = True
+    p.session.layout.dimensions['nEdgesSolve'] = 3
+    vectors = np.array([[0x80000000, 0x7fc01234, 0x3f800000, 0xffffffff],
+                        [0x3f800000, 0x00000000, 0x80000000, 0xffffffff],
+                        [0x7f800001, 0x00000001, 0x3f800000, 0xffffffff]], np.uint32)
+    host = {
+        'cellsOnEdge': np.asarray([[1, 2, 4, 99], [0, 3, 9, 99]], dtype=np.int32),
+        'east': vectors.view(np.float32),
+        'north': vectors[::-1].view(np.float32),
+        'edgeNormalVectors': vectors.view(np.float32),
+    }
+    p.native.field_storage = lambda pool, name, **kwargs: host[name]
+    for name in host:
+        p.session.layout.fields.append(dict(pool='mesh', name=name, pool_name=name,
+            dimensions=['nEdges' if name in ('cellsOnEdge', 'edgeNormalVectors') else 'nCells']))
+    monkeypatch.setattr('woof.hex.cuda_backend.containers._cp', lambda: np)
+
+    direct = regional_physics_geometry(p)
+    assert not p.resident_buffers
+    assert direct.cells_on_edge.tolist() == [[0, 3], [1, 2], [3, 3]]
+    assert direct.east_cell[3].view(np.uint32).tolist() == [0, 0, 0]
+
+    # A prior device binding takes precedence over the initialized host image.
+    p.field('mesh', 'east')
+    fallback = regional_physics_geometry(p)
+    assert len(p.resident_buffers) == 4
+    for name in ('cells_on_edge', 'east_cell', 'north_cell', 'edge_normal_vectors'):
+        assert getattr(direct, name).tobytes() == getattr(fallback, name).tobytes()
+
+
+def test_adopted_padded_tendency_shares_storage_and_preserves_native_dummy():
+    p = provider()
+    p.session.layout.fields.append(dict(pool='tend', name='scalars_tend',
+        pool_name='scalars_tend', dimensions=['nVertLevels', 'nCells']))
+    original = np.full((2, 2, 4), 999, np.float32)
+    p.native.fields['tend', 'scalars_tend', 1] = original
+    p.resident = True
+    padded = np.arange(original.size, dtype=np.float32).reshape(original.shape)
+    padded[..., -1] = 0
+    padded.view(np.uint32)[0, 0, 0] = 0x80000000
+    padded.view(np.uint32)[1, 1, 1] = 0x7fc01234
+    physical = p.adopt_tendency('scalars_tend', padded, padded=True)
+    assert physical is p.field('tend', 'scalars_tend')
+    assert physical.shape == (2, 2, 3)
+    assert not physical.flags.c_contiguous
+    assert np.shares_memory(physical, padded)
+    host, packed, selection = p.resident_buffers['tend', 'scalars_tend', 1]
+    host[selection] = packed
+    assert np.array_equal(host[..., :-1].view(np.uint32), padded[..., :-1].view(np.uint32))
+    assert np.all(host[..., -1] == 999)
 
 
 def test_native_scalar_and_constant_aliases_keep_rkind():

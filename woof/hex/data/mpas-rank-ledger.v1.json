@@ -528,6 +528,97 @@
    "terms_about": "priced by rank_ledger.arwen_rank_ledger from bytes_per_local_column_level and per_card_bytes (fit_arwen over measured_runs) with the named scalar-block and limiter-scratch terms"
   }
  ],
+ "regional_rows": [
+  {
+   "id": "hrrrv5-59l-h100-regional",
+   "suites": ["hrrrv5"],
+   "levels": 59,
+   "card_name_contains": "H100 80GB",
+   "card_sm": 132,
+   "card_threads_per_sm": 2048,
+   "smallest_measured_local_columns": 138257,
+   "largest_measured_local_columns": 304643,
+   "build": "gpuwm-hex 0.7.1 candidate on the 0.7.0 wheel, gpuwm 3.0.8, fast numerics, two processes over NCCL",
+   "about": "Limited-area 1 km HRRRv5 forecasts on two H100 80 GB cards with compact workspaces and K=3 layouts. Pairs list the local-column size and highest sampled process MiB for each domain. The 250 km radius forecast completed 600 steps (two pool returns on its higher-peak rank); the 381 and 382 km forecasts completed 60 steps without pool returns.",
+   "measured_points": [[138257, 29050], [302856, 55740], [304643, 56528]],
+   "peak_padding_bytes": 268435456,
+   "terms": [
+    {
+     "name": "rank allocation, per local column",
+     "per": "local column",
+     "fit": "per local column",
+     "bytes": 173168.243,
+     "from": "slope between the outer measurements, including the rank's halos"
+    },
+    {
+     "name": "rank allocation, per card",
+     "per": "card",
+     "fit": "per card",
+     "bytes": 6519410987.496,
+     "from": "intercept raised over all measured peaks; includes context, fixed workspaces and any column-independent fit error"
+    },
+    {
+     "name": "sampling and placement reserve",
+     "per": "card",
+     "fit": "peak padding",
+     "bytes": 268435456,
+     "from": "256 MiB over the measured upper envelope for sampling, allocator placement and process versus whole-device memory; before the run margin"
+    }
+   ]
+  },
+  {
+   "id": "hrrrv5-59l-rtxpro6000-regional",
+   "suites": [
+    "hrrrv5"
+   ],
+   "levels": 59,
+   "card_name_contains": "RTX PRO 6000 Blackwell",
+   "card_sm": 188,
+   "card_threads_per_sm": 1536,
+   "smallest_measured_local_columns": 138257,
+   "largest_measured_local_columns": 371985,
+   "build": "gpuwm-hex 0.7.1 with the 0.7.2 multi-card branch laid over it, gpuwm 3.0.9, default numerics, two rank processes over shared host memory (no NVLink)",
+   "about": "Limited-area HRRRv5 forecasts on two RTX PRO 6000 Blackwell Server Edition cards (97,887 MiB, PCIe, one PIX pair) on 3 Dec 2026: 1 km r250 (272,669 cells), 1 km r381 (599,987) and 250 m r105 (737,580), 59 levels. Pairs list each run's local columns on its larger rank and the highest whole-device MiB sampled every 0.2 s on either card (context included). The hex0.5.0 global row priced these ranks 30-38 % high and refused domains the cards hold.",
+   "measured_points": [
+    [
+     138269,
+     26271
+    ],
+    [
+     302856,
+     51557
+    ],
+    [
+     371985,
+     61129
+    ]
+   ],
+   "peak_padding_bytes": 268435456,
+   "terms": [
+    {
+     "name": "rank allocation, per local column",
+     "per": "local column",
+     "fit": "per local column",
+     "bytes": 156391.784,
+     "from": "slope between the outer measurements, including the rank's halos"
+    },
+    {
+     "name": "rank allocation, per card",
+     "per": "card",
+     "fit": "per card",
+     "bytes": 6697242672.721,
+     "from": "intercept raised over all measured peaks; includes context, fixed workspaces and any column-independent fit error"
+    },
+    {
+     "name": "sampling and placement reserve",
+     "per": "card",
+     "fit": "peak padding",
+     "bytes": 268435456,
+     "from": "256 MiB over the measured upper envelope for sampling, allocator placement and process versus whole-device memory; before the run margin"
+    }
+   ]
+  }
+ ],
  "retired_rows": [
   {
    "id": "mesoscale_reference-55l-hex0.6.2",

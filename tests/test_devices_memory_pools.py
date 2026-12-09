@@ -242,7 +242,8 @@ def test_only_reachable_fallout_tiers_reserve_local_memory(microphysics, levels)
             # Strict mp=8 launches the column-arena classic unit. It has
             # no local fallout tiers; charging the replaced unit is incorrect.
             assert "thompson" not in frames
-            assert frames["thompson_classic"] == 0
+            # Priced at the cross-platform ceiling: 0 B on sm_120 / NVRTC 13.4, 64 B on sm_89 (565cff63cd).
+            assert frames["thompson_classic"] == pf.KERNEL_MAX_LOCAL_SIZE_BYTES["thompson_classic"]
         assert "thompson_aerosol_sed" not in frames
 
 
@@ -418,6 +419,22 @@ def test_small_rank_keeps_snapshot_overlap_capacity():
         capacity = frame_snapshot_budget(cfg)
         inventory_bytes = sum(prod(shape) * 4 for shape in inventory_shapes(cfg).values())
     assert 0 < inventory_bytes <= capacity
+
+
+def test_rank_carriers_keep_logical_tendencies_when_resident_backings_are_shared(monkeypatch):
+    from woof.core.devices_memory import inventory_shapes
+
+    cfg = _config(nx=80, ny=64)
+    logical = inventory_shapes(cfg)
+    resident = pf.physics_array_shapes(cfg)
+    for stack in ("pbl_tendencies", "cumulus_tendencies"):
+        for component in ("ru", "rtheta", "rqv", "rqc"):
+            del resident[f"{stack}/{component}"]
+    monkeypatch.setattr(pf, "physics_array_shapes", lambda _: resident)
+
+    assert inventory_shapes(cfg) == logical
+    assert logical["driver/pbl_tendencies/ru"] == (cfg.nz, cfg.ny, cfg.nx + 1)
+    assert logical["driver/radiation_tendencies/rv"] == (cfg.nz, cfg.ny + 1, cfg.nx)
 
 
 @pytest.mark.parametrize("surface", [2, 3])

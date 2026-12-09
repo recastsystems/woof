@@ -1,4 +1,8 @@
 """CPU checks for the public benchmark page and the measurement instrument."""
+import pytest
+
+pytestmark = pytest.mark.skip(reason="Recast WOOF folds the hex model's package, not its benchmark ledger (benchmarks/)")
+
 import hashlib
 import json
 import os
@@ -20,6 +24,27 @@ def test_generated_page_matches_ledger():
     assert "[fast](../benchmarks/receipts/verification-30-m30-on.json)" in rendered
     assert "1.64×" in rendered
     assert "](../benchmarks/receipts/submitted-60-cold.json)" not in rendered
+    assert "[measured:" not in rendered and "TODO" not in rendered
+    kentucky = _sections(rendered)["Kentucky regional scaling and capacity"]
+    assert "No 250 m two-card forecast has completed on record." in kentucky
+    assert "The weighted 381 km cut has no two-card timing on record." in kentucky
+
+
+def test_unfilled_slot_in_the_regional_section_is_refused(tmp_path):
+    # The page once carried hand prose where this file still held a slot, so the page and its source disagreed.
+    ledger = json.loads(page.TABLE.read_text())
+    (tmp_path / "receipts").mkdir()
+    for entry in [ledger["comparison"], *ledger["runs"]]:
+        (tmp_path / entry["receipt"]).write_bytes((page.TABLE.parent / entry["receipt"]).read_bytes())
+    path = tmp_path / page.TABLE.name
+    path.write_bytes(page.TABLE.read_bytes())
+    section = (page.TABLE.parent / "kentucky-regional.md.in").read_text()
+    for slot in ("[measured: big two-card peaks]", "**TODO: commit and receipt**"):
+        (tmp_path / "kentucky-regional.md.in").write_text(section + "\n" + slot + "\n")
+        with pytest.raises(ValueError, match="unfilled measurement slot"):
+            page.render(path)
+    (tmp_path / "kentucky-regional.md.in").write_text(section)
+    assert page.render(path) == page.render(page.TABLE)
 
 
 def _sections(text):

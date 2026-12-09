@@ -387,7 +387,11 @@ def _apply_thompson_fork_call(
 
     table_owner = load_classic_device_tables(_wrf39_table_root(),
                                              version="wrf_39_noaa")
-    ccn_table = load_aerosol_device_tables(table_root).ccn_activation_table
+    # The fork reads CCN_ACTIVATE.BIN alone from the v4.6.1 root; its process
+    # tables are the fork set verified above, so the v4.6.1 caches are not
+    # its to require.
+    ccn_table = load_aerosol_device_tables(
+        table_root, require_classic_assets=False).ccn_activation_table
 
     save_pre_mp_theta(state)
     refl = state.scratch((nz, ny, nx), "refl_10cm") if refl_10cm_due \
@@ -582,7 +586,10 @@ def _apply_thompson_aerosol_call(
             _hail_table_root(cfg), version=HAIL_TABLE_VERSION)
     else:
         table_owner = load_classic_device_tables(table_root)
-    aerosol_table_owner = load_aerosol_device_tables(table_root)
+    # Under the fork the process tables are the fork set (above): the v4.6.1
+    # caches are neither read nor required, only CCN_ACTIVATE.BIN.
+    aerosol_table_owner = load_aerosol_device_tables(
+        table_root, require_classic_assets=not wrf39)
     drop_evaporation_number = device_drop_evaporation_number_table(
         table_owner)
 
@@ -679,547 +686,623 @@ def _apply_thompson_aerosol_call(
     # working-number refresh READS nwfaten, the terminal apply reads all
     # three), so a carried-over value from the previous step is a live
     # physics input, not a harmless stale buffer.
-    zero_aerosol_accumulators(ncten, nwfaten, nifaten)
-    # :1670, and the same reasoning: the cloud-water accumulator (property
-    # 1b) is persistent scratch read by every stage after the networks.
-    qcten.fill(DTYPE(0.0))
-    for accumulator in (qrten, nrten, qiten, niten, qvten, tten, qsten,
-                        qgten, ngten):
-        if accumulator is not None:
-            accumulator.fill(DTYPE(0.0))
-    dt32 = DTYPE(dt)
-
-    def working(entry, tendency, out):
-        """WRF's working value ``X1d + Xten*DT`` into ``out``, product
-        rounded before the add (two CuPy kernels, no fused multiply-add)."""
-        cp.multiply(tendency, dt32, out=out)
-        cp.add(entry, out, out=out)
-        return out
-
-    def working_cloud(out):
-        """WRF's working cloud ``qc1d + qcten*DT`` into ``out``.
-
-        Two separate CuPy kernels, so the product is rounded to float32
-        before the add, as the gfortran oracle (no FMA) rounds it.
-        """
-        cp.multiply(qcten, dt32, out=out)
-        cp.add(state.qc, out, out=out)
-        return out
-
-    # Lifetime-alias the zero/one entry-graupel marker with the held-
-    # temperature buffer, exactly as mp=8 does: the column mask consumes it
-    # before the saturation adjustment overwrites every element with the
-    # reference temperature snow fallout needs.
-    cp.greater(
-        state.qg, DTYPE(1.0e-12), out=frozen_reference_temperature)
-
-    # (2) THE WARM ENTRY MASK, captured on the ENTRY temperature and BEFORE
-    # the cold network writes its latent heating in place.  See the module
-    # docstring; this single line is the disjointness guarantee both kernel
-    # headers depend on.  The warm network consumes it and overwrites the
-    # same buffer with WRF's held ``prr_gml > 0`` decision.
-    # The v4.6.1 mask also carries WRF's melting level (:1971-2013): where
-    # a level at exactly 273.15 K has no warmer level at or above it, WRF
-    # keeps twet = temp (thompson_aa_entry_warm_mask).
-    if wrf39:
-        cp.greater_equal(
-            temperature, DTYPE(273.15), out=graupel_melt_marker)
-    else:
-        launch_aa_entry_warm_mask(temperature, graupel_melt_marker)
-
-    # GRAUPELNCV is a current-call diagnostic with no earlier species kernel
-    # to reset it.
-    graupelncv.fill(DTYPE(0.0))
-    save_pre_mp_theta(state)
-
-    # ---- 1. entry snapshot (:1795-1812) and entry droplet diagnosis -------
-    # (:1826-1848).  The second call ZEROES state.qc and state.nc wherever
-    # qc <= R1, which is what makes state.qc and state.nc a legitimate
-    # "qc1d" and "nc1d" for every later kernel.
-    # The fused source networks diagnose aerosol concentrations and the
-    # droplet distribution inline.  Only entry density and the qc/nc
-    # rewrite have consumers here; six diagnostic volumes were dead stores.
-    launch_aerosol_entry_snapshot(
-        temperature, state.p, state.qv, state.nwfa, state.nifa,
-        entry_density, None, None)
-    launch_aerosol_entry_cloud_number(
-        state.qc, state.nc, entry_density,
-        None, None, None, None)
-    # The rest of WRF's entry rewrite (:1871-1872, :1900-1901, :1911 and
-    # :1941-1942): ice, rain, snow and graupel whose entry mixing ratio is at
-    # or below R1 are ZEROED, mass and number, before any process runs, and
-    # in every column, because mp_gt_driver copies the rewritten 1-D arrays
-    # back whether or not the column had microphysics.  Every reader that
-    # gates on q > R1 first cannot tell; the ones that do not are the ice
-    # nucleation (:2627 takes ni(k), which is R2 on such a level), the
-    # terminal numbers and the reflectivity.  An orphan number (q <= R1,
-    # n > 0), which advection leaves at cloud edges and an analysis
-    # increment can leave anywhere, otherwise suppressed nucleation and was
-    # carried through the call into the state and the echo (up to 45 dB on
-    # saved real-data analysis columns against WRF v4.6.1's own Fortran,
-    # tools/thompson_real_column_parity).  The mask is taken before either
-    # array is written; ``cp.where`` writes a +0.0, as WRF does.
-    for mass, number in ((state.qi, state.ni), (state.qr, state.nr),
-                         (state.qs, None), (state.qg, None)):
-        present = mass > DTYPE(R1)
-        if number is not None:
-            number[...] = cp.where(present, number, DTYPE(0.0))
-        mass[...] = cp.where(present, mass, DTYPE(0.0))
-    if hail:
-        # :1915-1949's state side for the hail-aware graupel: number and
-        # volume follow the mass to zero at or below R1 (:1941-1943), and
-        # the volume is clamped so the bulk density lies in [50, 800]
-        # kg m-3 (:1920-1922).  Every later kernel reads these as qb1d.
-        launch_hail_graupel_entry(state.qg, state.ng, state.qvolg)
-    # The final phase cleanup's melt credit ``ncten += ni1d*odt`` (:3949)
-    # reads the zeroed entry ice number.  On the accumulator path state.ni
-    # IS that number for the whole call; the fork holds a copy because its
-    # sources write state.ni in place.
-    if not accumulate_rain_ice:
-        ni_entry[...] = state.ni
-    # WRF's column exit (:1646, :1827-1990, :2020): a column whose entry
-    # condensate is all at or below R1 and which is nowhere supersaturated
-    # over ice leaves mp_thompson before the source loop and never reaches
-    # the terminal apply, so its vapour is not floored at 1.E-10 (:3974) and
-    # its aerosol is not clamped (:3979-3982).  The flag is taken on the
-    # entry state here and read by the terminal apply (step 13).
+    # WOOF_THOMPSON_F32 (3.0.12): the binary32 aerosol units (thompson_f32.rewrite_aerosol_source)
+    # and, on steps without a reflectivity diagnostic and without moist potential temperature,
+    # the call below replayed as one CUDA graph (woof.core.physics_graph).  Its kernels read
+    # the step from device memory: the units' module word, and _mp28_dt_dev_box for the working
+    # values (one fused multiply-add each) and the cloud booking.
+    from woof.core import thompson_f32 as _tf32_mp28
+    _mp28_dt_dev_box = [None]
+    _use_mp28_graph = (
+        _tf32_mp28.enabled()
+        and (not refl_10cm_due)
+        and (not bool(getattr(state, "use_theta_m", 0)))
+    )
     micro_columns = state.scratch((ny, nx), "mp_thompson_micro_columns")
-    launch_aerosol_micro_columns(
-        state.qc, state.qi, state.qr, state.qs, state.qg,
-        temperature, state.p, state.qv, micro_columns)
+    def _run_mp28_body():
+        nonlocal graupel_number_shadow
+        zero_aerosol_accumulators(ncten, nwfaten, nifaten)
+        # :1670, and the same reasoning: the cloud-water accumulator (property
+        # 1b) is persistent scratch read by every stage after the networks.
+        qcten.fill(DTYPE(0.0))
+        for accumulator in (qrten, nrten, qiten, niten, qvten, tten, qsten,
+                            qgten, ngten):
+            if accumulator is not None:
+                accumulator.fill(DTYPE(0.0))
+        dt32 = DTYPE(dt)
 
-    # ---- 2. classic graupel number (is_hail_aware false for 8 and 28) -----
-    # The fork carries no graupel number: its intercept is a column pass
-    # over graupel content and supercooled rain (fork :2031-2054), and the
-    # slot holds that N0_exp per level for the two source networks.
-    # The hail-aware graupel carries its own prognostic number (QNGRAUPEL,
-    # mp_gt_driver:1260-1264); there is nothing to diagnose, and the source
-    # networks read state.ng as WRF's ng1d.
-    if hail:
-        graupel_number_shadow = state.ng
-    elif wrf39:
-        launch_wrf39_graupel_intercept(
-            state.qg, state.qr, state.nr, temperature, state.p, state.qv,
-            graupel_number_shadow, mode=WRF39_INTERCEPT_ENTRY)
-    else:
-        # mp_gt_driver :1266-1281, mp=28's own transcription.
-        launch_aa_graupel_number_init(
-            state.qg, temperature, state.p, state.qv,
-            graupel_number_shadow)
+        def working(entry, tendency, out):
+            """WRF's working value ``X1d + Xten*DT`` into ``out``."""
+            if _mp28_dt_dev_box[0] is not None:
+                n = int(entry.size)
+                _mp28_axpy_kernel()(((n + 255) // 256,), (256,),
+                                    (entry, tendency, _mp28_dt_dev_box[0], out, cp.int32(n)))
+                return out
+            cp.multiply(tendency, dt32, out=out)
+            cp.add(entry, out, out=out)
+            return out
 
-    # ---- 3. the cold source network --------------------------------------
-    launch_aa_cold_network_from_owner(
-        state.qi, state.ni, state.qs, state.qg, state.qr, state.nr,
-        state.qc, temperature, state.p, state.qv,
-        state.nc, state.nwfa, state.nifa,
-        ncten, nwfaten, nifaten,
-        graupel_number_shadow, snow_velocity_boost, table_owner, dt,
-        qcten=qcten, **rain_ice_tendencies, **vapor_tendencies,
-        **(frozen_tendencies | hail_tendencies))
+        def working_cloud(out):
+            """WRF's working cloud ``qc1d + qcten*DT`` into ``out``."""
+            return working(state.qc, qcten, out)
 
-    # The fork's singular snow fall (thompson_fork_snow_fall = "wrf_39_noaa")
-    # starts every level the sources find at or above 0 C at vts_boost 1.5
-    # (fork :2151); the graupel melt marker still holds the entry warm mask
-    # here, and the warm network overwrites it next.
-    singular_snow_fall = wrf39 and getattr(
-        cfg, "thompson_fork_snow_fall", "blend") == "wrf_39_noaa"
-    if singular_snow_fall:
-        launch_wrf39_warm_snow_boost(graupel_melt_marker, snow_velocity_boost)
+        # Lifetime-alias the zero/one entry-graupel marker with the held-
+        # temperature buffer, exactly as mp=8 does: the column mask consumes it
+        # before the saturation adjustment overwrites every element with the
+        # reference temperature snow fallout needs.
+        cp.greater(
+            state.qg, DTYPE(1.0e-12), out=frozen_reference_temperature)
 
-    # ---- 4. the warm source network --------------------------------------
-    launch_aerosol_warm_source_network_from_owner(
-        state.qc, state.qr, state.nr, state.qs, state.qg,
-        graupel_number_shadow, graupel_melt_marker, snow_melt_marker,
-        temperature, state.p, state.qv,
-        state.nc, state.nwfa, state.nifa,
-        ncten, nwfaten, nifaten, table_owner, dt, qcten=qcten,
-        **({} if not accumulate_rain_ice else dict(qrten=qrten, nrten=nrten)),
-        **vapor_tendencies, **(frozen_tendencies | hail_tendencies))
-
-    # ---- 5. the ncten balance limiter, ONCE (:2996-3019) ------------------
-    # After every ncten source, before the saturation adjustment's pnc_wcd.
-    # It OVERWRITES ncten where a clamp fires; running it twice is finite,
-    # plausible and wrong.  ``entry_density`` is WRF's :1802 density, not a
-    # density rediagnosed from the mutated temperature and vapour.  It reads
-    # the entry cloud and the post-source working cloud; the condensation
-    # rate's slot holds the latter until the adjustment writes that rate.
-    launch_ncten_balance(
-        state.qc, working_cloud(condensation_rate), state.nc,
-        entry_density, ncten, dt)
-
-    # The fork's fallout intercept (fork :3110-3133) is diagnosed from the
-    # post-source state, before the condensation and rain evaporation move
-    # the temperature and the rain: the networks' last reader of the entry
-    # intercept has run, so the slot takes the post-source one.
-    if wrf39:
-        launch_wrf39_graupel_intercept(
-            state.qg, state.qr, state.nr, temperature, state.p, state.qv,
-            graupel_number_shadow, mode=WRF39_INTERCEPT_POST_SOURCE)
-
-    # ---- 6. the three column masks, unchanged from mp=8 -------------------
-    # The cloud column's own mask is taken after the saturation adjustment
-    # instead (step 10): WRF's cloud fallout gate reads L_qc as :3485 leaves
-    # it, not as the sources left it.
-    # WRF's L_qr here is the post-source (qr1d + qrten*DT) > R1; on the
-    # accumulator path that working rain sits in the condensation rate's
-    # slot until the adjustment writes the rate.
-    launch_hydrometeor_column_mask(
-        working(state.qr, qrten, condensation_rate)
-        if accumulate_rain_ice else state.qr, rainncv)
-    if hail:
-        rain_columns[...] = rainncv
-    else:
-        # ANY(L_qg) at :3903: entry graupel (:1917) whose post-source content
-        # qg1d + qgten*DT is above R1 (:3283-3302 clears L_qg and never sets
-        # it); with the accumulator that content is formed in the condensation
-        # rate's slot, which the rain mask above has finished reading.
-        launch_graupel_fallout_column_mask(
-            frozen_reference_temperature,
-            working(state.qg, qgten, condensation_rate)
-            if qgten is not None else state.qg, sr)
-
-    # ---- 7. the working aerosol number (:3189-3193, :3211) ----------------
-    # The TAU+1 density, recomputed from the post-source temperature and
-    # vapour -- a genuinely different density from ``entry_density``.
-    # With the vapour accumulator state.qv is still qv1d; the working vapour
-    # qv1d + DT*qvten is formed in the working-aerosol slot, which the next
-    # launch overwrites (the density kernel floors it, :3192).
-    tau1_vapor = (working(state.qv, qvten, nwfa_work_m3)
-                  if qvten is not None else state.qv)
-    launch_tau1_density(temperature, state.p, tau1_vapor, tau1_density)
-    launch_aerosol_working_number(
-        state.nwfa, nwfaten, tau1_density, dt, nwfa_work_m3)
-
-    # ---- 8/9. condensation + CCN activation, then rain evaporation --------
-    # ``cloud_presence`` carries WRF's L_qc(k) out of the adjustment for the
-    # cloud fallout's column gate.  It is the TAU+1 density's slot: the
-    # working aerosol number above was that density's last reader.
-    cloud_presence = tau1_density
-    # WRF passes w1d(k) = w(i,k,j) once at mp_gt_driver:1224 with no
-    # averaging, so the lower full-level slice is the exact analogue.
-    # THE PHASE CLEANUP'S LATENT-HEAT FACTORS (v4.6.1 generation).  :3953
-    # and :3964 multiply by the ocp(k) and lvap(k) WRF last formed: the
-    # TAU+1 refresh's (:3203, :3207), re-formed by the rain evaporation
-    # where its gate passes (:3517, :3519).  The adjustment writes :3207's
-    # ocp into the entry density's slot (the ncten balance was that
-    # density's last reader); the rain evaporation overwrites it where its
-    # gate passes and leaves lvap(k) in the condensation rate's slot, whose
-    # prw_vcd it is the last reader of.  Forming the heat from the final
-    # vapour and temperature instead moved theta wherever ice melted or
-    # cloud froze.
-    heat_ocp = entry_density if accumulate_rain_ice else None
-    heat_lvap = condensation_rate if accumulate_rain_ice else None
-    launch_aerosol_saturation_adjust(
-        temperature, state.p, state.qv, state.qc, state.nc, ncten, nwfaten,
-        nwfa_work_m3, state.w[:-1],
-        aerosol_table_owner.ccn_activation_table, drop_evaporation_number,
-        dt,
-        reference_density=frozen_reference_density,
-        reference_temperature=frozen_reference_temperature,
-        condensation_rate=condensation_rate,
-        cloud_presence=cloud_presence, qcten=qcten, heat_ocp=heat_ocp,
-        **vapor_block)
-    # TWO DENSITIES, AND WRF USES BOTH.  :3242-3243 forms the working rain
-    # mass and number from the TAU+1 density diagnosed at :3193 -- BEFORE the
-    # condensation block -- and :3384-3388 freezes ilamr/N0_r from them.
-    # :3490 then OVERWRITES rho(k) inside the condensation loop, and
-    # :3505-3520's orho/rhof/vsc2/rvs all read that post-condensation value.
-    # Passing only the post-condensation density (the mp=8 kernel's single
-    # density, and this adapter's behaviour before WP-12a) scales prv_rev and
-    # pnr_rev by rho_post/rho_pre.  ``launch_aerosol_saturation_adjust``
-    # writes exactly WRF's :3193 density into ``reference_density``,
-    # unconditionally and at every level, before its own gate -- so the
-    # buffer above already holds it and no extra scratch slot is needed.
-    launch_aerosol_rain_evaporation(
-        state.qr, state.nr, temperature, state.p, state.qv, nwfaten, dt,
-        reference_density=rain_reference_density,
-        graupel_melt_marker=graupel_melt_marker,
-        condensation_rate=condensation_rate,
-        entry_density=frozen_reference_density,
-        **({} if not accumulate_rain_ice else dict(
-            qrten=qrten, nrten=nrten, heat_ocp=heat_ocp,
-            tau1_temperature=frozen_reference_temperature)),
-        **vapor_block,
-        **({} if not hail else dict(reference_temperature=postcond_temperature)))
-    if qvten is not None:
-        # WRF writes no qvten after :3563, so the running vapour qv1d +
-        # DT*qvten (unfloored; :3974 floors it) is formed here, once, for
-        # every later reader.  The spent accumulator is its own scratch
-        # (the condensation rate's slot now carries lvap(k)) and is zeroed
-        # so nothing can add it to the vapour a second time.
-        if hail:
-            cp.multiply(qvten, dt32, out=nwfa_work_m3)
-            cp.add(state.qv, nwfa_work_m3, out=state.qv)
-        else:
-            cp.multiply(qvten, dt32, out=qvten)
-            cp.add(state.qv, qvten, out=state.qv)
-            qvten.fill(DTYPE(0.0))
-    if hail:
-        cp.copyto(visco_temperature, frozen_reference_temperature)
-        cp.copyto(visco_temperature, postcond_temperature, where=rain_reference_density < DTYPE(0.0))
-
-    # WRF's rho(k) as the terminal apply finds it: :3193, rewritten at :3490
-    # and :3572 wherever those blocks ran, and untouched after :3574.
-    # temperature and qv hold exactly WRF's temp/qv of that moment HERE, before
-    # the fallout and the phase cleanup add their latent heat.  Handing the
-    # terminal apply the ENTRY density instead moved its 2/rho droplet floor,
-    # its nu_c selector and its Nt_c_max/rho ceiling: up to 4e-5 on nc at 400
-    # to 1,000 levels of every saved 19,600-column real-data frame against
-    # WRF v4.6.1.  It is carried in the working-aerosol slot, which the
-    # saturation adjustment was its last reader of; the TAU+1 slot keeps
-    # WRF's :3193 density.
-    terminal_density = nwfa_work_m3
-    launch_tau1_density(temperature, state.p, state.qv, terminal_density)
-
-    # ---- 10. fallout: cloud from mp=28, the other four REUSED from mp=8 ---
-    # :3645 ``if (ANY(L_qc .eqv. .true.))`` reads L_qc as the sources set it
-    # (:3215-3223) and the adjustment cleared it (:3485).  The adjustment
-    # never SETS it, so a column whose only cloud condensed this step keeps
-    # that cloud where it formed; the post-source mask sedimented it.
-    if wrf39:
-        # The fork has no ANY(L_qc) guard and never clears L_qc after the
-        # adjustment (both are v4.6.1 additions, :3485 and :3646): its cloud
-        # fallout runs in every column on the cloud the adjustment left,
-        # newly condensed cloud included.  The condensation rate's slot
-        # (the rain evaporation was its last reader) takes the working cloud.
-        launch_hydrometeor_column_mask(
-            working_cloud(condensation_rate), snowncv)
-    else:
-        launch_hydrometeor_column_mask(cloud_presence, snowncv)
-    # Correct mode, finding WB1 (RunConfig.thompson_cloud_surface_booking,
-    # woof/core/thompson_cloud_booking.py): the cloud water this fallout
-    # takes out of the lowest level is booked in CLOUDNC instead of
-    # vanishing.  The fallout adds its divergence to qcten, so the column sum
-    # of qcten on the kernel's own density, before minus after, times DT is
-    # that water.  Exact mode (the key off) issues exactly the launcher
-    # sequence above and below, nothing more.
-    book_cloud = getattr(cfg, "thompson_cloud_surface_booking", False) is True
-    if book_cloud:
-        from woof.core.thompson_cloud_booking import (
-            book_settled_cloud_tendency, cloud_column_water)
-        cloud_before = cloud_column_water(
-            qcten, temperature, state.p, state.qv, dz)
-    launch_aa_cloud_sedimentation(
-        state.qc, state.nc, ncten, temperature, state.p, state.qv,
-        state.w[:-1], dz, dt,
-        reference_density=frozen_reference_density,
-        rain_active_columns=rainncv, cloud_active_columns=snowncv,
-        qcten=qcten)
-    if book_cloud:
-        book_settled_cloud_tendency(state, cfg, cloud_before, qcten, dt,
-                                    temperature, state.p, state.qv, dz)
-    if wrf39:
-        launch_wrf39_ice_sedimentation(
-            state.qi, state.ni, temperature, state.p, state.qv, dz,
-            rainnc, rainncv, snownc, snowncv, dt,
-            reference_density=frozen_reference_density)
-    else:
-        # :3664-3698 and :3838-3870 in WRF's tendency form; the size bound
-        # waits for the terminal apply, after the cleanup's freeze.
-        # The surface totals are added once, in mp_gt_driver's order
-        # (:1294-1308), by launch_aa_surface_precipitation after the rain
-        # fallout; until then each pass leaves its own column total in one
-        # of the seven surface slots: pptice in snowncv, pptsnow in rainncv
-        # (the rain column mask's last reader is this ice pass), pptgraul in
-        # graupelncv and pptrain in sr (the graupel column mask's last
-        # reader is the graupel pass).
-        launch_aa_ice_sedimentation_accumulate(
-            state.qi, state.ni, qiten, niten, temperature, state.p,
-            state.qv, dz, rainnc, rainncv, snownc, snowncv, dt,
-            reference_density=frozen_reference_density,
-            rain_active_columns=rainncv, export_surface=True)
-    # Melting snow falls at its speed blended with the rain fall speed
-    # vtrk(k) by SR = rs/(rs+rr) (:3722-3724), and vtrk(k) is the rain
-    # pass's own (:3612-3634): a level whose rr(k) is at or below R1 takes
-    # the speed from above, and a column with no L_qr has none.  So the
-    # blend reads the rain fallout's own reference density, with WRF's L_qr
-    # and :3568 rewrite in it, below.
-    if wrf39:
-        launch_wrf39_snow_sedimentation(
-            state.qs, temperature, state.p, state.qv, dz,
-            rainnc, rainncv, snownc, snowncv, dt,
-            reference_density=frozen_reference_density,
-            reference_temperature=frozen_reference_temperature,
-            snow_melt_marker=snow_melt_marker,
-            melt_rain_qr=state.qr, melt_rain_nr=state.nr,
-            melt_rain_density=rain_reference_density,
-            velocity_boost=snow_velocity_boost,
-            singular_fall=singular_snow_fall)
-    else:
-        # :3257-3262, :3313-3353, :3699-3733, :3871-3902, mp=28's own pass.
-        # The melting blend forms the rain pass's vtrk(k) and rr(k) from the
-        # entry rain, its tendency so far and the evaporation's density
-        # export, as the rain fallout below does.
-        launch_aa_snow_sedimentation(
-            state.qs, temperature, state.p, state.qv, dz, rainncv, dt,
-            reference_density=frozen_reference_density,
-            reference_temperature=frozen_reference_temperature,
-            snow_melt_marker=snow_melt_marker,
-            velocity_boost=snow_velocity_boost,
-            qr1d=state.qr, nr1d=state.nr, qrten=qrten, nrten=nrten,
-            rain_density=rain_reference_density, qsten=qsten)
-    if wrf39:
-        # The fork's graupel falls at least as fast as the rain above 0 C
-        # (fork :3501-3502), so it reads the rain pass's inputs exactly as
-        # the melting-snow blend above does.  Its L_qg is the post-source
-        # content alone (fork :3040-3046) and it has no ANY(L_qg) guard, so
-        # graupel the sources made in a column that entered without any
-        # falls this call: the column mask is the post-source graupel's.
-        launch_hydrometeor_column_mask(state.qg, sr)
-        launch_wrf39_graupel_sedimentation(
-            state.qg, graupel_number_shadow, temperature, state.p,
-            state.qv, dz, rainnc, rainncv, graupelnc, graupelncv, dt,
-            reference_density=frozen_reference_density,
-            melt_rain_qr=state.qr, melt_rain_nr=state.nr,
-            melt_rain_density=rain_reference_density,
-            active_columns=sr)
-    elif hail:
-        # :3266-3282, :3373-3377, :3744-3781 and :3902-3939: the TAU+1
-        # graupel mass, number and volume, the density-dependent fall
-        # speed, and the divergence of all three into qgten/ngten/qbten.
-        launch_aa_hail_graupel_sedimentation(
-            state.qg, state.ng, state.qvolg, qgten, ngten, qbten,
-            temperature, state.p, state.qv, dz,
-            rainnc, rainncv, graupelnc, graupelncv, dt,
-            reference_density=frozen_reference_density,
-            rain_active_columns=rain_columns,
-            visco_temperature=visco_temperature)
-    else:
-        # :3283-3303, :3370-3376, :3740-3773, :3903-3937, mp=28's own pass:
-        # the slope from the number WRF diagnoses from rg(k), the private
-        # ng1d evolved by the number fallout alongside.
-        launch_aa_graupel_sedimentation(
-            state.qg, graupel_number_shadow, temperature, state.p, state.qv,
-            dz, graupelncv, dt,
-            reference_density=frozen_reference_density,
-            active_columns=sr, rain_density=rain_reference_density,
-            qgten=qgten, ngten=ngten)
-    # THE THIRD DENSITY DECISION, and it is not the same as the one above.
-    # This kernel builds WRF's rr(k)/nr(k) (:3794-3795) as qr*rho / nr*rho
-    # from the buffer below, and WRF builds those at :3237-3238 from the :3193
-    # TAU+1 density EVERYWHERE and rebuilds them at :3568-3570 from the :3490
-    # post-condensation density ONLY inside the :3501-3502 gate.
-    # ``rain_reference_density`` is exactly that level-wise mixture: the rain
-    # evaporation kernel writes ``entry_density`` into it by default and
-    # overwrites with its own rho once all three of WRF's gates pass.  See
-    # note 5b in the module docstring for what handing it a single density
-    # costs (5.165e-04 on aero-drop-evap's RAINNC).
-    if wrf39:
-        # The fork keeps its in-place rain (MP28_ACCUMULATOR_REWORK) and
-        # counts surface rain above R1*10 (fork :3556, audit T21), where
-        # v4.6.1 counts it above R1*1000 (:3817); every other statement is
-        # thompson.cu's in-place rain-presence pass.
-        launch_wrf39_rain_sedimentation(
-            state.qr, state.nr, temperature, state.p, state.qv, dz,
-            rainnc, rainncv, dt, reference_density=rain_reference_density)
-    else:
-        # :3611-3640 and :3790-3812 in WRF's tendency form; the size bounds
-        # wait for the terminal apply, like the ice above.
-        launch_aa_rain_sedimentation_accumulate(
-            state.qr, state.nr, qrten, nrten, temperature, state.p,
-            state.qv, dz, rainnc, sr, dt,
-            reference_density=rain_reference_density,
-            export_surface=True)
-        launch_aa_surface_precipitation(
-            rainnc, rainncv, snownc, snowncv, graupelnc, graupelncv, sr)
-
-    # ---- 11. number-conserving phase cleanup (:3943-3966) -----------------
-    launch_aa_final_phase_cleanup(
-        state.qc, state.qi, state.ni, temperature,
-        state.nc, ni_entry, ncten, state.p, state.qv, dt, qcten=qcten,
-        **({} if not accumulate_rain_ice else dict(
-            qiten=qiten, niten=niten,
-            **dict(tten=tten, heat_ocp=heat_ocp,
-                   heat_lvap=heat_lvap, theta=th, exner=pii))))
-
-    # ---- 12. classic graupel-number finalize ------------------------------
-    if wrf39:
-        launch_wrf39_graupel_finalize(state.qg)
-    elif hail:
-        # :4058-4078, the hail-aware graupel's one terminal apply, on the
-        # terminal density, in the columns WRF ran mp_thompson for.
-        launch_hail_graupel_terminal(
-            state.qg, state.ng, state.qvolg, qgten, ngten, qbten,
-            terminal_density, micro_columns, dt)
-    else:
-        # :4058-4077 on rho(k) as the terminal apply finds it.
-        launch_aa_graupel_number_finalize(
-            state.qg, graupel_number_shadow, terminal_density)
-
-    # ---- 13. THE single terminal apply and clamp (:3972-4021) -------------
-    # :3975, `qc1d(k) = qc1d(k) + qcten(k)*DT`: the cloud water's one
-    # rounding (property 1b).  The finalize below zeroes it at or below R1.
-    cp.multiply(qcten, dt32, out=condensation_rate)
-    cp.add(state.qc, condensation_rate, out=state.qc)
-    if accumulate_rain_ice:
-        # :4023-4053, the rain and ice accumulators' one application and
-        # WRF's size bounds, on the terminal density.
-        launch_terminal_rain_ice(
-            state.qr, state.nr, state.qi, state.ni, qrten, nrten, qiten,
-            niten, terminal_density, micro_columns, dt)
-    # The only place in the whole call that writes nc/nwfa/nifa from the
-    # accumulators.  Each output aliases its own input, which the kernel
-    # supports (every thread reads its element before writing it).  It
-    # skips the columns WRF left at :2020 and floors the vapour of every
-    # other level at 1.E-10 (:3974).
-    launch_aerosol_state_finalize(
-        state.qc, state.nc, state.nwfa, state.nifa,
-        ncten, nwfaten, nifaten, terminal_density, dt,
-        state.nc, state.nwfa, state.nifa,
-        qv=state.qv, micro_columns=micro_columns)
-
-    # ---- 14. reflectivity, if due ----------------------------------------
-    if refl_10cm_due:
-        from woof.core.refl import compute_and_stash_refl_10cm
-        # calc_refl10cm (:5710) takes no nc argument and never re-reads rc
-        # after :5764, so cloud water and droplet number contribute exactly
-        # zero: this is the mp=8 path with the mp=8 arguments.
+        # (2) THE WARM ENTRY MASK, captured on the ENTRY temperature and BEFORE
+        # the cold network writes its latent heating in place.  See the module
+        # docstring; this single line is the disjointness guarantee both kernel
+        # headers depend on.  The warm network consumes it and overwrites the
+        # same buffer with WRF's held ``prr_gml > 0`` decision.
+        # The v4.6.1 mask also carries WRF's melting level (:1971-2013): where
+        # a level at exactly 273.15 K has no warmer level at or above it, WRF
+        # keeps twet = temp (thompson_aa_entry_warm_mask).
         if wrf39:
-            # The fork's calc_refl10cm diagnoses its own graupel intercept
-            # from the final state (fork :5486-5510); handed over as the
-            # graupel number of that distribution, the shared column forms
-            # the fork's graupel echo (thompson_aerosol_state.cu, mode 2).
+            cp.greater_equal(
+                temperature, DTYPE(273.15), out=graupel_melt_marker)
+        else:
+            launch_aa_entry_warm_mask(temperature, graupel_melt_marker)
+
+        # GRAUPELNCV is a current-call diagnostic with no earlier species kernel
+        # to reset it.
+        graupelncv.fill(DTYPE(0.0))
+        save_pre_mp_theta(state)
+
+        # ---- 1. entry snapshot (:1795-1812) and entry droplet diagnosis -------
+        # (:1826-1848).  The second call ZEROES state.qc and state.nc wherever
+        # qc <= R1, which is what makes state.qc and state.nc a legitimate
+        # "qc1d" and "nc1d" for every later kernel.
+        # The fused source networks diagnose aerosol concentrations and the
+        # droplet distribution inline.  Only entry density and the qc/nc
+        # rewrite have consumers here; six diagnostic volumes were dead stores.
+        launch_aerosol_entry_snapshot(
+            temperature, state.p, state.qv, state.nwfa, state.nifa,
+            entry_density, None, None)
+        launch_aerosol_entry_cloud_number(
+            state.qc, state.nc, entry_density,
+            None, None, None, None)
+        # The rest of WRF's entry rewrite (:1871-1872, :1900-1901, :1911 and
+        # :1941-1942): ice, rain, snow and graupel whose entry mixing ratio is at
+        # or below R1 are ZEROED, mass and number, before any process runs, and
+        # in every column, because mp_gt_driver copies the rewritten 1-D arrays
+        # back whether or not the column had microphysics.  Every reader that
+        # gates on q > R1 first cannot tell; the ones that do not are the ice
+        # nucleation (:2627 takes ni(k), which is R2 on such a level), the
+        # terminal numbers and the reflectivity.  An orphan number (q <= R1,
+        # n > 0), which advection leaves at cloud edges and an analysis
+        # increment can leave anywhere, otherwise suppressed nucleation and was
+        # carried through the call into the state and the echo (up to 45 dB on
+        # saved real-data analysis columns against WRF v4.6.1's own Fortran,
+        # tools/thompson_real_column_parity).  The mask is taken before either
+        # array is written; ``cp.where`` writes a +0.0, as WRF does.
+        _where_ufunc = None
+        if getattr(cp, "__name__", "") == "cupy":
+            try:
+                from cupy._sorting.search import _where_ufunc
+            except ImportError:
+                _where_ufunc = None
+        if _where_ufunc is None:
+            # A host stand-in for CuPy (the CPU parity tests, and the host call-graph tests that
+            # put NumPy in place of ``cp`` on a machine where CuPy is installed) has no private
+            # where ufunc: the same words through cp.where, with its temporary (no graph is
+            # captured there).  CuPy's ufunc refuses NumPy arrays, so it is taken only when
+            # ``cp`` is CuPy itself.
+            def _where_ufunc(cond, x, y, out):
+                out[...] = cp.where(cond, x, y)
+                return out
+        present = None
+        for mass, number in ((state.qi, state.ni), (state.qr, state.nr),
+                             (state.qs, None), (state.qg, None)):
+            if present is None:
+                present = mass > DTYPE(R1)
+            else:
+                cp.greater(mass, DTYPE(R1), out=present)
+            if number is not None:
+                _where_ufunc(present, number, DTYPE(0.0), out=number)
+            _where_ufunc(present, mass, DTYPE(0.0), out=mass)
+        del present
+        if hail:
+            # :1915-1949's state side for the hail-aware graupel: number and
+            # volume follow the mass to zero at or below R1 (:1941-1943), and
+            # the volume is clamped so the bulk density lies in [50, 800]
+            # kg m-3 (:1920-1922).  Every later kernel reads these as qb1d.
+            launch_hail_graupel_entry(state.qg, state.ng, state.qvolg)
+        # The final phase cleanup's melt credit ``ncten += ni1d*odt`` (:3949)
+        # reads the zeroed entry ice number.  On the accumulator path state.ni
+        # IS that number for the whole call; the fork holds a copy because its
+        # sources write state.ni in place.
+        if not accumulate_rain_ice:
+            ni_entry[...] = state.ni
+        # WRF's column exit (:1646, :1827-1990, :2020): a column whose entry
+        # condensate is all at or below R1 and which is nowhere supersaturated
+        # over ice leaves mp_thompson before the source loop and never reaches
+        # the terminal apply, so its vapour is not floored at 1.E-10 (:3974) and
+        # its aerosol is not clamped (:3979-3982).  The flag is taken on the
+        # entry state here and read by the terminal apply (step 13).
+        launch_aerosol_micro_columns(
+            state.qc, state.qi, state.qr, state.qs, state.qg,
+            temperature, state.p, state.qv, micro_columns)
+
+        # ---- 2. classic graupel number (is_hail_aware false for 8 and 28) -----
+        # The fork carries no graupel number: its intercept is a column pass
+        # over graupel content and supercooled rain (fork :2031-2054), and the
+        # slot holds that N0_exp per level for the two source networks.
+        # The hail-aware graupel carries its own prognostic number (QNGRAUPEL,
+        # mp_gt_driver:1260-1264); there is nothing to diagnose, and the source
+        # networks read state.ng as WRF's ng1d.
+        if hail:
+            graupel_number_shadow = state.ng
+        elif wrf39:
             launch_wrf39_graupel_intercept(
-                state.qg, state.qr, state.nr, temperature, state.p,
-                state.qv, graupel_number_shadow,
-                mode=WRF39_INTERCEPT_REFLECTIVITY)
-        compute_and_stash_refl_10cm(
-            state, cfg, temperature, state.p,
-            thompson_graupel_number=graupel_number_shadow)
+                state.qg, state.qr, state.nr, temperature, state.p, state.qv,
+                graupel_number_shadow, mode=WRF39_INTERCEPT_ENTRY)
+        else:
+            # mp_gt_driver :1266-1281, mp=28's own transcription.
+            launch_aa_graupel_number_init(
+                state.qg, temperature, state.p, state.qv,
+                graupel_number_shadow)
 
-    # ---- 15. effective radii, with the PROGNOSTIC droplet number ----------
-    # The kernel applies WRF's mp_gt_driver:1476-1478 clamps and then the
-    # metre->micron multiply, so state.effc/effi/effs receive woof's
-    # radiation-facing MICRON contract directly.
-    # mp_gt_driver:1469 only calls calc_effectRad when all three has_req*
-    # are nonzero. Its tiny-cloud qc/nc cleanup must also stay conditional.
-    if effective_radii_due:
-        launch_aerosol_effective_radius(
-            temperature, state.p, state.qv, state.qc, state.nc,
-            state.qi, state.ni, state.qs,
-            state.effc, state.effi, state.effs)
+        # ---- 3. the cold source network --------------------------------------
+        launch_aa_cold_network_from_owner(
+            state.qi, state.ni, state.qs, state.qg, state.qr, state.nr,
+            state.qc, temperature, state.p, state.qv,
+            state.nc, state.nwfa, state.nifa,
+            ncten, nwfaten, nifaten,
+            graupel_number_shadow, snow_velocity_boost, table_owner, dt,
+            qcten=qcten, **rain_ice_tendencies, **vapor_tendencies,
+            **(frozen_tendencies | hail_tendencies))
 
-    # ---- 15b. mp_gt_driver's negative-vapour fill (:1436-1445) ----------
-    # After the reflectivity and effective radii (WRF hands them the
-    # unfilled qv1d) and before moist_physics_finish.  Both generations:
-    # the WRFV3.9 fork's driver carries the same loop word for word
-    # (NOAA-EMC/HRRR v4.1.21 module_mp_thompson.F:1440-1453, sha256
-    # 4d600111...; same no-microphysics exit :1938 and 1.E-10 floor :3690),
-    # which the strict fork column (kernels/thompson_fork.cu) already runs;
-    # this is the default-mode fork call reaching it too.
-    launch_aerosol_vapour_fill(state.qv)
+        # The fork's singular snow fall (thompson_fork_snow_fall = "wrf_39_noaa")
+        # starts every level the sources find at or above 0 C at vts_boost 1.5
+        # (fork :2151); the graupel melt marker still holds the entry warm mask
+        # here, and the warm network overwrites it next.
+        singular_snow_fall = wrf39 and getattr(
+            cfg, "thompson_fork_snow_fall", "blend") == "wrf_39_noaa"
+        if singular_snow_fall:
+            launch_wrf39_warm_snow_boost(graupel_melt_marker, snow_velocity_boost)
 
-    # ---- 16. surface emission: LAST aerosol write, deliberately unclamped -
-    # mp_gt_driver:1310-1327 runs it AFTER mp_thompson has applied its
-    # terminal ceiling, so between here and the next call's entry pack
-    # (:1805-1806) nwfa/nifa may legitimately exceed 9999.E6.  Adding a
-    # ceiling here would silently change the boundary-layer aerosol budget on
-    # every step.
-    launch_aerosol_surface_emission(
-        state.nwfa, state.nifa, state.nwfa2d, state.nifa2d, dt)
+        # ---- 4. the warm source network --------------------------------------
+        launch_aerosol_warm_source_network_from_owner(
+            state.qc, state.qr, state.nr, state.qs, state.qg,
+            graupel_number_shadow, graupel_melt_marker, snow_melt_marker,
+            temperature, state.p, state.qv,
+            state.nc, state.nwfa, state.nifa,
+            ncten, nwfaten, nifaten, table_owner, dt, qcten=qcten,
+            **({} if not accumulate_rain_ice else dict(qrten=qrten, nrten=nrten)),
+            **vapor_tendencies, **(frozen_tendencies | hail_tendencies))
 
-    # ---- 17. the unchanged prep/finish bracket and the SR diagnostic ------
-    th[...] = temperature / pii
+        # ---- 5. the ncten balance limiter, ONCE (:2996-3019) ------------------
+        # After every ncten source, before the saturation adjustment's pnc_wcd.
+        # It OVERWRITES ncten where a clamp fires; running it twice is finite,
+        # plausible and wrong.  ``entry_density`` is WRF's :1802 density, not a
+        # density rediagnosed from the mutated temperature and vapour.  It reads
+        # the entry cloud and the post-source working cloud; the condensation
+        # rate's slot holds the latter until the adjustment writes that rate.
+        launch_ncten_balance(
+            state.qc, working_cloud(condensation_rate), state.nc,
+            entry_density, ncten, dt)
+
+        # The fork's fallout intercept (fork :3110-3133) is diagnosed from the
+        # post-source state, before the condensation and rain evaporation move
+        # the temperature and the rain: the networks' last reader of the entry
+        # intercept has run, so the slot takes the post-source one.
+        if wrf39:
+            launch_wrf39_graupel_intercept(
+                state.qg, state.qr, state.nr, temperature, state.p, state.qv,
+                graupel_number_shadow, mode=WRF39_INTERCEPT_POST_SOURCE)
+
+        # ---- 6. the three column masks, unchanged from mp=8 -------------------
+        # The cloud column's own mask is taken after the saturation adjustment
+        # instead (step 10): WRF's cloud fallout gate reads L_qc as :3485 leaves
+        # it, not as the sources left it.
+        # WRF's L_qr here is the post-source (qr1d + qrten*DT) > R1; on the
+        # accumulator path that working rain sits in the condensation rate's
+        # slot until the adjustment writes the rate.
+        launch_hydrometeor_column_mask(
+            working(state.qr, qrten, condensation_rate)
+            if accumulate_rain_ice else state.qr, rainncv)
+        if hail:
+            rain_columns[...] = rainncv
+        else:
+            # ANY(L_qg) at :3903: entry graupel (:1917) whose post-source content
+            # qg1d + qgten*DT is above R1 (:3283-3302 clears L_qg and never sets
+            # it); with the accumulator that content is formed in the condensation
+            # rate's slot, which the rain mask above has finished reading.
+            launch_graupel_fallout_column_mask(
+                frozen_reference_temperature,
+                working(state.qg, qgten, condensation_rate)
+                if qgten is not None else state.qg, sr)
+
+        # ---- 7. the working aerosol number (:3189-3193, :3211) ----------------
+        # The TAU+1 density, recomputed from the post-source temperature and
+        # vapour -- a genuinely different density from ``entry_density``.
+        # With the vapour accumulator state.qv is still qv1d; the working vapour
+        # qv1d + DT*qvten is formed in the working-aerosol slot, which the next
+        # launch overwrites (the density kernel floors it, :3192).
+        tau1_vapor = (working(state.qv, qvten, nwfa_work_m3)
+                      if qvten is not None else state.qv)
+        launch_tau1_density(temperature, state.p, tau1_vapor, tau1_density)
+        launch_aerosol_working_number(
+            state.nwfa, nwfaten, tau1_density, dt, nwfa_work_m3)
+
+        # ---- 8/9. condensation + CCN activation, then rain evaporation --------
+        # ``cloud_presence`` carries WRF's L_qc(k) out of the adjustment for the
+        # cloud fallout's column gate.  It is the TAU+1 density's slot: the
+        # working aerosol number above was that density's last reader.
+        cloud_presence = tau1_density
+        # WRF passes w1d(k) = w(i,k,j) once at mp_gt_driver:1224 with no
+        # averaging, so the lower full-level slice is the exact analogue.
+        # THE PHASE CLEANUP'S LATENT-HEAT FACTORS (v4.6.1 generation).  :3953
+        # and :3964 multiply by the ocp(k) and lvap(k) WRF last formed: the
+        # TAU+1 refresh's (:3203, :3207), re-formed by the rain evaporation
+        # where its gate passes (:3517, :3519).  The adjustment writes :3207's
+        # ocp into the entry density's slot (the ncten balance was that
+        # density's last reader); the rain evaporation overwrites it where its
+        # gate passes and leaves lvap(k) in the condensation rate's slot, whose
+        # prw_vcd it is the last reader of.  Forming the heat from the final
+        # vapour and temperature instead moved theta wherever ice melted or
+        # cloud froze.
+        heat_ocp = entry_density if accumulate_rain_ice else None
+        heat_lvap = condensation_rate if accumulate_rain_ice else None
+        launch_aerosol_saturation_adjust(
+            temperature, state.p, state.qv, state.qc, state.nc, ncten, nwfaten,
+            nwfa_work_m3, state.w[:-1],
+            aerosol_table_owner.ccn_activation_table, drop_evaporation_number,
+            dt,
+            reference_density=frozen_reference_density,
+            reference_temperature=frozen_reference_temperature,
+            condensation_rate=condensation_rate,
+            cloud_presence=cloud_presence, qcten=qcten, heat_ocp=heat_ocp,
+            **vapor_block)
+        # TWO DENSITIES, AND WRF USES BOTH.  :3242-3243 forms the working rain
+        # mass and number from the TAU+1 density diagnosed at :3193 -- BEFORE the
+        # condensation block -- and :3384-3388 freezes ilamr/N0_r from them.
+        # :3490 then OVERWRITES rho(k) inside the condensation loop, and
+        # :3505-3520's orho/rhof/vsc2/rvs all read that post-condensation value.
+        # Passing only the post-condensation density (the mp=8 kernel's single
+        # density, and this adapter's behaviour before WP-12a) scales prv_rev and
+        # pnr_rev by rho_post/rho_pre.  ``launch_aerosol_saturation_adjust``
+        # writes exactly WRF's :3193 density into ``reference_density``,
+        # unconditionally and at every level, before its own gate -- so the
+        # buffer above already holds it and no extra scratch slot is needed.
+        launch_aerosol_rain_evaporation(
+            state.qr, state.nr, temperature, state.p, state.qv, nwfaten, dt,
+            reference_density=rain_reference_density,
+            graupel_melt_marker=graupel_melt_marker,
+            condensation_rate=condensation_rate,
+            entry_density=frozen_reference_density,
+            **({} if not accumulate_rain_ice else dict(
+                qrten=qrten, nrten=nrten, heat_ocp=heat_ocp,
+                tau1_temperature=frozen_reference_temperature)),
+            **vapor_block,
+            **({} if not hail else dict(reference_temperature=postcond_temperature)))
+        if qvten is not None:
+            # WRF writes no qvten after :3563, so the running vapour qv1d +
+            # DT*qvten (unfloored; :3974 floors it) is formed here, once, for
+            # every later reader.  The spent accumulator is its own scratch
+            # (the condensation rate's slot now carries lvap(k)) and is zeroed
+            # so nothing can add it to the vapour a second time.
+            if _mp28_dt_dev_box[0] is not None:
+                working(state.qv, qvten, state.qv)
+                if not hail:
+                    qvten.fill(DTYPE(0.0))
+            elif hail:
+                cp.multiply(qvten, dt32, out=nwfa_work_m3)
+                cp.add(state.qv, nwfa_work_m3, out=state.qv)
+            else:
+                cp.multiply(qvten, dt32, out=qvten)
+                cp.add(state.qv, qvten, out=state.qv)
+                qvten.fill(DTYPE(0.0))
+        if hail:
+            cp.copyto(visco_temperature, frozen_reference_temperature)
+            cp.copyto(visco_temperature, postcond_temperature, where=rain_reference_density < DTYPE(0.0))
+
+        # WRF's rho(k) as the terminal apply finds it: :3193, rewritten at :3490
+        # and :3572 wherever those blocks ran, and untouched after :3574.
+        # temperature and qv hold exactly WRF's temp/qv of that moment HERE, before
+        # the fallout and the phase cleanup add their latent heat.  Handing the
+        # terminal apply the ENTRY density instead moved its 2/rho droplet floor,
+        # its nu_c selector and its Nt_c_max/rho ceiling: up to 4e-5 on nc at 400
+        # to 1,000 levels of every saved 19,600-column real-data frame against
+        # WRF v4.6.1.  It is carried in the working-aerosol slot, which the
+        # saturation adjustment was its last reader of; the TAU+1 slot keeps
+        # WRF's :3193 density.
+        terminal_density = nwfa_work_m3
+        launch_tau1_density(temperature, state.p, state.qv, terminal_density)
+
+        # ---- 10. fallout: cloud from mp=28, the other four REUSED from mp=8 ---
+        # :3645 ``if (ANY(L_qc .eqv. .true.))`` reads L_qc as the sources set it
+        # (:3215-3223) and the adjustment cleared it (:3485).  The adjustment
+        # never SETS it, so a column whose only cloud condensed this step keeps
+        # that cloud where it formed; the post-source mask sedimented it.
+        if wrf39:
+            # The fork has no ANY(L_qc) guard and never clears L_qc after the
+            # adjustment (both are v4.6.1 additions, :3485 and :3646): its cloud
+            # fallout runs in every column on the cloud the adjustment left,
+            # newly condensed cloud included.  The condensation rate's slot
+            # (the rain evaporation was its last reader) takes the working cloud.
+            launch_hydrometeor_column_mask(
+                working_cloud(condensation_rate), snowncv)
+        else:
+            launch_hydrometeor_column_mask(cloud_presence, snowncv)
+        # Correct mode, finding WB1 (RunConfig.thompson_cloud_surface_booking,
+        # woof/core/thompson_cloud_booking.py): the cloud water this fallout
+        # takes out of the lowest level is booked in CLOUDNC instead of
+        # vanishing.  The fallout adds its divergence to qcten, so the column sum
+        # of qcten on the kernel's own density, before minus after, times DT is
+        # that water.  Exact mode (the key off) issues exactly the launcher
+        # sequence above and below, nothing more.
+        book_cloud = getattr(cfg, "thompson_cloud_surface_booking", False) is True
+        if book_cloud:
+            from woof.core.thompson_cloud_booking import (
+                book_settled_cloud_tendency, cloud_column_water)
+            cloud_before = cloud_column_water(
+                qcten, temperature, state.p, state.qv, dz,
+                out=(state.scratch(surface_shape, "mp_cloud_before_fast") if _mp28_dt_dev_box[0] is not None else None))
+        launch_aa_cloud_sedimentation(
+            state.qc, state.nc, ncten, temperature, state.p, state.qv,
+            state.w[:-1], dz, dt,
+            reference_density=frozen_reference_density,
+            rain_active_columns=rainncv, cloud_active_columns=snowncv,
+            qcten=qcten)
+        if book_cloud:
+            book_settled_cloud_tendency(state, cfg, cloud_before, qcten, dt,
+                                        temperature, state.p, state.qv, dz,
+                                        dt_dev=_mp28_dt_dev_box[0])
+        if wrf39:
+            launch_wrf39_ice_sedimentation(
+                state.qi, state.ni, temperature, state.p, state.qv, dz,
+                rainnc, rainncv, snownc, snowncv, dt,
+                reference_density=frozen_reference_density)
+        else:
+            # :3664-3698 and :3838-3870 in WRF's tendency form; the size bound
+            # waits for the terminal apply, after the cleanup's freeze.
+            # The surface totals are added once, in mp_gt_driver's order
+            # (:1294-1308), by launch_aa_surface_precipitation after the rain
+            # fallout; until then each pass leaves its own column total in one
+            # of the seven surface slots: pptice in snowncv, pptsnow in rainncv
+            # (the rain column mask's last reader is this ice pass), pptgraul in
+            # graupelncv and pptrain in sr (the graupel column mask's last
+            # reader is the graupel pass).
+            launch_aa_ice_sedimentation_accumulate(
+                state.qi, state.ni, qiten, niten, temperature, state.p,
+                state.qv, dz, rainnc, rainncv, snownc, snowncv, dt,
+                reference_density=frozen_reference_density,
+                rain_active_columns=rainncv, export_surface=True)
+        # Melting snow falls at its speed blended with the rain fall speed
+        # vtrk(k) by SR = rs/(rs+rr) (:3722-3724), and vtrk(k) is the rain
+        # pass's own (:3612-3634): a level whose rr(k) is at or below R1 takes
+        # the speed from above, and a column with no L_qr has none.  So the
+        # blend reads the rain fallout's own reference density, with WRF's L_qr
+        # and :3568 rewrite in it, below.
+        if wrf39:
+            launch_wrf39_snow_sedimentation(
+                state.qs, temperature, state.p, state.qv, dz,
+                rainnc, rainncv, snownc, snowncv, dt,
+                reference_density=frozen_reference_density,
+                reference_temperature=frozen_reference_temperature,
+                snow_melt_marker=snow_melt_marker,
+                melt_rain_qr=state.qr, melt_rain_nr=state.nr,
+                melt_rain_density=rain_reference_density,
+                velocity_boost=snow_velocity_boost,
+                singular_fall=singular_snow_fall)
+        else:
+            # :3257-3262, :3313-3353, :3699-3733, :3871-3902, mp=28's own pass.
+            # The melting blend forms the rain pass's vtrk(k) and rr(k) from the
+            # entry rain, its tendency so far and the evaporation's density
+            # export, as the rain fallout below does.
+            launch_aa_snow_sedimentation(
+                state.qs, temperature, state.p, state.qv, dz, rainncv, dt,
+                reference_density=frozen_reference_density,
+                reference_temperature=frozen_reference_temperature,
+                snow_melt_marker=snow_melt_marker,
+                velocity_boost=snow_velocity_boost,
+                qr1d=state.qr, nr1d=state.nr, qrten=qrten, nrten=nrten,
+                rain_density=rain_reference_density, qsten=qsten)
+        if wrf39:
+            # The fork's graupel falls at least as fast as the rain above 0 C
+            # (fork :3501-3502), so it reads the rain pass's inputs exactly as
+            # the melting-snow blend above does.  Its L_qg is the post-source
+            # content alone (fork :3040-3046) and it has no ANY(L_qg) guard, so
+            # graupel the sources made in a column that entered without any
+            # falls this call: the column mask is the post-source graupel's.
+            launch_hydrometeor_column_mask(state.qg, sr)
+            launch_wrf39_graupel_sedimentation(
+                state.qg, graupel_number_shadow, temperature, state.p,
+                state.qv, dz, rainnc, rainncv, graupelnc, graupelncv, dt,
+                reference_density=frozen_reference_density,
+                melt_rain_qr=state.qr, melt_rain_nr=state.nr,
+                melt_rain_density=rain_reference_density,
+                active_columns=sr)
+        elif hail:
+            # :3266-3282, :3373-3377, :3744-3781 and :3902-3939: the TAU+1
+            # graupel mass, number and volume, the density-dependent fall
+            # speed, and the divergence of all three into qgten/ngten/qbten.
+            launch_aa_hail_graupel_sedimentation(
+                state.qg, state.ng, state.qvolg, qgten, ngten, qbten,
+                temperature, state.p, state.qv, dz,
+                rainnc, rainncv, graupelnc, graupelncv, dt,
+                reference_density=frozen_reference_density,
+                rain_active_columns=rain_columns,
+                visco_temperature=visco_temperature)
+        else:
+            # :3283-3303, :3370-3376, :3740-3773, :3903-3937, mp=28's own pass:
+            # the slope from the number WRF diagnoses from rg(k), the private
+            # ng1d evolved by the number fallout alongside.
+            launch_aa_graupel_sedimentation(
+                state.qg, graupel_number_shadow, temperature, state.p, state.qv,
+                dz, graupelncv, dt,
+                reference_density=frozen_reference_density,
+                active_columns=sr, rain_density=rain_reference_density,
+                qgten=qgten, ngten=ngten)
+        # THE THIRD DENSITY DECISION, and it is not the same as the one above.
+        # This kernel builds WRF's rr(k)/nr(k) (:3794-3795) as qr*rho / nr*rho
+        # from the buffer below, and WRF builds those at :3237-3238 from the :3193
+        # TAU+1 density EVERYWHERE and rebuilds them at :3568-3570 from the :3490
+        # post-condensation density ONLY inside the :3501-3502 gate.
+        # ``rain_reference_density`` is exactly that level-wise mixture: the rain
+        # evaporation kernel writes ``entry_density`` into it by default and
+        # overwrites with its own rho once all three of WRF's gates pass.  See
+        # note 5b in the module docstring for what handing it a single density
+        # costs (5.165e-04 on aero-drop-evap's RAINNC).
+        if wrf39:
+            # The fork keeps its in-place rain (MP28_ACCUMULATOR_REWORK) and
+            # counts surface rain above R1*10 (fork :3556, audit T21), where
+            # v4.6.1 counts it above R1*1000 (:3817); every other statement is
+            # thompson.cu's in-place rain-presence pass.
+            launch_wrf39_rain_sedimentation(
+                state.qr, state.nr, temperature, state.p, state.qv, dz,
+                rainnc, rainncv, dt, reference_density=rain_reference_density)
+        else:
+            # :3611-3640 and :3790-3812 in WRF's tendency form; the size bounds
+            # wait for the terminal apply, like the ice above.
+            launch_aa_rain_sedimentation_accumulate(
+                state.qr, state.nr, qrten, nrten, temperature, state.p,
+                state.qv, dz, rainnc, sr, dt,
+                reference_density=rain_reference_density,
+                export_surface=True)
+            launch_aa_surface_precipitation(
+                rainnc, rainncv, snownc, snowncv, graupelnc, graupelncv, sr)
+
+        # ---- 11. number-conserving phase cleanup (:3943-3966) -----------------
+        launch_aa_final_phase_cleanup(
+            state.qc, state.qi, state.ni, temperature,
+            state.nc, ni_entry, ncten, state.p, state.qv, dt, qcten=qcten,
+            **({} if not accumulate_rain_ice else dict(
+                qiten=qiten, niten=niten,
+                **dict(tten=tten, heat_ocp=heat_ocp,
+                       heat_lvap=heat_lvap, theta=th, exner=pii))))
+
+        # ---- 12. classic graupel-number finalize ------------------------------
+        if wrf39:
+            launch_wrf39_graupel_finalize(state.qg)
+        elif hail:
+            # :4058-4078, the hail-aware graupel's one terminal apply, on the
+            # terminal density, in the columns WRF ran mp_thompson for.
+            launch_hail_graupel_terminal(
+                state.qg, state.ng, state.qvolg, qgten, ngten, qbten,
+                terminal_density, micro_columns, dt)
+        else:
+            # :4058-4077 on rho(k) as the terminal apply finds it.
+            launch_aa_graupel_number_finalize(
+                state.qg, graupel_number_shadow, terminal_density)
+
+        # ---- 13. THE single terminal apply and clamp (:3972-4021) -------------
+        # :3975, `qc1d(k) = qc1d(k) + qcten(k)*DT`: the cloud water's one
+        # rounding (property 1b).  The finalize below zeroes it at or below R1.
+        if _mp28_dt_dev_box[0] is not None:
+            working(state.qc, qcten, state.qc)
+        else:
+            cp.multiply(qcten, dt32, out=condensation_rate)
+            cp.add(state.qc, condensation_rate, out=state.qc)
+        if accumulate_rain_ice:
+            # :4023-4053, the rain and ice accumulators' one application and
+            # WRF's size bounds, on the terminal density.
+            launch_terminal_rain_ice(
+                state.qr, state.nr, state.qi, state.ni, qrten, nrten, qiten,
+                niten, terminal_density, micro_columns, dt)
+        # The only place in the whole call that writes nc/nwfa/nifa from the
+        # accumulators.  Each output aliases its own input, which the kernel
+        # supports (every thread reads its element before writing it).  It
+        # skips the columns WRF left at :2020 and floors the vapour of every
+        # other level at 1.E-10 (:3974).
+        launch_aerosol_state_finalize(
+            state.qc, state.nc, state.nwfa, state.nifa,
+            ncten, nwfaten, nifaten, terminal_density, dt,
+            state.nc, state.nwfa, state.nifa,
+            qv=state.qv, micro_columns=micro_columns)
+
+        # ---- 14. reflectivity, if due ----------------------------------------
+        if refl_10cm_due:
+            from woof.core.refl import compute_and_stash_refl_10cm
+            # calc_refl10cm (:5710) takes no nc argument and never re-reads rc
+            # after :5764, so cloud water and droplet number contribute exactly
+            # zero: this is the mp=8 path with the mp=8 arguments.
+            if wrf39:
+                # The fork's calc_refl10cm diagnoses its own graupel intercept
+                # from the final state (fork :5486-5510); handed over as the
+                # graupel number of that distribution, the shared column forms
+                # the fork's graupel echo (thompson_aerosol_state.cu, mode 2).
+                launch_wrf39_graupel_intercept(
+                    state.qg, state.qr, state.nr, temperature, state.p,
+                    state.qv, graupel_number_shadow,
+                    mode=WRF39_INTERCEPT_REFLECTIVITY)
+            compute_and_stash_refl_10cm(
+                state, cfg, temperature, state.p,
+                thompson_graupel_number=graupel_number_shadow)
+
+        # ---- 15. effective radii, with the PROGNOSTIC droplet number ----------
+        # The kernel applies WRF's mp_gt_driver:1476-1478 clamps and then the
+        # metre->micron multiply, so state.effc/effi/effs receive woof's
+        # radiation-facing MICRON contract directly.
+        # mp_gt_driver:1469 only calls calc_effectRad when all three has_req*
+        # are nonzero. Its tiny-cloud qc/nc cleanup must also stay conditional.
+        if effective_radii_due:
+            launch_aerosol_effective_radius(
+                temperature, state.p, state.qv, state.qc, state.nc,
+                state.qi, state.ni, state.qs,
+                state.effc, state.effi, state.effs)
+
+        # ---- 15b. mp_gt_driver's negative-vapour fill (:1436-1445) ----------
+        # After the reflectivity and effective radii (WRF hands them the
+        # unfilled qv1d) and before moist_physics_finish.  Both generations:
+        # the WRFV3.9 fork's driver carries the same loop word for word
+        # (NOAA-EMC/HRRR v4.1.21 module_mp_thompson.F:1440-1453, sha256
+        # 4d600111...; same no-microphysics exit :1938 and 1.E-10 floor :3690),
+        # which the strict fork column (kernels/thompson_fork.cu) already runs;
+        # this is the default-mode fork call reaching it too.
+        launch_aerosol_vapour_fill(state.qv)
+
+        # ---- 16. surface emission: LAST aerosol write, deliberately unclamped -
+        # mp_gt_driver:1310-1327 runs it AFTER mp_thompson has applied its
+        # terminal ceiling, so between here and the next call's entry pack
+        # (:1805-1806) nwfa/nifa may legitimately exceed 9999.E6.  Adding a
+        # ceiling here would silently change the boundary-layer aerosol budget on
+        # every step.
+        launch_aerosol_surface_emission(
+            state.nwfa, state.nifa, state.nwfa2d, state.nifa2d, dt)
+
+        # ---- 17. the unchanged prep/finish bracket and the SR diagnostic ------
+        cp.divide(temperature, pii, out=th)
+
+    if _use_mp28_graph:
+        _mp28_units = (
+            _tf32_mp28.classic_unit(),
+            "thompson_aerosol_warm_f32",
+            "thompson_aerosol_cold_f32",
+            "thompson_aerosol_sat_f32",
+            "thompson_aerosol_sed_f32",
+            "thompson_aerosol_state_f32",
+        )
+        _mp28_dt_dev_box[0] = _tf32_mp28.sync_graph_dt(dt, _mp28_units)
+        if getattr(cfg, "thompson_cloud_surface_booking", False) is True:
+            # The booking's slots exist before a capture (a capture may not allocate them).
+            state.scratch(surface_shape, "mp_cloudnc")
+            state.scratch(surface_shape, "mp_cloudncv")
+            state.scratch(surface_shape, "mp_cloud_before_fast")
+        _MP28_GRAPH.run(
+            (nz, ny, nx, _mp28_units,
+             bool(getattr(cfg, "thompson_cloud_surface_booking", False) is True),
+             bool(effective_radii_due), bool(hail), bool(wrf39),
+             # The hail and WRF 3.9 kernels are not binary32 units and take the step as
+             # a scalar: their graphs are keyed by it.
+             (float(dt) if (wrf39 or hail) else None),
+             tuple(int(a.data.ptr) for a in (
+                 state.p, state.thb, state.thp, state.phb, state.php, state.qv,
+                 state.qc, state.qi, state.ni, state.qr, state.nr, state.qs,
+                 state.qg, state.nc, state.nwfa, state.nifa, state.w,
+                 state.h_diabatic, state.effc, state.effi, state.effs, th, pii,
+                 rainnc)),
+             id(state), _physics_graph.closure_key(_run_mp28_body)),
+            _run_mp28_body,
+            prologue=lambda: _tf32_mp28.set_graph_dt_active(_mp28_units, 1),
+            epilogue=lambda: _tf32_mp28.set_graph_dt_active(_mp28_units, 0))
+    else:
+        _run_mp28_body()
     moist_physics_finish(state, cfg, th, dt)
     # mp_gt_driver:1308, transcribed exactly:
     #     SR(i,j) = (pptsnow + pptgraul + pptice)/(RAINNCV(i,j)+1.e-12)
@@ -1430,3 +1513,39 @@ __all__ = [
     "_apply_thompson_aerosol",
     "thompson_aerosol_init_fill",
 ]
+
+
+#: The aerosol-aware Thompson call's graph (WOOF_THOMPSON_F32, 3.0.12).
+from woof.core import physics_graph as _physics_graph  # noqa: E402
+
+_MP28_GRAPH = _physics_graph.StepGraph("aerosol-aware Thompson")
+
+_MP28_AXPY_MOD: dict = {}
+_MP28_AXPY_SRC = r"""
+extern "C" __global__ void thompson_aa_working_axpy(
+    const float* __restrict__ entry,
+    const float* __restrict__ tendency,
+    const float* __restrict__ dt_ptr,
+    float* __restrict__ out,
+    int n)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= n) return;
+    out[idx] = fmaf(tendency[idx], dt_ptr[0], entry[idx]);
+}
+"""
+
+
+def _mp28_axpy_kernel():
+    """``out = entry + tendency * dt`` with the step read from device memory (one fused
+    multiply-add): the working values of the binary32 call."""
+    dev = int(cp.cuda.Device().id)
+    k = _MP28_AXPY_MOD.get(dev)
+    if k is None:
+        module = cp.RawModule(code=_MP28_AXPY_SRC, options=("-std=c++14",))
+        from woof.certify.kernel_manifest import record_module
+        record_module("woof.core.microphysics_aerosol:working_axpy", source=_MP28_AXPY_SRC,
+                      options=("-std=c++14",), module=module)
+        k = module.get_function("thompson_aa_working_axpy")
+        _MP28_AXPY_MOD[dev] = k
+    return k

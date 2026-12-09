@@ -549,7 +549,8 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
                 if result[key].shape!=value.shape:raise ValueError('rebuilt PBL face cache extent differs')
                 result[key]=value
                 next(item for item in receipt if item['field']==key)['method']='native face interpolation of remapped raw PBL rates'
-    scalars=deepcopy(sources[0]['seam']['scalars'])
+    # The GFS host's state (gfs_v17) is not copied from the first old class: it is carried below by its own table.
+    scalars=deepcopy({key:value for key,value in sources[0]['seam']['scalars'].items() if key!='gfs_v17_host'})
     for source in sources:
         for key in ('elapsed_seconds','carriers','kf_history_time'):
             # A column seam keeps no Kain-Fritsch clock: compare what the seam holds (absent on all is equal).
@@ -559,6 +560,21 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
     if step!=int(step):
         raise ValueError('physics boundary does not lie on the new class clock')
     scalars['step_index']=int(step)
+    gfs_receipt=None
+    gfs_sources=[source['seam']['scalars'].get('gfs_v17_host') for source in sources]
+    if any(item is not None for item in gfs_sources):
+        # gfs_v17 (woof.hex.moving_gfs_v17): the GFS host's own state, one table row per kind of field, onto the new
+        # class's host built from its member's own start.
+        from .moving_gfs_v17 import carry as carry_gfs, new_class_host
+        if any(item is None for item in gfs_sources):
+            raise ValueError('some old classes carry a GFS v17 host state and some do not')
+        fresh_gfs=new_class_host(backend)
+        if fresh_gfs is None:
+            raise ValueError('the old member ran gfs_v17 and the new class does not')
+        donor_cell=(getattr(target_mesh,'attrs',{}) or {}).get('regional_garbage_donor_cell',len(weights.target_area)-1)
+        scalars['gfs_v17_host'],gfs_receipt=carry_gfs(
+            gfs_sources,fresh_gfs,payload_layouts=payload['layouts'],weights=weights,layout=layout,
+            donors=land_donors,step=int(step),garbage_donor=int(donor_cell),cache=mapped_cache.setdefault('gfs_v17',{}))
     fresh['seam']=dict(identity=fresh['seam']['identity'],arrays=result,scalars=scalars)
     fresh['adapter']=deepcopy(sources[0]['adapter'])
     backend.restore_restart_state(fresh)
@@ -569,7 +585,7 @@ def restore_remapped_backend(backend, payload, weights, layout, *, base_dt, rate
         if any(value['clock'] != wave_states[0]['clock'] for value in wave_states):
             raise ValueError('moving physics owners carry different wave clocks')
         backend._wave_move_restart = (wave_states[0], payload['mesh'], weights)
-    return dict(fields=receipt,land_state=land_receipt,sea_ice=mapped_cache.get('ocean_ice_receipt'),
+    return dict(fields=receipt,land_state=land_receipt,gfs_v17_host=gfs_receipt,sea_ice=mapped_cache.get('ocean_ice_receipt'),
                 ocean_role_columns_settled=mapped_cache.get('settled_ocean_roles', 0),step_index=int(step),time_seconds=payload['time_seconds'],
                 metadata_note='backend call counters retained from coarsest owner class; cadence index rebuilt')
 

@@ -303,6 +303,51 @@ def _order_secondary(
     return np.concatenate((owned, other)).astype(np.int32, copy=False), int(owned.size)
 
 
+def _incidence_by_cell(incidence: np.ndarray, n_cells: int) -> tuple[np.ndarray, np.ndarray]:
+    """The inverse of ``cells_on_edge``/``cells_on_vertex``: for each cell, the entities naming it (CSR: ids and
+    offsets).  Absent (-1) slots name no cell."""
+
+    rows, slots = np.nonzero(np.asarray(incidence) >= 0)
+    cells = np.asarray(incidence)[rows, slots].astype(np.int64, copy=False)
+    order = np.argsort(cells, kind="stable")
+    offsets = np.zeros(n_cells + 1, dtype=np.int64)
+    np.cumsum(np.bincount(cells, minlength=n_cells), out=offsets[1:])
+    return rows[order].astype(np.int64, copy=False), offsets
+
+
+def _touching(cells: np.ndarray, ids: np.ndarray, offsets: np.ndarray) -> np.ndarray:
+    """Every entity (ascending, once) that names one of ``cells``."""
+
+    starts = offsets[cells]
+    counts = offsets[cells + 1] - starts
+    total = int(counts.sum())
+    if total == 0:
+        return np.empty(0, dtype=np.int64)
+    within = np.arange(total, dtype=np.int64) - np.repeat(np.cumsum(counts) - counts, counts)
+    return np.unique(ids[np.repeat(starts, counts) + within])
+
+
+def _order_secondary_local(
+    candidates: np.ndarray,
+    owner: np.ndarray,
+    ring: np.ndarray,
+    partition: int,
+    owned_count: int,
+) -> tuple[np.ndarray, int]:
+    """:func:`_order_secondary` over the entities touching the local set (``candidates``, ascending, each with its
+    owner and ring): owned ascending, then (ring, gid) ascending.  ``owned_count`` is the partition's owned total over
+    the whole mesh; an owned entity outside the candidates is the whole-mesh refusal."""
+
+    is_owned = owner == partition
+    owned = candidates[is_owned].astype(np.int32, copy=False)
+    if owned.size != int(owned_count):
+        raise AssertionError("an owned entity fell outside the local halo set")
+    other_ids = candidates[~is_owned]
+    if other_ids.size:
+        other_ids = other_ids[np.lexsort((other_ids.astype(np.int64), ring[~is_owned]))]
+    return np.concatenate((owned, other_ids.astype(np.int32, copy=False))).astype(np.int32, copy=False), int(owned.size)
+
+
 def build_partition_layouts(
     graph_info: Path,
     part_file: Path,
@@ -462,11 +507,20 @@ def build_partition_layouts_from_csr(
     vertex_min_cell = cov_present.min(axis=1)
     vertex_owner = part[vertex_min_cell]
 
-    # Row-completeness needs, per global cell, "are all my graph neighbours
-    # inside this partition's local set".  Computed per partition below.
-    neighbour_of = np.repeat(
-        np.arange(n_cells, dtype=np.int64), np.diff(offsets)
-    )  # owner cell of every CSR slot
+    # Each partition's layout is built over its LOCAL set only (its owned cells and their halo rings, and the edges
+    # and vertices touching them), found through the inverse incidence built once here.
+    #
+    # THE COST THIS REMOVES (North America 3 km, 13.4 M cells, 40.3 M edges, 26.9 M vertices; 32 to 40 ranks,
+    # 30 Nov 2026: 85 to 132 s, 86 to 108 GB peak): every partition made a dozen whole-mesh passes and temporaries
+    # (ring and completeness of every cell, edge and vertex, gathers through every edge's cells and stencil), so the
+    # work and the memory grew as ranks x mesh, a few GB a partition with one partition per thread.  The verdicts are
+    # the same: an entity outside the local set has no ring and no row, a non-local cell makes every edge and vertex
+    # it touches incomplete, and only local rows are read out.  tests/test_partition_assets_v841.py and the
+    # conus3km layouts (npz compared whole) hold the arrays to the whole-mesh construction's.
+    edge_cells_of, edge_cell_offsets = _incidence_by_cell(coe, n_cells)
+    vertex_cells_of, vertex_cell_offsets = _incidence_by_cell(cov, n_cells)
+    owned_edge_count = np.bincount(edge_owner, minlength=n_parts)
+    owned_vertex_count = np.bincount(vertex_owner, minlength=n_parts)
 
     def build_one(partition: int) -> PartitionLayout:
         owned_cells = np.flatnonzero(part == partition).astype(np.int32, copy=False)
@@ -476,45 +530,43 @@ def build_partition_layouts_from_csr(
             owned_cells, offsets, flat, n_cells=n_cells, halo_rings=halo_rings,
             replicated_cells=seed_array,
         )
+        local_ids = cell_l2g.astype(np.int64, copy=False)
 
-        cell_ring_global = np.full(n_cells, _UNREACHED, dtype=np.int32)
-        cell_ring_global[cell_l2g.astype(np.int64, copy=False)] = cell_ring
-        cell_local = cell_ring_global < _UNREACHED
+        # Ring of every cell (unreached off the local set), with one slot past the end for an absent neighbour.
+        ring_with_absence = np.full(n_cells + 1, _UNREACHED, dtype=np.int32)
+        ring_with_absence[local_ids] = cell_ring
+        local_with_absence = ring_with_absence < _UNREACHED
+        local_with_absence[n_cells] = True
 
-        # cellsOnCell completeness per GLOBAL cell (True also for non-local
-        # cells that happen to have all neighbours local; only local rows are
-        # read out below).
-        neighbour_local = cell_local[flat.astype(np.int64, copy=False)]
-        incomplete_count = np.bincount(
-            neighbour_of[~neighbour_local], minlength=n_cells
-        )
-        cell_complete_global = incomplete_count == 0
-        cell_row_complete = cell_complete_global[cell_l2g.astype(np.int64, copy=False)] & cell_local[
-            cell_l2g.astype(np.int64, copy=False)
-        ]
+        # cellsOnCell completeness of each local row: every graph neighbour local.
+        starts = offsets[local_ids]
+        counts = offsets[local_ids + 1] - starts
+        neighbours = _expand_frontier(cell_l2g, offsets, flat)
+        missing = np.bincount(np.repeat(np.arange(local_ids.size), counts)[
+            ~local_with_absence[neighbours.astype(np.int64, copy=False)]], minlength=local_ids.size)
+        cell_row_complete = missing == 0
+        complete_with_absence = np.zeros(n_cells + 1, dtype=bool)
+        complete_with_absence[local_ids] = cell_row_complete
+        complete_with_absence[n_cells] = True
 
-        ring_with_absence = np.concatenate((cell_ring_global, [_UNREACHED]))
-        local_with_absence = np.concatenate((cell_local, [True]))
-        complete_with_absence = np.concatenate((cell_complete_global, [True]))
-        edge_ring = ring_with_absence[coe_present].min(axis=1)
-        edge_l2g, n_owned_edges = _order_secondary(edge_owner, edge_ring, partition)
-        both_cells_local = local_with_absence[coe_present].all(axis=1)
-        both_cells_complete = complete_with_absence[coe_present].all(axis=1)
-        edge_complete_global = both_cells_local & both_cells_complete
+        edge_candidates = _touching(local_ids, edge_cells_of, edge_cell_offsets)
+        edge_ring = ring_with_absence[coe_present[edge_candidates]].min(axis=1)
+        edge_l2g, n_owned_edges = _order_secondary_local(
+            edge_candidates, edge_owner[edge_candidates], edge_ring, partition, owned_edge_count[partition])
+        edge_ids = edge_l2g.astype(np.int64, copy=False)
+        edge_cells = coe_present[edge_ids]
+        edge_row_complete = local_with_absence[edge_cells].all(axis=1) & complete_with_absence[edge_cells].all(axis=1)
         if eoe is not None:
             edge_local = np.zeros(n_edges, dtype=bool)
-            edge_local[edge_l2g.astype(np.int64, copy=False)] = True
-            edge_complete_global &= np.where(eoe_active, edge_local[eoe_safe], True).all(axis=1)
-        edge_row_complete = edge_complete_global[edge_l2g.astype(np.int64, copy=False)]
+            edge_local[edge_ids] = True
+            edge_row_complete &= np.where(eoe_active[edge_ids], edge_local[eoe_safe[edge_ids]], True).all(axis=1)
 
-        vertex_ring = ring_with_absence[cov_present].min(axis=1)
-        vertex_l2g, n_owned_vertices = _order_secondary(
-            vertex_owner, vertex_ring, partition
-        )
-        vertex_complete_global = local_with_absence[cov_present].all(axis=1)
-        vertex_row_complete = vertex_complete_global[
-            vertex_l2g.astype(np.int64, copy=False)
-        ]
+        vertex_candidates = _touching(local_ids, vertex_cells_of, vertex_cell_offsets)
+        vertex_ring = ring_with_absence[cov_present[vertex_candidates]].min(axis=1)
+        vertex_l2g, n_owned_vertices = _order_secondary_local(
+            vertex_candidates, vertex_owner[vertex_candidates], vertex_ring, partition,
+            owned_vertex_count[partition])
+        vertex_row_complete = local_with_absence[cov_present[vertex_l2g.astype(np.int64, copy=False)]].all(axis=1)
 
         layout = PartitionLayout(
             partition=int(partition),

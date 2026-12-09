@@ -139,6 +139,31 @@ def test_the_gate_reads_the_store_and_not_the_slab_it_was_handed():
     assert coverage["elements_checked"] > 3 * slab_elements
 
 
+def test_ranked_health_reads_named_live_fields_before_scanning():
+    from types import SimpleNamespace
+    from woof.core.health import _AttachedStoreBundle
+
+    template, carriers = _state(ROWS)
+    store = _store()
+    store["unused"] = np.zeros((NY, NX), np.float32)
+    reads = []
+
+    def read_members(names):
+        reads.append(set(names))
+        store["state/u"][-1, -1, -1] = np.nan
+
+    run = SimpleNamespace(ranked=True, raw_store=store, read_members=read_members)
+    bundle = _AttachedStoreBundle(SimpleNamespace(tiled_run=run), template, None)
+    report, _ = validate_store_fields(
+        template, carriers, bundle.store, domain_shape=(NY, NX),
+        auxiliaries=_auxiliaries(), prepare_fields=bundle.prepare_fields)
+
+    assert reads == [set(carriers)]
+    assert not report.ok
+    assert report.first_bad_field == "u"
+    assert report.first_bad_index == (NZ - 1, NY - 1, NX)
+
+
 # ---------------------------------------------------------------------------
 # ... and fails, naming the field, the index and the class
 # ---------------------------------------------------------------------------

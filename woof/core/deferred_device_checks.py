@@ -43,6 +43,47 @@ def check(value, verdict: Callable) -> None:
     sink.append((value, verdict))
 
 
+_ANY_SOURCE = r"""
+extern "C" __global__ void gpuwm_any_set(const unsigned char* x, long long n,
+                                         unsigned int* flag)
+{
+    long long i = blockIdx.x * (long long)blockDim.x + threadIdx.x;
+    long long stride = (long long)gridDim.x * blockDim.x;
+    for (; i < n; i += stride)
+        if (x[i]) { atomicOr(flag, 1u); return; }
+}
+"""
+_ANY_KERNEL = {}
+
+
+def any_set(mask):
+    """A device word, 1 when any element of a bool/uint8 ``mask`` is nonzero, else 0.
+
+    For a guard's flag.  ``cupy.any`` / ``ndarray.any`` reduce through
+    CUB, whose kernel CuPy compiles per array-length class: measured on an RTX
+    5070 Ti with an empty CuPy cache (CuPy 14.2.0), 2.64 s at the first call
+    (517 elements) and 2.23 s more at the first 1,500-element one; this
+    kernel's one compile took 0.04 s there.  The radiation guards (day/night,
+    McICA seed) see a new length whenever the sunlit or chunk column count
+    changes, so a fresh machine paid those compiles inside the forecast.
+    This is one fixed kernel, compiled once per card.
+    """
+    import cupy as cp
+    import numpy as np
+    dev = cp.cuda.runtime.getDevice()
+    kernel = _ANY_KERNEL.get(dev)
+    if kernel is None:
+        kernel = _ANY_KERNEL[dev] = cp.RawKernel(_ANY_SOURCE, "gpuwm_any_set")
+    flat = cp.ascontiguousarray(mask).reshape(-1)
+    if flat.dtype != cp.uint8:
+        flat = flat.view(cp.uint8) if flat.dtype == cp.bool_ else (flat != 0).view(cp.uint8)
+    flag = cp.zeros((), dtype=cp.uint32)
+    n = int(flat.size)
+    if n:
+        kernel((min((n + 255) // 256, 1024),), (256,), (flat, np.int64(n), flag))
+    return flag
+
+
 @contextmanager
 def deferred():
     """Collect :func:`check` calls in this context; read them all on exit."""
@@ -71,7 +112,7 @@ def deferred():
         verdict(np.asarray(part))
 
 
-__all__ = ["check", "deferred"]
+__all__ = ["any_set", "check", "deferred"]
 
 
 @contextmanager

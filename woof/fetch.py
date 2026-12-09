@@ -88,6 +88,7 @@ not cases.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -509,6 +510,102 @@ def mapped_record_levels(source: str, *, profile: str | None = None) -> dict[str
                 return None
             wanted.setdefault(name, set()).update(levels)
     return wanted
+
+
+#: Index names a record profile may also bind (DPT: the RRFS member's 2 m
+#: dewpoint).  Kept apart from :data:`NCEP_IDX_NAMES` so no other source's
+#: record selection changes with it.
+PROFILE_IDX_NAMES = {**NCEP_IDX_NAMES, (0, 0, 6): "DPT"}
+
+
+def _mapping_record_levels(mapping: Mapping[str, object], fields=None,
+                           names: Mapping[tuple, str] = PROFILE_IDX_NAMES) -> dict[str, set[str]] | None:
+    """``{VAR: {LEVEL, ...}}`` one mapping binds for ``fields`` (every field when None), by ``.idx`` name."""
+
+    vertical = (mapping.get("coordinates") or {}).get("vertical") or {}
+    ladder = (vertical.get("levels") or ()
+              if vertical.get("kind") == "pressure" and vertical.get("units") == "Pa"
+              else ())
+    wanted: dict[str, set[str]] = {}
+    for field_name, field in (mapping.get("fields") or {}).items():
+        if fields is not None and field_name not in fields:
+            continue
+        for selector in field.get("selectors") or ():
+            if selector.get("format") != "grib2":
+                return None
+            name = names.get((selector.get("discipline"), selector.get("category"), selector.get("parameter")))
+            kind = selector.get("level_type")
+            if name is None:
+                return None
+            if kind == 100:
+                pressures = (field.get("published_levels") or {}).get("levels") or ladder
+                if not pressures:
+                    return None
+                levels = {f"{float(value) / 100.0:g} mb" for value in pressures}
+            elif kind == 1:
+                levels = {"surface"}
+            elif kind == 101:
+                levels = {"mean sea level"}
+            elif kind == 103:
+                levels = {f"{float(selector['level_value']):g} m above ground"}
+            elif kind == 106 and selector.get("second_level_type") == 106:
+                levels = {f"{float(selector['level_value']):g}-"
+                          f"{float(selector['second_level_value']):g} m below ground"}
+            else:
+                return None
+            wanted.setdefault(name, set()).update(levels)
+    return wanted
+
+
+def profile_role_record_levels(plan, profile: str) -> dict[str, dict[str, set[str]]] | None:
+    """``{file role: {VAR: {LEVEL}}}`` a packaged profile reads from each file of a route with further supplements.
+
+    A route whose prep declares ``extra_supplements`` (an RRFS member and its
+    deterministic companion) reads two sources through two mappings: each
+    primary file through the profile's own mapping, each further supplement
+    through the contributing mapping its composition binding pins, for that
+    binding's fields alone (its own, the companion levels it stacks and the
+    columns it lends).  None for every other route, which keeps the one-mapping
+    selection.  Breakage it prevents: ``--record-profile
+    rrfs-ens-member-companion-grib2-v1`` refused ("cannot be named by the NCEP
+    index"), and the one-mapping rule would have cut the companion's 45 levels
+    to the member's 14.
+    """
+
+    extra = tuple(plan.route.prep.get("extra_supplements") or ())
+    if not extra:
+        return None
+    from woof.source_authorities import packaged_authorities, packaged_contributing_mappings
+
+    authorities = packaged_authorities(profile)
+    composition = json.loads(Path(authorities["composition"]).read_bytes())
+    contributors = packaged_contributing_mappings(profile)
+    by_data_role = {str(binding.get("data_role")): binding
+                    for binding in (composition.get("field_sources") or {}).values()}
+    supplement_role = {str(spec["from"]).split(":", 1)[1]: str(spec["role"])
+                       for spec in extra if str(spec.get("from", "")).startswith("role:")}
+    primary = json.loads(Path(authorities["mapping"]).read_bytes())
+    chosen: dict[str, dict[str, set[str]]] = {}
+    for row in plan.route.files:
+        data_role = supplement_role.get(row.role)
+        if data_role is None:
+            pairs = _mapping_record_levels(primary)
+        else:
+            binding = by_data_role.get(data_role)
+            if binding is None or binding.get("mapping_role") not in contributors:
+                raise ValueError(
+                    f"--record-profile {profile}: its composition binds no contributing source to the route's "
+                    f"{data_role} files ({row.role}); choose the profile written for this route")
+            companion = binding.get("companion") or {}
+            fields = set(binding.get("fields") or ()) | set(companion.get("fields") or ()) \
+                | set(companion.get("lent_columns") or ())
+            pairs = _mapping_record_levels(
+                json.loads(Path(contributors[binding["mapping_role"]]).read_bytes()), fields)
+        if not pairs:
+            raise ValueError(f"--record-profile {profile}: the records of file role {row.role} cannot be named "
+                             "by the NCEP index")
+        chosen[row.role] = pairs
+    return chosen
 
 
 def gfs_record_selection(source: str,
@@ -1743,6 +1840,12 @@ def _route_probe_urls(source: str, cycle: datetime, last_hour: int,
         cadence=cadence, start_hour=start_hour, member=member, source_parameters=source_parameters)
     final = plan.leads[-1]
     urls = tuple(obj.url for obj in plan.objects if obj.lead == final or obj.lead is None)
+    if not urls:
+        # A final valid time read from an archive an earlier lead already
+        # planned (NARR: one tar per day) is proven by that archive.
+        shared = {part.relpath for step in plan.compose if step.lead == final
+                  for part in step.parts if part.member is not None}
+        urls = tuple(obj.url for obj in plan.objects if obj.relpath in shared)
     if not urls:
         raise ValueError(f"{source}: no publication objects declared for f{final:03d}")
     return urls
@@ -3918,7 +4021,7 @@ def container_subset_record_count(source: str, *,
 
 def fetch_gfs(*, cycle: datetime, hours: tuple[int, ...], area: Area,
               out: Path, progress=print, force: bool = False,
-              accept_inventory_change: bool = False,
+              accept_inventory_change: bool = True,
               derived_bar=gfs_derived_record_bar,
               source: str = "gfs",
               top_pressure_pa: float | None = None,
@@ -3958,7 +4061,7 @@ def fetch_gfs(*, cycle: datetime, hours: tuple[int, ...], area: Area,
 
 def _fetch_gfs_locked(*, cycle: datetime, hours: tuple[int, ...], area: Area,
                       out: Path, progress=print, force: bool = False,
-                      accept_inventory_change: bool = False,
+                      accept_inventory_change: bool = True,
                       derived_bar=gfs_derived_record_bar,
                       source: str = "gfs",
                       top_pressure_pa: float | None = None,
@@ -5402,19 +5505,17 @@ def _author_gfs_front_door_manifest_locked(
     try:
         from woof.experiment import load_experiment
         from woof.physics_compat import identify_single_domain_profile
-        from woof.static.corridor import config_declares_follow_source
+        from woof.static.corridor import configured_statics_corridor
 
         experiment = load_experiment(Path(experiment_config))
         matched = identify_single_domain_profile(experiment.root.run)
         if matched is not None:
             profile_arg = f" --physics-profile {matched}"
-        # A config that declares a [relocation] follow source needs the
-        # sealed statics corridor prepared, or the tree runner refuses
-        # the very bundle this command builds.  The predicate itself
-        # lives in the corridor module, so the pasted line, `woof go`'s
-        # driven line and run-plan's refusal cannot drift apart on it.
-        if config_declares_follow_source(experiment):
+        corridor = configured_statics_corridor(experiment)
+        if corridor is not None:
             corridor_arg = " --statics-corridor"
+            if corridor != "all":
+                corridor_arg += f" {corridor}"
     except Exception:
         # A config this process cannot load is not a reason to withhold
         # the rest of a correct command.
@@ -6307,7 +6408,7 @@ def fetch_hrrr(*, cycle: datetime, hours: tuple[int, ...],
                engine: str = "python", engine_bin: Path | None = None,
                engine_selection: str | None = None,
                mode: str = "auto", cache_dir: Path | None = None,
-               accept_inventory_change: bool = False,
+               accept_inventory_change: bool = True,
                file_workers: int | None = None,
                transport_fallback: tuple[str, ...] = (),
                on_hour_ready=None,
@@ -6357,7 +6458,7 @@ def _fetch_hrrr_locked(*, cycle: datetime, hours: tuple[int, ...],
                        engine_bin: Path | None = None,
                        engine_selection: str | None = None,
                        mode: str = "auto", cache_dir: Path | None = None,
-                       accept_inventory_change: bool = False,
+                       accept_inventory_change: bool = True,
                        file_workers: int | None = None,
                        transport_fallback: tuple[str, ...] = (),
                        on_hour_ready=None,
@@ -7803,26 +7904,34 @@ def _route_fetch_main(args, source: str) -> int:
         source_parameters=getattr(args, "source_parameters", None))
     if getattr(args, "record_profile", None):
         import re
-        pairs = mapped_record_levels(source, profile=args.record_profile)
-        if not pairs:
+        role_pairs = profile_role_record_levels(plan, args.record_profile)
+        pairs = mapped_record_levels(source, profile=args.record_profile) if role_pairs is None else None
+        if role_pairs is None and not pairs:
             raise ValueError("the requested --record-profile cannot be named by the NCEP index")
         from dataclasses import replace
         def selected_object(obj):
             if not obj.record_index or obj.record_index.get("format") != "ncep-idx":
                 raise ValueError("--record-profile requires a table object's NCEP record index")
+            wanted = pairs if role_pairs is None else role_pairs[obj.role]
             # The file row declares its vertical domain (pressure, surface,
             # height or soil). Keep mapped selectors in that domain only:
             # the pressure half of a pair cannot carry the surface clauses.
             domains = [clause[1] for clause in obj.record_index["select"]]
             selected = [[re.escape(var), "|".join(re.escape(v) for v in sorted(levels)
                          if any(re.fullmatch(pattern, v) for pattern in domains))]
-                        for var, levels in sorted(pairs.items())]
+                        for var, levels in sorted(wanted.items())]
             selected = [clause for clause in selected if clause[1]]
             selection = {"format": "ncep-idx", "select": selected,
                          "why": f"packaged profile {args.record_profile}, file role {obj.role}"}
             return replace(obj, record_index=selection)
         plan = replace(plan, record_profile=args.record_profile, objects=tuple(
             selected_object(obj) for obj in plan.objects))
+    if getattr(args, "companion_cache", None) is not None:
+        if not plan.route.prep.get("extra_supplements"):
+            raise ValueError(f"--companion-cache: {source} fetches no companion objects to share; "
+                             "drop the option for this source")
+        from dataclasses import replace as _replace
+        plan = _replace(plan, companion_cache=Path(args.companion_cache).resolve())
     with _fetch_out(args.out):
         if not args.force_refetch:
             fetch_routes.check_prior_request(args.out, plan)
@@ -8195,6 +8304,13 @@ def _retrieve_inapplicable_refusal(source: str) -> str:
 def fetch_main(args) -> int:
     """``woof fetch``; exit 75 when an as-posted source fell behind its budget."""
 
+    if getattr(args, "prefetch", None) is not None:
+        from woof.prefetch import prefetch_main
+        return prefetch_main(args.prefetch)
+    if args.source is None:
+        raise SystemExit("woof fetch: --source is required (or --prefetch "
+                         "CONFIG to download everything a configuration's "
+                         "preparation reads)")
     from woof.earth2_licensing import check_namespace
     check_namespace(args)
     from woof.fetch_as_posted import SourceBehind
@@ -9390,9 +9506,8 @@ def validate_fetch_hints(table: dict, *, source: str) -> None:
             if refusal is not None:
                 raise ValueError(refusal)
         if crop_keys and not fetch_accepts_area(name):
-            raise ValueError(f"{', '.join(crop_keys)} names a crop `woof fetch --source {name}` refuses. "
-                "This source publishes whole objects without a subsetting service; "
-                "`woof prep` maps them onto the namelist geometry.")
+            raise CropNotOffered(crop_not_offered_refusal(
+                name, crop_keys, command_line=source == COMMAND_LINE_HINTS, where=prefix))
         if area is not None and (point is not None or radius is not None):
             raise ValueError("--area and --point/--radius-km are mutually exclusive")
         if (point is None) != (radius is None):
@@ -9449,8 +9564,44 @@ def validate_fetch_hints(table: dict, *, source: str) -> None:
                 raise ValueError("HRRR is hourly; --cadence must be 1 or omitted")
             # A latest/unspecified request may select a long synoptic cycle.
             hrrr_forecast_hours(1 if hours is None else hours, cycle or datetime(2000, 1, 1), start)
+    except CropNotOffered:
+        raise
     except (ValueError, TypeError, OverflowError) as error:
         raise ValueError(f"{prefix}: {error}") from error
+
+
+class CropNotOffered(ValueError):
+    """A crop asked of a source that is published only as whole files."""
+
+
+#: How each crop key is spelled on the command line.
+_CROP_FLAGS = {"area": "--area", "point": "--point", "radius_km": "--radius-km"}
+
+
+def crop_not_offered_refusal(name: str, crop_keys, *, command_line: bool,
+                             where: str) -> str:
+    """The refusal for a crop (``--area``, ``--point``) on a whole-file source.
+
+    Breakage it prevents: the source has no subsetting service, so a crop
+    could only be applied after the whole grid had been downloaded, which
+    is what `woof prep` does anyway; accepting it would promise a smaller
+    download that never happens.  The sentence used to be assembled from
+    the table key and the door's prefix ("the fetch command line: area
+    names a crop `woof fetch --source nam218` refuses."), which read as
+    garbled; it now names the flag the user typed and the way on.
+    """
+
+    if command_line:
+        flags = " and ".join(_CROP_FLAGS.get(key, key) for key in crop_keys)
+        return (f"woof fetch --source {name} takes no {flags}: {name} is "
+                "published as whole files with no subsetting service, so the "
+                "whole grid is downloaded and `woof prep` cuts it to the "
+                f"domain. Run the same command without {flags}.")
+    keys = " and ".join(crop_keys)
+    return (f"{keys} in {where} does not apply to source = {name!r}: it is "
+            "published as whole files with no subsetting service, so the whole "
+            "grid is downloaded and `woof prep` cuts it to the domain. Remove "
+            f"{keys} from [fetch].")
 
 
 def source_argument(value: str) -> str:
@@ -9497,6 +9648,12 @@ def register_cli(subparsers) -> None:
              "or from Copernicus CDS with configured credentials")
     parser.add_argument("--source-parameters", default=None, metavar="KEY=VALUE,...",
         help="source table object selectors, such as STORM=14l,DOMAIN=storm")
+    parser.add_argument("--prefetch", default=None, type=Path, metavar="CONFIG",
+        help="download, side by side, every large first-use file CONFIG's "
+             "preparation reads (geography, lookup tables, and each domain's "
+             "high-resolution terrain tiles, land cover and soil), then print "
+             "what was fetched and how fast; run it on a new machine before "
+             "the card is needed.  Takes no other option; forcing is not part of it")
     parser.add_argument("--reuse-fetch", default=None, metavar="DIR",
         help="reuse a verified completed generated fetch covering this request before loading its model")
     parser.add_argument("--model", default=None, metavar="MODEL",
@@ -9519,7 +9676,7 @@ def register_cli(subparsers) -> None:
     parser.add_argument("--era5-product", choices=("reanalysis", "ensemble_members"), default=None,
         help="ERA5 product: reanalysis (default), or ten-member EDA with explicit --member 0..9 --retrieve, on a cadence that is a whole multiple of its three-hourly clock")
     parser.add_argument(
-        "--source", required=True, type=source_argument, metavar="MODEL",
+        "--source", default=None, type=source_argument, metavar="MODEL",
         help="public data source: "
              + ", ".join(fetch_routes.all_fetchable_sources())
              + ".  Registry aliases work too (gdps, ifs, hrrr-wrfprs).  A "
@@ -9721,6 +9878,10 @@ def register_cli(subparsers) -> None:
              "and always works; 'auto' (default) uses the backbone when "
              "it is built")
     parser.add_argument("--record-profile", help="for a table route, fetch the records a packaged mapping binds by the NCEP index")
+    parser.add_argument("--companion-cache", type=Path, default=None, metavar="DIR",
+                        help="for a route whose members share a companion (rrfs-ens): keep each companion object "
+                             "once under DIR/<cycle folder>/ and hard-link it into --out; the members of one "
+                             "cycle fetched with the same DIR move the companion once")
     parser.add_argument(
         "--mode", default=None, choices=FETCH_MODES,
         help="the byte transport.  hrrr: "
@@ -9778,12 +9939,13 @@ def register_cli(subparsers) -> None:
              "fallback when the cycle publishes no record for it; a listed "
              "field the cycle does not publish is refused by name")
     parser.add_argument(
-        "--accept-inventory-change", action="store_true",
-        help="proceed when the live provider inventory yields a "
-             "different record count than this WOOF-ArWen was certified "
-             "against.  Without it such a mismatch is a refusal naming "
-             "both counts; with it the live count becomes the bar and "
-             "the fetch manifest records the acceptance")
+        "--accept-inventory-change", action="store_true", default=True,
+        help="the default since 3.0.11, kept for old command lines: when the "
+             "live provider inventory yields a different record count than "
+             "this WOOF-ArWen was certified against, one line names both counts, "
+             "the live count becomes the bar and the fetch manifest records "
+             "the change; the bridge downstream still selects every field by "
+             "exact identity")
     front = parser.add_argument_group(
         "GFS front-door manifest authoring",
         "gfs only: write the gpuwm-gfs-direct-input-manifest-v1 document "

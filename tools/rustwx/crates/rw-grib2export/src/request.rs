@@ -69,12 +69,12 @@ pub struct Request {
     pub dump_planes: Option<PathBuf>,
     /// Pressure levels in Pa, overriding `levels` for the pressure planes
     /// (Group B).  Not part of the request schema: set by profiles that need
-    /// a level hPa cannot name, such as the RRFS UPP set's 1013.2 hPa.
+    /// a level hPa cannot name, such as 1013.2 hPa.
     #[serde(skip)]
     pub levels_pa_override: Option<Vec<f64>>,
     /// Skip the 100 m height winds and the pressure-level SPFH/VVEL/DZDT
     /// extras (a serial wrf-core pass over the whole volume): set by profiles
-    /// that write neither (the RRFS UPP set computes its own on the GPU).
+    /// that write neither (the RRFS field set computes its own on the GPU).
     #[serde(skip)]
     pub skip_vertical_extras: bool,
 }
@@ -126,7 +126,7 @@ pub const EXTREMA_MAX_SECONDS: u64 = 86_400;
 /// Which definitions compute the catalog rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Definitions {
-    /// The clean-room WOOF post-processor (`rw-post`), the default.
+    /// The WOOF post-processor (`rw-post`), the default.
     Woof,
     /// The renderer's own diagnostics (`rw_wrfbatch`, wrf-core `getvar`)
     /// for the rows the renderer draws, so the GRIB2 numbers equal the map

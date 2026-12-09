@@ -241,7 +241,7 @@ IAU on every door:
   Tiedtke the forcing differs by `theta_m*tend_rho_physics/rho_zz` inside the window.
 - **Same-host multi-card ranks** admit the increment on each rank's own cells and edges, halos
   included, as one card does; the automatic multi-card selection takes the same path.
-- **Member rosters**: a member record may name its bundle (docs/multi-member.md).
+- **Member rosters**: a member record may name its bundle (components/hex/docs/multi-member.md).
 - Still one-card only: `--balance-series`, and IAU on multi-card local time stepping (its block
   executor has no held-tendency hook); both are refused by name.
 - `--iau-route native` admits MPAS's `iau` stream only (u, rho, theta, qv..qg); another `X_amb`

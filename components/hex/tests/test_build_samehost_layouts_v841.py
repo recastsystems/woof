@@ -118,6 +118,56 @@ def _grid(tmp_path):
     return grid
 
 
+def test_weighted_candidates_balance_actual_rank_work_and_reuse_receipt(tmp_path, monkeypatch):
+    grid = _grid(tmp_path)
+    costs = tmp_path / "costs.npy"
+    np.save(costs, [2] * 4 + [1] * 8)
+    calls = []
+
+    def metis(executable, graph, ranks, log, *, objective, seed=841):
+        recipe = graph.name.removesuffix(".graph.info")
+        calls.append(recipe)
+        header, first_cell, *_ = graph.read_text().splitlines()
+        if recipe == "default-cut":
+            assert header == "12 11"
+            assert first_cell == "2"
+            split = 6
+        else:
+            assert header == "12 11 010 2"
+            assert first_cell == "1 1000000 2"
+            split = 5 if objective == "cut" else 4
+        log.write_text(recipe)
+        part = Path(f"{graph}.part.{ranks}")
+        part.write_text("0\n" * split + "1\n" * (12 - split))
+        return [executable], part
+
+    monkeypatch.setattr(production, "metis_program", lambda _: "gpmetis")
+    monkeypatch.setattr(production, "_metis_run", metis)
+    kwargs = dict(ranks=2, output_dir=tmp_path / "assets",
+                  partition_method="balanced-halo", column_costs=costs)
+    result = production.build_assets(grid, **kwargs)
+    choice = result["partition_choice"]
+    assert choice["selected"] == "weighted-cut"
+    assert choice["constraints"] == ["cells", "column_cost"]
+    assert [layout["n_owned_cells"] for layout in result["partitions"]] == [5, 7]
+    assert len(calls) == 5
+    assert production.build_assets(grid, **kwargs) == result
+    assert len(calls) == 5
+    narrow = production.build_assets(grid, **kwargs, halo_rings=1)
+    assert narrow["halo_rings"] == 1
+    assert narrow["part"] != result["part"]
+    assert len(calls) == 10
+
+
+def test_column_costs_normalize_before_narrowing(tmp_path):
+    costs = tmp_path / "costs.npy"
+    largest = np.finfo(np.longdouble).max
+    np.save(costs, np.asarray([largest / 2, largest], dtype=np.longdouble))
+    names, weights = production.partition_weights(SimpleNamespace(nCells=2, arrays={}), costs)
+    assert names == ["cells", "column_cost"]
+    assert weights.tolist() == [[1, 500_000], [1, 1_000_000]]
+
+
 @pytest.mark.parametrize("ranks", [2, 4])
 def test_contiguous_parts_make_bounded_layouts_bound_to_original_bytes(tmp_path, ranks):
     grid = _grid(tmp_path)

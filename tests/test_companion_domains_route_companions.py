@@ -557,11 +557,12 @@ TREE_WIDE_ROUTE_KEYS = ("mynn_sfclay_variant", "ysu_version", "shinhong_version"
 #: The per-domain route keys with no tree-wide way out on this emission.
 #: 4193eb0da selects the GSD MYNN form at the HRRR doors, whose template
 #: writes scalar_pblmix=1, and the configuration parser couples that to
-#: bldt=0 and to mp_physics=28 (the implemented scalar mixing reads the
-#: aerosol-aware Thompson fields).  So bldt=0.5 or mp_physics=6 at every
-#: domain is refused by the parser itself, and the door says so instead of
-#: naming a remedy.
-NO_TREE_WIDE_WAY_OUT = ("bldt", "mp_physics")
+#: bldt=0.  So bldt=0.5 at every domain is refused by the parser itself,
+#: and the door says so instead of naming a remedy.  mp_physics=6 left this
+#: list when the fork-generation guard was narrowed to the Thompson family:
+#: scalar mixing has carried WSM6 since U-E4, and the tree-wide way out
+#: states the route's 4.6.1 Thompson generation with it.
+NO_TREE_WIDE_WAY_OUT = ("bldt",)
 
 
 def _all_domains_publishes(base, tmp_path, settings, name):
@@ -721,9 +722,11 @@ def test_the_second_step_is_named_only_where_the_route_needs_one(tmp_path):
     The three with a tree-wide way out are carried tree-wide by the
     namelist columns alone.  Selecting another moist suite keeps CQ
     enabled, so the surface-layer edit no longer requires a second
-    setting to repair a profile's retired CQ-off guard.  bldt and
-    mp_physics have no tree-wide way out on the GSD MYNN emission
-    (NO_TREE_WIDE_WAY_OUT), so they name no step at all.
+    setting to repair a profile's retired CQ-off guard.  mp_physics needs
+    the route's Thompson generation stated with it (the HRRR route runs
+    the fork generation, which names Thompson kernels only).  bldt has no
+    tree-wide way out on the GSD MYNN emission (NO_TREE_WIDE_WAY_OUT), so
+    it names no step at all.
     """
 
     base = _emit(tmp_path)
@@ -737,7 +740,8 @@ def test_the_second_step_is_named_only_where_the_route_needs_one(tmp_path):
         beyond[key] = None if remedy is None else sorted(set(remedy) - {key})
 
     assert beyond == {"bldt": None, "diff_6th_opt": [], "isfflx": [],
-                      "mp_physics": None, "sf_sfclay_physics": []}
+                      "mp_physics": ["thompson_fork_snow_fall", "thompson_version"],
+                      "sf_sfclay_physics": []}
     assert _all_domains_publishes(
         base, tmp_path, {"sf_sfclay_physics": _PROBE_VALUE["sf_sfclay_physics"]},
         "sf_sfclay_physics-alone")

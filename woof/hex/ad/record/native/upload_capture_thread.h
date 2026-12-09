@@ -45,6 +45,12 @@ static void trace_upload(const void *source, size_t bytes) {
     const char *small = getenv("BINDER_RETAIN_SMALL_UPLOADS");
     if (!eligible && small && capture_step && read_bytes == bytes && bytes <= (size_t)strtoull(small, NULL, 10))
         eligible = 1;
+    /* Keep optional first-step payloads while recording both signs of the address pair.
+       gen_immutable's equal-hash comparison still decides which payloads the seal accepts. */
+    const char *first_limit = getenv("BINDER_RETAIN_FIRST_UPLOAD_BYTES");
+    if (first_limit && capture_step == 1 && read_bytes == bytes &&
+        bytes <= (size_t)strtoull(first_limit, NULL, 10))
+        eligible = 1;
     int retained = 0, retention_error = 0;
     if (eligible) {
         (void)snprintf(path, sizeof path, "%s/payloads/.upload-%ld-%llu.gz", root, (long)getpid(), (unsigned long long)trace_sequence);

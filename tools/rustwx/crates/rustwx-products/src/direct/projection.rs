@@ -19,6 +19,47 @@ pub fn build_projected_map(
     build_projected_map_with_projection(lat_deg, lon_deg, None, bounds, target_ratio)
 }
 
+/// The projection when it is a flat model plane (an idealized grid whose
+/// coordinates are kilometres, `GridProjection::Cartesian`).
+fn cartesian(projection: Option<&GridProjection>) -> Option<&GridProjection> {
+    projection.filter(|projection| projection.is_cartesian())
+}
+
+/// The one way every panel of a Cartesian model plane is built, whatever
+/// builder the lane calls: the whole grid on its own kilometre plane, no
+/// basemap, no lat/lon frame (the domain's "bounds" are kilometres, and
+/// every bounds rule below -- projection choice, global test, county and
+/// place-name tables, padding -- reads them as degrees), and the
+/// renderer's own kilometre axes.
+///
+/// THE BREAKAGE THIS PREVENTS (gpuwm 3.0.11 user runs, 4 Dec 2026): a
+/// `gpuwm les-batch` history could not be drawn at all; sent through the
+/// bounds rules its 14 km box would have been framed as a 14 degree box
+/// and given a projection, a coastline and place names it does not have.
+fn cartesian_map_options(
+    projection: &GridProjection,
+    target_ratio: f64,
+) -> ProjectedMapBuildOptions {
+    let mut options = ProjectedMapBuildOptions::full_domain(target_ratio)
+        .with_projection(projection.clone())
+        .without_basemap();
+    options.domain.pad_fraction = 0.0;
+    options
+}
+
+fn build_cartesian_projected_map(
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+    projection: &GridProjection,
+    target_ratio: f64,
+) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    rustwx_render::build_projected_map_with_options(
+        lat_deg,
+        lon_deg,
+        &cartesian_map_options(projection, target_ratio),
+    )
+}
+
 pub fn build_projected_map_with_projection(
     lat_deg: &[f32],
     lon_deg: &[f32],
@@ -26,6 +67,9 @@ pub fn build_projected_map_with_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    if let Some(plane) = cartesian(projection) {
+        return build_cartesian_projected_map(lat_deg, lon_deg, plane, target_ratio);
+    }
     if full_domain_projected_frame_enabled(projection, bounds) {
         return build_full_domain_projected_map_with_projection(
             lat_deg,
@@ -108,11 +152,14 @@ fn drop_layers_the_frame_is_too_large_for(projected: &mut ProjectedMap, bounds: 
 }
 
 /// The place labels a planned frame carries: the catalog density the layer
-/// table names for the frame's short side.  `None` under fixed layout.
+/// table names for the frame's short side.  `None` under fixed layout, and
+/// `None` on a Cartesian model plane, which has no places (its bounds are
+/// kilometres; read as degrees they name somewhere in the Gulf of Guinea).
 pub fn planned_place_labels(
     bounds: (f64, f64, f64, f64),
+    projection: Option<&GridProjection>,
 ) -> Option<crate::places::PlaceLabelOverlay> {
-    if !planned_grid_frame(bounds) {
+    if cartesian(projection).is_some() || !planned_grid_frame(bounds) {
         return None;
     }
     let row = rustwx_render::LayoutTable::builtin()
@@ -205,6 +252,18 @@ pub fn natural_grid_aspect(
     projection: Option<&GridProjection>,
     bounds: (f64, f64, f64, f64),
 ) -> Result<f64, Box<dyn std::error::Error>> {
+    if let Some(plane) = cartesian(projection) {
+        let mut domain = cartesian_map_options(plane, 1.0).domain;
+        domain.fit_to_target_aspect = false;
+        let projected = rustwx_render::build_projected_domain(lat_deg, lon_deg, &domain)?;
+        let dx = projected.extent.x_max - projected.extent.x_min;
+        let dy = projected.extent.y_max - projected.extent.y_min;
+        return if dx.is_finite() && dy.is_finite() && dx > 0.0 && dy > 0.0 {
+            Ok(dx / dy)
+        } else {
+            Err("the plane grid's extent is empty".into())
+        };
+    }
     if is_global_scale_domain(bounds) {
         return Ok(GLOBAL_FRAME_ASPECT);
     }
@@ -265,7 +324,10 @@ pub fn project_points_with_projection(
     target_ratio: f64,
     points: &[(f64, f64)],
 ) -> Result<Vec<(f64, f64)>, Box<dyn std::error::Error>> {
-    let options = if full_domain_projected_frame_enabled(projection, bounds) {
+    // A plane refuses degree points by name (rustwx-render).
+    let options = if let Some(plane) = cartesian(projection) {
+        cartesian_map_options(plane, target_ratio)
+    } else if full_domain_projected_frame_enabled(projection, bounds) {
         full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, target_ratio)
     } else {
         presentation_projected_map_options(projection, bounds, target_ratio).0
@@ -295,7 +357,9 @@ pub fn panel_resolved_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<rustwx_render::ResolvedProjection, Box<dyn std::error::Error>> {
-    let options = if full_domain_projected_frame_enabled(projection, bounds) {
+    let options = if let Some(plane) = cartesian(projection) {
+        cartesian_map_options(plane, target_ratio)
+    } else if full_domain_projected_frame_enabled(projection, bounds) {
         full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, target_ratio)
     } else {
         presentation_projected_map_options(projection, bounds, target_ratio).0
@@ -320,7 +384,10 @@ pub fn requested_panel_resolved_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<rustwx_render::ResolvedProjection, Box<dyn std::error::Error>> {
-    let (options, _) = presentation_projected_map_options(projection, bounds, target_ratio);
+    let options = match cartesian(projection) {
+        Some(plane) => cartesian_map_options(plane, target_ratio),
+        None => presentation_projected_map_options(projection, bounds, target_ratio).0,
+    };
     rustwx_render::resolved_projection_for_options(lat_deg, lon_deg, &options.domain)
 }
 
@@ -331,6 +398,9 @@ pub fn build_requested_projected_map_with_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    if let Some(plane) = cartesian(projection) {
+        return build_cartesian_projected_map(lat_deg, lon_deg, plane, target_ratio);
+    }
     // The option build is [`presentation_projected_map_options`] -- this
     // body was a byte-identical inline copy of it, collapsed (VENDOR.md)
     // when [`requested_panel_resolved_projection`] started resolving the
@@ -390,6 +460,11 @@ fn build_natural_projected_map_with_projection_inner(
     target_ratio: f64,
     basemap_padding: Option<(f64, f64)>,
 ) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    if let Some(plane) = cartesian(projection) {
+        let mut options = cartesian_map_options(plane, target_ratio).with_natural_frame_aspect();
+        options.domain.pad_fraction = 0.0;
+        return Ok(rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?);
+    }
     let variant = projection_presentation_variant();
     let presentation_projection = presentation_projection_for_bounds(projection, bounds, variant);
     let frame_bounds = bounds;
@@ -446,6 +521,9 @@ pub fn build_full_domain_projected_map_with_projection(
     bounds: (f64, f64, f64, f64),
     target_ratio: f64,
 ) -> Result<ProjectedMap, Box<dyn std::error::Error>> {
+    if let Some(plane) = cartesian(projection) {
+        return build_cartesian_projected_map(lat_deg, lon_deg, plane, target_ratio);
+    }
     let options =
         full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, target_ratio);
     let basemap_bounds = latlon_mesh_bounds(lat_deg, lon_deg).unwrap_or(bounds);
@@ -480,7 +558,10 @@ pub fn full_domain_panel_resolved_projection(
     lat_deg: &[f32], lon_deg: &[f32], projection: Option<&GridProjection>,
     bounds: (f64, f64, f64, f64), target_ratio: f64,
 ) -> Result<rustwx_render::ResolvedProjection, Box<dyn std::error::Error>> {
-    let options = full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, target_ratio);
+    let options = match cartesian(projection) {
+        Some(plane) => cartesian_map_options(plane, target_ratio),
+        None => full_domain_projected_map_options(lat_deg, lon_deg, projection, bounds, target_ratio),
+    };
     rustwx_render::resolved_projection_for_options(lat_deg, lon_deg, &options.domain)
 }
 

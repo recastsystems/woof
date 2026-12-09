@@ -295,10 +295,32 @@ tests/test_checkpoint_first_frame_v842.py
 # TEMPO correct mode TP7 closes every collection its depletion limiters cut (fix/063-tempo-rain-snow-closure): water and
 # heat per level within 1e-5 for v3.0.3 and v3.2.5, strict and fast; needs a card with CuPy.
 tests/test_tempo_closed_collection_gpu.py
+# config_tempo_math=mixed: hex's guardrailed TEMPO reflectivity is finite and within 0.01 dBZ of its formula on rain and
+# graupel levels, v3.0.3 and v3.2.5 (fold/076-def-r3; it was NaN on 3 km hrrrv5); needs a card with CuPy.
+tests/test_tempo_mixed_refl_gpu.py
 # The compiled reverse (experimental, opt-in): the 120 km door on the card, and the members of the CPU file that need
 # CuPy (no card); the file's other members are tier 1.
 tests/test_ad_compiled_reverse.py
 tests/test_ad_compiled_reverse_gpu.py
+# --compiled-model regional-moist (experimental, opt-in) on the card: the step tape, the forward unchanged by a reverse,
+# the reverse repeating, the held boundary zone, and the door finite-difference check on a real regional case
+# (WOOF_HEX_REGIONAL_GRID / _INIT / _CASE).
+tests/test_ad_compiled_regional_gpu.py
+# --inner-physics simplified on the card: every reverse kernel against finite differences in double, every forward
+# against NumPy, the single build against the double one, no double arithmetic in the single build; with a real
+# regional case (WOOF_HEX_REGIONAL_GRID / _INIT / _CASE), the coupled step and the surface diagnostics in double.
+tests/test_ad_compiled_simplified_physics_gpu.py
+# --compiled-dycore-kernels hoisted (experimental, opt-in) on the card: binary32-only PTX, the hoisted gradient against
+# the stock one in the card tape and host offload, the primal-read poison test and its bite, the dot test against the
+# stock tangent (WOOF_HEX_COMPILED_GRID / _INIT); and the CPU file members that need CuPy.
+tests/test_ad_compiled_hoisted.py
+tests/test_ad_compiled_hoisted_gpu.py
+# The compiled TEMPO options on the card: zero-tape forward word for word, both reverses against the generated
+# tangent, the smoothed reverse against its own tangent (WOOF_HEX_COMPILED_INIT for every column of a real start).
+tests/test_ad_compiled_tempo_fast_gpu.py
+# The experimental compiled options together on a real regional case (GPUWM_HEX_REGIONAL_*): hoisted against stock on the
+# regional step engine, and the door with every option on passing its finite-difference check.
+tests/test_ad_compiled_regional_options_gpu.py
 # GFS v17 output capture on the card (GFS rows formed on the device), the per-column dry-air mass and the phase
 # health ledger (step-host): each needs CuPy and a device.
 tests/test_gfs_output_capture.py
@@ -331,7 +353,57 @@ tests/test_ad_recover_edge_rule.py
 tests/test_ad_mixing_rules.py
 tests/test_ad_mixing_switches.py
 tests/test_ad_mixing_w_pair.py
+# The nine tape-free reverses of the horizontal mixing (dispatch_fast_gather_bwd): each the transpose of its
+# tangent and equal to its taped reverse, on a synthetic edge-case mesh and on x1.40962, binary64 and binary32
+# gradients (36 cases), and no binary64 instruction in the binary32 module. The binary32 taped comparison on
+# x1.40962 allocates a 24 GB tape: about 26 GB free on the card.
+tests/test_ad_mixing_fast_gather.py
+# The transpose cache finds a restored copy of the same connectivity (host offload of the adjoint inputs).
+tests/test_ad_transpose_cache_restored_copies.py
 tests/test_ad_passive_pointer_width.py
 tests/test_ad_external_tendency_rule.py
 # faster gfs_v17 adjoint (record and replay): imports CuPy through woof.hex.ad.compiled.tape
 tests/test_ad_gfs_v17_record_replay.py
+# gfs_v17 adjoint: the interface TKE and the host temperature, rules generated from their forward kernels
+# (the checks without a card run anywhere; the 120 km mesh checks need a card and the mesh, and skip with
+# the reason otherwise).
+tests/test_ad_window_rules.py
+tests/test_ad_tangent_binary64.py
+tests/test_multicard_transport_072.py
+# gfs_v17 window tangent in binary64 with the transport and its limiter in binary32 (CuPy, a card): each rule the
+# transpose of its reverse on a synthetic mesh (7 tests, seconds).
+tests/test_ad_tangent_binary64_edge_flux.py
+tests/test_ad_tangent_binary32_transport.py
+
+# 0.7.6: the scalar sub-step plan's one-launch Courant maximum against the 0.7.5 per-cell kernel, and the binary32
+# gfs-sfcf fold (WOOF_HEX_FAST_GFS_FOLD) against the default fold; the files' CPU members are tier 1.
+tests/test_scalar_substep.py
+tests/test_fast_parts_switches.py
+tests/test_ocean_coupled_gfs_v17.py
+
+# 0.7.6: the moving balance budget on the card (on under GPUWM_FWD_SPEED): words within binary64 rounding of the host
+# path, the same diagnostics. Needs HEX_TEST_CUDA=1 and a card.
+tests/test_moving_balance_gpu_budget.py
+
+# 0.7.6: the coupled ocean on a card: the gfs_v17 publish (fractional ocean, no lake or land write, sea-ice mask
+# transitions), multi-rank gather and scatter with cross-rank runoff; the files CPU members are tier 1.
+tests/test_coupled_ocean_flux_contracts.py
+tests/test_ocean_coupled_lake_coast_mask.py
+tests/test_ocean_coupled_multirank.py
+
+# 0.7.6: the hrrrv5 regional RK source assembly at the padded stride against the unpadded kernel (the step-27 stop),
+# and the vorticity-only fast kernel and the graph boundary rounding against their reference words.
+tests/test_rrfs_padded_rk_stride.py
+tests/test_vorticity_only_fast_gpu.py
+
+# 0.7.6: RC1, the first radiation call of a fresh hrrrv5 start sees the cloud the start holds (the real cloudiness
+# slot on a card).
+tests/test_rrfs_first_radiation_cloud_gpu.py
+
+# The 59-level split acoustic column solve (fast mode, one-card limited-area default) gives the generic unfused
+# column solve's words for step 1 and later steps, with and without the stage-3 w average.
+tests/test_acoustic_l59_split_gpu.py
+
+# 0.7.6: the coupled mEVP sea ice in brackish water on the fused tripolar step of woof global (the path
+# --coupled-ocean-sea-ice mevp takes on a card): one step grows under 5 cm of ice at 5.57 and 2 psu.
+tests/test_ocean_coupled_mevp_fused_brackish.py

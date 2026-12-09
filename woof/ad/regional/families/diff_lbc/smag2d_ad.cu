@@ -570,6 +570,7 @@ void wrf_smag2d_km_bwd_stage1(
     SMAG_GRID_PARAMS,
     real c_s, real prandtl,
     const real* __restrict__ d11a, const real* __restrict__ d22a, const real* __restrict__ d12a,
+    const unsigned char* __restrict__ branches,
     const double* __restrict__ cot_xkmh, const double* __restrict__ cot_xkhh,
     double* __restrict__ grad_d11, double* __restrict__ grad_d22,
     double* __restrict__ adj_d12_cell,
@@ -600,7 +601,11 @@ void wrf_smag2d_km_bwd_stage1(
     double cs2_ml2 = (double)c_s * (double)c_s * mlen * mlen;
     double km_unclamped = cs2_ml2 * strain;
     double km_cap = 10.0 * mlen;
-    bool capped = (km_unclamped > km_cap);
+    // the forward's own binary32 decisions (gpuwm.ad.regional.smag_branches): bit 0 the viscosity cap,
+    // bit 1 the slope factor alpha > 1, bit 2 strain > def_limit.  Re-deciding them here in binary64
+    // took the other branch at a tie (def_limit's 1e-3 is below the forward's 1e-3f).
+    const unsigned char br = branches[idx];
+    bool capped = (br & 1) != 0;
     double km_raw = capped ? km_cap : km_unclamped;
 
     double rdzw_c = sg_rdzw(q, k, j, i);
@@ -611,11 +616,10 @@ void wrf_smag2d_km_bwd_stage1(
     double sx = 0.25 * sx_sum * rdzw_c * dxm;
     double sy = 0.25 * sy_sum * rdzw_c * dym;
     double snorm = sqrt(sx * sx + sy * sy);
-    bool alpha_active = (snorm > 1.0);
+    bool alpha_active = (br & 2) != 0;
     double alpha = alpha_active ? snorm : 1.0;
 
-    double def_limit = fmax(10.0 / mlen, 1.0e-3);
-    bool high_strain = (strain > def_limit);
+    bool high_strain = (br & 4) != 0;
     double denom = high_strain ? (alpha * alpha) : alpha;
 
     double cot_km_raw = ckm / denom;
@@ -797,6 +801,7 @@ void wrf_smag2d_km_jvp(
     const real* __restrict__ d11a, const double* __restrict__ dd11a,
     const real* __restrict__ d22a, const double* __restrict__ dd22a,
     const real* __restrict__ d12a, const double* __restrict__ dd12a,
+    const unsigned char* __restrict__ branches,
     double* __restrict__ dxkmh_out, double* __restrict__ dxkhh_out,
     int nz, int ny, int nx, int phb3d, int boundary_x, int boundary_y)
 {
@@ -817,7 +822,8 @@ void wrf_smag2d_km_jvp(
     double dxm = q.dx / map, dym = q.dy / map;
     double mlen = sqrt(dxm * dym);
     double cs2_ml2 = (double)c_s * (double)c_s * mlen * mlen;
-    D2 km_raw = (cs2_ml2 * strain.v > 10.0 * mlen) ? D2(10.0 * mlen, 0.0) : (cs2_ml2 * strain);
+    const unsigned char br = branches[I3(k, j, i, ny, nx)];   // the forward's decisions, as in the reverse
+    D2 km_raw = (br & 1) ? D2(10.0 * mlen, 0.0) : (cs2_ml2 * strain);
 
     D2 rdzw_c = d2_rdzw(q, dphp, k, j, i);
     D2 sx = 0.25 * (d2_fabs(d2_zx(q,dphp,k,j,i)) + d2_fabs(d2_zx(q,dphp,k,j,i+1))
@@ -825,9 +831,8 @@ void wrf_smag2d_km_jvp(
     D2 sy = 0.25 * (d2_fabs(d2_zy(q,dphp,k,j,i)) + d2_fabs(d2_zy(q,dphp,k,j+1,i))
                   + d2_fabs(d2_zy(q,dphp,k+1,j,i)) + d2_fabs(d2_zy(q,dphp,k+1,j+1,i))) * rdzw_c * dym;
     D2 snorm = d2_sqrt(sx * sx + sy * sy);
-    D2 alpha = (snorm.v > 1.0) ? snorm : D2(1.0, 0.0);
-    double def_limit = fmax(10.0 / mlen, 1.0e-3);
-    D2 km = (strain.v > def_limit) ? (km_raw / (alpha * alpha)) : (km_raw / alpha);
+    D2 alpha = (br & 2) ? snorm : D2(1.0, 0.0);
+    D2 km = (br & 4) ? (km_raw / (alpha * alpha)) : (km_raw / alpha);
     size_t idx = I3(k, j, i, ny, nx);
     dxkmh_out[idx] = km.d;
     dxkhh_out[idx] = km.d / (double)prandtl;

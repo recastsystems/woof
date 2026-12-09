@@ -65,14 +65,25 @@ def _float32(value, name):
     return result
 
 
+_BAND_NOTED: set = set()
+
+
 def _controls(value, table, group):
     if not isinstance(value, dict) or set(value) - table.keys():
         raise TuningMemberError(f"{group} accepts only {sorted(table)}")
     result = {}
     for name, (low, high, default) in table.items():
         selected = _float32(value.get(name, default), f"{group}.{name}")
+        if name.endswith("_scale") and not selected > 0.0:
+            raise TuningMemberError(f"{group}.{name} must be a positive scale, got {selected}")
         if not _float32(low, name) <= selected <= _float32(high, name):
-            raise TuningMemberError(f"{group}.{name} outside {low}..{high}")
+            # The bands are the first round's sampling range, not a physical
+            # limit; a value past one runs with one line (refusal audit 3 Dec 2026).
+            key = (group, name)
+            if key not in _BAND_NOTED:
+                _BAND_NOTED.add(key)
+                print(f"woof tuning: {group}.{name} = {selected} is outside the sampled "
+                      f"band {low}..{high}; using it", file=sys.stderr, flush=True)
         result[name] = selected
     return result
 
@@ -91,8 +102,11 @@ def validate_member(member):
     if isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed < 1 << 64:
         raise TuningMemberError("member.seed must be an unsigned 64-bit integer")
     product = member.get("product")
+    if not isinstance(product, str) or not product:
+        raise TuningMemberError("member.product must name the product the member runs")
     if product not in {"city", "research"}:
-        raise TuningMemberError("tuning applies only to city or research products; HRRR-exact settings remain pinned")
+        print(f"woof tuning: member {identifier} tunes product {product!r}; the tuned run is "
+              "a variant of that configuration, not the configuration itself", file=sys.stderr, flush=True)
     physics = member.get("physics")
     if not isinstance(physics, dict) or set(physics) != set(SELECTORS):
         raise TuningMemberError(f"member.physics must declare every selector: {list(SELECTORS)}")

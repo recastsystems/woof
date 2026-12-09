@@ -93,10 +93,10 @@ def test_publication_scan_ignores_retired_column_spool(tmp_path):
     assert worker._published() == [retained/name]
 
 
-def write_history(path, hour, *, cells=False):
+def write_history(path, hour, *, cells=False, file_format='NETCDF3_64BIT_OFFSET'):
     nc = pytest.importorskip('netCDF4')
     np = pytest.importorskip('numpy')
-    with nc.Dataset(path, 'w', format='NETCDF3_64BIT_OFFSET') as f:
+    with nc.Dataset(path, 'w', format=file_format) as f:
         dimensions = [('Time', None), ('StrLen', 19), ('nCells', 7), ('nVertLevels', 3)] if cells else [
             ('Time', None), ('StrLen', 19), ('bottom_top', 3), ('south_north', 5), ('west_east', 7)]
         for name, size in dimensions:
@@ -116,7 +116,7 @@ def write_history(path, hour, *, cells=False):
         f.frame_number = hour
 
 
-def exercise_writer(tmp_path, *, cells=False):
+def exercise_writer(tmp_path, *, cells=False, file_format='NETCDF3_64BIT_OFFSET'):
     np = pytest.importorskip('numpy')
     icechunk = pytest.importorskip('icechunk')
     xr = pytest.importorskip('xarray')
@@ -126,7 +126,7 @@ def exercise_writer(tmp_path, *, cells=False):
         pytest.skip('build rw_icechunk or install a platform wheel')
     files = [tmp_path/f'frame-{i}.nc' for i in range(2)]
     for i, path in enumerate(files):
-        write_history(path, i, cells=cells)
+        write_history(path, i, cells=cells, file_format=file_format)
     store = tmp_path/'store'
     def invoke(inputs, mode='append'):
         path = tmp_path/'request.json'
@@ -171,6 +171,15 @@ def exercise_writer(tmp_path, *, cells=False):
 
 def test_native_roundtrip_atomic_resume(tmp_path):
     exercise_writer(tmp_path)
+
+
+def test_netcdf4_hex_history_with_char_xtime_round_trips(tmp_path):
+    """woof hex writes NETCDF4_CLASSIC history, where NC_CHAR (xtime) is a one-byte HDF5 string.
+
+    The writer refused that type ("xtime has unsupported native type String"), so every hex frame
+    stopped the Icechunk output; its bytes are now stored as for a classic file.
+    """
+    exercise_writer(tmp_path, cells=True, file_format='NETCDF4_CLASSIC')
 
 
 def test_failed_model_does_not_finalize(tmp_path, monkeypatch):

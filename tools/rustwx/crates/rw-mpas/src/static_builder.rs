@@ -2131,7 +2131,7 @@ fn categorical_with(
         .filter(|&c| counts[c * ncat..(c + 1) * ncat].iter().all(|v| v.load(Ordering::Relaxed) == 0))
         .collect();
     let mut seeded = 0usize;
-    for (k, hits) in centre_pixels(&ds, mesh, &empty) {
+    for (k, hits) in ds.centre_pixels(&mesh.lat_cell, &mesh.lon_cell, &empty) {
         let plane = ds.read_plane(&ds.tiles[k], 0)?;
         for &(c, i, j) in &hits {
             let mut raw = plane_raw_at(&ds, &plane, i, j);
@@ -2170,50 +2170,6 @@ thread_local! {
 
 fn take_centre_seeded() -> usize {
     CENTRE_SEEDED.with(|c| c.replace(0))
-}
-
-/// The source pixel under each listed cell's centre, grouped by the tile that
-/// holds it: `tile index -> [(cell, i, j)]`, `(i, j)` interior to the tile.
-///
-/// THE DEFECT THIS CLOSES. A destination cell gathers the source pixels whose
-/// centres land nearest to it.  A cell finer than the source -- a 1 km cell
-/// under 30-arc-second pixels, about 0.9 km -- can be reached by no pixel
-/// centre at all; native's own assignment (mpas_init_atm_static.F:1610,
-/// `ter = ter_integer / nhs`) is then 0/0, and its category vote (1842,
-/// MAXLOC over all-zero counts) is category 1.  rw_mpas_static built from
-/// integrate/2.9.2 wrote NaN terrain for 4,869 of 353,100 cells of a 1 km
-/// moving case, every one in the 1 km core over open ocean, and the land-use
-/// vote called those same ocean cells category 1 land.  Such a cell takes the
-/// one sample a point lookup gives: the pixel under its own centre.  A cell
-/// any pixel reached is not touched, so a static whose cells all had samples
-/// keeps every byte.  A tile that is absent or shorter than it declares gives
-/// nothing, which leaves native's incomplete-archive result as it was.
-fn centre_pixels(ds: &GeogDataset, mesh: &Mesh, cells: &[usize]) -> BTreeMap<usize, Vec<(usize, usize, usize)>> {
-    let mut by_tile: BTreeMap<usize, Vec<(usize, usize, usize)>> = BTreeMap::new();
-    if cells.is_empty() || ds.tiles.is_empty() { return by_tile; }
-    let (tx, ty) = (ds.index.tile_x, ds.index.tile_y);
-    let tiles: HashMap<(i64, i64), usize> = ds.tiles.iter().enumerate()
-        .map(|(k, t)| (((t.xs - 1).div_euclid(tx), (t.ys - 1).div_euclid(ty)), k)).collect();
-    let declared = ds.plane_bytes() * ds.index.nz() as u64;
-    let mut complete: HashMap<usize, bool> = HashMap::new();
-    for &c in cells {
-        // Source pixel k is centred at source coordinate k (known_x names pixel 1).
-        let (x, y) = ds.latlon_rad_to_source_xy(mesh.lat_cell[c], mesh.lon_cell[c]);
-        if !(x.is_finite() && y.is_finite()) { continue; }
-        let mut ix = x.round() as i64;
-        if ds.wraps_x && ds.nx_global > 0 { ix = (ix - 1).rem_euclid(ds.nx_global) + 1; }
-        let ix = ix.clamp(1, ds.nx_global.max(1));
-        let iy = (y.round() as i64).clamp(1, ds.ny_global.max(1));
-        let Some(&k) = tiles.get(&((ix - 1).div_euclid(tx), (iy - 1).div_euclid(ty))) else { continue };
-        let t = &ds.tiles[k];
-        if ix < t.xs || ix > t.xe || iy < t.ys || iy > t.ye { continue; }
-        let whole = *complete.entry(k).or_insert_with(|| {
-            std::fs::metadata(&t.path).map_or(false, |m| m.len() >= declared)
-        });
-        if !whole { continue; }
-        by_tile.entry(k).or_default().push((c, (ix - t.xs) as usize, (iy - t.ys) as usize));
-    }
-    by_tile
 }
 
 /// One source pixel under a mean policy's missing-value rule: the word to
@@ -2312,7 +2268,7 @@ fn continuous_mean(
             && (0..nz).all(|z| count[c * nz + z].load(Ordering::Relaxed) == 0))
         .collect();
     let mut seeded = 0usize;
-    for (k, hits) in centre_pixels(&ds, mesh, &empty) {
+    for (k, hits) in ds.centre_pixels(&mesh.lat_cell, &mesh.lon_cell, &empty) {
         let tile = &ds.tiles[k];
         for z in 0..nz {
             let plane = ds.read_plane(tile, z)?;
@@ -5773,7 +5729,7 @@ mod tests {
         // A seeded cell carries the pixel under its centre, scaled as native would.
         let every: Vec<usize> = (0..mesh.n_cells).collect();
         let mut carried = 0usize;
-        for (k, hits) in centre_pixels(&ds, &mesh, &every) {
+        for (k, hits) in ds.centre_pixels(&mesh.lat_cell, &mesh.lon_cell, &every) {
             let plane = ds.read_plane(&ds.tiles[k], 0).expect("plane");
             for &(c, i, j) in &hits {
                 let raw = plane_raw_at(&ds, &plane, i, j);

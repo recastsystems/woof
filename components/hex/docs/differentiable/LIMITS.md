@@ -11,9 +11,13 @@ adjoint are; the README's *The differentiable engine* has every number with its 
   refused so). The derivative
   images, part of the kernel set and the example recordings are compiled for that family, and a recording replays
   only on the family it was recorded on. Forward forecasts are not limited this way (README, *Requirements*).
-- **One card a gradient.** Splitting one gradient over several cards (`--cards`) is experimental: a split gradient
-  has not been shown equal to the one-card gradient (on the 3 km box its wind part read 7.6 per cent off), and the
-  command says so before it runs.
+- **One card a gradient.** Splitting one gradient over several cards (`sensitivity --cards 0,1 --rank-plans PREFIX`)
+  is experimental. On the 5,548-cell 30 km made mesh two ranks sharing one card gave the one-card gradient (every
+  stored start field within 4.3e-06 over 2 steps, read as every copy of a start field summed, `python -m
+  woof.hex.ad.start_gradient compare`); on the 3 km storm box the split's wind part read 7.6 per cent off. A split is
+  not shown faster than one card, nor on a mesh that needs more than one card, and the command says so before it
+  runs. `adjoint-test` runs on one card only: its check replays perturbed forwards, which a rank plan does not
+  exchange; over `--cards` it says so before any download.
 - **Card memory.** 28,700 MiB free for the 12 km example, 73,156 MiB for the 120 km example (80,000 MiB on its
   full-physics row), 96,600 MiB for the 3 km storm box. A card whose whole memory is smaller is refused before any
   download; free memory is checked after the row's mesh file (2 MB for the 12 km cut) and before the rest.
@@ -36,7 +40,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the linear model is of
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Experimental compiled reverse (`--reverse compiled`, off by default).** See
   [COMPILED-REVERSE.md](COMPILED-REVERSE.md): the dry v8.4.1 dynamical core step only (no physics), one rank on one
@@ -79,7 +83,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the checks show, and what they do not
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Radiation's cloud sample sets a floor under how small a change of the start a real forecast follows**
   (from 0.6.2). Under MPAS's seed rule, the default, RRTMG seeds each column's sub-column clouds from the fractional
@@ -115,7 +119,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
   not, and that difference keeps its sign whatever the direction (`tests/test_ad_full_row_tempo_tangent.py` shows it
   on the processor). The 12 km and 3 km rows keep the float32 tangent: their documented readings were measured on it,
   and on their documented windows the readings scatter far more than such a lean (12 km, 15 steps: standard error
-  0.34; 3 km: -1.20 to +1.31). The 3 km window with `--hrrrv5-rules experimental` (refused in this release) runs it
+  0.34; 3 km: -1.20 to +1.31). The 3 km window with `--hrrrv5-rules experimental` (`adjoint-test` only until that row passes) runs it
   too and leans the same way (8 of 8 positive, mean +0.06). On a 96 GB card the changed row reads 4 of 8 directions
   positive, mean -0.00 roundings at standard error 0.01, and passes; the float32 tangent on the same card still
   leans (6 of 8 positive, mean +0.04).
@@ -296,7 +300,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## Recordings
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - A plan recorded with `--init` has not passed the strict check; the receipt runs it.
 - A plan replays only on the card family that recorded it.

@@ -46,6 +46,9 @@ they are one row that must be given together.
 `woof hex --help` and `<door> --help` are the authoritative flag lists;
 chapter 5.3 tabulates the init switches, chapter 7.5 the render selection.
 
+What each door has been measured on, and what a run past it does since 0.7.4 (one line instead of a refusal), is
+[`docs/measured-envelopes.md`](../measured-envelopes.md).
+
 ## 9.2 Engine resolution ladder
 
 Every door resolves every engine the same way, best rung first; an explicit
@@ -146,13 +149,13 @@ by omission.
 - Distribution and command: `woof hex`. Import namespace: `woof.hex`,
   renamed from `mpas_port` at 0.2.0 and settled there (README, *The import
   namespace*). There is no alias shim.
-- Engine range: `gpuwm>=3.0.9,<3.1` is what pip enforces, inside the 3.0
-  minor, derived from a measured table in `woof.hex.engine_pin` rather than
+- Engine range: `gpuwm>=3.0.14,<4` is what pip enforces, any 3.x from the
+  floor, derived from a measured table in `woof.hex.engine_pin` rather than
   typed. The floor is the engine whose bytes this release measured against
-  the sixteen-file seam manifest; an engine inside the minor whose radiation
-  helper set no row admits is refused at the forecast door by name, and the
-  whole-minor range means installing woof hex never downgrades an engine you
-  already have. The floor clears, incidentally, the bundle rows that put the MPAS bridge
+  the sixteen-file seam manifest; an engine whose radiation helper set no row
+  admits runs its published radiation path with one line and the digests
+  recorded (0.7.3), and the range means installing woof hex never downgrades
+  an engine you already have. The floor clears, incidentally, the bundle rows that put the MPAS bridge
   binaries (`rw_mpas_init`, `rw_mpas_convert`, `rw_mpas_mesh`,
   `rw_mpas_static`, `rw_mpas_lbc`) within reach of `woof fetch-bridges`;
   published 2.5.2 carries none of them and would strand every door that

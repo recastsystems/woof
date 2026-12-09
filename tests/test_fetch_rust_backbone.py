@@ -196,9 +196,19 @@ def test_a_matching_count_resolves_silently():
     assert bar.as_manifest()["inventory_change_accepted"] is False
 
 
-def test_a_changed_count_refuses_and_names_both_numbers():
+def test_a_changed_count_proceeds_by_default_and_names_both_numbers():
+    # The count is derived from the live index and the bridge checks field
+    # identity, so a changed inventory is one line, not a refusal.
+    said: list[str] = []
+    bar = resolve_bar("hrrr-atmosphere", 572, progress=said.append)
+    assert (bar.expected, bar.certified) == (572, 561)
+    assert bar.as_manifest()["inventory_change_accepted"] is True
+    assert len(said) == 1 and "572" in said[0] and "561" in said[0]
+
+
+def test_a_caller_that_declines_a_changed_count_is_refused_by_name():
     with pytest.raises(ValueError) as error:
-        resolve_bar("hrrr-atmosphere", 572)
+        resolve_bar("hrrr-atmosphere", 572, accept_inventory_change=False)
     message = str(error.value)
     assert "572" in message and "561" in message
     assert "Nothing was downloaded" in message
@@ -605,6 +615,12 @@ def test_a_late_tripwire_quarantines_the_payload_and_says_so(
         tmp_path, monkeypatch):
     """Ordering and accuracy, together: the two halves of one failure."""
 
+    # The soil leg runs beside the atmosphere leg and appends the runtime
+    # surface records through the backbone too.  Without these stand-ins a
+    # soil leg that finished first met the conftest tripwire, and that error,
+    # not this test's, ended the request.
+    from test_fetch import _install_runtime_surface_inputs
+    _install_runtime_surface_inputs(monkeypatch)
     _install_fake_backbone(monkeypatch, CERTIFIED_RECORD_BARS[
         "hrrr-atmosphere"] + 11)
     out = tmp_path / "hrrr"
@@ -613,7 +629,7 @@ def test_a_late_tripwire_quarantines_the_payload_and_says_so(
         fetch.fetch_hrrr(
             cycle=datetime(2026, 7, 28, 5), hours=(0,), area=None, out=out,
             transport="s3", engine="rust", engine_bin=Path("rw_fetch"),
-            progress=said.append)
+            progress=said.append, accept_inventory_change=False)
 
     message = str(error.value)
     assert "572" in message and "561" in message
@@ -643,7 +659,7 @@ def test_the_early_tripwire_still_says_nothing_was_downloaded():
     """The GFS path derives the bar first, so that sentence stays true."""
 
     with pytest.raises(ValueError) as error:
-        resolve_bar("gfs", 130)
+        resolve_bar("gfs", 130, accept_inventory_change=False)
     assert fetch_bars.NOTHING_DOWNLOADED in str(error.value)
 
 

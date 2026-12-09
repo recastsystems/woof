@@ -321,7 +321,7 @@ def _ledger_module(monkeypatch, error):
     fake = types.ModuleType("woof.core.health_ledger")
     fake.HealthLedger = HealthLedger
     monkeypatch.setitem(sys.modules, "woof.core.health_ledger", fake)
-    for name in ("WOOF_HEX_DEFER_HEALTH_LEDGER", "GPUWM_HEX_NO_ROLLBACK"):
+    for name in ("WOOF_HEX_DEFER_HEALTH_LEDGER", "WOOF_HEX_NO_ROLLBACK"):
         monkeypatch.delenv(name, raising=False)
     return object.__new__(arwen.PersistentTwoPhaseCudaPhysicsBackendV841)
 

@@ -727,10 +727,14 @@ def measured_requirement(rows: list[dict]) -> str:
     if not accepted:
         raise SystemExit("no measured published engine satisfies the new seam pin and build road")
     floor = accepted[0]["version"]
-    # The floor's whole minor (plan call 14; woof.hex.engine_pin.gpuwm_ceiling):
-    # a one-patch range made pip downgrade a user's engine (open defect B2).
-    major, minor = measurement.version_key(floor)[:2]
-    return f"woof>={floor},<{major}.{minor + 1}"
+    # The rule woof.hex.engine_pin.gpuwm_requirement applies: the installation floor is the measured floor or the
+    # release-policy minimum, whichever is higher, and the ceiling is the next MAJOR (0.7.3). THE BREAKAGE THIS
+    # PREVENTS: the 3.0.10 repin wrote "gpuwm>=3.0.9,<3.1" from the old next-minor rule, which would have lowered the
+    # floor under the policy minimum and put back the ceiling the 0.7.4 refusal removals lifted.
+    from woof.hex import engine_pin
+    floor = max((floor, engine_pin.GPUWM_INSTALL_MINIMUM), key=measurement.version_key)
+    major = measurement.version_key(floor)[0]
+    return f"woof>={floor},<{major + 1}"
 
 
 def measure_engine_repin(arguments) -> dict:
@@ -846,7 +850,7 @@ def write_engine_repin(document: dict) -> None:
 
     declaration = TREE / "pyproject.toml"
     text = declaration.read_text(encoding="utf-8")
-    matches = list(re.finditer(r'"woof>=\d+\.\d+\.\d+,<\d+\.\d+(?:\.\d+)?"', text))
+    matches = list(re.finditer(r'"woof>=\d+\.\d+\.\d+,<\d+(?:\.\d+){0,2}"', text))
     if len(matches) != 1:
         raise SystemExit("pyproject.toml must declare exactly one bounded woof requirement")
     match = matches[0]

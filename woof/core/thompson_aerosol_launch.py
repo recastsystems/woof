@@ -148,6 +148,13 @@ def aerosol_kernel(module: str, func: str):
         return _hail_module(module).get_function(func)
     if _ACTIVE_VERSION.get() == "wrf_39_noaa":
         return get_kernel_int_defines(module, func, WRF39_DEFINES)
+    if not func.startswith("thompson_aa_probe_") and module != "thompson_aerosol_probe":
+        # WOOF_THOMPSON_F32 (3.0.12): the unit's binary32 form ("<module>_f32").  Named
+        # imports: the preparation package stages this module, and the classic router
+        # (thompson_f32.install_launch_router) would pull the forecast executor into it.
+        from woof.core.thompson_f32 import aerosol_get_kernel, enabled
+        if enabled():
+            return aerosol_get_kernel(module, func)
     return get_kernel(module, func)
 
 

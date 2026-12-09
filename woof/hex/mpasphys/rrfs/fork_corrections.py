@@ -147,6 +147,42 @@ FORK_CORRECTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType({
                     "in a column of a T127 tempo_edmf run (woof global 0.5.0 gates, 26 Nov 2026), and that run "
                     "drained a land column for days; the rain-ice graupel gain kept both addends when either limiter "
                     "cut one"},
+    "GL1": {
+        "slot": "convection", "schemes": ("cu_grell_freitas_li",),
+        "carried_by": (),
+        "upstream": "RRFS fork 1d6e370e, GF-Li bf6a4b0 (NOAA-GSL), MPAS/module_cu_gfl_mpas.F90: the mid-level "
+                    "(congestus) plume is switched off by `dx_loc(its) < 4.5e3`, the spacing of the row's FIRST "
+                    "column, for every column of the row; MPAS calls the scheme with one row per rank (its = the "
+                    "partition's first owned cell). No upstream fix exists; on uniform meshes, the only ones the fork "
+                    "runs, every column agrees with the first",
+        "what": "each column takes the decision of its own spacing (len_disp / meshDensity**0.25, the dxcell the "
+                "scheme reads): the slot launches the columns finer than 4.5 km and the others as two groups, each "
+                "with a row word on its own side of 4.5 km. The scheme's CUDA text is unchanged (the row word is "
+                "read only at that one test); where every column is on one side the single native launch runs",
+        "breakage": "on a variable mesh the first cell of each rank's partition decides for every column. On the "
+                    "gdaq globe (3 km over Iowa in a 96 km globe; cell 0 a 96 km cell at 77 S) the mid-level plume "
+                    "stays on over the 3 km zone when GF-Li runs on every cell (21 May 2024: 10 per cent of the "
+                    "zone's 24 h rain convective), and on several ranks each rank decides by its own first cell, so "
+                    "the zone's physics depends on how the mesh is partitioned"},
+    "RC1": {
+        "slot": "cloudiness", "schemes": ("cld_fraction_mynn",),
+        "carried_by": (),
+        "upstream": "none: RRFS fork 1d6e370e mpas_atmphys_driver_cloudiness.F:205 takes MYNN's cloud fraction when "
+                    "itimestep > 0 and writes a first-call branch (cloud fraction 1 where qc > 1e-6, qi > 1e-9 or "
+                    "qs > 1e-8 kg/kg) for the other case, but MPAS starts itimestep at 1 (mpas_atm_core.F:782), so "
+                    "that branch never runs. WRF v4.6.1 (module_radiation_driver.F:1403-1429) and MPAS-A v8.4.2 keep "
+                    "the diagnosed cloud at the first step and take MYNN's only after it",
+        "what": "the first radiation call of a fresh start (itimestep 1, neither config_do_restart nor "
+                "config_do_DAcycling) takes the fork's own first-call branch: cloud where the condensate is. Every "
+                "later call, a restart, a DA-cycled start and a hex checkpoint continuation (on the straight run's "
+                "clock) are native's",
+        "breakage": "MYNN has not run before the first radiation call, so its cloud fraction is zero everywhere and "
+                    "the first radiation interval (900 s on hrrrv5) is clear sky over every cloud the start holds: "
+                    "a forecast started from a cloudy afternoon state gets clear-sky sunshine at the ground for its "
+                    "first 15 minutes and heats the skin and the 2 m air under the cloud. Measured on 3 km hrrrv5 (51,761 "
+                    "cells, 2026-12-06 18Z over Alabama, 78% radiation cloud cover): a start from the 18:36 state "
+                    "against the straight run at 18:48 gave domain-mean surface shortwave +324 W/m2, skin +1.62 K, "
+                    "2 m air +0.65 K; with RC1 +18 W/m2, +0.01 K, -0.07 K"},
 })
 
 

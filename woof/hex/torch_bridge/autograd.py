@@ -77,17 +77,39 @@ class _Clock:
 class WindowResult:
     """states: {boundary: {name: tensor}}.  attach(loss) ties v1's step chain to the loss (adds an exact zero)."""
 
-    def __init__(self, states, token=None, timings=None):
+    def __init__(self, states, token=None, timings=None, init_inputs=None):
         self.states, self.token, self.timings = states, token, timings
+        self.init_inputs = init_inputs
 
     def attach(self, loss):
         return loss if self.token is None else loss + self.token
+
+    def init_state_grad(self, engine, state_fields=None):
+        """Total boundary-0 state cotangent dL/dx_0 (engine reverse_end + step-0 model input grad if v1)."""
+        out = {}
+        eng_g = engine.step0_state_grad() if hasattr(engine, "step0_state_grad") else None
+        if eng_g:
+            for name, arr in eng_g.items():
+                if state_fields is not None and name not in state_fields:
+                    continue
+                t = to_torch(arr).detach().clone()
+                out[name] = t
+        if self.init_inputs:
+            for name, leaf in self.init_inputs.items():
+                if leaf.grad is None:
+                    continue
+                if state_fields is not None and name not in state_fields:
+                    continue
+                g = leaf.grad.detach()
+                out[name] = (out[name] + g.to(out[name].device, dtype=out[name].dtype)) if name in out else g.clone()
+        return out or None
 
 
 class _Run:
     """One window's forward and backward, shared by the forms."""
 
-    def __init__(self, engine, model, window, boundaries, out_fields, form, keep, passes, timings):
+    def __init__(self, engine, model, window, boundaries, out_fields, form, keep, passes, timings,
+                 capture_init_grad=False):
         if form not in FORMS:
             raise ValueError(f"form must be one of {FORMS}")
         if keep not in KEEPS:
@@ -109,6 +131,7 @@ class _Run:
         self.kept = [None] * self.n
         self.probe = None
         self.live = None
+        self.capture_init_grad = bool(capture_init_grad)
 
     # ---- arrays across -------------------------------------------------------------------------------------------
     def read(self, state, names, clone):
@@ -228,7 +251,8 @@ class _Run:
         if self.form == "v0x":
             with _Clock(self.t, "reverse", self.probe, less_network=True):
                 reverse_window(self.engine, g_by_b, self.n,
-                               inject=lambda k, g: self.network_vjp(k, g, params=True, inputs=k > 0))
+                               inject=lambda k, g: self.network_vjp(
+                                   k, g, params=True, inputs=(k > 0 or self.capture_init_grad)))
             self.t.passes += 1
         else:
             g_slots = self._whole_reverse(g_by_b)
@@ -238,7 +262,10 @@ class _Run:
                 g_slots = self._whole_reverse({k: merge(g_by_b.get(k), inj.get(k))
                                                for k in set(g_by_b) | set(inj)})
             for k in range(self.n - 1, -1, -1):
-                self.network_vjp(k, g_slots[k], params=True, inputs=False, last=True)
+                need_in = (k == 0 and self.capture_init_grad)
+                g_in0 = self.network_vjp(k, g_slots[k], params=True, inputs=need_in, last=True)
+                if need_in and g_in0 and hasattr(self.engine, "_last_state_grad") and self.engine._last_state_grad is not None:
+                    self.engine._last_state_grad = merge(self.engine._last_state_grad, g_in0)
                 g_slots[k] = None
         self.kept = [None] * self.n
         return self.grads
@@ -284,7 +311,7 @@ class _StepFn(torch.autograd.Function):
 
 
 def run_window(engine, model, window, boundaries=None, out_fields=None, form="v1", keep="inputs", passes=2,
-               timings=None):
+               timings=None, capture_init_grad=False):
     """Run one window with the model's tendency in the slot; returns a WindowResult whose states carry gradients.
 
     boundaries: the step boundaries (1..length) whose state the loss reads (default: every one).
@@ -294,7 +321,8 @@ def run_window(engine, model, window, boundaries=None, out_fields=None, form="v1
     t = timings if timings is not None else Timings()
     boundaries = list(range(1, window.length + 1)) if boundaries is None else list(boundaries)
     out_fields = tuple(out_fields or model.slot_fields)
-    run = _Run(engine, model, window, boundaries, out_fields, form, keep, passes, t)
+    run = _Run(engine, model, window, boundaries, out_fields, form, keep, passes, t,
+               capture_init_grad=capture_init_grad)
     if form != "v1":
         flat = _WindowFn.apply(run, *run.params)
         states, i = {}, 0
@@ -309,9 +337,15 @@ def run_window(engine, model, window, boundaries=None, out_fields=None, form="v1
     chain = {"token": None, "tend": None}
     states = {}
 
+    init_inputs = {} if capture_init_grad else None
+
     def node(k, state):
         if k == 0:
             cur = run.read(state, run.state_names, clone=True)
+            if capture_init_grad:
+                for n in run.inputs:
+                    cur[n] = cur[n].detach().requires_grad_(True)
+                    init_inputs[n] = cur[n]
             p = next(iter(cur.values()))
             chain["token"] = torch.zeros((), dtype=p.dtype, device=p.device)
             return cur
@@ -334,7 +368,7 @@ def run_window(engine, model, window, boundaries=None, out_fields=None, form="v1
     node(window.length, engine.state())
     run.live = None
     run.engine_times()
-    return WindowResult(states, chain["token"], t)
+    return WindowResult(states, chain["token"], t, init_inputs=init_inputs)
 
 
 @torch.no_grad()

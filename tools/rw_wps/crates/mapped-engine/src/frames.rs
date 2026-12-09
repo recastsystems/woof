@@ -17,7 +17,7 @@ use crate::derive::{
     complete_geopotential_height, completed_fields, derivation_dependencies, derivation_shape_operand,
     evaluate_derivation, CanonicalField, CanonicalFields, HYPSOMETRIC_OPERANDS,
 };
-use crate::model::{FieldSpec, Mapping, GRID_FAMILY_LAMBERT, GRID_FAMILY_ROTATED, PROJECTED_AXIS_UNIT_M};
+use crate::model::{FieldSpec, Mapping, GRID_FAMILY_LAMBERT, GRID_FAMILY_MERCATOR, GRID_FAMILY_POLAR, GRID_FAMILY_ROTATED, PROJECTED_AXIS_UNIT_M};
 use crate::refusal::{frame_invalid, mapping_invalid, Result};
 
 /// One completed field as a canonical field; `None` while an operand of
@@ -148,6 +148,35 @@ pub fn plan_frames(
     plan_frames_within(mapping, source_cycles, false)
 }
 
+/// Refuse a mapping that declares `composition_bound` fields: it cannot
+/// materialize alone, whatever its inputs hold.
+///
+/// It reads the mapping only, so `run_decode` asks it before any input is
+/// inventoried.  Named breakage: on a host short of memory the inventory's
+/// staging budget refused first, so the engine answered `host_memory`
+/// (InitializationMemoryRefused) where the Python engine answers this
+/// format refusal (ValueError) for the same hrrr-prs inputs, and a caller
+/// catching one did not catch the other.
+pub fn refuse_composition_bound(mapping: &Mapping) -> Result<()> {
+    let mut unbound: Vec<String> = Vec::new();
+    for field in mapping.fields()? {
+        if field.provider() == Some("composition_bound") {
+            unbound.push(field.name.clone());
+        }
+    }
+    if unbound.is_empty() {
+        return Ok(());
+    }
+    unbound.sort();
+    let unbound = crate::refusal::python_list_repr(&unbound);
+    Err(frame_invalid(format!(
+        "fields {unbound} are composition_bound: this mapping cannot \
+         materialize alone, because those values live in another packaged \
+         source's decode; a cross-source composition must bind each of \
+         them to a contributing source"
+    )))
+}
+
 /// [`plan_frames`] for one lead batch of a window when `lead_batch` is
 /// set: a batch may hold one time, and its cadence is the window's, so
 /// the two lateral-boundary series rules (at least two times, one
@@ -165,25 +194,12 @@ pub fn plan_frames_within(
     // breakage: ICON-D2's six raw mass fractions were written beside the
     // mixing ratios rebased from them, 390 of 1,217 layers per valid time
     // and about 16 GB of the 50 GB a 48 h 1 km run stages, read by nothing.
+    refuse_composition_bound(mapping)?;
     let mut declared_names: Vec<String> = Vec::new();
-    let mut unbound: Vec<String> = Vec::new();
     for field in mapping.fields()? {
-        if field.provider() == Some("composition_bound") {
-            unbound.push(field.name.clone());
-        }
         if !field.dependency_only()? {
             declared_names.push(field.name.clone());
         }
-    }
-    if !unbound.is_empty() {
-        unbound.sort();
-        let unbound = crate::refusal::python_list_repr(&unbound);
-        return Err(frame_invalid(format!(
-            "fields {unbound} are composition_bound: this mapping cannot \
-             materialize alone, because those values live in another packaged \
-             source's decode; a cross-source composition must bind each of \
-             them to a contributing source"
-        )));
     }
     let keys: Vec<&(NaiveDateTime, Option<String>)> = source_cycles.keys().collect();
     if keys.is_empty() {
@@ -731,13 +747,17 @@ pub fn source_grid(
     latitude: &[f64],
     longitude: &[f64],
 ) -> Value {
-    if declaration.family == GRID_FAMILY_LAMBERT {
+    if declaration.family == GRID_FAMILY_LAMBERT || declaration.family == GRID_FAMILY_POLAR
+        || declaration.family == GRID_FAMILY_MERCATOR {
         let parameters = declaration
             .parameters
             .as_ref()
-            .expect("lambert declarations carry parameters");
+            .expect("lambert, polar and mercator declarations carry parameters");
+        // A polar or Mercator grid states the same numbers under its own
+        // family name: latin1 = latin2 is its true latitude (and a Mercator
+        // grid's lov its orientation, 0).
         let mut grid = json!({
-            "projection": GRID_FAMILY_LAMBERT,
+            "projection": declaration.family,
             "nx": longitude.len(),
             "ny": latitude.len(),
             "earth_shape": format!("grib_shape_of_earth:{}", parameters.shape_of_earth),

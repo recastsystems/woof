@@ -1,0 +1,122 @@
+# Stage 1 tests that fail on the public Windows CPU job, one per line: node id | why it fails on Windows.
+# Each runs there as a strict expected failure (tools/battery/stage1_select.py); a fixed one fails the job until it leaves this list.
+#
+# Native-dependent tests in files whose other tests need no native artifact (public ci 48102746724, 3.0.13:
+# 131 of its 165 failures and errors were natives this leg does not build; a whole file goes in
+# stage1_native_files.txt, a single test here). Every one of them still runs with its natives on Linux.
+tests/test_sase.py::test_sase_flux_diag_fields_reach_a_wrfout_frame_with_z_stagger | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_mapped_engine_parity.py::test_the_doctor_estate_reports_the_engine | needs gpuwm_mapped_engine (the doctor reports the staged engine), which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_d01_variable_bytes_allow_only_three_ratified_exceptions | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_d01_attribute_closure_rejects_review_attacks[new_global-global attribute inventory differs] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_d01_attribute_closure_rejects_review_attacks[missing_title-TITLE global attribute is missing or empty] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_d01_attribute_closure_rejects_review_attacks[empty_title-TITLE global attribute is missing or empty] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_d01_attribute_closure_rejects_review_attacks[scaled_t-T variable attribute inventory differs] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_d01_attribute_closure_rejects_review_attacks[missing_write_complete-GPUWM_WRITE_COMPLETE global attribute] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_wizard_sources.py::test_printed_chain_parses_with_matching_acquisition[20crv3-cf] | needs rw_netcdf (the CF archive fetch decodes before transport), which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_output_frame_static_and_surface_metric_plumbing | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_confirms_majority_degenerate | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_revokes_without_degenerate_majority | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_requires_three_members | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_rejects_non_held_rows[held0-degenerate is True] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_rejects_non_held_rows[held1-degenerate is True] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_rejects_non_held_rows[held2-registered adjudication marker] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_envelope_rejects_non_held_rows[held3-below the registered event floor] | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_validates_all_held_rows_before_member_voting | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_real74_rungs.py::test_f24_ensemble_rejects_nan_inherited_extra | needs netcdf-writer and rw_netcdf, which the Windows cpu job does not build
+tests/test_prepared_cache.py::test_a_native_hrrr_soil_rides_the_cache_as_the_canonical_surface | needs gpuwm_preprocess_cpu, which the Windows cpu job does not build
+tests/test_da_perturb.py::test_hydrostatic_mass_balance_re_integrates_php_where_theta_moved | needs the grib1 CPU bridge (gpuwm_analysis_binary_f64), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_downscale_cli_dry_run_child_config_mode | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_plan_records_which_cadence_flag_was_given | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_runner_namespace_threads_the_acceptance_provenance | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_downscale_cli_warns_and_ignores_hours_with_child_config | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_child_surface_state_reads_exact_grid | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_child_surface_state_requires_identity_and_integer_categories | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_dry_run_names_the_missing_surface_source | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_run_refuses_missing_surface_source_before_any_work | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_surface_satisfied_plan_records_no_requirement | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_child_surface_derived_from_parent_history | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_derivation_refuses_a_parent_without_the_surface_inventory | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_full_physics_child_needs_no_surface_flag | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_refused_downscale_releases_the_out_it_reserved | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_corrected_retry_runs_instead_of_colliding | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_an_out_holding_an_earlier_run_is_a_sentence_not_a_traceback | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_an_empty_out_is_adopted_because_refusing_it_prevents_nothing | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_explicit_extent_price_is_taken_on_the_card_the_door_holds | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_review_refuses_a_child_clock_that_is_not_whole_steps | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_plan_says_which_products_the_child_will_be_drawn_as | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_finished_child_is_rendered_once_into_png_beside_its_frames | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_render_products_none_draws_nothing_and_says_nothing | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_requested_product_set_that_drew_nothing_is_a_refusal | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_door_hands_the_runner_the_spec_it_resolved | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_storeless_term_is_dropped_at_this_door_and_the_rest_is_kept | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_early_render_leaves_the_picture_tree_and_nothing_else | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_child_that_did_not_pass_keeps_its_pictures | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_child_that_stopped_mid_run_keeps_its_pictures | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_child_driven_non_finite_keeps_its_pictures_and_says_so_in_its_report | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_stopped_child_is_sent_back_to_the_door_that_makes_one | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_a_render_stage_that_exited_nonzero_is_this_doors_refusal | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_downscale_cli.py::test_the_point_route_derives_the_same_child_from_a_positive_longitude | needs rw_netcdf (reads the parent history), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_a_nest_output_edit_leaves_a_candidate_the_route_can_read | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_a_root_output_edit_leaves_the_same_complete_candidate | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_route_precheck_accepts_an_edited_candidate | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_a_candidate_missing_a_companion_runs_the_set_its_configuration_renders | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[add_nest] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[move_domain] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[remove_nest] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[resize_domain] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[resize_domain_cells] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[resize_domain_edges] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_activation] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_follow] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_output] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_physics] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_placement] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_spawn] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_targets] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_edit_kind_leaves_a_candidate_the_route_can_read[set_tiles] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_a_candidate_off_the_native_route_keeps_only_its_wps_namelist | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_an_authored_following_nest_configuration_carries_the_route_files | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_same_microphysics_change_still_publishes_on_another_route | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_way_out_the_refusal_names_publishes_a_candidate_that_runs[diff_6th_opt] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_way_out_the_refusal_names_publishes_a_candidate_that_runs[isfflx] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_way_out_the_refusal_names_publishes_a_candidate_that_runs[mp_physics] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_way_out_the_refusal_names_publishes_a_candidate_that_runs[sf_sfclay_physics] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_second_step_is_named_only_where_the_route_needs_one | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_a_per_domain_key_the_route_does_carry_still_reaches_its_namelist | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_io_boundary_hardening.py::test_the_times_record_refuses_a_value_it_would_have_to_truncate | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_io_boundary_hardening.py::test_a_wrfout_names_the_build_that_wrote_it | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_panel_claims_the_all_domains_remedy_only_where_it_works[diff_6th_opt] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_panel_claims_the_all_domains_remedy_only_where_it_works[isfflx] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_panel_claims_the_all_domains_remedy_only_where_it_works[mp_physics] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_the_panel_claims_the_all_domains_remedy_only_where_it_works[sf_sfclay_physics] | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_companion_domains_route_companions.py::test_every_all_domains_remedy_a_cell_carries_is_driven | needs static-fields (domain editing and the all-domains remedy run through it), which the Windows cpu job does not build
+tests/test_metem_admission.py::test_uncached_rust_read_releases_promoted_variable | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_experimental_switch_record.py::test_the_history_carries_the_switches | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_reader_takes_mosaic_and_urban_records_by_name | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_reader_accepts_them_with_the_options_set | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_gridded_urban_morphology_on_a_city_column_is_refused_by_its_breakage[0.0-True-False] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_gridded_urban_morphology_on_a_city_column_is_refused_by_its_breakage[12.0-False-False] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_gridded_urban_morphology_on_a_city_column_is_refused_by_its_breakage[12.0-True-True] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_gsl_large_scale_set_is_no_longer_unmapped | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_the_door_hands_the_drag_the_files_own_statistics[1-0] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_the_door_hands_the_drag_the_files_own_statistics[2-0] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_the_door_hands_the_drag_the_files_own_statistics[0-1] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_the_door_hands_the_drag_the_files_own_statistics[2-1] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_the_door_hands_the_drag_the_files_own_statistics[0-3] | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_combo_sweep_round2_refusals.py::test_a_statistic_the_file_lacks_is_left_for_the_drag_to_refuse_by_name | needs rw_netcdf, which the Windows cpu job does not build
+tests/test_refl.py::test_wrfout_refl_10cm_variable_is_registry_faithful | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_refl.py::test_make_reflectivity_map_is_optional_and_renders | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_lake_state_auto.py::test_a_table_mirror_restates_axes_units_and_quality_for_its_file | needs netcdf-writer, which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_every_boundary_the_cycle_keeps_is_drawn | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_each_boundary_is_drawn_while_the_next_leg_runs | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_the_frame_is_a_wrfout_the_renderer_can_place | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_finalize_draws_only_the_boundary_the_live_pass_missed | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_an_hourly_cycle_asks_for_no_window_its_boundaries_cannot_close | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_an_hourly_cycle_whose_boundaries_close_a_window_draws_it | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_cycle_pictures.py::test_a_stopped_cycle_draws_nothing_more | needs netcdf-writer (each boundary is written as a frame), which the Windows cpu job does not build
+tests/test_soilgrids_refusal_remedy.py::test_every_soilgrids_source_failing_names_the_ways_on[both-refuse] | needs static-fields (without it the door takes the pure-Python fallback, which needs rasterio and pyproj), which the Windows cpu job does not build
+tests/test_soilgrids_refusal_remedy.py::test_every_soilgrids_source_failing_names_the_ways_on[both-unreachable] | needs static-fields (without it the door takes the pure-Python fallback, which needs rasterio and pyproj), which the Windows cpu job does not build
+tests/test_soilgrids_refusal_remedy.py::test_a_copied_cache_prepares_with_no_network | needs static-fields (without it the door takes the pure-Python fallback, which needs rasterio and pyproj), which the Windows cpu job does not build
+tests/test_soilgrids_refusal_remedy.py::test_the_downscale_door_prints_the_refusal_and_its_remedy | needs static-fields (without it the door takes the pure-Python fallback, which needs rasterio and pyproj), which the Windows cpu job does not build
+tests/test_recipe_designer_projection.py::test_the_designer_projects_every_shipped_row_with_its_pictures | needs rw_wrfbatch (the renderer's picture catalog prices the shipped rows), which the Windows cpu job does not build
+tests/test_recipe_designer_projection.py::test_saved_recipe_totals_match_the_current_picture_allowance | needs rw_wrfbatch (the renderer's picture catalog prices the shipped rows), which the Windows cpu job does not build

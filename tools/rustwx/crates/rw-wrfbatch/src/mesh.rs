@@ -1102,6 +1102,7 @@ fn render_one(
     request.projected_domain = Some(placeholder_domain.clone());
     request.projected_lines = projected.lines.clone();
     request.projected_polygons = projected.polygons.clone();
+    request.projected_place_labels.extend(projected.labels.iter().cloned());
     request.resolved_projection = Some(resolved.clone());
     request.geographic_bounds = Some(bounds);
 

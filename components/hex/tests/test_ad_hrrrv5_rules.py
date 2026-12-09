@@ -109,12 +109,13 @@ def test_the_python_session_reaches_the_switch_through_its_words():
     assert d.hrrrv5_rules_on(args)
 
 
-def test_grell_freitas_cumulus_is_refused_by_name_before_anything_runs():
-    """--cumulus cu_grell_freitas stops at the door by name (no derivative is built for it); New Tiedtke and no
-    --cumulus pass. THE BREAKAGE THIS PREVENTS: a 12-minute whole-card recording ending in a seal defect that does
-    not name the scheme (3 km hrrrv5 storm box, 2026-11-26)."""
-    with pytest.raises(d.AdDoorError, match="--cumulus cu_grell_freitas: Grell-Freitas has no derivative"):
-        d.refuse_cumulus(argparse.Namespace(cumulus="cu_grell_freitas"), "adjoint-test")
+def test_grell_freitas_cumulus_runs_on_its_kernel_set_and_nothing_is_refused_at_the_door():
+    """--cumulus cu_grell_freitas has a derivative kernel set (CUMULUS_KSETS; tests/test_ad_cumulus_gf.py), so the
+    door no longer refuses it by name; New Tiedtke and no --cumulus pass as before. THE BREAKAGE THE OLD REFUSAL
+    PREVENTED (a 12-minute whole-card recording ending in a seal defect that did not name the scheme, 3 km hrrrv5
+    storm box, 2026-11-26) is now prevented by the kernel set's rows and, on a row without them, a refusal by name."""
+    d.refuse_cumulus(argparse.Namespace(cumulus="cu_grell_freitas"), "adjoint-test")
+    assert "cu_grell_freitas" in d.CUMULUS_KSETS
     d.refuse_cumulus(argparse.Namespace(cumulus=None), "adjoint-test")
     d.refuse_cumulus(argparse.Namespace(cumulus="cu_ntiedtke"), "adjoint-test")
     d.refuse_cumulus(argparse.Namespace(), "tangent")

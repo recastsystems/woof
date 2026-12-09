@@ -149,7 +149,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from types import MappingProxyType
-from typing import Mapping
+from typing import Iterable, Mapping
 
 
 @dataclass(frozen=True)
@@ -1071,8 +1071,13 @@ PHYSICS_PARAMS_MEASURED_SOURCE_SHA256 = (
 # module_source/load_module path in fast and strict: 0 B on every kernel
 # (pd_fluxes, pd_renorm_apply, pd_vertical_sl, upper_wind_limiter).
 # Previously 929291a5 and d5ae17c0.
+# pd_vertical_sl was re-read 2026-12-05 after the 3.0.12 fold added the opt-in
+# positive-definite stage's kernels to pd_advection.cu: a 16 GB card of compute
+# capability 12.0, NVRTC 13.4, the driver's CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES of
+# every kernel of module_source("pd_vertical_sl") compiled with its module_options:
+# 0 B on all five.  Previously dad6c8c0.
 DYCORE_FRAME_MEASURED_SOURCE_SHA256 = MappingProxyType({
-    "pd_vertical_sl": "dad6c8c0d6c5bf32a602d324c88685dd788faedfe2a44368df32623782cd9733",
+    "pd_vertical_sl": "f7c1a44337ad05564da212505d32e701273a70c74e1caf8c7aaee50cc84b20a2",
     "upper_wind_limiter": "8b3208d53826688a69566b1bbe71a5ffa6a492b918d0bf77d9e59c9077f40286",
 })
 
@@ -2872,7 +2877,8 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
 
 
 def noahmp_composed_recording_for(
-        fingerprint: Mapping[str, object] | None
+        fingerprint: Mapping[str, object] | None,
+        *, recordings: Iterable[ComposedUnitFrameRecording] | None = None,
 ) -> ComposedUnitFrameRecording | None:
     """The Noah-MP composed-unit recording taken on THIS compile platform.
 
@@ -2880,6 +2886,8 @@ def noahmp_composed_recording_for(
     as :func:`recording_for`.  ``None`` means the platform has no row of
     its own; the estimator then prices it from the Noah-MP ceiling and
     says so (:func:`woof.core.noahmp_frame_provenance.frame_basis_for_profile`).
+    ``recordings`` names the table to search (the fast-libm rows for a
+    ``WOOF_REGIONAL_FAST_LIBM`` run); the ordinary rows when omitted.
     """
     if not fingerprint:
         return None
@@ -2888,7 +2896,8 @@ def noahmp_composed_recording_for(
     for value in (capability, build):
         if not isinstance(value, str) or not value or value == "unavailable":
             return None
-    for recording in NOAHMP_COMPOSED_FRAME_RECORDINGS:
+    table = NOAHMP_COMPOSED_FRAME_RECORDINGS if recordings is None else recordings
+    for recording in table:
         if recording.platform_key == (capability, build):
             return recording
     return None
@@ -3982,4 +3991,142 @@ NOAHMP_COMPOSED_FRAME_RECORDINGS = (
         'noahmp_water':
             '89573c1b1303f56980dc184704e260e06153ad71076aaf3177ccdd80321988b3',
             })),
+)
+
+
+#: The same fifteen Noah-MP runtime units read as ``WOOF_REGIONAL_FAST_LIBM``
+#: (and so ``GPUWM_FWD_SPEED`` / ``WOOF_FWD_SPEED_ALL``) compiles them: the
+#: fast libm words in ``noahmp_leaves.cu`` and the units that borrow them give
+#: other sources, so the ordinary rows above can never match such a run, and
+#: until these rows existed every Noah-MP run with the switch was priced at
+#: :func:`assumed_frame_bound` (a 200 x 160 x 49 3 km domain reserved 17.08 GiB
+#: from free memory instead of 2.09).  Read with
+#: ``tools/measure_noahmp_frames.py measure --fast-libm`` (fresh process, no
+#: launch); priced by :func:`woof.core.noahmp_frame_provenance.frame_basis_for_profile`
+#: by the same rules as the ordinary rows: a card on a recorded platform from
+#: its row, any other card from the ceiling over these rows.  Read 2026-12-08
+#: on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), NVRTC 13.4.92 (what
+#: ``recast-woof[gpu-cu13]`` resolves): every frame read the same as the ordinary
+#: images on the same card and compiler, the widest 456 B (the glacier unit).
+NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS: tuple[ComposedUnitFrameRecording, ...] = (
+    ComposedUnitFrameRecording(
+        box='home test host, RTX 4090',
+        device='NVIDIA GeForce RTX 4090',
+        compute_capability='89',
+        nvrtc_build='13.4.92',
+        platform_family='linux',
+        measured='2026-12-08',
+        frames=MappingProxyType({
+            'noahmp_bareflux': 0,
+            'noahmp_driver_composed': 352,
+            'noahmp_energy_composed': 208,
+            'noahmp_fluxprep': 0,
+            'noahmp_glacier_composed': 456,
+            'noahmp_leaves': 208,
+            'noahmp_libm_slab_composed': 208,
+            'noahmp_output': 0,
+            'noahmp_radiation': 0,
+            'noahmp_sflx': 0,
+            'noahmp_snow': 200,
+            'noahmp_soilwater': 0,
+            'noahmp_thermal_composed': 368,
+            'noahmp_vegeflux_runtime': 0,
+            'noahmp_vegprecip': 0,
+            'noahmp_water': 224,
+        }),
+        unit_identity=MappingProxyType({
+            'noahmp_bareflux':
+                '518cdfe481e0119c0c4162fb06c4f085aeb11d5d29656269a9cfee0ec7147637',
+            'noahmp_driver_composed':
+                'e5c17b40fd8ef355b58b1fe34a8363a022e62753e12025cfd0074c64c31dcd56',
+            'noahmp_energy_composed':
+                'df377c6e4284e4cd528f529615b32e0aa7005ed59a30e68ee721232bd414e03f',
+            'noahmp_fluxprep':
+                '71ad90a8279481a84ea422b382808ecdfdf66d8347b6cedb1b28785468734688',
+            'noahmp_glacier_composed':
+                '576d2f349506c6e3ec2e73eee07048f271b14bd822ca9061ba291e4216f7ca73',
+            'noahmp_leaves':
+                '41599800687a7fa44bea889f67bf9c1451f1a77d3be9a7efcffbc08e37227caa',
+            'noahmp_libm_slab_composed':
+                '32620c37f0a3deba37f042c2bec3320829576f6a824b288bef51341c7f12aff8',
+            'noahmp_output':
+                '9becce8c9d883118d760b0e6cea2ae624d886458ff9f1b3f8d5624646b625626',
+            'noahmp_radiation':
+                '5b08d8203f000d58c1b0e60eb37b18c9116078613d8573cfd96989e56a6ac1c8',
+            'noahmp_sflx':
+                'a40b1871465f6d795438483f8ade620a34dffdfe0f333833107404053cf072e4',
+            'noahmp_snow':
+                'a6dabbfd787ab20b22147e1ba2fe2c727612d405ca001d34f756a3cd4f506259',
+            'noahmp_soilwater':
+                'fcd525b83997bcbd3df7dcb4535548c6a7e39cbeb8411c09be91783adb78915a',
+            'noahmp_thermal_composed':
+                '04af0699080e2b6c803bbb095082bacdff7ccd7c2013eb6b4c775d31881c518f',
+            'noahmp_vegeflux_runtime':
+                '3e48440f122a33fcc674937d8dc5f0dca600ed182aac481ddfd473a227b4ca17',
+            'noahmp_vegprecip':
+                'e6eceea3dd768e0962b06a25f618b42db5517d1b53e6a95cd27dba22bb21f9af',
+            'noahmp_water':
+                '5a780b40c5cabe94c71d732ca3ddb20cfd5e03294ca944cb49e50f6a3f5fe5c9',
+        }),
+    ),
+    ComposedUnitFrameRecording(
+        box='home test host, RTX 5070 Ti',
+        device='NVIDIA GeForce RTX 5070 Ti',
+        compute_capability='120',
+        nvrtc_build='13.4.92',
+        platform_family='linux',
+        measured='2026-12-08',
+        frames=MappingProxyType({
+            'noahmp_bareflux': 0,
+            'noahmp_driver_composed': 352,
+            'noahmp_energy_composed': 208,
+            'noahmp_fluxprep': 0,
+            'noahmp_glacier_composed': 456,
+            'noahmp_leaves': 208,
+            'noahmp_libm_slab_composed': 208,
+            'noahmp_output': 0,
+            'noahmp_radiation': 0,
+            'noahmp_sflx': 0,
+            'noahmp_snow': 200,
+            'noahmp_soilwater': 0,
+            'noahmp_thermal_composed': 368,
+            'noahmp_vegeflux_runtime': 0,
+            'noahmp_vegprecip': 0,
+            'noahmp_water': 224,
+        }),
+        unit_identity=MappingProxyType({
+            'noahmp_bareflux':
+                '518cdfe481e0119c0c4162fb06c4f085aeb11d5d29656269a9cfee0ec7147637',
+            'noahmp_driver_composed':
+                'e5c17b40fd8ef355b58b1fe34a8363a022e62753e12025cfd0074c64c31dcd56',
+            'noahmp_energy_composed':
+                'df377c6e4284e4cd528f529615b32e0aa7005ed59a30e68ee721232bd414e03f',
+            'noahmp_fluxprep':
+                '71ad90a8279481a84ea422b382808ecdfdf66d8347b6cedb1b28785468734688',
+            'noahmp_glacier_composed':
+                '576d2f349506c6e3ec2e73eee07048f271b14bd822ca9061ba291e4216f7ca73',
+            'noahmp_leaves':
+                '41599800687a7fa44bea889f67bf9c1451f1a77d3be9a7efcffbc08e37227caa',
+            'noahmp_libm_slab_composed':
+                '32620c37f0a3deba37f042c2bec3320829576f6a824b288bef51341c7f12aff8',
+            'noahmp_output':
+                '9becce8c9d883118d760b0e6cea2ae624d886458ff9f1b3f8d5624646b625626',
+            'noahmp_radiation':
+                '5b08d8203f000d58c1b0e60eb37b18c9116078613d8573cfd96989e56a6ac1c8',
+            'noahmp_sflx':
+                'a40b1871465f6d795438483f8ade620a34dffdfe0f333833107404053cf072e4',
+            'noahmp_snow':
+                'a6dabbfd787ab20b22147e1ba2fe2c727612d405ca001d34f756a3cd4f506259',
+            'noahmp_soilwater':
+                'fcd525b83997bcbd3df7dcb4535548c6a7e39cbeb8411c09be91783adb78915a',
+            'noahmp_thermal_composed':
+                '04af0699080e2b6c803bbb095082bacdff7ccd7c2013eb6b4c775d31881c518f',
+            'noahmp_vegeflux_runtime':
+                '3e48440f122a33fcc674937d8dc5f0dca600ed182aac481ddfd473a227b4ca17',
+            'noahmp_vegprecip':
+                'e6eceea3dd768e0962b06a25f618b42db5517d1b53e6a95cd27dba22bb21f9af',
+            'noahmp_water':
+                '5a780b40c5cabe94c71d732ca3ddb20cfd5e03294ca944cb49e50f6a3f5fe5c9',
+        }),
+    ),
 )

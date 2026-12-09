@@ -247,7 +247,8 @@ def test_observer_dispatches_grib2_without_maps_and_closes_lifecycle(tmp_path, m
     observer = runplan.RunObserver(Events())
     observer.arm_grib2(tmp_path / "grib2")
     assert observer.live_products is None and observer.first_products is None
-    observer.output_committed(domain=2, valid_time="2024-05-25T18:00:00", path=tmp_path / "frame.nc")
+    observer.output_committed(domain=2, valid_time="2024-05-25T18:00:00",
+                              path=tmp_path / "wrfout_d02_2024-05-25_18:00:00")
     observer.complete(3600)
     assert [r[0] for r in requests] == ["arm", "frame", "stop"]
     observer.stop_grib2(halt=True)

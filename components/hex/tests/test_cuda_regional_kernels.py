@@ -41,6 +41,20 @@ def test_every_defined_kernel_is_declared_and_vice_versa():
     assert len(REGIONAL_KERNELS) == len(set(REGIONAL_KERNELS))
 
 
+def test_slot_major_transport_finish_keeps_the_cell_arithmetic():
+    from woof.hex.cuda_transport_regional_slot_v841 import _SLOT_MAJOR_FINISH_SOURCE
+
+    name = "transport_standard_finish_regional_hoist_v841"
+    slot_name = "transport_standard_finish_regional_slot_v841"
+    start = CUDA_REGIONAL_SOURCE.index(f'extern "C" __global__ void {name}(')
+    end = CUDA_REGIONAL_SOURCE.index("\n}\n", start) + 3
+    slot = _SLOT_MAJOR_FINISH_SOURCE.index(f'extern "C" __global__ void {slot_name}(')
+    restored = _SLOT_MAJOR_FINISH_SOURCE[slot:].replace(slot_name, name).replace(
+        "((slot) * ncells + cell)", "RCES(cell, slot, max_edges)"
+    )
+    assert restored == CUDA_REGIONAL_SOURCE[start:end]
+
+
 def test_module_key_is_its_own_translation_unit():
     """The regional kernels must not be folded into a shared module key.
 

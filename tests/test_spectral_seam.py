@@ -219,9 +219,8 @@ def test_config_alone_refuses_spectral_on_a_streamed_grid():
     refused here: refusing it would refuse a tree the planner would have
     run resident.
 
-    This is the predicate, not a wired door: nothing calls it, and the
-    strict xfail below carries the three call sites that are owed.  RED
-    ON BASE BY ASSERTION: the tree judged here is built and loaded first,
+    This is the predicate the doors call (plan review and ``woof
+    check``, the two tests below).  RED ON BASE BY ASSERTION: the tree judged here is built and loaded first,
     and the loader is byte-identical at f08085092, so the line that fails
     at base is ``refuse is not None`` -- at base nothing in this module
     can answer a question both halves of the TOML declare.
@@ -260,32 +259,16 @@ def test_config_alone_refuses_spectral_on_a_streamed_grid():
                             source="probe.toml"))
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="HANDED BACK with the deferred half of this fix.  The one "
-           "function exists (woof.spectral_seam."
-           "refuse_streamed_spectral_numerics) but all three doors that "
-           "must call it are outside this lane's boundary: "
-           "woof/runplan.py:1228 _streaming_refusal (after its "
-           "refuse_streamed_nests call at :1266), woof/experiment.py:3639 "
-           "(the shared config-load door) and woof/core/preflight.py "
-           "(woof check).  Until one of them calls it the plan-review "
-           "record carries no refusal for this combination and the "
-           "attach-time raise is still the only door.  STRICT: when that "
-           "wiring lands this fails loudly and the marker must be deleted.")
 def test_plan_review_carries_the_streamed_spectral_sentence():
-    """The marker has to fail on its ASSERTION, not on its fixture.
+    """Plan review names the combination before any fetch.
 
-    A strict xfail accepts any failure, so a tree the loader rejects
-    would keep this reporting ``xfailed`` forever and the marker could
-    never fire when the wiring lands.  The geometry is therefore built
-    to load: ``spec_bdy_width + blend_width`` is 5 + 5 = 10, so a child
+    The test fails on its ASSERTION, not on its fixture: the geometry is
+    built to load: ``spec_bdy_width + blend_width`` is 5 + 5 = 10, so a child
     needs 10 clear parent rows on EVERY side, and the file's 24x20 root
     cannot give that on either axis.  The root is widened to 48x48 here
     and the child placed at ``i/j_parent_start = 11`` spanning
     ``nx // parent_grid_ratio = 12 // 3 = 4`` parent cells, which leaves
-    10 rows low and 34 high on both axes.  Confirmed under ``--runxfail``
-    to reach the last assertion.
+    10 rows low and 34 high on both axes.
     """
     from woof import runplan
     from woof.spectral_seam import streamed_spectral_refusal
@@ -308,6 +291,33 @@ def test_plan_review_carries_the_streamed_spectral_sentence():
     assert decision is not None
     assert streamed_spectral_refusal(exp.spectral_numerics, 1) in (
         decision["refusal"] or "")
+
+
+def test_gpuwm_check_refuses_the_streamed_spectral_combination(tmp_path):
+    """``woof check`` gives the same sentence, before any memory leg.
+
+    Without it the check priced and admitted a configuration whose run
+    would fetch, prepare and then stop at attach.
+    """
+    from types import SimpleNamespace
+
+    from woof.core import preflight
+    from woof.spectral_seam import streamed_spectral_refusal
+    from woof.toml_document import emit_experiment_toml
+
+    raw = _experiment_raw(SHADOW_TABLE)
+    raw["tiles"] = {"mode": "on"}
+    config = tmp_path / "probe.toml"
+    config.write_text(emit_experiment_toml(raw))
+    exp = build_experiment(raw, source=str(config))
+    args = SimpleNamespace(
+        config=str(config), budget_gib=8.0, free_gib=None, vram_gib=None,
+        alloc=False, rail_mib=None, reserve_gib=None, devices=None,
+        prepared_root=None)
+    with pytest.raises(ValueError) as refusal:
+        preflight.check_main(args)
+    assert str(refusal.value) == streamed_spectral_refusal(
+        exp.spectral_numerics, 1)
 
 
 def test_false_periodic_declaration_refuses_naming_what_broke_the_wrap():

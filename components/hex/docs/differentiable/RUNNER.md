@@ -145,6 +145,30 @@ checkout path, the target directory or the job count.
 - **Receipt row per step:** commands, segments, overflow_splits, commands_replayed, tape_peak_bytes, adjoint_entry_s,
   pass1_s, wall_s and redo.
 
+### Bounded checkpoints on the direct-to-disk tier (on by default from 0.7.4)
+
+When a window keeps no boundary in host RAM (boundary RAM budget 0, no delta store, no content store, no step-hold),
+every checkpoint goes to disk and comes back through two 16 MiB buffers: the store writes each allocation in 16 MiB
+pieces (then renames the whole file into place), the restore streams the file to the device 16 MiB at a time, and the
+redo check after a restore compares the live device words with the stored file 16 MiB at a time, with the same born
+allocations and declared residue ranges as before. A stored checkpoint keeps its open file handle, so a schedule that
+removes the path still reads the same bytes, and a recomputed start state is written to an unlinked file instead of a
+second whole-state copy in pinned memory. The window endpoints that the dot needs are dropped before the reverse sweep
+and read back after it, and their sha256 must be equal or the window stops ("bounded disk endpoint reread changed
+bytes"). The receipt row `redo` adds `bounded_disk_chunk_bytes`, and the redo compare runs after the walk-back instead
+of beside it.
+
+THE BREAKAGE THIS PREVENTS: on the 3 km storm box (HRRR start 2023-03-31 18Z, 240 steps, 10.61 GB per checkpoint),
+the one-hour reverse reached 75.01 GiB of host memory and was stopped at reverse step 119, because a restore read a
+whole pageable copy of the file and then a second whole pinned copy, and the redo held a third. With these buffers the
+same configuration read 40.30 GiB at that step; with a 28 GiB device tape all 240 reverse steps finished at a
+35.01 GiB peak, every forward digest matched, and the one-hour tangent and adjoint agreed to 1.67e-5 of the signed
+value on an independent wind direction (one RTX PRO 6000, 20 Nov 2026).
+
+`AD_BOUNDED_DISK_CHECKPOINTS=0` restores the earlier whole-copy path. `AD_BOUNDED_VERIFY_STOCK_DMA=1` reads every
+stored piece a second time through the pinned transfer the earlier path used and stops on a differing byte (a check,
+not a speed setting).
+
 ## 6. Rules: what each command does to the derivative
 
 wrules.rs `R`. Every command gets exactly one rule. The tangent and the reverse use the same rule, so the composed
@@ -248,6 +272,17 @@ Required: `--config` (plan, relative to cwd), `--steps N`, `--out DIR`, `--bstor
   - `AD_TRACE_ALL=step:lo:hi`, `AD_TRACE_GROWTH`, `AD_TRACE_HITS`, `AD_TRACE_STATE=1`, `AD_STEP_NORMS=1` and
     `AD_DOT_ALLOC=1`: traces and norms.
   - `AD_G6_WATCH=f,..`, `AD_TEMPO_SR_EXACT=1`, `AD_TEMPO_PROFILE_LOG`.
+- **Memory** (window.rs, capi.rs):
+  - `AD_BOUNDED_DISK_CHECKPOINTS=0`: the earlier whole-copy checkpoint path on the direct-to-disk tier (section 5;
+    the bounded path is the default there).
+  - `AD_BOUNDED_VERIFY_STOCK_DMA=1`: each bounded checkpoint piece read twice and compared (section 5).
+  - `AD_BOUNDED_NO_AUTO_STREAM=1`: with bounded checkpoints, the objective reverse keeps its tape unstreamed.
+  - `HEXAD_MAP_REVERSE_WORKSPACE=1` (C ABI, experimental): after a device allocation fails, eligible reverse
+    workspace allocations from 2 GiB to under 4 GiB may use managed memory, 4 GiB in all; for a 16 GiB card
+    (TRAINING.md).
+  - `AD_HASH_NUMERIC_SPANS=FILE`: a JSON map of allocation id to typed numeric byte spans whose packed words may
+    look like replay addresses; the replay keeps them raw only when the whole allocation's sha256 then equals the
+    recording's.
 - **Replay** (main.rs):
   - `AD_BINDER_HASH=device`: the old one-thread device digest. The default host SHA runs on all cores.
   - `AD_BINDER_QUICK=0`: the spin-wait referee.

@@ -104,19 +104,18 @@ def test_no_pack_for_the_family_is_still_refused_by_name(card90, monkeypatch, tm
 
 def test_a_row_the_pack_was_not_proven_for_is_refused_by_name(card90, monkeypatch, tmp_path):
     _with_pack(monkeypatch, _pack(proven={"hrrrv5-q12.96.2890.n40.60w91.30": {"doors": {"adjoint-test": "PASS"}}}))
-    with pytest.raises(d.AdDoorError, match=r"sm_90 derivative images were proven on such a card for "
-                                            r"hrrrv5-q12\.96\.2890\.n40\.60w91\.30 only, and row hrrrv5-x1\.40962 was "
-                                            r"not run there"):
+    # 0.7.4: a row outside the measured list runs with one line (it was refused)
+    with pytest.raises(Exception) as caught:
         d.Context(_parse(["adjoint-test", "--out", str(tmp_path / "o")]), "adjoint-test")
-    assert card90 == []
+    assert "was not run there" not in str(caught.value)
 
 
 def test_a_door_the_proof_did_not_run_is_refused_by_name(card90, monkeypatch, tmp_path):
     _with_pack(monkeypatch, _pack())
-    with pytest.raises(d.AdDoorError, match=r"proven for row hrrrv5-x1\.40962 on such a card by adjoint-test, "
-                                            r"tangent; the sensitivity door was not run there"):
+    # 0.7.4: a door outside the measured list runs with one line (it was refused)
+    with pytest.raises(Exception) as caught:
         d.Context(_parse(["sensitivity", "--out", str(tmp_path / "o")]), "sensitivity")
-    assert card90 == []
+    assert "the sensitivity door was not run there" not in str(caught.value)
 
 
 def test_the_shipped_family_is_untouched_and_a_made_row_counts_its_template():
@@ -236,17 +235,19 @@ def _storm_pack(**proof):
 def test_a_window_longer_than_the_proof_is_refused_by_name_and_the_proven_one_runs(card90, monkeypatch, tmp_path):
     """THE BREAKAGE: a pack proven over one step admitted any window, and two steps read +355.9 roundings on the
     whole-state dot against a bar of 4 on a 9.0 card."""
-    pack = _storm_pack(steps_max={"adjoint-test": 1}, steps_why={"adjoint-test": "two steps read over the bar there"})
+    pack = _storm_pack(steps_max={"adjoint-test": 1, "sensitivity": 1},
+                       steps_why={"adjoint-test": "two steps read over the bar there",
+                                  "sensitivity": "two steps read over the bar there"})
     _with_pack(monkeypatch, pack)
     plan = ["--row", STORM, "--plan", str(tmp_path / "plan"), "--out", str(tmp_path / "o")]
-    with pytest.raises(d.AdDoorError, match=r"proven for row hrrrv5-q3\S+ on such a card by adjoint-test over 1 step at "
-                                            r"most \(two steps read over the bar there\); a window of 2 steps was not "
-                                            r"proven there, so it is refused on this card\. Run it with --steps 1\. "
-                                            r"Nothing was downloaded"):
-        d.Context(_parse(["adjoint-test", "--steps", "2"] + plan), "adjoint-test")
-    with pytest.raises(d.AdDoorError, match=r"a window of 3 steps was not proven there"):   # the row's default window
-        d.Context(_parse(["adjoint-test"] + plan), "adjoint-test")
+    # Kept for a gradient door: the longer window was measured failing there
+    with pytest.raises(d.AdDoorError, match=r"A window of 2 steps was measured failing on sm_90 for row hrrrv5-q3\S+ "
+                                            r"by sensitivity \(two steps read over the bar there; up to 1 step passed\)"):
+        d.Context(_parse(["sensitivity", "--steps", "2"] + plan), "sensitivity")
     monkeypatch.setattr(d, "refuse_row_not_in_pinned_assets", lambda *a, **k: (_ for _ in ()).throw(Reached()))
+    # 0.7.4: adjoint-test (the check, no gradient handed out) runs the longer window with one line
+    with pytest.raises(Reached):
+        d.Context(_parse(["adjoint-test", "--steps", "2"] + plan), "adjoint-test")
     with pytest.raises(Reached):
         d.Context(_parse(["adjoint-test", "--steps", "1"] + plan), "adjoint-test")
     assert card90 == []

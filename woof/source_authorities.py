@@ -42,8 +42,13 @@ def _profile(
     contributing_provenances: Mapping[str, Mapping[str, str]] | None = None,
     input_normalizer: str | None = None,
     normalization: str | None = None,
+    mapping_stem: str | None = None,
 ) -> Mapping[str, object]:
     """One packaged profile: file names, byte pins, and its two roles.
+
+    ``mapping_stem`` names a mapping another profile already ships, when two
+    compositions read the same source through one mapping (an RRFS member
+    with and without its companion's condensate).
 
     ``data_role``/``provenance_role`` repeat what the composition document
     declares in ``supplements.terrain_height`` (or, for a cross-source
@@ -133,7 +138,7 @@ def _profile(
     return MappingProxyType({
         "source_format": source_format,
         "files": MappingProxyType({
-            "mapping": f"{stem}.mapping.json",
+            "mapping": f"{mapping_stem or stem}.mapping.json",
             "composition": f"{stem}.composition.json",
             "provenance": f"{stem}.provenance.json",
             **({"normalization": f"{stem}.normalization.json"}
@@ -360,6 +365,77 @@ _PACKAGED_PROFILES = MappingProxyType({
         provenance="9d861f738b9ba72661130b9b174d969c8e134fbf11e191183fccc092a43a6abb",
         data_role="rap_awip32_in_band_surface",
         provenance_role="rap_awip32_in_band_surface_provenance",
+    ),
+    # NCEP's NAM analysis on AWIPS grid 218 (12 km Lambert, CONUS), the
+    # 6-hourly analysis series research cases re-run from: 39 pressure
+    # levels, the surface/2 m/10 m state, in-band terrain, LAND/ICEC and
+    # the four-layer Noah soil column (the GFS layer records).  2 m
+    # humidity is RH and rides the declared 2 m RH derivation.  Selectors
+    # were read from real 2012-03-02 12Z bytes through grib2_inventory.
+    # HRRR Alaska wrfprs: HRRR's own pressure-level product on its 3 km
+    # polar-stereographic Alaska grid (GDT 3.20), the hrrr-prs contract on
+    # that grid with its own wrfsfc vegetation donor.
+    "hrrr-ak-prs-grib2-v1": _profile(
+        "rw-wps-hrrr-ak-prs-grib2",
+        source_format="grib2",
+        mapping="881ddf6981aae3432649701d4958ed404cbe959c1b7ea857456b4f1b460ea4f1",
+        composition="d44609556f8bbaf7dca1667ba0e4d6c9d433ebbe3250592845df8b9975bbb501",
+        provenance="42e67a2e55b9cf46b8d4717b5eba7acceb1229f46ec8ccfa65f7a933679774af",
+        data_role="hrrr_ak_prs_in_band_surface",
+        provenance_role="hrrr_ak_prs_in_band_surface_provenance",
+        contributing_provenances={
+            "vegetation_surface_provenance": {
+                "file": "rw-wps-hrrr-ak-surface-vegetation-grib2.provenance.json",
+                "sha256": "fd0467ae52e1b019ab4d00b3a3b1695d1aa2fe0273f7242f16552c5f9fbe6dad",
+            },
+        },
+        contributing_mappings={
+            "vegetation_surface_mapping": {
+                "file": "rw-wps-hrrr-ak-surface-vegetation-grib2.mapping.json",
+                "sha256": "37ff7d8fe571f04b0c035ad04db6051c6a7d7030c5c689ef44f0cd4afafdee7a",
+            },
+        },
+    ),
+    "nam218-analysis-grib2-v1": _profile(
+        "rw-wps-nam218-analysis-grib2",
+        source_format="grib2",
+        mapping="fa61deb8c43daf5006ff6d7e298c45f0272ddd3925c9787a5a2f589e6b759b29",
+        composition="51c21c37b8fba2925bf063eaa556b85b8a9f29c95d83f8a0015a68f24707cf0f",
+        provenance="b4b9827b25a2fac309de68699b924b505f5f5f5eca5239287b99625ed9b4a6ec",
+        data_role="nam218_in_band_surface",
+        provenance_role="nam218_in_band_surface_provenance",
+    ),
+    # NAM 12 km forecasts (the `nam` source): the nam218 contract with a
+    # 3 h boundary spacing; the awphys forecast files carry the analysis
+    # files' records on the same grid.
+    "nam218-forecast-grib2-v1": _profile(
+        "rw-wps-nam218-forecast-grib2",
+        source_format="grib2",
+        mapping="4ba41ac2ac67a84277c679b896ccba0e67394da9369f9a1e1dc6497323b926bb",
+        composition="51c21c37b8fba2925bf063eaa556b85b8a9f29c95d83f8a0015a68f24707cf0f",
+        provenance="91dd9693aac8bfe9466c5f43a5912c9cef58c1dd7990e719f71e6f76010ec64d",
+        data_role="nam218_in_band_surface",
+        provenance_role="nam218_in_band_surface_provenance",
+    ),
+    # NCEP's North American Regional Reanalysis on AWIPS grid 221 (the RAP
+    # awip32 grid, 32 km Lambert), GRIB1: 29 pressure levels, the surface,
+    # 2 m and 10 m state and the four-layer Noah soil column, 3-hourly from
+    # 1979.  Terrain and the land mask live only in NARR's fixed-field file,
+    # bound as a static broadcast.  Winds are earth-relative (measured).
+    "narr-221-grib1-v1": _profile(
+        "rw-wps-narr-221-grib1",
+        source_format="grib1",
+        mapping="29eec0b066e0f5c1206aa4d8e540537a6babaa60d52917437b6257c4f2028401",
+        composition="70008af8d99d9c5d628386d11186d50e8579adaca81992dc67b91e44f787a6be",
+        provenance="670bc662b46547b4e3cd45f29625298a57ce62fb6b6f0fded0360157d993dc9d",
+        data_role="narr_fixed_data",
+        provenance_role="narr_fixed_provenance",
+        contributing_mappings={
+            "narr_fixed_mapping": {
+                "file": "rw-wps-narr-fixed-grib1.mapping.json",
+                "sha256": "ac2180e9c0e91939385f4c8abab75da48ced222a644437f590a3a80a12b955d1",
+            },
+        },
     ),
     # ECCC's GDPS (GEM global) 15 km regular lat-lon GRIB2 product on MSC
     # Datamart: 33 pressure levels, surface/2m/10m state, a single
@@ -905,7 +981,7 @@ _PACKAGED_PROFILES = MappingProxyType({
     "rrfs-ens-member-companion-grib2-v1": _profile(
         "rw-wps-rrfs-ens-member-companion-grib2",
         source_format="grib2",
-        mapping="d7386655a10547a8e95a4a44e1edae7d9258e668258a5a19b70657be58ce6644",
+        mapping="f58e747dd82dc80cd6d58f3c60eaa19f3bb4ec133bd4d4b769cdd9966b428e01",
         composition="242d529a511e21bbb2a62195a49320b1547fb4f606cd03e58d0af5d4a776b7b6",
         provenance="e1c3997fb2b0e24cfcc671347d3cd6aea68af7f39523e5bc86040a87102649e9",
         data_role="rrfs_ens_member_in_band_surface",
@@ -920,6 +996,102 @@ _PACKAGED_PROFILES = MappingProxyType({
             "rrfs_ens_companion_mapping": {
                 "file": "rw-wps-rrfs-prslev-2dfld-grib2.mapping.json",
                 "sha256": "6b89a9d1eed5ad8868505e5560301599736837340ca2fb8d87dd4fdf872d68cb",
+            },
+        },
+    ),
+    # The same member-with-companion contract on the three further domains
+    # NOAA publishes members on (Alaska 3 km polar-stereographic, Hawaii and
+    # Puerto Rico 2.5 km Mercator), each with the deterministic RRFS pair of
+    # its own domain as companion.  Derived from the CONUS documents by
+    # specs/rrfs-ens-domains.profile-spec.json: the grid and names differ,
+    # the record contract does not.
+    "rrfs-ens-ak-member-companion-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-ak-grib2",
+        source_format="grib2",
+        mapping="129893c091bd3d9ded2627a342c2afa485da909c3bf58253fe987fef69712449",
+        composition="376b9e15f27f264d34a1f8c5c1bf79a524d2a77e084670116f14997699bb4045",
+        provenance="5f5a63f6866f91b0950bd22b7d2d9414400049b6f4b36870cce50aa6628a1c0e",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-ak-grib2.provenance.json",
+                "sha256": "ba273649f1b8efa2b21754aa5fd41159ab4bc06d5e25c9d6a94452ad5df2e2f2",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json",
+                "sha256": "351d25a3a76a9b336249ea7054081e301b7fa32b18580897a4380b2f04742210",
+            },
+        },
+    ),
+    "rrfs-ens-hi-member-companion-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-hi-grib2",
+        source_format="grib2",
+        mapping="4a02a7c77d225cea72e5262723e11ff32be5706834221369e8ae564ab23469fc",
+        composition="867ad2b9c9252b347fa57cfe405e14aff929a95b48a13cb28ed94f40e44c4127",
+        provenance="eb449444d7512c439ec09fc43ee7394619c0a373aec428875ce0abb8edf85e20",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-hi-grib2.provenance.json",
+                "sha256": "6b9eb5f845d408eb68f731a144f40d675c077731d1c94722cd368a64b679d655",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json",
+                "sha256": "6396ce9ee7875cb00f37e679f94e7ed0ee807ec9d8b7f4957e1795d17eac130c",
+            },
+        },
+    ),
+    "rrfs-ens-pr-member-companion-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-pr-grib2",
+        source_format="grib2",
+        mapping="85d7d803eea01c31808b779a14a1e04c82aa072f630d97e0497f9762849c9213",
+        composition="80156e099472350e501799f2cc43da02813f516dd2c1314f3df65edceb0a787e",
+        provenance="f308a47edb3a29ed13ccf290ea73acc469c3d9936e92e680cd9ec82243f946cd",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-pr-grib2.provenance.json",
+                "sha256": "cef8a35648fdd4c08483e8022ed4e64de004a96d3849a696590728c7367ee9c0",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
+                "sha256": "f37a3289846f6039e5e516bee361eb6930527d27b38cd1ed520a71ac6c353e5d",
+            },
+        },
+    ),
+    # The same member and companion, with the companion's condensate lent:
+    # the deterministic run's cloud water, ice, rain, snow and graupel are
+    # taken level for level at every level of the composed column (the
+    # member publishes none), read through the deterministic hex-state
+    # mapping.  Opt-in: the member's own start stays dry as published.
+    "rrfs-ens-member-companion-condensate-grib2-v1": _profile(
+        "rw-wps-rrfs-ens-member-companion-condensate-grib2",
+        source_format="grib2",
+        mapping_stem="rw-wps-rrfs-ens-member-companion-grib2",
+        mapping="f58e747dd82dc80cd6d58f3c60eaa19f3bb4ec133bd4d4b769cdd9966b428e01",
+        composition="bdda8ad0caa7cff71f65a2acea84bd2206824e51dfd6abd9c4c3d984ea12150f",
+        provenance="f4af7da7771441cae1d16401a253ccb718831c596a7080228e89c6f0f7826855",
+        data_role="rrfs_ens_member_in_band_surface",
+        provenance_role="rrfs_ens_member_in_band_surface_provenance",
+        contributing_provenances={
+            "rrfs_ens_companion_provenance": {
+                "file": "rw-wps-rrfs-prslev-2dfld-state-grib2.provenance.json",
+                "sha256": "e364f22ec917bfd991ec3bb756aa49b697d03c7cd425d40a35501dd769f279de",
+            },
+        },
+        contributing_mappings={
+            "rrfs_ens_companion_mapping": {
+                "file": "rw-wps-rrfs-prslev-2dfld-state-grib2.mapping.json",
+                "sha256": "339ec07260c3c4202f72b3de2f9c3112cce59189252835af69fbb52e9511b698",
             },
         },
     ),
@@ -986,6 +1158,18 @@ _PACKAGED_MEMBER_GRAMMARS = MappingProxyType({
     "rrfs-ops-subset-grib2-members-v1": MappingProxyType({
         "file": "rw-wps-rrfs-ops-subset-grib2.members.json",
         "sha256": "2924d472498e298b01cf3a34fe876a950803b1007be8a22e7b639c13a82ad217",
+    }),
+    "rrfs-ops-subset-ak-grib2-members-v1": MappingProxyType({
+        "file": "rw-wps-rrfs-ops-subset-ak-grib2.members.json",
+        "sha256": "288d6ba7a6bc895a6b38e8a13ae8322884f091a6928667d4fe595b517946501e",
+    }),
+    "rrfs-ops-subset-hi-grib2-members-v1": MappingProxyType({
+        "file": "rw-wps-rrfs-ops-subset-hi-grib2.members.json",
+        "sha256": "24d58b5234d5cd8befaa41f05de7b2de74342f44c09e70f01722d94f35805fc2",
+    }),
+    "rrfs-ops-subset-pr-grib2-members-v1": MappingProxyType({
+        "file": "rw-wps-rrfs-ops-subset-pr-grib2.members.json",
+        "sha256": "a52c9dbbcbb943308eb115122027c70ca81b4f2c5df7b6e4b3b709b93ca6d3d7",
     }),
     "ecmwf-ens-open-grib2-members-v1": MappingProxyType({
         "file": "rw-wps-ecmwf-ens-open-grib2.members.json",

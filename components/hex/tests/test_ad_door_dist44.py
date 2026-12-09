@@ -73,7 +73,7 @@ def test_every_file_a_route_names_is_in_a_pinned_download():
 def test_the_cloud_derivative_is_a_named_option_and_off_by_default():
     row, table = _row(), d.load_table()
     cd = row["gradient_line"]["cloud_derivative"]
-    assert cd["default"] == "number" and sorted(cd["routes"]) == ["gated", "number", "shipped"]   # 0.6.0: number
+    assert cd["default"] == "number" and sorted(cd["routes"]) == ["gated", "number", "number-taped", "shipped"]   # 0.6.0: number
     name, route, default = d.cloud_derivative_route(row, "shipped")
     assert (name, default) == ("shipped", False) and not route.get("assets")
     fast, taken = d.route_row(row, _ns(cloud_derivative="gated"))
@@ -168,11 +168,11 @@ def test_the_radiation_images_are_laid_over_a_copy_of_the_rows_bundle(tmp_path, 
         want, _, rel = line.partition("  ")
         assert hashlib.sha256((out / rel).read_bytes()).hexdigest() == want
     assert d.route_scheme_bundle(ctx, "--boundary-layer", "tape-free", route) == out      # made once
-    # an image that is not the pinned build is refused by name, with the exact route's word
+    # 0.7.3: an image rebuilt for the user's card (not the release's bytes) is laid over too, its digest recorded
     (root / route["scheme_bundle"]["images"]["p7/taumol.sm_120.cubin"]["path"]).write_bytes(b"other")
-    with pytest.raises(d.AdDoorError, match="is not the build the table pins for --boundary-layer tape-free.*"
-                                            "--boundary-layer taped runs without it"):
-        d.route_scheme_bundle(ctx, "--boundary-layer", "tape-free", route)
+    rebuilt = d.route_scheme_bundle(ctx, "--boundary-layer", "tape-free", route)
+    assert (rebuilt / "p7/taumol.sm_120.cubin").read_bytes() == b"other"
+    assert [r["what"] for r in ctx.rebuilt_images] and ctx.rebuilt_images[-1]["sha256"] == hashlib.sha256(b"other").hexdigest()
     assert d.route_scheme_bundle(ctx, "--boundary-layer", "taped", {}) is None
 
 

@@ -584,10 +584,30 @@ def prepare_member(case_path: Path, folder: Path, name: str, lat: float, lon: fl
                 check_mesh_vortex(diagnosis)
             init_receipt.write_text(json.dumps(record, indent=2) + "\n")
             _stamp(folder, name, f"init {seconds:.0f}s ({_cores(env)})")
+        write_member_sources(init, stage, folder / f"{name}.grid.nc")
         member = register_member(case, name, float(lat), float(lon), folder)
         _stamp(folder, name, "rows-done")
     log(json.dumps(member))
     return member
+
+
+def write_member_sources(init: Path, stage: dict[str, Any], grid: Path) -> Path:
+    """The record of the analysis a member's init came from, beside that init, for the gfs_v17 start
+    (:func:`woof.hex.gfs_v17_start.analysis_sources`): the staged products (the GFS pgrb2 and sfcanl) and the
+    member's own grid (the drag's orography statistics are the member mesh's own).
+
+    THE BREAKAGE THIS PREVENTS: a gfs_v17 moving case stopped at its first segment with "the gfs_v17 start needs the
+    GFS analysis this init was made from; init-source-receipt.json is absent": a member init is built from the
+    staged intermediate, and the init door's receipt (one per folder) never existed for it."""
+    from .gfs_v17_start import MEMBER_SOURCES_SUFFIX
+    path = Path(str(init) + MEMBER_SOURCES_SUFFIX)
+    record = dict(schema="gpuwm-hex.moving-member-sources/v1", source=stage.get("source"),
+                  cycle=stage.get("cycle"), products=list(stage.get("products") or []),
+                  init_argv=["--grid", str(grid)])
+    text = json.dumps(record, indent=2, default=str) + "\n"
+    if not path.is_file() or path.read_text() != text:
+        path.write_text(text)
+    return path
 
 
 def prepare_case(case_path: Path, casedir: Path, *, geog: Path | None = None, threads: int | None = None,

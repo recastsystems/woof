@@ -446,6 +446,7 @@ pub fn interpolate(slabs:&[MetSlab],lat:&[f32],lon:&[f32],land:&[i32],
     if land.iter().copied().max()==Some(0) {return Err(MpasError::Refusal("native interp_sfc_to_MPAS rejects a landmask whose global maximum is zero because surface interpolation would have no initialized land mask".into()));}
     let mask=slabs.iter().rev().find(|s|s.field=="LANDSEA").map(|s|Slab::from_met(&s.values,s.nx,s.ny));
     let mut consumed=0;
+    let mut sst_read=false;
     for slab in slabs {
         let is_sst=slab.field=="SKINTEMP" || slab.field=="SST";
         if !is_sst && slab.field!="SEAICE" {continue;}
@@ -462,8 +463,14 @@ pub fn interpolate(slabs:&[MetSlab],lat:&[f32],lon:&[f32],land:&[i32],
             destination[c]=hinterp::interp_sequence(x,y,&context,&methods,0);
         }
         consumed+=1;
+        if is_sst {sst_read=true;}
     }
-    for c in 0..n {if sst[c]<271. && land[c]==0 {ice[c]=1.;}}
+    // Native's rule (mpas_init_atm_surface.F:279): water below 271 K is ice. It is a rule about the SST of the
+    // surface input, so it runs only when this input carried one (SST or SKINTEMP). THE BREAKAGE THIS PREVENTS
+    // (hex 0.7.5 known issue k-icec, 60 km, 3 Dec 2026 00Z): an input that brings SEAICE and no SST (the GFS
+    // ICEC companion of the ifs and aifs starts) left `sst` holding the first guess's skin, and 5,660 water
+    // cells were forced to ice concentration 1 over the input's own concentration (median 0.93 there).
+    if sst_read {for c in 0..n {if sst[c]<271. && land[c]==0 {ice[c]=1.;}}}
     for value in ice {*value=value.clamp(0.,1.);}
     Ok(consumed)
 }
@@ -475,6 +482,48 @@ pub fn initialize_sst(frac:bool,land:&[i32],sst:&[f32],skin:&mut [f32],ice:&mut 
     for c in 0..land.len() {
         if land[c]==0 && ice[c]<threshold {skin[c]=sst[c];}
         if (land[c]==1 && ice[c]>0.) || ice[c]>200. {ice[c]=0.;}
+    }
+}
+
+
+#[cfg(test)]
+mod icec_tests {
+    use super::interpolate;
+    use super::super::super::metfile::{MetSlab,IPROJ_LATLON};
+    use super::super::super::hinterp::Underflow;
+
+    // k-icec: native's 271 K rule (mpas_init_atm_surface.F:279) applies to an SST the surface input carried, never
+    // to the first guess's skin left in `sst` by an input with SEAICE only (the GFS ICEC companion of ifs and aifs).
+    fn icec_slab(field:&str,value:f32)->MetSlab {
+        MetSlab {format_version:5,xfcst:0.,start_i:1.,start_j:1.,wind_grid_rel:false,dx:0.,dy:0.,stdlon:0.,
+            truelat1:0.,truelat2:0.,hdate:"2026-12-08_00:00:00".into(),map_source:"test".into(),field:field.into(),
+            units:String::new(),desc:String::new(),xlvl:200100.,iproj:IPROJ_LATLON,nx:8,ny:5,start_lat:-90.,
+            start_lon:0.,delta_lat:45.,delta_lon:45.,earth_radius_km:6371.229,polar:None,values:vec![value;40]}
+    }
+
+    fn icec_run(slabs:&[MetSlab])->(Vec<f32>,Vec<f32>) {
+        // one open-water cell on the equator under a cold first-guess skin, one land cell
+        let rad=std::f32::consts::PI/180.;
+        let (lat,lon,land)=(vec![0.,10.*rad],vec![10.*rad,100.*rad],vec![0i32,1]);
+        let mut sst=vec![260f32,280.];
+        let mut ice=vec![0f32,0.];
+        interpolate(slabs,&lat,&lon,&land,&mut sst,&mut ice,Underflow::Preserve).unwrap();
+        (sst,ice)
+    }
+
+    #[test]
+    fn icec_seaice_only_input_keeps_its_own_concentration() {
+        let (sst,ice)=icec_run(&[icec_slab("LANDSEA",0.),icec_slab("SEAICE",0.4)]);
+        assert_eq!(sst[0],260.,"an input with no SST leaves the first-guess skin in sst");
+        assert!((ice[0]-0.4).abs()<1e-6,"SEAICE-only input: concentration 0.4 kept, got {}",ice[0]);
+    }
+
+    #[test]
+    fn icec_input_sst_below_271_still_marks_ice() {
+        let (_,ice)=icec_run(&[icec_slab("LANDSEA",0.),icec_slab("SEAICE",0.4),icec_slab("SST",265.)]);
+        assert_eq!(ice[0],1.,"an input SST below 271 K marks ice, as native");
+        let (_,ice)=icec_run(&[icec_slab("LANDSEA",0.),icec_slab("SEAICE",0.4),icec_slab("SST",280.)]);
+        assert!((ice[0]-0.4).abs()<1e-6,"an input SST above 271 K keeps the concentration, got {}",ice[0]);
     }
 }
 

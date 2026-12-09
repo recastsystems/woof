@@ -208,8 +208,7 @@ def execute_request(request):
     from woof.ensemble.batch_product_output import NativeDiagnosticSpool
     from woof.ensemble.batch_products import FieldProducts, ThresholdCondition
 
-    requests = tuple(FieldProducts(**dict(row, thresholds=tuple(row.get("thresholds", ()))))
-                     for row in request.get("requests", ()))
+    requests = tuple(FieldProducts.from_description(row) for row in request.get("requests", ()))
     if not requests or len({row.field for row in requests}) != len(requests):
         raise ValueError("product worker requires unique original field requests")
     events = request.get("events") or {}
@@ -243,6 +242,10 @@ def execute_request(request):
     spool.requests, spool.events = requests, deepcopy(events)
     spool.latitude, spool.longitude, spool.shape = latitude, longitude, tuple(shape)
     spool.gpu_replay, spool.tile_rows = False, tile_rows
+    source_label = request.get("source_label")
+    if source_label is not None and not isinstance(source_label, str):
+        raise ValueError("product worker source_label must be text")
+    spool.source_label = source_label
     spool._lock, spool._processing = threading.RLock(), set()
     spool.frames, spool.deleted, spool.member_files = {valid: frame}, [], []
     spool.keep_member_files, spool.unavailable_products = True, ()

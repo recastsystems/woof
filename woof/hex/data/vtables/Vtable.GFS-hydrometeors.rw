@@ -74,11 +74,12 @@ Param| Type |Level1|Level2| Name     | Units   | Description                    
 #  As of mid-2017 the GFS provides two land mask fields in the pressure-level output. WPS uses LANDN if available
 #  and renames it LANDSEA.
 #
-#  Vtable.GFS-hydrometeors.rw: hex's GFS init-source row only (init-sources.v1.json "gfs" and "gfs-gdex").
-#  It is Vtable.GFS plus the five isobaric hydrometeor rows above (GFS pgrb2 CLMR 0-1-22, RWMR 0-1-24,
-#  ICMR 0-1-23, SNMR 0-1-25, GRLE 0-1-32; 22 levels, 1000-50 mb, since GFS v16), written as WPS's QC QR QI
-#  QS QG.  The hex init door hands them to rw_mpas_init --first-guess-hydrometeors (default yes, no under
+#  Vtable.GFS-hydrometeors.rw: hex's GFS and GEFS init-source rows only (init-sources.v1.json "gfs",
+#  "gfs-gdex" and "gefs").  It is Vtable.GFS plus the five isobaric hydrometeor rows above (GFS pgrb2 CLMR
+#  0-1-22, RWMR 0-1-24, ICMR 0-1-23, SNMR 0-1-25, GRLE 0-1-32; 22 levels, 1000-50 mb, since GFS v16), written
+#  as WPS's QC QR QI QS QG.  A GEFS v12 member posts only CLMR (pgrb2b, 26 levels, 1000-10 mb; its cloud
+#  water), so a gefs decode writes QC alone; the other rows find no record there.  The hex init door hands them to rw_mpas_init --first-guess-hydrometeors (default yes, no under
 #  strict numerics: MPAS-A v8.4.2 case 7 reads none of them).  Vtable.GFS itself is unchanged, because the
-#  GEFS and Earth-2 rows and gpuwm's own WRF path share it.
+#  Earth-2 rows and gpuwm's own WRF path share it.
 #  THE BREAKAGE THIS PREVENTS (hex-meshes-sources review, 2026-10-29): the default hex route started from
 #  GFS 2023-03-31 12Z with no condensate at all, so its +1 h map missed most of the observed echo.

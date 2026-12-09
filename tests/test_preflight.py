@@ -11,6 +11,7 @@ enforced upper bound instead of a stale note.
 
 from __future__ import annotations
 
+import re
 import argparse
 import ast
 import dataclasses
@@ -1482,7 +1483,27 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
                                               n_lbc_intervals=2))
     finally:
         _rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled = _saved
+    # The experimental dycore switches own acoustic_dmdt_rf_cache (acoustic)
+    # and pd_scale (advection; only where the PD limiter runs).
+    monkeypatch.setenv("GPUWM_DYCORE_FAST_ACOUSTIC", "1")
+    monkeypatch.setenv("GPUWM_DYCORE_FAST_ADVECTION", "1")
+    known |= set(pf.scratch_slot_registry(d01_cfg, n_lbc_intervals=2))
+    known |= set(pf.scratch_slot_registry(
+        RunConfig(**_TINY, moist=True, mp_physics=8, moist_adv_opt=1), n_lbc_intervals=2))
+    # WOOF_THOMPSON_F32's binary32 cloud booking (3.0.12) keeps the column water
+    # before the fallout in mp_cloud_before_fast, priced with the switch asked for.
+    monkeypatch.setenv("WOOF_THOMPSON_F32", "1")
+    for mp in (8, 28):
+        known |= set(pf.scratch_slot_registry(
+            RunConfig(**_TINY, moist=True, mp_physics=mp,
+                      thompson_cloud_surface_booking=True), n_lbc_intervals=2))
+    monkeypatch.delenv("WOOF_THOMPSON_F32")
+    monkeypatch.delenv("GPUWM_DYCORE_FAST_ACOUSTIC")
+    monkeypatch.delenv("GPUWM_DYCORE_FAST_ADVECTION")
     known_prefixes = {"cu_", "smag_r", "lbc_weights_",
+                      # WOOF_RK3_GRAPH: registry shapes under the switch (the nine held
+                      # tendencies), lifetime row "rk3g_phy_*", restart REBUILT_SCRATCH_PREFIXES "rk3g_".
+                      "rk3g_phy_",
                       # WOOF_REGIONAL_YSU_REUSE: registry shapes under the switch, restart
                       # REBUILT_SCRATCH_PREFIXES entry.
                       "ysu_out_",
@@ -1595,6 +1616,8 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
         # The same fixed-tendency specs used by diff_opt=2 feed coordinate
         # mixing; test_diff_opt1 prices its additional theta pair separately.
         ("woof/core/dycore.py", "_compute_coordinate_tendencies"),
+        # Its default-numerics writer (3.0.12) walks the same specs' slots.
+        ("woof/core/dycore.py", "_coordinate_rows_set"),
         # These wrappers forward to BatchDomainState's admitted scratch
         # registry, which refuses new names/shapes before allocation. The
         # batch-state test checks real independent NumPy member backings.
@@ -1713,6 +1736,8 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
         ("woof/core/fast_sbm_runtime.py", "apply", "fsbm_frame_"),
         ("woof/core/mpas_column_suite.py", "run_phase1", "physics_"),
         ("woof/core/wsm_family.py", "apply", "mp_"),
+        # WOOF_RK3_GRAPH's extra scalar tendencies, named by the scheme's extra_scalars.
+        ("woof/core/rk3_graph.py", "_stabilize_physics_tendencies", "rk3g_phy_ex_"),
         # PBL work planes named from the scheme's own output table
         # (physics_inventory.BOULAC_COLUMN_OUTPUTS, temf.PBL_TENDENCIES) and
         # SMS-3DTKE's workspace helper (km5.compute.work).
@@ -1751,10 +1776,14 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
         ("woof/ensemble/prepared_batch.py", "prepare_native_member_batch", "mapping"),
         ("woof/gfs_direct.py", "_decode_batch", "path"),
     }
-    # The one sanctioned getattr(state, "scratch") lookup: lateral_bc's
-    # duck-type guard, whose resulting Name call the scanner classifies.
+    # The sanctioned getattr(state, "scratch") lookups: duck-type guards whose
+    # resulting call the scanner classifies.  lateral_bc's; and the tiled
+    # road's Davies-weights carry, which writes the literal "lbc_weights_0"
+    # slot (registered) onto the domain state refresh_state is handed, and
+    # leaves a hand-built state with no scratch method alone.
     allowed_getattr_sites = {
         ("woof/ingest/lateral_bc.py", "_lbc_scratch"),
+        ("woof/core/streaming.py", "_carry_buffer_lbc_weights"),
     }
 
     sites = _scratch_call_sites()
@@ -4100,8 +4129,16 @@ def test_rrtmgp_chunk_loops_and_mcica_seed_are_column_local(monkeypatch):
                 assert (isinstance(reader, ast.Call)
                         and ast.unparse(reader.func) == "cp.empty")
             elif isinstance(reader, ast.Compare):
-                assert (ast.unparse(reader)
-                        == "chunk_ncol == self.column_chunk")
+                # GPUWM_RRTMG_FAST's path counters keep the widest chunk seen (telemetry: it never
+                # meets a value).
+                assert ast.unparse(reader) in (
+                    "chunk_ncol == self.column_chunk",
+                    f"chunk_ncol > _FUSED_PATH_COUNTERS['{band}_max_chunk_ncol']")
+            elif (isinstance(reader, ast.Call) and ast.unparse(reader.func) == "int"
+                    and isinstance(parent[reader], ast.Assign)
+                    and ast.unparse(parent[reader].targets[0])
+                    == f"_FUSED_PATH_COUNTERS['{band}_max_chunk_ncol']"):
+                pass
             else:
                 assert (isinstance(reader, ast.Call)
                         and ast.unparse(reader.func) == "workspace.phase")
@@ -5061,7 +5098,11 @@ def test_check_over_budget_envelope_exits_nonzero(capsys, monkeypatch):
     # A HARDER verdict outranks it: a failing gate is still 1, and a
     # fail-closed non-evaluable run is still 2.
     rc = _run_check(["check", str(CONFIG_4DOM), "--budget-gib", "19.5"])
-    assert capsys.readouterr().out.count("OVER BUDGET") == 1
+    # One verdict line; the explained lever sentence may also say why the
+    # card is over budget, and that is not a second verdict.
+    verdicts = [line for line in capsys.readouterr().out.splitlines()
+                if re.match(r"card \d+: OVER BUDGET", line)]
+    assert len(verdicts) == 1, verdicts
     assert rc == 1
     import sys
     monkeypatch.setitem(sys.modules, "cupy", None)
@@ -5173,9 +5214,16 @@ def test_check_cli_reports_observed_peak_envelope(capsys, monkeypatch):
         payload["alloc_estimate_bytes"]
         + payload["non_pool_device_bytes"]
         + pf.ENVELOPE_UNMODELLED_BYTES
-        + math.ceil(pf.ENVELOPE_PER_NEST_FRACTION
-                    * (len(payload["domains"]) - 1)
-                    * payload["alloc_estimate_bytes"]))
+        + payload["envelope_nest_bytes"])
+    # The nest term: the per-nest fraction of the estimate, or the nest
+    # residue on the share outside the largest domain when that is smaller.
+    assert payload["envelope_nest_bytes"] == pf.nest_envelope_term_bytes(
+        pooled_bytes=payload["alloc_estimate_bytes"],
+        domains=len(payload["domains"]),
+        other_domains_share=payload["envelope_other_domains_share"])
+    assert payload["envelope_nest_bytes"] <= math.ceil(
+        pf.ENVELOPE_PER_NEST_FRACTION * (len(payload["domains"]) - 1)
+        * payload["alloc_estimate_bytes"])
     # ...and strictly below what the retired multiplier would have said.
     assert payload["observed_peak_envelope_bytes"] < int(
         payload["footprint_projection_bytes"] * 1.75)
@@ -5347,9 +5395,16 @@ def test_check_cli_prints_the_linux_envelope_factor_when_on_linux(
         payload["alloc_estimate_bytes"]
         + payload["non_pool_device_bytes"]
         + pf.ENVELOPE_UNMODELLED_BYTES
-        + math.ceil(pf.ENVELOPE_PER_NEST_FRACTION
-                    * (len(payload["domains"]) - 1)
-                    * payload["alloc_estimate_bytes"]))
+        + payload["envelope_nest_bytes"])
+    # The nest term: the per-nest fraction of the estimate, or the nest
+    # residue on the share outside the largest domain when that is smaller.
+    assert payload["envelope_nest_bytes"] == pf.nest_envelope_term_bytes(
+        pooled_bytes=payload["alloc_estimate_bytes"],
+        domains=len(payload["domains"]),
+        other_domains_share=payload["envelope_other_domains_share"])
+    assert payload["envelope_nest_bytes"] <= math.ceil(
+        pf.ENVELOPE_PER_NEST_FRACTION * (len(payload["domains"]) - 1)
+        * payload["alloc_estimate_bytes"])
     # And the projection itself dropped the two Windows-pool constants.
     assert payload["footprint_projection_bytes"] == payload[
         "alloc_estimate_bytes"]
@@ -5989,17 +6044,13 @@ def test_the_kf_reservation_stopped_growing_with_the_level_count():
     # The model that IS still level-specialized still grows with nz.
     refl = pf.LEVEL_SPECIALIZED_KERNEL_FRAMES["refl"]
     assert refl.frame_bytes(98) > refl.frame_bytes(49)
-    # The ceiling is still a REFUSAL and not a silent truncation.  It moved
-    # out of the frame model with the row, to the vertical contract that
-    # every door already runs -- and that is where it names KF by name.
-    from woof.physics_compat import (
-        PhysicsVerticalPreflightError,
-        validate_resolved_physics_vertical_levels)
+    # The 128-level ceiling left with the column workspace: 8c642a1923 lifted
+    # the KF, MSKF, YSU and WSM6 level ceilings, so 129 levels pass the
+    # vertical contract every door runs.
+    from woof.physics_compat import validate_resolved_physics_vertical_levels
 
     over = dataclasses.replace(exp.domains[0].run, nz=129)
-    with pytest.raises(PhysicsVerticalPreflightError,
-                       match=r"Kain-Fritsch cumulus requires 8 <= nz <= 128"):
-        validate_resolved_physics_vertical_levels(over)
+    validate_resolved_physics_vertical_levels(over)
 
 
 def test_the_level_specialized_frame_model_agrees_with_every_measurement():
@@ -6254,9 +6305,8 @@ def test_wsm6_is_priced_at_the_tier_its_launcher_compiles_not_at_a_flat_row():
     moved = (profile.reservation_bytes(9008)
              - profile.reservation_bytes(7216))
     assert moved == 467927040                       # +446.2 MiB, measured
-    # Deeper than the deepest compiled tier is a refusal, not a guess.
-    with pytest.raises(ValueError, match="WSM6 requires 2 <= nz <= 80"):
-        frame(96)
+    # Deeper columns compile a deeper tier, priced upward from the measured row.
+    assert frame(96) == 7216 + 112 * (96 - 64)
     # ... and a scheme that does not launch WSM6 never reaches that bound.
     assert frame(96, mp_physics=10) is None
 
@@ -6293,8 +6343,8 @@ def test_the_tiered_frame_model_agrees_with_the_wsm6_measurements():
     from woof.physics_vertical_contract import WSM6_VERTICAL_LEVEL_BOUNDS
     from woof.core.wsm6_constants import (
         WSM6_VERTICAL_LEVEL_BOUNDS as ladder_bounds)
-    assert WSM6_VERTICAL_LEVEL_BOUNDS == ladder_bounds == (2, 80)
-    assert WSM6_VERTICAL_LEVEL_BOUNDS[1] == WSM6_KERNEL_LEVEL_TIERS[-1]
+    assert WSM6_VERTICAL_LEVEL_BOUNDS == ladder_bounds == (2, None)
+    assert wsm6_level_tier(81) == 96
 
 
 def test_the_six_tornado_les_configs_are_the_ones_this_moves():
@@ -7037,8 +7087,10 @@ def test_estimate_domain_carries_the_noahmp_transient_items():
     # Since fix/noahmp-small-defects the default options step the resident
     # route (noahmp_surface_device.device_route): the device parameter pool,
     # lookup and census replace the host slab caches.
+    # Since 3.0.12 the Noah-MP CUDA graph (on by default) keeps its working set
+    # on the card between calls; it is priced resident with the caches.
     resident = {"noahmp_lsm/device_parameter_pool", "noahmp_lsm/device_parameter_lookup",
-                "noahmp_lsm/device_census"}
+                "noahmp_lsm/device_census", "noahmp_lsm/cuda_graph_pool"}
     assert set(names) == {"noahmp_lsm/slab_chunk_transients",
                           "noahmp_lsm/slab_grid_transients",
                           "noahmp_lsm/staged_leaf_batches",

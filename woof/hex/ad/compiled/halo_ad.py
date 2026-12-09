@@ -23,8 +23,9 @@ Properties:
     peers in ascending rank order yields 100% bitwise-deterministic FP64 accumulation.
   - Exact transpose identity <H x, y> == <x, H^T y> to ~1e-15 in FP64 across 2, 4, 8+ ranks.
 
-EXPERIMENTAL, Python calls only: no door passes a rank count (``woof hex adjoint-test --reverse compiled`` runs one
-rank on one card). What has been run, and its limits (27 Nov 2026):
+EXPERIMENTAL, off unless asked: the door is ``woof hex adjoint-test`` and ``sensitivity`` with ``--reverse compiled
+--cards A,B,...`` (one rank on each card named; a card named twice holds two ranks), which call the functions below.
+What has been run, and its limits (27 Nov 2026):
   - H^T alone: 1e-15 to 1e-14 at 60 km (R=2, R=4) and 30 km (R=2, R=4) on a 32 GB card; 15 km (R=4, R=8) was measured
     on a 96 GB card.
   - The whole-step multi-rank reverse (``run_multi_rank_dycore_adjoint``): dot 1.8e-14 at 120 km, R=2, on one card,
@@ -1608,8 +1609,12 @@ def run_multi_rank_dycore_adjoint(
     offload_intermediates: bool = False,
     max_vram_bytes: int = 16 * 1024**3,
     precision: str = "f64",
+    offload_dir: str | None = None,
+    freeze_fct_limiter_ad: bool = False,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
-    """Run multi-rank compiled reverse-mode adjoint with exact H^T on every halo round."""
+    """Run multi-rank compiled reverse-mode adjoint with exact H^T on every halo round. ``offload_dir`` (with
+    ``offload_intermediates``): each rank writes its recorded snapshots of 4 MiB and up to a private folder under it,
+    as the one-card door's --spill-dir does (default None: host memory, as before)."""
     n_ranks = int(bundle["n_ranks"])
     layouts = bundle["layouts"]
     plan: HaloAdjointPlan = bundle["plan"]
@@ -1639,8 +1644,10 @@ def run_multi_rank_dycore_adjoint(
                 edges_on_vertex=m.edges_on_vertex,
                 vertex_degree=int(m.edges_on_vertex.shape[1]),
                 offload_intermediates=offload_intermediates,
+                offload_dir=offload_dir,
                 precision=precision,
                 allow_multi_rank=True,
+                freeze_fct_limiter_ad=freeze_fct_limiter_ad,
             ) as eng:
                 eng.mark_dycore_static(dy)
                 in_refs = dycore_state_arrays(dy, include_saved=False)

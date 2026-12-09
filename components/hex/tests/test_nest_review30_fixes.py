@@ -103,13 +103,16 @@ def _args(run, tmp_path, *extra):
                               "--out", str(tmp_path / "nests"), *extra])
 
 
-def test_add_nest_from_a_30_min_parent_starts_on_the_hour_and_follows_hourly_leads(tmp_path, monkeypatch):
-    run = _live_parent(tmp_path, 30.0)
+def _spawned_argv(tmp_path, monkeypatch, history_minutes, *extra):
+    """The export and posting argv add-nest spawns for a live parent writing every ``history_minutes``."""
+
+    run = _live_parent(tmp_path, history_minutes)
     start = dt.datetime(2025, 5, 19, 12)
-    closed = [(start + dt.timedelta(minutes=30 * k), Path(f"h{k}.nc")) for k in range(2)]  # 12:00, 12:30
+    closed = [(start + dt.timedelta(minutes=history_minutes * k), Path(f"h{k}.nc")) for k in range(2)]
     monkeypatch.setattr(door, "closed_frames", lambda forecast_dir: closed)
     monkeypatch.setattr(door, "disk_check", lambda *a, **k: {})
-    monkeypatch.setattr(door, "nest_config", lambda *a, **k: tmp_path / "nest.json")
+    configs = []
+    monkeypatch.setattr(door, "nest_config", lambda *a, **k: configs.append(k) or tmp_path / "nest.json")
     monkeypatch.setattr(door, "nest_estimate_bytes", lambda config: None)
     monkeypatch.setattr(door, "_engine", lambda name: name)
     spawned = []
@@ -119,18 +122,53 @@ def test_add_nest_from_a_30_min_parent_starts_on_the_hour_and_follows_hourly_lea
 
     def spawn(argv, log):
         spawned.append([str(a) for a in argv])
-        raise Spawned
+        if len(spawned) == 2:
+            raise Spawned
+        return argparse.Namespace(pid=1)
 
     monkeypatch.setattr(door, "_spawn", spawn)
+    monkeypatch.setattr(door.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(Spawned()))
     with pytest.raises(Spawned):
-        door.add_nest(_args(run, tmp_path, "--start", "now", "--hours", "6"))
-    export = spawned[0]
+        door.add_nest(_args(run, tmp_path, "--start", "now", "--hours", "6", *extra))
+    return spawned[0], spawned[1], configs[0]
+
+
+def test_add_nest_from_a_30_min_parent_starts_on_the_hour_and_follows_its_30_min_frames(tmp_path, monkeypatch):
+    export, posting, config = _spawned_argv(tmp_path, monkeypatch, 30.0)
     assert export[export.index("--follow-from") + 1] == "2025-05-19_12:00:00", "12:30 is not an hour cycle"
+    assert export[export.index("--follow-every-minutes") + 1] == "30"
+    assert export[export.index("--follow-frames") + 1] == "13"
+    assert posting[posting.index("--leads") + 1] == "0-12"
+    assert posting[posting.index("--lead-minutes") + 1] == "30"
+    assert config["cadence_min"] == 30.0
+
+
+def test_a_15_min_parent_forces_its_nest_every_15_min(tmp_path, monkeypatch):
+    # Hex with Regional, 2026-10-29: forced hourly, a storm moving along the nest's south edge was faded in at
+    # its 13:00 position from 12:00 and the 1 km nest grew a 40-55 dBZ band in its edge rows.
+    export, posting, config = _spawned_argv(tmp_path, monkeypatch, 15.0)
+    assert export[export.index("--follow-every-minutes") + 1] == "15"
+    assert export[export.index("--follow-frames") + 1] == "25"
+    assert posting[posting.index("--leads") + 1] == "0-24"
+    assert posting[posting.index("--lead-minutes") + 1] == "15"
+    assert config["cadence_min"] == 15.0
+
+
+def test_an_hourly_cadence_asked_of_a_30_min_parent_follows_hourly_leads(tmp_path, monkeypatch):
+    export, posting, config = _spawned_argv(tmp_path, monkeypatch, 30.0, "--cadence-hours", "1")
     assert export[export.index("--follow-every-minutes") + 1] == "60"
     assert export[export.index("--follow-frames") + 1] == "7"
+    assert posting[posting.index("--leads") + 1] == "0-6" and "--lead-minutes" not in posting
+    assert config["cadence_min"] == 60.0
 
 
 def test_add_nest_refuses_a_cadence_off_the_parents_history_spacing(tmp_path):
     run = _live_parent(tmp_path, 180.0)
     with pytest.raises(door.AddNestRefusal, match="not a whole multiple of the parent's 180 min"):
-        door.add_nest(_args(run, tmp_path, "--start", "now"))
+        door.add_nest(_args(run, tmp_path, "--start", "now", "--cadence-hours", "1"))
+
+
+def test_a_cadence_that_does_not_tile_the_hour_is_refused(tmp_path):
+    run = _live_parent(tmp_path, 20.0)
+    with pytest.raises(door.AddNestRefusal, match="neither divides an hour"):
+        door.add_nest(_args(run, tmp_path, "--start", "now", "--cadence-minutes", "40"))

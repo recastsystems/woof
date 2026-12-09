@@ -136,3 +136,26 @@ def test_the_default_route_is_the_release_asset_the_packet_carries(monkeypatch):
     pins = assets.BridgePins("v3.0.8", {bundle.platform: bundle})
     assert assets.bundle_url(pins, bundle) == (
         f"{bridges.REPOSITORY_URL}/releases/download/v3.0.8/{_BUNDLE_NAME}")
+
+
+def test_staging_on_first_use_is_a_progress_line_not_a_warning(local_bundle, tmp_path,
+                                                               monkeypatch, capsys):
+    """The 3.0.11 fresh-install walk: every first run printed "warning: rw_soundings is
+    fetched on demand ...", ordinary first-use staging labelled as a warning."""
+
+    pins, _bundle, folder, _archive = local_bundle
+    monkeypatch.setattr(assets, "load_pins", lambda: pins)
+    monkeypatch.setattr(assets, "host_platform", lambda: "linux-x86_64")
+    monkeypatch.setattr(bridges, "default_bridge_dir", lambda: tmp_path / "bridges")
+    monkeypatch.setenv(assets.ASSET_URL_BASE_ENV, str(folder))
+    monkeypatch.delitem(bridges._ON_DEMAND_ATTEMPTS, "rw_soundings", raising=False)
+    try:
+        assert bridges._fetch_on_demand_locked("rw_soundings") is True
+    finally:
+        bridges._ON_DEMAND_ATTEMPTS.pop("rw_soundings", None)
+    err = capsys.readouterr().err
+    assert "warning:" not in err
+    assert (f"note: staging rw_soundings on first use: the platform wheel does not carry it, "
+            f"so its pinned copy is fetched from this release's bundle into {tmp_path / 'bridges'}"
+            in err)
+    assert (tmp_path / "bridges" / "rw_soundings").read_bytes() == _PAYLOADS["rw_soundings"]

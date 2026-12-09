@@ -86,25 +86,35 @@ def manifest_proven_on(stem: str, kernel: str, generated_dir: Path = GENERATED_D
     return None
 
 
-_UNCHECKED_WARNED = False
-
-
 def require_proven(name: str, proven_on, *, allow_unproven_arch: bool = False) -> str:
-    """Return this card's architecture; warn once per run when ``name`` was not checked on it.
+    """Run ``name`` on any card; say so once when this architecture is not among ``proven_on``.
 
-    3.0.9 refused such a kernel by name, though nothing was known to break on that card; since 3.0.10 it runs
-    and one warning line says so.  ``allow_unproven_arch=True`` (``--allow-unproven-arch``) silences the
-    warning.  A kernel that is absent or fails to compile on the card still fails with its own message."""
-    global _UNCHECKED_WARNED
+    The architectures in the tables are where the checks were measured, not an
+    admission list: no breakage is known elsewhere.  On another architecture one
+    log line names the measured ones and the check that would measure this card
+    (``woof adjoint-test``).  ``allow_unproven_arch`` is still accepted and changes
+    nothing.  Returns this card's architecture (recorded in receipts)."""
     arch = card_arch()
     proven = tuple(proven_on or ())
-    if arch not in proven and not allow_unproven_arch and not _UNCHECKED_WARNED:
-        _UNCHECKED_WARNED = True
-        import logging
-        logging.getLogger("woof.ad.kernels").warning(
-            "derivative kernels were checked on %s only; this card is %s: run `woof adjoint-test` to check "
-            "them here (first: %s)", ", ".join(proven) if proven else "no card architecture", arch, name)
+    if arch not in proven:
+        note_unmeasured_arch(name, arch, proven)
     return arch
+
+
+_UNMEASURED_NOTED: set[tuple[str, str]] = set()
+
+
+def note_unmeasured_arch(name: str, arch: str, proven) -> None:
+    """One line per (kernel family, architecture) that is not among the measured ones."""
+    key = (str(name).split(":")[0], str(arch))
+    if key in _UNMEASURED_NOTED:
+        return
+    _UNMEASURED_NOTED.add(key)
+    import sys
+    measured = ", ".join(proven) if proven else "none recorded"
+    print(f"woof.ad: {name}: card architecture {arch} is not among the measured ones "
+          f"({measured}); `woof adjoint-test CASE` is this card's check", file=sys.stderr,
+          flush=True)
 
 
 class _DirectModule:
@@ -384,12 +394,17 @@ def forward_options(name: str) -> tuple:
     return tuple(options)
 
 
+#: THE BREAKAGE (checked 3 Dec 2026, refusal audit): in WRF-exact mode the engine compiles other
+#: branches of its forward kernels (dycore.cu among them), but the regional adjoint's hand-written
+#: families dycore_core, acoustic_adv, elementwise_glue, pbl_sfclay_noah, rrtmgp_rad and thompson_mp
+#: carry no GPUWM_WRF_EXACT branch, so a gradient there would be the derivative of a different forward:
+#: a wrong answer.  Kept for that reason, not for want of a check.
 WRF_EXACT_REFUSAL = (
-    "GPUWM_WRF_EXACT=1 is set: woof.ad's derivative kernels are generated and checked on woof's "
-    "default arithmetic only. In WRF-exact mode the engine compiles other branches of the forward "
-    "kernels (coriolis_map.cu's GPUWM_WRF_EXACT_C_BIGSTEP branch among them), which have not been "
-    "checked, so no derivative kernel is built in this mode. Unset GPUWM_WRF_EXACT and its "
-    "WOOF_WRF_EXACT_* controls to run the derivative checks.")
+    "GPUWM_WRF_EXACT=1 is set: in WRF-exact mode the engine compiles other branches of its forward "
+    "kernels (dycore.cu and coriolis_map.cu among them), and the regional adjoint's derivative kernels "
+    "for the dycore, acoustic, PBL/surface, radiation and Thompson families have no such branch, so "
+    "the gradient would be the derivative of a different forward. Unset GPUWM_WRF_EXACT and its "
+    "WOOF_WRF_EXACT_* controls to run the derivative.")
 
 
 def refuse_wrf_exact() -> None:

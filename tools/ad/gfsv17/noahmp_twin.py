@@ -157,7 +157,7 @@ def _inject_held_phase_change(path: Path) -> None:
     n = text.count(_SUPERCOOL_ANCHOR)
     if n != 1:
         raise SystemExit(f"noahmp_twin: expected 1 supercool anchor in {path.name}, found {n}")
-    path.write_text(text.replace(_SUPERCOOL_ANCHOR, _SUPERCOOL_ANCHOR + _HELD_PHASE_CHANGE_BLOCK, 1), encoding="utf-8")
+    path.write_text(text.replace(_SUPERCOOL_ANCHOR, _SUPERCOOL_ANCHOR + _HELD_PHASE_CHANGE_BLOCK, 1), encoding="utf-8", newline="\n")
 
 
 
@@ -260,7 +260,7 @@ def _inject_fast_fp32_support(path: Path) -> None:
             )
         text = text[:idx] + new_block + text[call_end:]
 
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def generate(out_dir: Path, generator: Path) -> None:
@@ -270,9 +270,9 @@ def generate(out_dir: Path, generator: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         inp = Path(td) / "noahmp_gfs_twin_input.cu"
-        inp.write_text(src + flat_entry(src, layout), encoding="utf-8")
+        inp.write_text(src + flat_entry(src, layout), encoding="utf-8", newline="\n")
         spec = Path(td) / "spec.json"
-        spec.write_text(json.dumps({FLAT: roles(layout)}, indent=1), encoding="utf-8")
+        spec.write_text(json.dumps({FLAT: roles(layout)}, indent=1), encoding="utf-8", newline="\n")
         subprocess.run([str(generator), "--input", str(inp), "--kernel", FLAT, "--spec", str(spec),
                         "--out-dir", str(out_dir), "--scalar-type", "real_t", "--stem", STEM,
                         "--source-label", engine_spelling(SOURCE_LABEL), "--source-sha256", sha,
@@ -298,7 +298,8 @@ def generate(out_dir: Path, generator: Path) -> None:
             )
         },
     }
-    (out_dir / "MANIFEST.json").write_text(engine_spelling(json.dumps(manifest, indent=1)) + "\n", encoding="utf-8")
+    (out_dir / "MANIFEST.json").write_text(engine_spelling(json.dumps(manifest, indent=1)) + "\n", encoding="utf-8",
+                                           newline="\n")
 
 
 def main() -> int:

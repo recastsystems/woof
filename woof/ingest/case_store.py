@@ -1,6 +1,7 @@
 """Storage orchestration for a case initialized without a resident GPU state."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,6 +15,16 @@ def _host(value):
     return np.array(value.get() if hasattr(value, 'get') else value, copy=True)
 
 
+def _physics_soil(surface):
+    return SimpleNamespace(**{
+        name: surface.fields[key] for name, key in {
+            'tsk': 'TSK', 'soil_temperature': 'TSLB',
+            'soil_moisture': 'SMOIS', 'liquid_moisture': 'SH2O',
+            'deep_soil_temperature': 'TMN', 'xice': 'SEAICE',
+            'snow_water': 'SNOW', 'snow_depth': 'SNOWH',
+        }.items()})
+
+
 @dataclass(frozen=True)
 class CaseStoreRequest:
     """An internal storage choice; the preprocessing engine stays explicit."""
@@ -22,6 +33,7 @@ class CaseStoreRequest:
     backend: str = 'auto'
     resources: dict | None = None
     admissions: list = field(default_factory=list)
+    single_domain_pbl_cadence: bool = True
 
 
 @dataclass(frozen=True)
@@ -34,6 +46,7 @@ class CasePhysicsContext:
     trace_gas_overrides: object
     radiation_column_chunk: int
     cam_ozone: object = None
+    single_domain_pbl_cadence: bool = True
 
     def __call__(self, result, cfg, met, surface, static, landuse_attrs,
                  grid, valid_time, *, row_start, domain_rows,
@@ -45,14 +58,7 @@ class CasePhysicsContext:
         if self.reconciled_soil_type.shape != (domain_rows, cfg.nx):
             raise ValueError('resolved soil categories differ from the case grid')
         rows = slice(row_start, row_start + cfg.ny)
-        fields = surface.fields
-        soil = SimpleNamespace(**{
-            name: fields[key] for name, key in {
-                'tsk': 'TSK', 'soil_temperature': 'TSLB',
-                'soil_moisture': 'SMOIS', 'liquid_moisture': 'SH2O',
-                'deep_soil_temperature': 'TMN', 'xice': 'SEAICE',
-                'snow_water': 'SNOW', 'snow_depth': 'SNOWH',
-            }.items()})
+        soil = _physics_soil(surface)
         cam = self.cam_ozone
         if cam is not None:
             from dataclasses import replace
@@ -68,18 +74,43 @@ class CasePhysicsContext:
             **({"cam_ozone": cam} if cam is not None else {}))
         # The frozen ordinary loop makes this choice before its first step.
         # Apply it before the slab template is cloned into tile buffers.
-        apply_single_domain_pbl_cadence(result.state.physics, cfg)
+        if self.single_domain_pbl_cadence:
+            apply_single_domain_pbl_cadence(result.state.physics, cfg)
 
 
 @dataclass(frozen=True)
 class CaseStoreInput:
     path: Path
     identity: dict
-    physics: CasePhysicsContext
+    physics: Callable[..., None]
     landuse_attrs: dict
     constant_glw_wm2: float | None
     receipt: dict
     admissions: tuple[dict, ...]
+
+
+def _write_case_cache(request, *, cfg, vertical, times, initial_result,
+                      met, soil, boundaries, domain=None):
+    from woof.ingest.prepared_cache import write_prepared_cache
+    from woof.native_wrf_contract import canonical_noah_surface
+
+    identity = {
+        'schema': 'gpuwm-case-store-initialization-v1',
+        'run': asdict(cfg), 'vertical': asdict(vertical),
+        'forcing_times': [time.isoformat() for time in times],
+        'preprocess_backend': request.backend,
+    }
+    if domain is not None:
+        identity["domain_config"] = {"parent_id": int(domain.parent_id),
+                                     "run": identity["run"]}
+    # The admissions (the card's budget and the host's free bytes read
+    # for this run) ride the initialization receipt's ``memory`` block,
+    # not the cache: in its hashed metadata they made the same case's
+    # store differ in content digest by the free memory alone (A138).
+    receipt = write_prepared_cache(
+        request.path, identity=identity, initial_result=initial_result,
+        met=met, boundaries=boundaries, surface=canonical_noah_surface(soil))
+    return identity, receipt
 
 
 def write_case_store_input(request, *, cfg, vertical, times, initial_result,
@@ -92,30 +123,69 @@ def write_case_store_input(request, *, cfg, vertical, times, initial_result,
     prepared-cache contract; source/config provenance is still emitted by
     the ordinary runtime's run capsule.
     """
-    from woof.ingest.prepared_cache import write_prepared_cache
-    from woof.native_wrf_contract import canonical_noah_surface
-
-    identity = {
-        'schema': 'gpuwm-case-store-initialization-v1',
-        'run': asdict(cfg), 'vertical': asdict(vertical),
-        'forcing_times': [time.isoformat() for time in times],
-        'preprocess_backend': request.backend,
-    }
-    # The admissions (the card's budget and the host's free bytes read
-    # for this run) ride the initialization receipt's ``memory`` block,
-    # not the cache: in its hashed metadata they made the same case's
-    # store differ in content digest by the free memory alone (A138).
-    receipt = write_prepared_cache(
-        request.path, identity=identity, initial_result=initial_result,
-        met=met, boundaries=boundaries, surface=canonical_noah_surface(soil))
+    identity, receipt = _write_case_cache(
+        request, cfg=cfg, vertical=vertical, times=times, initial_result=initial_result,
+        met=met, soil=soil, boundaries=boundaries)
     context = CasePhysicsContext(
         vertical=vertical, reconciled_soil_type=_host(reconciled_soil_type),
         sst=_host(soil_fields.get('SST', soil.tsk)),
         trace_gas_overrides=trace_gas_overrides,
-        radiation_column_chunk=radiation_column_chunk, cam_ozone=cam_ozone)
+        radiation_column_chunk=radiation_column_chunk, cam_ozone=cam_ozone,
+        single_domain_pbl_cadence=request.single_domain_pbl_cadence)
     return CaseStoreInput(request.path, identity, context,
                           dict(landuse_attrs), constant_glw_wm2, receipt,
                           tuple(request.admissions))
+
+
+def seal_child_case(request, initialized, domain, *, exp, data, forcing_times,
+                    radiation_parent):
+    """Seal the CPU-built nest and initialize its physics a slab at a time."""
+    from dataclasses import replace
+
+    from woof.runtime import (GeogSelection, PreparedRealCase,
+                               current_sampling_contract, declared_constant_glw,
+                               moisture_floor_field_names, prepare_child_case)
+
+    cfg = domain.run
+    real = initialized.real
+    grid_id = int(domain.grid_id)
+    geog = GeogSelection.from_case_data(data, domain_id=grid_id)
+    constant_glw = declared_constant_glw(exp)
+    identity, receipt = _write_case_cache(
+        request, cfg=cfg, vertical=exp.vertical, times=forcing_times,
+        initial_result=real, met=initialized.horizontal, soil=initialized.soil,
+        boundaries=None, domain=domain)
+    sea_ice = getattr(initialized.soil, "sea_ice_cells", None)
+
+    def initialize_slab(result, cfg, met, surface, static, landuse_attrs,
+                        grid, valid_time, *, row_start, domain_rows,
+                        center_lat=None, constant_glw_wm2=None):
+        slab_domain = replace(domain, run=cfg)
+        slab_exp = replace(exp, domains=tuple(
+            slab_domain if dc.grid_id == grid_id else dc for dc in exp.domains))
+        soil = _physics_soil(surface)
+        if sea_ice is not None:
+            soil.sea_ice_cells = sea_ice[row_start:row_start + cfg.ny]
+        slab = SimpleNamespace(
+            grid=grid, state=result.state, real=result,
+            static_fields=static, horizontal=met, soil=soil)
+        prepare_child_case(
+            slab, slab_domain, exp=slab_exp, data=data, forcing_times=forcing_times,
+            radiation_parent=radiation_parent, center_lat=center_lat)
+
+    metadata = SimpleNamespace(**{
+        name: getattr(real, name, None) for name in (
+            "initial_perturbation", "hydrometeor_initialization",
+            "aerosol_initialization", *moisture_floor_field_names(real))})
+    return PreparedRealCase(
+        cfg=cfg, grid=initialized.grid, static_fields=initialized.static_fields,
+        initial_result=metadata, final_analysis=None,
+        initial_snow_water_kgm2=np.array(initialized.soil.snow_water, dtype=np.float64),
+        forcing_times=tuple(forcing_times), geog_selection=geog,
+        static_sampling_contract=current_sampling_contract(),
+        store_input=CaseStoreInput(request.path, identity, initialize_slab,
+                                  geog.landuse_global_attrs(), constant_glw,
+                                  receipt, tuple(request.admissions)))
 
 
 def build_case_store(prepared, *, valid_time, decision, options, log=print):
@@ -150,13 +220,20 @@ def build_case_store(prepared, *, valid_time, decision, options, log=print):
                    }), bundle
 
 
-def initialization_resources(options):
+def initialization_resources(options, *, device_id=None):
     """Read available capacity before initialization allocations begin."""
     from woof.core.preflight import (
         device_memory_probe_subprocess, host_available_bytes,
     )
 
-    probe = device_memory_probe_subprocess()
+    if device_id is None:
+        probe = device_memory_probe_subprocess()
+    else:
+        import cupy as cp
+
+        with cp.cuda.Device(device_id):
+            free, total = cp.cuda.runtime.memGetInfo()
+        probe = {'free_bytes': free, 'total_bytes': total}
     device_budget = None if probe is None else int(probe['free_bytes'])
     configured = options.vram_budget_bytes
     if configured is not None:

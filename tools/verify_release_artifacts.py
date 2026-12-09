@@ -33,6 +33,7 @@ import json
 from pathlib import Path
 import re
 import tarfile
+import sys
 from types import SimpleNamespace
 import zipfile
 
@@ -43,13 +44,30 @@ _PINS_MEMBER = "woof/data/bridges/bridge-pins.json"
 #: is proved against when --repo-root is not given.
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-#: PyPI's per-file cap, taken at its STRICTER reading.  "100 MB" is
-#: spelled 100,000,000 B in some of warehouse's own copy and
-#: 104,857,600 B (100 MiB) in others, and a cut must not depend on
-#: which one the index means that day, so the decimal number is the
-#: one enforced here and both headrooms are recorded.
-PYPI_FILE_CAP_BYTES = 100_000_000
-PYPI_FILE_CAP_BYTES_BINARY = 104_857_600
+#: PyPI's per-file cap as PyPI enforces it: 100 MiB, 104,857,600 B.
+#: In warehouse (github.com/pypi/warehouse, main, read 2026-12-04),
+#: warehouse/constants.py has ``ONE_MIB = 1 * 1024 * 1024`` and
+#: ``MAX_FILESIZE = 100 * ONE_MIB``; ``Project.upload_limit_size`` in
+#: warehouse/packaging/models.py is the highest of MAX_FILESIZE and any
+#: project or organisation limit; and warehouse/forklift/legacy.py
+#: refuses an upload only ``if file_size > file_size_limit``, printing
+#: the limit as ``file_size_limit // ONE_MIB`` "MB" -- the "100 MB" of
+#: PyPI's prose.  This is the one place the number is declared:
+#: tools/battery/wheel_size.py imports it, and the publisher
+#: (tools/promote_prepared_release.py) and the release cut's
+#: distributions check, which each run alone, carry the same number,
+#: pinned equal to this one by their tests; every one refuses only
+#: above it.  Until 3.0.11 this
+#: verifier refused at 100,000,000 B, which refused a 100,343,524 B
+#: Linux wheel that PyPI takes.
+PYPI_FILE_CAP_BYTES = 104_857_600
+PYPI_FILE_CAP_BYTES_BINARY = PYPI_FILE_CAP_BYTES
+
+#: The decimal line this verifier used to refuse at.  It is reported as
+#: a headroom and a file past it draws a WARNING, never a refusal: it is
+#: the sign that the next release must move a bulk data tree out of
+#: that distribution.
+PYPI_FILE_DECIMAL_LINE_BYTES = 100_000_000
 
 #: How a platform-tagged wheel is told from the universal one.  The
 #: universal wheel is the only artifact PyPI receives today.
@@ -72,7 +90,8 @@ def _size_record(path: Path, *, published: bool) -> dict:
         "sha256": _sha256(path),
         "published": published,
         "cap_verdict": "PASS" if size <= PYPI_FILE_CAP_BYTES else "OVER",
-        "headroom_bytes_vs_100e6": PYPI_FILE_CAP_BYTES - size,
+        "headroom_bytes": PYPI_FILE_CAP_BYTES - size,
+        "headroom_bytes_vs_100e6": PYPI_FILE_DECIMAL_LINE_BYTES - size,
         "headroom_bytes_vs_100MiB": PYPI_FILE_CAP_BYTES_BINARY - size,
     }
 
@@ -95,7 +114,7 @@ def _refuse_over_cap(records: list[dict]) -> None:
         return
     lines = [
         f"  {record['filename']}: {record['bytes']:,} B, over by "
-        f"{-record['headroom_bytes_vs_100e6']:,} B"
+        f"{-record['headroom_bytes']:,} B"
         for record in over
     ]
     raise SystemExit(
@@ -108,6 +127,23 @@ def _refuse_over_cap(records: list[dict]) -> None:
           "when the single wheel reached 103.62 MiB -- or externalise a "
           "table through `woof fetch-tables` (the route freezeH2O.dat "
           "and qr_acr_qg_V4.dat already take).  Do not drop a decoder.")
+
+
+def _warn_past_decimal_line(records: list[dict]) -> None:
+    """A published file PyPI takes but past 100,000,000 B: warn, do not refuse."""
+
+    for record in records:
+        if (record["published"] and record["cap_verdict"] == "PASS"
+                and record["headroom_bytes_vs_100e6"] < 0):
+            print(
+                f"WARNING: {record['filename']}: {record['bytes']:,} B is "
+                f"{-record['headroom_bytes_vs_100e6']:,} B past "
+                f"{PYPI_FILE_DECIMAL_LINE_BYTES:,} B; PyPI's per-file cap is "
+                f"{PYPI_FILE_CAP_BYTES:,} B, {record['headroom_bytes']:,} B "
+                "left.  Next release: move a bulk data tree out of this "
+                "distribution into a companion package "
+                "(woof.data_assets.COMPANION_TREES, or a new companion "
+                "when the existing ones are full).", file=sys.stderr)
 
 
 def _sibling_distributions(directory: Path, published: set[str]) -> list[Path]:
@@ -319,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
                                           {wheel.name, sdist.name}):
         distributions.append(_size_record(sibling, published=False))
     _refuse_over_cap(distributions)
+    _warn_past_decimal_line(distributions)
     pinned_records_with_machine_names = _refuse_private_hosts(
         wheel, REPO_ROOT if repo is None else repo)
 

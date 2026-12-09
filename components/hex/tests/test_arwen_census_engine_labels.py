@@ -52,10 +52,17 @@ def test_the_3_0_census_is_accepted_and_is_plain_json(monkeypatch: pytest.Monkey
     json.dumps(got)
 
 
-@pytest.mark.parametrize("path", ["noahmp-glacier/host (woof/core/noahmp_glacier.py)", "noahmp-glacier/bound:x"])
+@pytest.mark.parametrize("path", ["noahmp-glacier/host (woof/core/noahmp_glacier.py)", "other-scheme/cuda"])
 def test_a_host_or_unknown_glacier_path_is_still_refused(monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     with pytest.raises(ValueError, match="census/provenance"):
         _validate(monkeypatch, {**EXPECTED, "glacier_path": path})
+
+
+def test_a_renamed_cuda_glacier_label_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """0.7.3: an engine's renamed CUDA glacier label is published under the canonical name (it stopped every run)."""
+    published = {key: (np.array(value) if isinstance(value, int) else value) for key, value in EXPECTED.items()}
+    published["glacier_path"] = "noahmp-glacier/bound:x"
+    assert _validate(monkeypatch, published)["glacier_path"] == m._GLACIER_CUDA_PROVENANCE
 
 
 def test_a_count_that_differs_is_still_refused(monkeypatch: pytest.MonkeyPatch) -> None:

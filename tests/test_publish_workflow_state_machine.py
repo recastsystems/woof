@@ -64,10 +64,18 @@ def scripts(job):
 
 def test_public_mutation_waits_for_exact_assets_and_both_platforms(workflow):
     jobs = workflow["jobs"]
-    ordered = ["controller", "release_authority", "prepare", "test", "qualify", "assets", "publish_startup", "publish",
-               "release"]
-    for predecessor, successor in zip(ordered, ordered[1:]):
-        assert predecessor in ancestors(jobs, successor), (predecessor, successor)
+    # Parallel branches (ci || release_authority, test || qualify, publish_startup || publish_companions)
+    # still converge at prepare, assets, publish, and release so no public mutation can bypass any gate.
+    for chain in (
+        ["controller", "release_authority", "prepare", "test", "assets", "publish_startup", "publish", "release"],
+        ["controller", "ci", "prepare", "qualify", "assets", "publish_companions", "publish", "release"],
+    ):
+        for predecessor, successor in zip(chain, chain[1:]):
+            assert predecessor in ancestors(jobs, successor), (predecessor, successor)
+    # Confirm key parallel branches no longer serialize needlessly.
+    assert "release_authority" not in needs(jobs["ci"])
+    assert "test" not in needs(jobs["qualify"])
+    assert "publish_startup" not in needs(jobs["publish_companions"])
     matrix = jobs["qualify"]["strategy"]["matrix"]["include"]
     assert {row["platform"] for row in matrix} == {"linux-x86_64", "win-x86_64"}
     assert len(matrix) == 2
@@ -93,7 +101,7 @@ def test_oidc_and_github_write_are_in_separate_jobs(workflow):
     jobs = workflow["jobs"]
     # One trusted-publisher environment per job: PyPI refuses two identical pending
     # publishers, so gpuwm-kernels-startup is bound to pypi-startup in its own job.
-    publishers = {"publish": "pypi", "publish_startup": "pypi-startup"}
+    publishers = {"publish": "pypi", "publish_companions": "pypi", "publish_startup": "pypi-startup"}
     for name, environment in publishers.items():
         assert jobs[name]["permissions"] == {"id-token": "write"}
         assert jobs[name]["environment"] == environment
@@ -118,8 +126,11 @@ def test_startup_companion_uploads_only_under_its_own_environment(workflow):
     assert "--project gpuwm-kernels-startup" in startup
     assert re.findall(r"--project\s+(\S+)", startup) == ["gpuwm-kernels-startup", "gpuwm-kernels-startup"]
     assert "gpuwm-kernels-startup" not in scripts(jobs["publish"])
+    assert "gpuwm-kernels-startup" not in scripts(jobs["publish_companions"])
     assert "publish_startup" in needs(jobs["publish"])
+    assert "publish_companions" in needs(jobs["publish"])
     assert "publish_startup" in needs(jobs["release"])
+    assert "publish_companions" in needs(jobs["release"])
     uploads = [step for step in jobs["publish_startup"]["steps"]
                if step.get("uses", "").startswith("pypa/gh-action-pypi-publish@")]
     assert len(uploads) == 1 and uploads[0]["if"] == "steps.startup.outputs.upload_required == 'true'"
@@ -134,7 +145,7 @@ def test_release_jobs_execute_the_tested_controller_after_hash_verification(work
         steps = job["steps"]
         uses = [i for i, step in enumerate(steps)
                 if re.search(r"python\s+(?:tools|controller)/promote_prepared_release\.py\s", step.get("run", ""))]
-        source = "controller" if name in {"release_authority", "ci", "prepare"} else "test"
+        source = "controller" if name in {"release_authority", "ci", "prepare", "qualify"} else "test"
         checks = [i for i, step in enumerate(steps)
                   if "sha256sum --check --strict" in step.get("run", "")
                   and step.get("env", {}).get("CONTROLLER_SHA256") == "${{ needs." + source + ".outputs.controller_sha256 }}"]
@@ -149,7 +160,9 @@ def test_release_jobs_execute_the_tested_controller_after_hash_verification(work
             controllers = [step for step in steps if step.get("with", {}).get("name") == "publication-controller"]
             assert len(controllers) == 1
             assert controllers[0]["uses"].startswith("actions/download-artifact@")
-        if name != "release_authority":
+        if name == "ci":
+            assert job["env"]["PUBLICATION_COMMIT"] == "${{ github.sha }}"
+        elif name != "release_authority":
             assert job["env"]["PUBLICATION_COMMIT"] == "${{ needs.release_authority.outputs.commit }}"
             assert job["env"]["PUBLICATION_MANIFEST_SHA256"] == "${{ needs.release_authority.outputs.manifest_sha256 }}"
 
@@ -248,8 +261,8 @@ def test_publish_selection_has_no_unbuilt_stage1_native_dependencies(workflow):
 
 
 def test_docker_publisher_upload_paths_are_workspace_relative(workflow):
-    placed = {"data": "publish", "kernels": "publish", "startup": "publish_startup", "native": "publish",
-              "pure": "publish"}
+    placed = {"data": "publish_companions", "kernels": "publish_companions", "startup": "publish_startup",
+              "native": "publish", "pure": "publish"}
     for phase, job in placed.items():
         steps = workflow["jobs"][job]["steps"]
         stage = next(step for step in steps if step.get("id") == phase)
@@ -274,7 +287,7 @@ def test_packet_smoke_consumes_upload_bytes_before_any_public_mutation(workflow)
     # The shared _chain_static_staging_kept_off_the_network fixture imports
     # numpy before every selected metadata contract, even on a bare venv.
     assert "python -m pip install pytest pyyaml 'setuptools>=77' wheel 'numpy>=2'" in scripts(job)
-    for name in ("qualify", "assets", "publish_startup", "publish", "release"):
+    for name in ("assets", "publish_startup", "publish_companions", "publish", "release"):
         assert "test" in ancestors(jobs, name)
     uploads = [step for step in jobs["controller"]["steps"] if step.get("uses", "").startswith("actions/upload-artifact@")]
     assert len(uploads) == 1 and uploads[0]["with"]["name"] == "publication-controller"
@@ -432,7 +445,7 @@ def test_complete_index_retry_does_not_upload_again(publication, controller_case
 def test_publication_depends_on_ci_passing_on_the_published_commit(workflow):
     jobs = workflow["jobs"]
     gate = jobs["ci"]
-    assert needs(gate) == {"controller", "release_authority"}
+    assert needs(gate) == {"controller"}
     assert gate["permissions"] == {"actions": "read"}
     run = scripts(gate)
     assert re.search(r"promote_prepared_release\.py ci-passed .*--commit \"\$PUBLICATION_COMMIT\"", run), run

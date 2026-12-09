@@ -13,6 +13,7 @@ __device__ __forceinline__ int d1index(int n,int size,int boundary){
 struct Diff1 {
     const float *field,*km,*mu,*c1,*c2,*base,*msft,*msfu,*msfv;
     int nz,ny,nx,stag,bx,by,perturb;
+    float rdx,rdy;  // read only by wrf_diff_opt1_value
     __device__ float mass(int k,int j,int i) const {
         return d1add(d1mul(c1[k],mu[d1index(j,ny,by)*nx+d1index(i,nx,bx)]),c2[k]);
     }
@@ -100,6 +101,128 @@ extern "C" __global__ void wrf_diff_opt1_horizontal(
     float ty=d1mul(d1mul(map2,rdy),d1sub(d1mul(yp,q.delta(k,j+1,i,j,i)),d1mul(ym,q.delta(k,j,i,j-1,i))));
     int idx=(k*nys+j)*nxs+i;
     tendency[idx]=d1add(tendency[idx],d1add(tx,ty));
+}
+
+// The coordinate flux of one row at (k, j, i): wrf_diff_opt1_horizontal's
+// arithmetic, operation for operation.  Returns 0 where that kernel writes
+// nothing, which the two writing kernels below store, as the zeroed buffer it
+// adds into would have held.
+__device__ __forceinline__ float wrf_diff_opt1_value(const Diff1& q,int k,int j,int i){
+    int nx=q.nx,ny=q.ny,nz=q.nz,stag=q.stag,bx=q.bx,by=q.by;
+    float rdx=q.rdx,rdy=q.rdy;
+    if(stag==3&&(k==0||k==nz))return 0.0f;
+    if(bx&&(i==0||i>=nx-(stag!=1)))return 0.0f;
+    if(by&&(j==0||j>=ny-(stag!=2)))return 0.0f;
+    float xm,xp,ym,yp;
+    if(stag==1){
+        xm=d1mul(d1mul(q.mass(k,j,i-1),q.kval(k,j,i-1)),rdx);
+        xp=d1mul(d1mul(q.mass(k,j,i),q.kval(k,j,i)),rdx);
+        ym=d1mul(d1mul(d1four(q.mass(k,j,i),q.mass(k,j-1,i),q.mass(k,j-1,i-1),q.mass(k,j,i-1)),
+                      d1four(q.kval(k,j,i),q.kval(k,j-1,i),q.kval(k,j-1,i-1),q.kval(k,j,i-1))),rdy);
+        yp=d1mul(d1mul(d1four(q.mass(k,j,i),q.mass(k,j+1,i),q.mass(k,j+1,i-1),q.mass(k,j,i-1)),
+                      d1four(q.kval(k,j,i),q.kval(k,j+1,i),q.kval(k,j+1,i-1),q.kval(k,j,i-1))),rdy);
+    }else if(stag==2){
+        xm=d1mul(d1mul(d1four(q.mass(k,j,i),q.mass(k,j-1,i),q.mass(k,j-1,i-1),q.mass(k,j,i-1)),
+                      d1four(q.kval(k,j,i),q.kval(k,j-1,i),q.kval(k,j-1,i-1),q.kval(k,j,i-1))),rdx);
+        xp=d1mul(d1mul(d1four(q.mass(k,j,i),q.mass(k,j-1,i),q.mass(k,j-1,i+1),q.mass(k,j,i+1)),
+                      d1four(q.kval(k,j,i),q.kval(k,j-1,i),q.kval(k,j-1,i+1),q.kval(k,j,i+1))),rdx);
+        ym=d1mul(q.kval(k,j-1,i),rdy);
+        yp=d1mul(q.kval(k,j,i),rdy);
+    }else if(stag==3){
+        xm=d1mul(d1mul(d1four(q.mass(k,j,i),q.mass(k,j,i-1),q.mass(k,j,i),q.mass(k,j,i-1)),
+                      d1four(q.kval(k,j,i),q.kval(k,j,i-1),q.kval(k-1,j,i),q.kval(k-1,j,i-1))),rdx);
+        xp=d1mul(d1mul(d1four(q.mass(k,j,i+1),q.mass(k,j,i),q.mass(k,j,i+1),q.mass(k,j,i)),
+                      d1four(q.kval(k,j,i+1),q.kval(k,j,i),q.kval(k-1,j,i+1),q.kval(k-1,j,i))),rdx);
+        ym=d1mul(d1mul(d1mul(q.map(2,j,i),__fdiv_rn(1.0f,q.map(2,j,i))),
+                      d1four(q.mass(k,j,i),q.mass(k,j-1,i),q.mass(k,j,i),q.mass(k,j-1,i))),
+                      d1four(q.kval(k,j,i),q.kval(k,j-1,i),q.kval(k-1,j,i),q.kval(k-1,j-1,i)));
+        ym=d1mul(ym,rdy);
+        yp=d1mul(d1mul(d1mul(q.map(2,j+1,i),__fdiv_rn(1.0f,q.map(2,j+1,i))),
+                      d1four(q.mass(k,j+1,i),q.mass(k,j,i),q.mass(k,j+1,i),q.mass(k,j,i))),
+                      d1four(q.kval(k,j+1,i),q.kval(k,j,i),q.kval(k-1,j+1,i),q.kval(k-1,j,i)));
+        yp=d1mul(yp,rdy);
+    }else{
+        xm=d1mul(d1mul(d1mul(d1mul(0.5f,d1add(q.kval(k,j,i),q.kval(k,j,i-1))),0.5f),
+                      d1add(q.mass(k,j,i),q.mass(k,j,i-1))),rdx);
+        xp=d1mul(d1mul(d1mul(d1mul(0.5f,d1add(q.kval(k,j,i+1),q.kval(k,j,i))),0.5f),
+                      d1add(q.mass(k,j,i+1),q.mass(k,j,i))),rdx);
+        ym=d1mul(d1mul(d1mul(d1mul(d1mul(q.map(2,j,i),__fdiv_rn(1.0f,q.map(2,j,i))),0.5f),
+                      d1add(q.kval(k,j,i),q.kval(k,j-1,i))),0.5f),
+                      d1add(q.mass(k,j,i),q.mass(k,j-1,i)));
+        ym=d1mul(ym,rdy);
+        yp=d1mul(d1mul(d1mul(d1mul(d1mul(q.map(2,j+1,i),__fdiv_rn(1.0f,q.map(2,j+1,i))),0.5f),
+                      d1add(q.kval(k,j+1,i),q.kval(k,j,i))),0.5f),
+                      d1add(q.mass(k,j+1,i),q.mass(k,j,i)));
+        yp=d1mul(yp,rdy);
+    }
+    float map=q.map(stag==3?0:stag,j,i),map2=d1mul(map,map);
+    float tx=d1mul(d1mul(map2,rdx),d1sub(d1mul(xp,q.delta(k,j,i+1,j,i)),d1mul(xm,q.delta(k,j,i,j,i-1))));
+    float ty=d1mul(d1mul(map2,rdy),d1sub(d1mul(yp,q.delta(k,j+1,i,j,i)),d1mul(ym,q.delta(k,j,i,j-1,i))));
+    return d1add(tx,ty);
+}
+
+// wrf_diff_opt1_horizontal into a buffer it OWNS: every cell of the row's
+// grid is written, as 0 + the flux the adding kernel would add to a zeroed
+// buffer (the same word, -0 included), so the caller's memset is not needed.
+extern "C" __global__ void wrf_diff_opt1_horizontal_set(
+    const float* field,const float* km,const float* mu,const float* c1,const float* c2,
+    const float* base,const float* msft,const float* msfu,const float* msfv,
+    float rdx,float rdy,float* tendency,int nz,int ny,int nx,
+    int stag,int bx,int by,int perturb)
+{
+    int i=blockIdx.x*blockDim.x+threadIdx.x,j=blockIdx.y*blockDim.y+threadIdx.y,k=blockIdx.z;
+    int nxs=nx+(stag==1),nys=ny+(stag==2),nzs=nz+(stag==3);
+    if(i>=nxs||j>=nys||k>=nzs)return;
+    Diff1 q={field,km,mu,c1,c2,base,msft,msfu,msfv,nz,ny,nx,stag,bx,by,perturb,rdx,rdy};
+    tendency[(k*nys+j)*nxs+i]=d1add(0.0f,wrf_diff_opt1_value(q,k,j,i));
+}
+
+// Up to eight unstaggered, unperturbed scalar rows that share K and the
+// coupled mass (the moisture, number and chemistry rows of one step) in one
+// launch.  Each row's word is wrf_diff_opt1_value's; the coefficient words
+// they share are formed by the same operations on the same inputs for every
+// row, so computing them once per cell changes no row.
+extern "C" __global__ void wrf_diff_opt1_scalars_set(
+    const float* f0,float* t0,const float* f1,float* t1,const float* f2,float* t2,
+    const float* f3,float* t3,const float* f4,float* t4,const float* f5,float* t5,
+    const float* f6,float* t6,const float* f7,float* t7,int nrows,
+    const float* km,const float* mu,const float* c1,const float* c2,
+    const float* msft,const float* msfu,const float* msfv,
+    float rdx,float rdy,int nz,int ny,int nx,int bx,int by)
+{
+    const float* fs[8]={f0,f1,f2,f3,f4,f5,f6,f7};
+    float* ts[8]={t0,t1,t2,t3,t4,t5,t6,t7};
+    int i=blockIdx.x*blockDim.x+threadIdx.x,j=blockIdx.y*blockDim.y+threadIdx.y,k=blockIdx.z;
+    if(i>=nx||j>=ny||k>=nz)return;
+    int idx=(k*ny+j)*nx+i;
+    if((bx&&(i==0||i>=nx-1))||(by&&(j==0||j>=ny-1))){
+        #pragma unroll
+        for(int s=0;s<8;++s) if(s<nrows) ts[s][idx]=0.0f;
+        return;
+    }
+    Diff1 q={f0,km,mu,c1,c2,f0,msft,msfu,msfv,nz,ny,nx,0,bx,by,0,rdx,rdy};
+    float xm=d1mul(d1mul(d1mul(d1mul(0.5f,d1add(q.kval(k,j,i),q.kval(k,j,i-1))),0.5f),
+                  d1add(q.mass(k,j,i),q.mass(k,j,i-1))),rdx);
+    float xp=d1mul(d1mul(d1mul(d1mul(0.5f,d1add(q.kval(k,j,i+1),q.kval(k,j,i))),0.5f),
+                  d1add(q.mass(k,j,i+1),q.mass(k,j,i))),rdx);
+    float ym=d1mul(d1mul(d1mul(d1mul(d1mul(q.map(2,j,i),__fdiv_rn(1.0f,q.map(2,j,i))),0.5f),
+                  d1add(q.kval(k,j,i),q.kval(k,j-1,i))),0.5f),
+                  d1add(q.mass(k,j,i),q.mass(k,j-1,i)));
+    ym=d1mul(ym,rdy);
+    float yp=d1mul(d1mul(d1mul(d1mul(d1mul(q.map(2,j+1,i),__fdiv_rn(1.0f,q.map(2,j+1,i))),0.5f),
+                  d1add(q.kval(k,j+1,i),q.kval(k,j,i))),0.5f),
+                  d1add(q.mass(k,j+1,i),q.mass(k,j,i)));
+    yp=d1mul(yp,rdy);
+    float map=q.map(0,j,i),map2=d1mul(map,map);
+    float cx=d1mul(map2,rdx),cy=d1mul(map2,rdy);
+    #pragma unroll
+    for(int s=0;s<8;++s){
+        if(s>=nrows)break;
+        q.field=fs[s];
+        float tx=d1mul(cx,d1sub(d1mul(xp,q.delta(k,j,i+1,j,i)),d1mul(xm,q.delta(k,j,i,j,i-1))));
+        float ty=d1mul(cy,d1sub(d1mul(yp,q.delta(k,j+1,i,j,i)),d1mul(ym,q.delta(k,j,i,j-1,i))));
+        ts[s][idx]=d1add(0.0f,d1add(tx,ty));
+    }
 }
 
 // module_diffusion_em.F:1934-2044, diff_opt=1 has no slope reduction.

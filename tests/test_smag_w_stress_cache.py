@@ -28,8 +28,12 @@ SWITCH = "GPUWM_SMAG_W_STRESS_CACHE"
     (None, False), ("0", False), ("false", False), ("off", False), ("", False),
     ("1", True)])
 def test_the_switch_is_off_unless_set(monkeypatch, value, selected):
-    from woof.core import dycore
+    from woof.core import ad_seams, dycore, launch_observer
 
+    # The switch alone decides here: a recorded launch stream (an attached seam handler or launch observer,
+    # which another test in the same process can leave behind) keeps the reference kernel by design.
+    monkeypatch.setattr(ad_seams, "HANDLER", None)
+    monkeypatch.setattr(launch_observer, "OBSERVER", None)
     if value is None:
         monkeypatch.delenv(SWITCH, raising=False)
     else:

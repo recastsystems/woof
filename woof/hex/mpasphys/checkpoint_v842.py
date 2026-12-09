@@ -1,18 +1,19 @@
 """Public checkpoint flags over the existing sealed MPAS physics carrier."""
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import hashlib
 import json
+import os
 from pathlib import Path
 import time
 
 import numpy as np
 
-from .moving_v842 import DYCORE_POOLS, MovingRoute, TIME_FORMAT, load_carrier
+from .moving_v842 import DYCORE_POOLS, MovingRoute, TIME_FORMAT, _write_sealed, load_carrier
 
 #: Physics manager words a run sets once from its own start (manager.F physics_run_init): the start hour.
 CLOCK_START_WORDS = ('mpas_atmphys_manager.gmt',)
@@ -30,7 +31,7 @@ def persistent_names(config):
     from importlib import import_module
     from ..physics_suites import load_table
     slots = load_table().get(getattr(config, 'table_key', 'mpasphys_v842'), {}).get('slots', {})
-    names = set()
+    names = {('tend_physics', name) for name in getattr(config, 'held_mynn_rates', ())}
     for slot, scheme in (getattr(config, 'selectors', None) or {}).items():
         if not config.active(slot):
             continue
@@ -99,6 +100,30 @@ def _identity(inputs):
     return dict(arrays=result, scalar_names=list(names))
 
 
+def release_seal_device_blocks():
+    """Give the card the blocks a checkpoint seal's downloads left idle in the CuPy pool, before the next step's
+    allocations are carved out of them.
+
+    THE BREAKAGE IT PREVENTS (180 m Kentucky LES, 1,379,066 cells x 59 levels, one 180 GB card, woof hex 0.7.3, 3 Dec
+    2026): the first step after the hourly full-state checkpoint (50 GB) ran out of card memory asking 651,611,136
+    bytes for the dry-mixing scratch with the pool holding 189,110,206,976 bytes, against the engine's estimate of
+    173,535 MiB; a 1,445,511-cell run failed the same way on step 11, after its checkpoint. A seal downloads every
+    resident field through a device copy (SealedPools), and the pool keeps those blocks; a later small allocation
+    split from one keeps the whole block from ever being returned. Once an hour, one free_all_blocks costs nothing
+    measurable. A process without CuPy, or inside a graph capture, is left as it is.
+    """
+    try:
+        import cupy as cp
+    except ImportError:
+        return
+    try:
+        if cp.cuda.get_current_stream().is_capturing():
+            return
+    except Exception:
+        return
+    cp.get_default_memory_pool().free_all_blocks()
+
+
 @dataclass
 class CheckpointRoute(MovingRoute):
     checkpoint_seconds: tuple = ()
@@ -133,6 +158,8 @@ class CheckpointRoute(MovingRoute):
     #: The restart stream's output alarm (seconds, filename template), when this correct-mode run writes native
     #: restart files: each one gets its continuation sealed beside it (``restart_instants``).
     restart_output: tuple | None = None
+    _checkpoint_writer: ThreadPoolExecutor | None = field(default=None, init=False, repr=False)
+    _checkpoint_pending: Future | None = field(default=None, init=False, repr=False)
 
 
     def mark_restart(self, layout):
@@ -361,22 +388,103 @@ class CheckpointRoute(MovingRoute):
 
     def after_step(self, step, **values):
         stop = super().after_step(step, **values)
+        if self._checkpoint_pending is not None and self._checkpoint_pending.done():
+            self._collect_checkpoint()
         if self.checkpoint_due(step, values['dt']):
             target = self.checkpoint_target(step, values['dt'], values['out'])
             # The step's publication ran before its output event; the event's resets (refl10cm_1km_max, the hail
             # maxima: mpas_atm_core.F:877-890,968-990) changed the device words since.  Seal what the next step
             # reads.  THE BREAKAGE THIS FIXES: a resume carried the last frame's 1 km reflectivity maximum into the
-            # next frame (MPAS-A route x1.2562, 5 diag words at the first frame after a checkpoint).
-            publish = getattr(values['session'], 'publish', None)
-            if callable(publish):
-                publish()
+            # next frame (MPAS-A route x1.2562, 5 diag words at the first frame after a checkpoint).  The carrier
+            # export takes the card's words from the device now (moving_v842.SealedPools), not from a publication
+            # into the host pools, which kept those pages resident for the rest of the run (seal-mem).
+            session, dycore = values['session'], values['dycore']
+            background_write = self._background_write_enabled(session, dycore)
+            if background_write:
+                self._collect_checkpoint()
+                capture_started = time.perf_counter()
             export = {key: value for key, value in values.items() if key not in ('steps', 'columns', 'out')}
             self._background = self.background_at(step)
             try:
-                self.checkpoints.append(self.export(target, step=step, **export))
+                if background_write:
+                    self._queue_checkpoint(target, step, capture_started, export)
+                else:
+                    self.checkpoints.append(self.export(target, step=step, **export))
             finally:
                 self._background = None
+            # The carrier's host copies are freed now; give their heap pages back (checkpoint_shards_v842).
+            from .checkpoint_shards_v842 import release_freed_memory
+            release_freed_memory()
+            release_seal_device_blocks()
         return stop
+
+    def _background_write_enabled(self, session, dycore):
+        return self._checkpoint_writer is not None and all(value is None for value in (
+            getattr(dycore, 'stochastic', None), getattr(dycore, 'chemistry', None),
+            getattr(session, 'wave_binding', None), getattr(session, 'ocean_pwp', None)))
+
+    def defer_pool_publication(self, step, *, steps, dt, session, dycore):
+        """Publish once after output resets when runtime has excluded other readers."""
+        return (0 < step < steps and self._background_write_enabled(session, dycore)
+                and self.control is None and not self.shock and self.restart_output is None
+                and self.checkpoint_due(step, dt))
+
+    def open_checkpoint_writer(self):
+        if self.fixed_mesh and os.environ.get('WOOF_HEX_ASYNC_CHECKPOINT') == '1':
+            self._checkpoint_writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix='hex-checkpoint')
+
+    def _collect_checkpoint(self):
+        future = self._checkpoint_pending
+        if future is None:
+            return
+        self._checkpoint_pending = None
+        began = time.perf_counter()
+        self.checkpoints.append(future.result())
+        from .. import time_ledger
+        time_ledger.emit('forecast.output.checkpoint.wait', attrs={
+            'wall_seconds': time.perf_counter() - began,
+            'path': self.checkpoints[-1]['path'],
+        })
+
+    def close_checkpoint_writer(self):
+        if self._checkpoint_writer is not None:
+            try:
+                self._collect_checkpoint()
+            finally:
+                self._checkpoint_writer.shutdown()
+                self._checkpoint_writer = None
+
+    def _queue_checkpoint(self, path, step, capture_started, values):
+        from .. import time_ledger
+        metadata = self.checkpoint_metadata(self._background)
+        # Snapshot mutable state on the forecast thread. The fixed mesh and
+        # vertical grid can be shared with the encoder for the life of the run.
+        payload, summary = self.carrier_payload(step=step, **values)
+        capture_seconds = time.perf_counter() - capture_started
+        time_ledger.emit('forecast.output.checkpoint.capture', attrs={
+            'step': step, 'wall_seconds': capture_seconds,
+        })
+        self._checkpoint_pending = self._checkpoint_writer.submit(
+            self._encode_checkpoint, path, payload, summary, metadata, capture_seconds)
+
+    @staticmethod
+    def _encode_checkpoint(path, payload, summary, metadata, capture_seconds):
+        started = datetime.now(timezone.utc).isoformat()
+        began = time.perf_counter()
+        receipt = _write_sealed(path, payload, summary, publish_receipt=False)
+        receipt['checkpoint'] = metadata
+        receipt['checkpoint_export'] = dict(started_utc=started,
+            finished_utc=datetime.now(timezone.utc).isoformat(), seconds=time.perf_counter()-began,
+            capture_seconds=capture_seconds, parallelism='background host carrier serialization and SHA256')
+        sidecar = path.with_suffix(path.suffix + '.json')
+        temporary = sidecar.with_suffix(sidecar.suffix + '.partial')
+        temporary.write_text(json.dumps(receipt, indent=2, default=str) + '\n')
+        temporary.replace(sidecar)
+        return receipt
+
+    def finish(self, **values):
+        self.close_checkpoint_writer()
+        super().finish(**values)
 
     def export(self, path, **values):
         metadata = self.checkpoint_metadata(getattr(self, '_background', None))

@@ -19,20 +19,21 @@ the package (`woof/hex/drivers/mpas_mesh_binding.py`), so this works from an
 install:
 
 ```sh
-woof hex forecast --mesh nope --grid x --static y --init z --out out
+woof hex forecast --mesh my-mesh --grid my.grid.nc --static my.static.nc --init my.init.nc --out out
 ```
 
+A mesh that is not a registered row (MPAS-Tools, JIGSAW, the NCAR x1 and x5 meshes, a centre's own grid) is read
+from its files since 0.7.4: the door takes the dimensions, levels and spacing from the grid, static and init, binds a
+row for the run and prints one line saying so. A name with no files is still refused, with the registry listed:
+
 ```
-woof hex: --mesh 'nope' is not a registered mesh.  Registered meshes are
-conus-x1.2971, r4.75.11020, r4.75.14050, r4.75.15755, r4.75.4440, r4.75.7975,
-u96.64002, v15.150.38857, v15.60.224197, v15.60.224210, v16.66.195629,
-v16.66.195630, v20.80.151649, v4.75.121182, v4.75.123423, v4.75.128019,
-v6.75.112676, v6.75.114257, v6.75.120989, x1.40962, x4.163842.  A row pins its
-grid and static by byte count and SHA-256 and declares the timestep its real
-dcEdge admits; running an unregistered mesh would run an unproved shape at an
-unadmitted timestep.  Register the row in src/hexcore/drivers/mpas_mesh_binding.py before
-running it.
+woof hex: --mesh 'nope' is not a registered mesh and no --grid/--static pair was given to read it from.
+Registered meshes are conus-x1.2971, ... x4.163842.  Give --grid and --static (and --init) and the door reads the
+mesh's dimensions, levels and spacing from them.
 ```
+
+A registered mesh run with a grid or static rebuilt by its user (another init_atmosphere, other geography, a netCDF
+rewrite) records the digests of the files it ran and runs; a file that cannot be read as netCDF is refused by name.
 
 The rows this manual works from, and what each one is for:
 
@@ -150,7 +151,7 @@ icosahedral Goldberg grid at the resolution you ask for and builds the
 matching static in the same run, with no native toolchain anywhere in the
 loop. (This door was not present on the published gpuwm 2.5.2 wheel; it
 arrives with the 2.5.3 bundle, well below the floor this distribution's
-declared `gpuwm>=3.0.9,<3.1` range requires. The commands below were proven from a `woof` checkout.)
+declared `gpuwm>=3.0.14,<4` range requires. The commands below were proven from a `woof` checkout.)
 
 **See what a card can hold:**
 
@@ -413,6 +414,39 @@ and stays refused: the generator refuses to emit such a mesh and the bind
 refuses to run one, each naming the measurement.
 
 ## 4.6 Capacity planning by card
+
+For a region that spans cards on one host, use the per-card rows in
+`mesh-plan --plan-only` to compare partition counts on a named hardware and
+physics profile. At launch the forecast uses the actual rank layouts and
+checks free memory separately on each selected card. The largest local ranks
+include halos and each rank has its own fixed costs. See the
+[regional example](../hex-point-hrrr.md#run-one-regional-domain-across-cards-on-one-host-experimental)
+for the plan and the refusal and
+[same-host ranks](12-same-host-ranks.md#same-host-resident-partitions)
+for the admission receipts.
+
+With `--card`, each card of every row (one card and the 2-, 4- and 8-card rows, and a global plan's `--cards N`)
+is priced against the free memory the forecast door read on an idle card of that class (RTX 5070 Ti 15,610.5 MiB,
+RTX 5090 31,642.6 MiB, 96 GB RTX PRO 6000 96,691.6 MiB), not the nameplate; a class with no such reading is priced
+against its nameplate, and the plan's memory line names the budget and which basis it used. `--vram-gib` replaces
+that budget on every row.
+
+In the one-hour 272,669-cell Kentucky walkthrough, the forecast processes
+sampled peaks of 28,974 and 29,182 MiB while sharing the cards. An
+independent forecast on the same layout sampled 29,240 and 29,260 MiB.
+The H100 regional ledger estimated 29,308 and 29,306 MiB before margin,
+which was 0.23% and 0.16% above the independent forecast's sampled peaks.
+[Walkthrough samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-walkthrough.json),
+[independent forecast admission and samples](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-r250-current-direct.json)
+
+On the 603,529-cell Kentucky HRRRv5 case, samples of the forecast processes
+peaked at 56,528 and 56,152 MiB. The revised ledger estimates 56,783 and
+56,784 MiB before margin. It scales work by the number of local columns,
+including halos, and adds fixed costs per rank. The forecast assembles
+global history in host memory. The H100 row was fitted to the measured
+two-process HRRRv5 regional cases with 59 levels. The admission receipt
+names the row that applies to your forecast.
+[Kentucky ledger reconciliation](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.6/tree/benchmarks/receipts/kentucky-regional-h100-ledger.json)
 
 **The footprint is not a line in cell count, and you cannot size a mesh with
 a pocket calculator.** It has this shape:

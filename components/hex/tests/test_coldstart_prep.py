@@ -406,10 +406,16 @@ def test_kernel_static_selection_adds_gfs_v17_factories(monkeypatch):
     assert "woof.gfs_v17_start:_module[double]" in labels
 
 
-@pytest.mark.parametrize("fast", [True, False])
-def test_forecast_door_starts_prewarm_before_prepare_forecast_init(tmp_path, monkeypatch, fast):
-    """With GPUWM_FWD_SPEED=1 an admitted run starts the kernel replay BEFORE prepare_forecast_init; with the switch
-    unset the door keeps the 0.7.0 order (physics init first, then admission and the replay)."""
+@pytest.mark.parametrize("overlap, speed", [(None, False), (None, True), ("1", False), ("0", True)])
+def test_forecast_door_starts_prewarm_before_prepare_forecast_init(tmp_path, monkeypatch, overlap, speed):
+    """WOOF_HEX_PREPARE_OVERLAP=1 starts the kernel replay BEFORE prepare_forecast_init on any run; =0 keeps the
+    0.7.0 order (physics init first, then admission and the replay); unset, fast mode (GPUWM_FWD_SPEED) decides, as
+    in 0.7.1."""
+    fast = overlap == "1" or (overlap is None and speed)
+    if overlap is None:
+        monkeypatch.delenv("WOOF_HEX_PREPARE_OVERLAP", raising=False)
+    else:
+        monkeypatch.setenv("WOOF_HEX_PREPARE_OVERLAP", overlap)
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import test_forecast_door as tfd
@@ -429,7 +435,7 @@ def test_forecast_door_starts_prewarm_before_prepare_forecast_init(tmp_path, mon
 
     monkeypatch.setattr(init_physics, "prepare_forecast_init", fake_prep)
     from woof.hex import turbo_controls
-    monkeypatch.setattr(turbo_controls, "fwd_speed_enabled", lambda: fast)
+    monkeypatch.setattr(turbo_controls, "fwd_speed_enabled", lambda: speed)
     monkeypatch.setattr(turbo_controls, "require_proven_fwd_speed_shape", lambda **kwargs: None)
     args = tfd._namespace(tmp_path, physics_suite="arwen_mpas_column")
     with pytest.raises(door.ForecastDoorRefusal, match="stop-after-order-check"):

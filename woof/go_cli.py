@@ -152,6 +152,23 @@ def checked_config_fetch_cycle(fetch_table: dict, *, start_time=None):
     from woof.fetch import parse_cycle
     from woof.initial_source import boundary_fetch_request
 
+    initial = fetch_table.get("initial_source")
+    if initial:
+        # Only the staged (mapped-source) chain fetches and decodes a separate
+        # analysis (runplan._staged_chain).  Breakage it prevents: the HiresW
+        # CONUS row (source "gfs", initial_source "rap") ran on 2.9.12 from the
+        # GFS lead it was fetching, with no word that the RAP analysis it asked
+        # for was never read (box hiresw-arw-proof, 2026-11-06).
+        from woof.source_drivability import candidate_route_chain
+        source = str(fetch_table["source"])
+        chain = candidate_route_chain(source)
+        if chain != "prepared:staged":
+            raise GoRefusal(
+                f"[fetch].initial_source = {initial!r} is read only by the staged "
+                f"(mapped-source) chain; source {source!r} runs the {chain} chain, "
+                f"which would start from {source}'s own lead and never read the "
+                f"{initial} analysis. Next: take the boundaries from a mapped "
+                "source (gfs-pressure for GFS 0.25) or remove initial_source.")
     fetch_table = boundary_fetch_request(fetch_table)
 
     raw = str(fetch_table["cycle"])
@@ -541,7 +558,7 @@ def plan_from_config(config: Path, *, outdir: Path | None = None,
 
     from woof.experiment import load_experiment
     from woof.physics_compat import identify_single_domain_profile
-    from woof.static.corridor import config_declares_follow_source
+    from woof.static.corridor import configured_statics_corridor
 
     config = Path(config)
     if not config.is_file():
@@ -613,7 +630,6 @@ def plan_from_config(config: Path, *, outdir: Path | None = None,
     # GB, then refuse" shape, and it is the shape the route table this
     # precondition replaced was written against.
     from woof.config import experiment_preparation_refusals
-    from woof.preparation_assets import wif_fetch_domains
 
     # ... EXCEPT what this chain's own fetch stage acquires.  The monthly
     # WIF aerosol dataset is a pinned table asset (size + SHA-256), and
@@ -626,10 +642,12 @@ def plan_from_config(config: Path, *, outdir: Path | None = None,
     # chains already deferred it to their fetch.  A named file or
     # directory, `[fetch] wif = false`, and a local-bytes source are not
     # deferred (wif_fetch_domains), so those keep the refusal.
-    from woof.source_drivability import local_input_requested
+    # Since 3.0.12 the launch stages it in this process first, with its
+    # own line, before the run folder is claimed (_stage_wif_before_the_run);
+    # the fetch's --wif then finds it in place.
+    from woof.preparation_assets import run_acquired_wif_domains
 
-    pending_wif = (() if local_input_requested(fetch_table)
-                   else wif_fetch_domains(experiment, fetch_table))
+    pending_wif = run_acquired_wif_domains(experiment, fetch_table)
     unmet = experiment_preparation_refusals(
         experiment, pending_wif_domains=pending_wif)
     if unmet:
@@ -837,6 +855,7 @@ def plan_from_config(config: Path, *, outdir: Path | None = None,
         except ValueError as refusal:
             raise GoRefusal(str(refusal)) from None
         wps_namelist = Path(root) / "route-inputs" / wps_namelist.name
+    statics_corridor = configured_statics_corridor(experiment)
     plan = {
         "config": config,
         "wps_namelist": wps_namelist,
@@ -938,14 +957,8 @@ def plan_from_config(config: Path, *, outdir: Path | None = None,
         # Preparation does not branch; the forecast does.
         "runner": (TREE_RUNNER_MODULE if domain_count > 1
                    else RUNNER_MODULE),
-        # A config that declares a [relocation] follow source needs the
-        # sealed statics corridor prepared, or the forecast stage will
-        # refuse the very bundle stage 4 just built.  Derived from the
-        # config here so the chain stays config-driven end to end, and
-        # through the corridor module's own predicate so this door, the
-        # printed rw-wps line and run-plan's refusal all read the same
-        # sentence out of one place.
-        "statics_corridor": config_declares_follow_source(experiment),
+        "statics_corridor": statics_corridor is not None,
+        "statics_corridor_selection": statics_corridor,
         # What the lakes will start from, said before anything is spent
         # (defect 5 of the 2026-11-12 runner list: an auto lake request
         # that failed was one stderr line and the plan never named it).
@@ -1045,6 +1058,8 @@ def claim_run_root(plan: dict) -> dict:
     ``plan`` is updated in place, because the observer, the render stage
     and the closing report all hold this same dict.
     """
+    from woof.ensemble.wofs_recipe import expansion_claimed
+    expansion_claimed()
 
     root = Path(plan["root"])
     if root == Path(plan["case_root"]):
@@ -1282,6 +1297,10 @@ def prepare_command(plan: dict, bridge: Path, *, manifest: Path | None,
                              *(("--preprocess-backend-reason", reason)
                                if reason is not None else ())]
 
+    corridor = plan.get("statics_corridor_selection")
+    corridor_flags = ["--statics-corridor"] if plan.get("statics_corridor") else []
+    if corridor_flags and corridor not in (None, "all"):
+        corridor_flags.append(corridor)
     return [sys.executable, "-m", "woof.source_cli",
             "--source", plan["source"],
             "--gfs-series", str(plan["data"] / f"{plan['source']}-series.tsv"),
@@ -1301,10 +1320,7 @@ def prepare_command(plan: dict, bridge: Path, *, manifest: Path | None,
             *_profile_flags(plan),
             "--geog-root", str(geog_root),
             *preprocessing,
-            # The config declared a follow source, so the bundle must
-            # carry the sealed statics corridor or stage 5 refuses it.
-            *(["--statics-corridor"] if plan.get("statics_corridor")
-              else []),
+            *corridor_flags,
             "--output-root", str(plan["prepared"])]
 
 
@@ -1889,6 +1905,16 @@ def render_command(plan: dict, frames: list[Path] | None = None, *,
     section = plan.get("render_section")
     if section:
         command.append(f"--section={section}")
+    # The user's colour scales (`--scale`, woof.colour_scales), so a
+    # printed line draws what the run drew.
+    from woof.colour_scales import active_terms
+    command += [f"--scale={term}" for term in active_terms()]
+    # Where the run holds its maps' colour scales, when the render draws
+    # into a scratch folder of its own (the frames drawn as they land, the
+    # first frame): the run's folder, so every frame takes one scale.
+    hold = plan.get("scale_hold")
+    if hold:
+        command.append(f"--scale-hold={hold}")
     if not listed:
         for frame in context_frames or ():
             command += ["--context-wrfout", str(frame)]
@@ -2810,6 +2836,55 @@ def _elapsed_words(seconds: float) -> str:
 
     whole = int(seconds)
     return f"{whole // 60}m {whole % 60:02d}s"
+
+
+def registered_closing_lines(completed: dict, *, first_plot_unix_ms: int | None,
+                             done_unix_ms: int | None,
+                             events_path) -> tuple[list[str], list[str]]:
+    """The closing lines of a registered-route `woof go` (NAM 218, HRRR, staged).
+
+    ``(before, after)`` the route's own ``complete. Output`` line: the
+    forecast's validity verdict (the runner's report, as the ``completed``
+    event carries it), then time to first plot and launch to done, both
+    from this process's launch instant.  Breakage it closes: the GFS
+    composer has said these three since 2.x, and a NAM 218 run said none
+    of them, so its first-plot and total times were in events.jsonl only.
+    """
+
+    from woof import LAUNCH_UNIX_MS
+
+    before: list[str] = []
+    status = (completed.get("summary") or {}).get("status")
+    if status:
+        before.append(f"go: forecast validity {status}")
+    after: list[str] = []
+    if first_plot_unix_ms is not None:
+        after.append("go: time to first plot "
+                     f"{_elapsed_words((first_plot_unix_ms - LAUNCH_UNIX_MS) / 1000.0)} "
+                     "(first-products event)")
+    if done_unix_ms is not None:
+        after.append("go: launch to done "
+                     f"{_elapsed_words((done_unix_ms - LAUNCH_UNIX_MS) / 1000.0)}; "
+                     f"per-stage timings in {events_path}")
+    return before, after
+
+
+def record_closing_lines(log_path: Path, lines: list[str]) -> None:
+    """Append the closing timing lines (time to first plot, launch to done) to the run's ``launch.log``.
+
+    They were said on the terminal only, so a run folder kept without its
+    captured output had no launch-to-done wall: ``woof bench report`` reads
+    it from here.  A log that cannot be written is not a reason to fail a
+    finished forecast; the terminal already has the lines.
+    """
+
+    if not lines:
+        return
+    try:
+        with Path(log_path).open("a", encoding="utf-8") as log:
+            log.write("".join(f"{line}\n" for line in lines))
+    except OSError:
+        pass
 
 
 def _progress_payload(progress: Path | None) -> dict | None:
@@ -4203,7 +4278,8 @@ def memory_gate(plan: dict, *, vram_gib: float | None = None,
         exp = replace(exp, devices=DeviceOptions.from_mapping(plan["devices"]))
     if getattr(getattr(exp, "devices", None), "enabled", False):
         from woof.core.devices import probe_devices, validate_device_count
-        from woof.core.devices_memory import devices_gate, include_preparation
+        from woof.core.devices_memory import (devices_fit_advice, devices_gate,
+                                               include_preparation)
         from woof.core.preflight import estimate_devices, host_available_bytes
         measured = probe_devices()
         if measured is not None:
@@ -4230,13 +4306,22 @@ def memory_gate(plan: dict, *, vram_gib: float | None = None,
                 exp, vram_gib=vram_gib, forcing_intervals=intervals, source=source,
                 profiles=profiles, budgets=budgets,
                 forcing_interval_seconds=interval or DEFAULT_FORCING_INTERVAL_SECONDS)
-        gate = devices_gate(estimate, budgets=budgets,
-                            host_budget=host_available_bytes())
+        host_budget = host_available_bytes()
+        gate = devices_gate(estimate, budgets=budgets, host_budget=host_budget)
         include_preparation(
-            gate, exp, source=source, budgets=budgets, host_budget=host_available_bytes(),
+            gate, exp, source=source, budgets=budgets, host_budget=host_budget,
             forcing_intervals=intervals, forcing_interval_seconds=interval or
             DEFAULT_FORCING_INTERVAL_SECONDS, ingest_forcing_interval_seconds=interval,
             vram_gib=vram_gib)
+        if gate["refuse"]:
+            advice = devices_fit_advice(
+                exp, budgets=budgets, measured=measured, host_budget=host_budget,
+                source=source, preparation_source=source, forcing_intervals=intervals,
+                forcing_interval_seconds=interval or DEFAULT_FORCING_INTERVAL_SECONDS,
+                ingest_forcing_interval_seconds=interval, vram_gib=vram_gib)
+            if advice:
+                gate["fit_advice"] = advice
+                gate["verdict"] += "\n" + advice
         gate["device_probe"] = measured
         return gate
     # This gate is about THIS machine -- it is the last thing between the
@@ -4399,6 +4484,8 @@ def memory_gate(plan: dict, *, vram_gib: float | None = None,
     # The card's budget is the forecast's and the card's alone; the host
     # side is said beside it with its own number (decode clause below).
     verdict = _card_budget_words(phases.verdict(budget))
+    if peak > free:
+        verdict = f"card 0: {verdict}"
     if pool_lease_note:
         verdict = verdict.replace("GiB card budget", "GiB pool lease budget")
         verdict += "; " + pool_lease_note
@@ -4436,8 +4523,28 @@ def memory_gate(plan: dict, *, vram_gib: float | None = None,
     if streamed_host_refusal is not None:
         refuse = True
         verdict += "; and " + streamed_host_refusal
+    fit_advice = None
+    if (peak > free and getattr(phases, "binding_phase", None) == "forecast"
+            and not phases.streamed_forecast and preparation_refusal is None):
+        from woof.core.devices import DevicesRefused, probe_devices
+        from woof.core.devices_memory import devices_fit_advice
+        try:
+            fit_advice = devices_fit_advice(
+                exp, measured=probe_devices(), budgets={0: free},
+                host_budget=host["budget_bytes"], source=source,
+                preparation_source=source, forcing_intervals=forcing_intervals,
+                forcing_interval_seconds=forcing_interval or DEFAULT_FORCING_INTERVAL_SECONDS,
+                ingest_forcing_interval_seconds=forcing_interval, vram_gib=vram_gib,
+                profile=profile)
+        except (DevicesRefused, subprocess.TimeoutExpired):
+            pass
+        if fit_advice:
+            if plan.get("split_needs_prepared_input"):
+                fit_advice += " with woof sim after preparing the inputs with woof prep"
+            verdict += "\n" + fit_advice
     return {
         "verdict": verdict,
+        **({"fit_advice": fit_advice} if fit_advice else {}),
         "refuse": refuse,
         "warn": peak > budget or not phases.ingest_priced,
         "free_bytes": free,
@@ -4474,6 +4581,20 @@ def _card_budget_words(verdict: str) -> str:
     """
 
     return verdict.replace(" GiB budget", " GiB card budget")
+
+
+def _print_dry_run_fit_advice(args, plan, *, experiment=None):
+    """Keep the one-card dry run usable when its optional probe is unavailable."""
+    from woof.local_gpu import no_local_gpu
+
+    if getattr(args, "no_memory_gate", False) or no_local_gpu():
+        return
+    try:
+        advice = memory_gate(plan, experiment=experiment).get("fit_advice")
+    except (GoRefusal, ValueError, subprocess.TimeoutExpired):
+        return
+    if advice:
+        print(advice)
 
 
 def _preparation_host(phases) -> dict:
@@ -4643,10 +4764,7 @@ def geography_refusal(geog_root: Path, *, config=None) -> str | None:
         "  # woof go CONFIG --geog-root DIR uses a tree staged elsewhere",
         "Refusing here, before the fetch stage downloads the forcing "
         "data, rather than in preprocessing after it.\n\n"
-        "`woof doctor` reports this same gap and still exits 0.  That "
-        "is not a disagreement: the download is an explicit opt-in, so "
-        "an install that did everything its documentation asked is not "
-        "a broken install, and doctor is describing the install.  This "
+        "`woof doctor` reports this same gap as blocking.  This "
         "message describes a RUN, which cannot proceed without the "
         "tree.\n\n"
         + "\n".join(f"  {gap.name}: {gap.detail}" for gap in gaps))
@@ -4690,6 +4808,15 @@ def _require_forecast_device() -> None:
             "process may not open the local card and no forecast can run. "
             f"Next: unset {NO_LOCAL_GPU_ENV} and launch again",
             checked.detail))
+    if checked.brief in ("compile timed out", "CUDA probe unavailable"):
+        # Not a measured failure: the probe did not finish (a busy or
+        # shared box compiles slowly the first time) or could not start.
+        # The forecast compiles the same kernels and stops by name if a
+        # header is really missing, so this is one line, not a refusal.
+        print(f"woof go: GPU readiness not judged ({checked.brief}): "
+              f"{checked.detail}; the forecast compiles its kernels itself "
+              "and stops by name if one cannot", file=sys.stderr, flush=True)
+        return
     if checked.status != "verified":
         raise GoRefusal(layered(
             f"GPU readiness is {checked.status}: {checked.brief or checked.detail}. "
@@ -5126,13 +5253,16 @@ def _registered_launch(args, *, config: Path, payload: dict,
         from woof.core.devices import describe_split
         print("go: " + describe_split(exp))
     print(_lake_state_sentence(exp, area=fetch.get("area")))
+    memory_plan = {"config": config, "source": source, "cadence": fetch.get("cadence"),
+                   "split_needs_prepared_input": declared_inputs and bundle is None}
     if args.dry_run:
         if getattr(getattr(exp, "devices", None), "enabled", False):
-            gate = memory_gate({"config": config, "source": source,
-                                "cadence": fetch.get("cadence")}, experiment=exp)
+            gate = memory_gate(memory_plan, experiment=exp)
             print(gate["verdict"])
             if gate["refuse"]:
                 raise GoRefusal(memory_refusal_text(gate))
+        else:
+            _print_dry_run_fit_advice(args, memory_plan, experiment=exp)
         if bundle is not None:
             for warning in resolution["warnings"]:
                 print("warning: " + warning["action"], file=sys.stderr)
@@ -5176,8 +5306,7 @@ def _registered_launch(args, *, config: Path, payload: dict,
         _require_forecast_device()
     if (bundle is None and not prepare_only
             and not getattr(args, "no_memory_gate", False)):
-        gate = memory_gate({"config": config, "source": source,
-                            "cadence": fetch.get("cadence")}, experiment=exp)
+        gate = memory_gate(memory_plan, experiment=exp)
         print(f"go: memory -- {gate['verdict']}")
         streamed = _streams_instead(args, gate, config, payload)
         if streamed is not None:
@@ -5213,6 +5342,14 @@ def _registered_launch(args, *, config: Path, payload: dict,
                 "The Rust renderer is unavailable. Next: woof setup, then "
                 "repeat this command. Use --products none to run only the forecast.",
                 missing))
+    if bundle is None:
+        # The monthly aerosol dataset this route's fetch was going to
+        # acquire (the plan's own pending row), staged here with its line,
+        # before the run folder is claimed; the composer route does the same.
+        pending = next((row for row in resolution.get("automatic_resolutions", ())
+                        if row.get("key") == "wif_climatology"), None)
+        if pending is not None:
+            _stage_wif_before_the_run(pending.get("domains", ()))
     output = run_stamp_module.resolve(case_root, init=cycle, enabled=stamp,
                                      create=True)
     from woof.tc_accumulator import bind_output as bind_cyclone_output
@@ -5265,6 +5402,8 @@ def _registered_launch(args, *, config: Path, payload: dict,
                 stage_tail.update(stdout="", stderr="")
                 print(f"go: {label}", file=terminal, flush=True)
             elif event == "first_products_ready":
+                if first_plot.get("unix_ms") is None:
+                    first_plot["unix_ms"] = record.get("emitted_unix_ms")
                 print(f"go: first pictures ready in {output}", file=terminal, flush=True)
             elif event == "failed":
                 message = failed_line(fields, explain=explain)
@@ -5290,9 +5429,19 @@ def _registered_launch(args, *, config: Path, payload: dict,
                 if _first_showing(said):
                     print(said, file=errors, flush=True)
             elif event == "completed":
+                before, after = registered_closing_lines(
+                    fields, first_plot_unix_ms=first_plot.get("unix_ms"),
+                    done_unix_ms=record.get("emitted_unix_ms"),
+                    events_path=self.path)
+                for line in before:
+                    print(line, file=terminal, flush=True)
                 print(f"go: complete. Output: {output}", file=terminal, flush=True)
+                for line in after:
+                    print(line, file=terminal, flush=True)
+                record_closing_lines(log_path, after)
             return record
 
+    first_plot: dict = {}
     output_lock = threading.RLock()
 
     class LaunchOutput(io.TextIOBase):
@@ -6516,7 +6665,11 @@ def go_main(args, *, observer=None) -> int:
             refuse_unrouted_go_controls(args)
         except ValueError as error:
             raise GoRefusal(str(error)) from error
-    return _go_config_main(args, observer=observer)
+    # A dry run, or a launch refused before it claims a run folder, leaves
+    # nothing beside CONFIG (woof.ensemble.wofs_recipe.expansion_scope).
+    from woof.ensemble.wofs_recipe import expansion_scope
+    with expansion_scope(args):
+        return _go_config_main(args, observer=observer)
 
 
 @_cyclone_go_scope
@@ -7227,9 +7380,14 @@ def _prepare_only_launch(args, *, config, payload, observer=None):
     refusal = runplan.disk_admission_refusal(
         plan, launch_exp, raw=payload, data=None,
         fetch_arguments=plan.fetch_arguments, run_dir=output,
-        hydro_config=config, hydro_args=args)
+        hydro_config=config, hydro_args=args,
+        prepare_only=True, say=_say_disk)
     if refusal is not None:
         raise GoRefusal(refusal)
+    # The monthly aerosol dataset the preparation reads, staged before the
+    # folder claim as the other go routes do (_stage_wif_before_the_run).
+    from woof.preparation_assets import run_acquired_wif_domains
+    _stage_wif_before_the_run(run_acquired_wif_domains(launch_exp, fetch))
     rebind_launch(args, admitted=True)
     # Claim the folder now, create-exclusive (run_stamp.allocate, which also
     # moves latest-run.txt): the name above was only predicted for the
@@ -7340,15 +7498,42 @@ def _disk_admission(plan: dict, args) -> None:
         # request's download, a half-finished one included.
         download_keyed=getattr(args, "data_dir", None) is None,
         prep_root=Path(plan["prepared"]), warn=_scratch_caution,
-        hydro_config=config, hydro_args=args)
+        hydro_config=config, hydro_args=args,
+        # --prepare-only stops at the seal: it is admitted on its download
+        # and preparation, and told the forecast's share beside them.
+        prepare_only=bool(getattr(args, "prepare_only", False)), say=_say_disk)
     if refusal is not None:
         raise GoRefusal(refusal)
+
+
+def _say_disk(line: str) -> None:
+    """Say a preparation's whole disk need, the forecast's share included, before its download."""
+
+    print(f"go: {line}", flush=True)
 
 
 def _scratch_caution(message: str, detail: str, folder: str | None) -> None:
     """Say, before the download, that the preparation's frame stream may not fit its disk."""
 
     print(f"go: WARNING -- {message}" + (f"  {detail}" if detail else ""))
+
+
+def _stage_wif_before_the_run(domains) -> None:
+    """Stage the monthly aerosol dataset ``domains`` read, or refuse by name.
+
+    Both of go's launch routes call this after their gates and before they
+    claim a run folder or fetch a byte; a dry run never does.  The refusal
+    names the breakage (aerosol drained by zero-inflow boundaries), the
+    command and the offline ways in; `[shared] mp28_aerosol_source =
+    'synthetic'` is the deliberate way to run without the dataset.
+    """
+    from woof.preparation_assets import stage_wif_for_run
+
+    refusal = stage_wif_for_run(
+        tuple(domains or ()),
+        say=lambda line: print(f"go: {line}", flush=True))
+    if refusal is not None:
+        raise GoRefusal(refusal)
 
 
 def _go_prepared_main(args, *, observer=None) -> int:
@@ -7494,6 +7679,8 @@ def _go_prepared_main(args, *, observer=None) -> int:
             print(gate["verdict"])
             if gate["refuse"]:
                 raise GoRefusal(memory_refusal_text(gate))
+        else:
+            _print_dry_run_fit_advice(args, plan)
         # The same geography refusal the launch makes before its fetch:
         # a dry run that printed six stages over an unusable WPS_GEOG
         # tree described a run that refuses.
@@ -7681,6 +7868,10 @@ def _go_prepared_main(args, *, observer=None) -> int:
                     flush=True))
         except (GeogFetchError, StaticSourceError) as error:
             raise GoRefusal(str(error)) from None
+        # The monthly aerosol dataset the selected suite reads, on the same
+        # side of the download and of the folder claim, said on this
+        # terminal (woof.preparation_assets.stage_wif_for_run).
+        _stage_wif_before_the_run(plan.get("wif_domains", ()))
         # And the disk, on the same side of the download and of the claim
         # below.  A hosting `woof run-plan` (a caller that brought its
         # own observer) asked this before it started the chain.
@@ -8011,6 +8202,15 @@ def _go_prepared_main(args, *, observer=None) -> int:
             chain.finish(status="INTERRUPTED",
                          exit_code=INTERRUPT_EXIT_CODE)
         return INTERRUPT_EXIT_CODE
+    except BaseException:
+        # Any other way out of the chain (an error no arm above names)
+        # still ends go's posting relay and closes its stream.  Without
+        # this the relay thread kept reading the run's wait log every few
+        # seconds for the life of the process: a library caller, the GUI,
+        # or a test process that runs go more than once.
+        if chain is not None:
+            chain.close()
+        raise
 
     # The forecast writes its own validity verdict (health, stability,
     # input-identity gates) into report.json; say it here so the chain
@@ -8292,7 +8492,9 @@ def _add_go_arguments(parser) -> None:
                              "folder's prepared bundle, other prepared-cache "
                              "checkpoints also need --prepared-root")
     parser.add_argument("--prepare-only", action="store_true",
-                        help="fetch and stream prepared inputs without starting a forecast")
+                        help="fetch and stream prepared inputs without starting a forecast; "
+                             "its disk check admits the download and the preparation, and "
+                             "says beside them what the forecast from them will write")
     parser.add_argument("--tiles", choices=TILES_MODES, default=None,
                         help="[tiles] mode for this launch's forecast: 'auto' "
                              "streams a domain the card cannot hold through "
@@ -8407,6 +8609,8 @@ def _add_go_arguments(parser) -> None:
                              "--products` takes")
     from woof.verification_visuals import add_argument as add_verification_argument
     add_verification_argument(parser)
+    from woof.colour_scales import add_argument as add_scale_argument
+    add_scale_argument(parser)
     parser.add_argument("--grib2", action="store_true",
                         help="write native surface and pressure-level GRIB2 as each frame lands, "
                              "then <run>/grib2-grib2.zip")

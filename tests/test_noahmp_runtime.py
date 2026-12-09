@@ -429,14 +429,15 @@ def test_the_column_tiling_cannot_change_the_answer(monkeypatch):
 def test_out_of_identity_configurations_are_refused_before_the_run():
     """The gate has to fire at configuration time, not three hours in.
 
-    Both verdicts come off the same table.  A row whose other value
-    selects code that was never transcribed is refused, because that
-    code is MISSING.  The rows in ``NOAHMP_OPTIONS_WITHOUT_CONSUMER``
-    reach no woof code at any value, so there is no breakage to name
-    and they are admitted with one warning instead; the seam below
-    proves the run then actually takes its Noah-MP steps.
+    The door reads one table: a row's admitted values are its pin and, where
+    ``NOAHMP_OPTION_VALUES`` lists more, those (each with its consumer), so a
+    value past every admitted one selects code that was never transcribed and
+    is refused, by name.  ``soiltstep`` and ``noahmp_acc_dt`` are refused by their own
+    validators (the soil clock and the reset interval), and a boolean row has
+    no value past it.  The rows in ``NOAHMP_OPTIONS_WITHOUT_CONSUMER`` reach no
+    woof code at any value and are admitted with one warning instead.
     """
-    from woof.config import (NOAHMP_OPTION_IDENTITY,
+    from woof.config import (NOAHMP_OPTION_IDENTITY, NOAHMP_OPTION_VALUES,
                               NOAHMP_OPTIONS_WITHOUT_CONSUMER, RunConfig,
                               validate_run_config)
 
@@ -446,26 +447,31 @@ def test_out_of_identity_configurations_are_refused_before_the_run():
     validate_run_config(RunConfig(**base))
     refused = 0
     for name, admitted in NOAHMP_OPTION_IDENTITY.items():
-        other = (admitted + 1) if isinstance(admitted, int) else admitted + 1.0
+        if name in ("soiltstep", "noahmp_acc_dt") or isinstance(admitted, bool):
+            continue
+        other = max((admitted,) + tuple(NOAHMP_OPTION_VALUES.get(name, ()))) + 1
         if name in NOAHMP_OPTIONS_WITHOUT_CONSUMER:
             validate_run_config(RunConfig(**base, **{name: other}))
             continue
         refused += 1
-        with pytest.raises(ValueError, match="Noah-MP option identity"):
+        # Refused by name: the identity line, or a row's own validator
+        # (opt_runsrf/opt_runsub name their pair).
+        with pytest.raises(ValueError, match=name):
             validate_run_config(RunConfig(**base, **{name: other}))
-    assert refused == len(NOAHMP_OPTION_IDENTITY) - len(
-        NOAHMP_OPTIONS_WITHOUT_CONSUMER)
     assert refused, "the refusing half of the table must not be empty"
+    # opt_pedo has one admitted value (SR2006, WRF's only pedotransfer), so
+    # 2 is refused at the door and the runner's second line agrees.
+    with pytest.raises(ValueError, match="Noah-MP option identity"):
+        validate_run_config(RunConfig(**base, opt_pedo=2))
 
 
 @requires_gpu
-@pytest.mark.parametrize("name,value", [("opt_pedo", 2),
-                                        ("noahmp_output", 0),
+@pytest.mark.parametrize("name,value", [("noahmp_output", 0),
                                         ("noahmp_acc_dt", 900.0)])
 def test_a_knob_with_no_consumer_off_its_pin_still_forecasts(name, value):
     """The seam, not the door: the scheme runs and nothing moves.
 
-    ``validate_run_config`` admits these three with one warning because
+    ``validate_run_config`` admits these two with one warning because
     they reach no woof code.  This drives the Noah-MP runner itself,
     which is where a second opinion would fire -- after the first LSM
     step has already been taken -- and compares every carried array
@@ -725,11 +731,22 @@ def test_noahmp_forecasts_and_stays_finite():
 
 
 @requires_gpu
-def test_a_snowpack_column_runs_the_snow_stack():
-    """Without this the snow topology ladder is never entered at all."""
-    from woof.core.dycore import step
+@pytest.mark.parametrize("snow_tinit", [2, 1])
+def test_a_snowpack_column_runs_the_snow_stack(snow_tinit):
+    """Without this the snow topology ladder is never entered at all.
 
-    state, cfg, driver = _build(nx=6, ny=4, snow_mm=60.0, snow_depth_m=0.30)
+    The columns sit under a 303 K skin, so the pack melts.  The default cold
+    start (``noahmp_snow_tinit = 2``, the conduction profile capped at
+    freezing) starts every layer at TFRZ and melting holds it there; WRF's
+    (``noahmp_snow_tinit = 1``) starts the layers at TGXY, 273.15 K under
+    snow, and the first melt raises them to TFRZ.  Either way the ice melts,
+    liquid appears and the snow ages.
+    """
+    from woof.core.dycore import step
+    from woof.core.noahmp_snow_tinit import TFRZ
+
+    state, cfg, driver = _build(nx=6, ny=4, snow_mm=60.0, snow_depth_m=0.30,
+                                noahmp_snow_tinit=snow_tinit)
     isnow = cp.asnumpy(driver.fields["isnowxy"])[..., :cfg.nx - 2]
     # SNOW_INIT's 0.25 < SNODEP <= 0.45 rung is three layers.
     assert set(np.unique(isnow)) == {-3}
@@ -747,10 +764,16 @@ def test_a_snowpack_column_runs_the_snow_stack():
     # With a snowpack present SNOW_AGE has something to age, so TAUSSXY is
     # no longer inert -- which is what makes its absence from the snow-free
     # test a property of WRF rather than a hole in the gate.
-    for name in ("snicexy", "tsnoxy", "taussxy"):
+    for name in ("snicexy", "snliqxy", "taussxy"):
         got = cp.asnumpy(driver.fields[name])
         moved = got[..., :cfg.nx - 2] != before[name][..., :cfg.nx - 2]
         assert moved.any(), f"{name} did not move under a snowpack"
+    tsno = cp.asnumpy(driver.fields["tsnoxy"])[..., :cfg.nx - 2]
+    if snow_tinit == 2:
+        assert (before["tsnoxy"][..., :cfg.nx - 2] == TFRZ).all()
+        assert (tsno == TFRZ).all(), "a melting pack left the freezing point"
+    else:
+        assert (tsno != before["tsnoxy"][..., :cfg.nx - 2]).any(),             "tsnoxy did not move under a melting snowpack"
 
 
 @requires_gpu

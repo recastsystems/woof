@@ -1290,6 +1290,12 @@ class WrfoutWriter:
         parameter_set = wrfout_global_attrs()
         if parameter_set:
             ds.setncatts(parameter_set)
+        # The experimental switches this run has on (regional_speed.RECORDED_ENVS), by name and
+        # value.  Two histories that differ say why; a default run writes nothing here.
+        from woof.core.regional_speed import wrfout_global_attrs as experimental_switches
+        switches = experimental_switches()
+        if switches:
+            ds.setncatts(switches)
         ds.createVariable("Times", "S1", ("Time", "DateStrLen"))
         self._n = 0
         self._times = []

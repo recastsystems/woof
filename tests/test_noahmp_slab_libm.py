@@ -147,9 +147,23 @@ def _numpy_power_is_glibc_powf_here() -> bool:
     sweep" is not a fact about numpy that can be asserted.  Every stack
     measured before it (Windows UCRT numpy 2.2.6: 20 differing points,
     re-measured 2026-08-03) disagrees somewhere.
+
+    The class also needs a CPU without numpy's AVX512_SKX dispatch: there
+    numpy's float32 ``power`` is its own SIMD routine, not glibc's ``powf``.
+    Measured 2026-12-08 on the release box (8 x RTX PRO 6000, Intel Xeon
+    Platinum 8559C, AVX512_SKX, numpy 2.5.5, glibc 2.39): 4,539 sweep points
+    differ; on the
+    a development machine 5090 host (Intel Core Ultra 7 270K Plus, AVX2 only, the same
+    numpy and glibc) none differ.
     """
     libc, version = platform.libc_ver()
     if libc != "glibc":
+        return False
+    try:
+        from numpy._core._multiarray_umath import __cpu_features__ as features
+    except ImportError:
+        features = {}
+    if features.get("AVX512_SKX"):
         return False
     try:
         glibc = tuple(int(part) for part in version.split(".")[:2])

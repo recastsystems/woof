@@ -26,6 +26,9 @@ def test_card_spellings_price_and_only_a_capacity_free_name_is_refused(monkeypat
     assert dw.resolve_sizing_budget("NVIDIA GeForce RTX 5070 Ti", None).vram_gib == 16
     assert dw.resolve_sizing_budget("RTX 3080 Ti", None).vram_gib == 12
     assert dw.resolve_sizing_budget("ada 9000 24GB", None).vram_gib == 24
+    assert dw.resolve_sizing_budget(
+        "NVIDIA RTX PRO 6000 Blackwell Server Edition", None).vram_gib == 95.6
+    assert dw.resolve_sizing_budget("RTX A6000", None).vram_gib == 48
     # --vram-gib beside a card is the capacity; the card is a label.
     assert dw.resolve_sizing_budget("ada-9000-unrecorded", 10).vram_gib == 10
     # Only a spelling that carries no capacity at all is refused, and the

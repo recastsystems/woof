@@ -94,6 +94,29 @@ def seal_file(path, value):
     return dict(bytes=path.stat().st_size, sha256=digest.hexdigest())
 
 
+_MALLOC_TRIM = None
+
+
+def release_freed_memory():
+    """Give the heap pages a seal freed back to the system (glibc ``malloc_trim``; nothing where there is none).
+
+    THE COST THIS REMOVES (seal-mem, 21 Nov 2026): glibc raises its mmap threshold to the size of the largest block
+    freed, so once a seal's first copies were freed, every later seal's copies (a rank's whole state) came from the
+    heap and stayed resident after the seal: a fixed seal-sized hold on every rank for the rest of the run.
+    """
+    global _MALLOC_TRIM
+    if _MALLOC_TRIM is None:
+        try:
+            import ctypes
+            trim = ctypes.CDLL('libc.so.6').malloc_trim
+            trim.argtypes, trim.restype = [ctypes.c_size_t], ctypes.c_int
+            _MALLOC_TRIM = trim
+        except (OSError, AttributeError):
+            _MALLOC_TRIM = False
+    if _MALLOC_TRIM:
+        _MALLOC_TRIM(0)
+
+
 def write_json(path, value):
     """``value`` as JSON at ``path``, replaced whole (a reader never sees half a receipt)."""
     path = Path(path)
@@ -158,20 +181,22 @@ class ShardWriter:
     def submit(self, target, token, words, *, step_seconds, publish_seconds=0.0, manifest=None, on_sealed=None):
         if self._thread is not None:
             raise RuntimeError('a checkpoint seal is already in flight on this rank')
+        # The words ride in a list the writer empties, so they are freed once written, not when the thread object
+        # lets go of its arguments.
         self._thread = threading.Thread(target=self._run, name=f'hex-checkpoint-shard{self.rank}', daemon=True,
-                                        args=(Path(target), token, words, (step_seconds, publish_seconds),
+                                        args=(Path(target), token, [words], (step_seconds, publish_seconds),
                                               manifest, on_sealed))
         self._thread.start()
 
-    def _run(self, target, token, words, seconds, manifest, on_sealed):
+    def _run(self, target, token, held, seconds, manifest, on_sealed):
         step_seconds, publish_seconds = seconds
         try:
             directory = shard_directory(target)
             directory.mkdir(parents=True, exist_ok=True)
             began, started = time.perf_counter(), _now()
             path = directory / shard_name(self.rank)
-            sealed = seal_file(path, words)
-            words = None
+            sealed = seal_file(path, held.pop())
+            release_freed_memory()
             record = dict(schema=SCHEMA, token=token, rank=self.rank, name=path.name, **sealed,
                           step_path_seconds=step_seconds, publish_seconds=publish_seconds,
                           write_seconds=time.perf_counter() - began,
@@ -342,7 +367,7 @@ def read_shard(directory, entry):
 
 
 # ----------------------------------------------------------------------------------------------- direct restore
-# GPUWM_HEX_DIRECT_SHARD_RESTORE (speed_words): found by the audit of 19 Nov 2026, made an engine
+# WOOF_HEX_DIRECT_SHARD_RESTORE (speed_words): found by the audit of 19 Nov 2026, made an engine
 # change.  THE COST THIS REMOVES: a same-host resume read every rank's shard on rank 0's process, assembled the whole
 # globe (assemble_sharded), built the one-card carrier, restored it into a global pool set, then projected it back onto
 # the very partitions that sealed it (project_restored_pools) and pickled each rank's share to disk for the rank to
@@ -419,7 +444,7 @@ def restore_sharded(path, manifest):
     if manifest.get('mirror'):
         raise ValueError(_joined_refusal(path, shard_directory(path), manifest,
                                          'this resume does not run on the ranks that sealed it, or '
-                                         'GPUWM_HEX_DIRECT_SHARD_RESTORE is 0'))
+                                         'WOOF_HEX_DIRECT_SHARD_RESTORE is 0'))
     return assemble_sharded(path, manifest)
 
 

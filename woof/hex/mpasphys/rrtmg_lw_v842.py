@@ -9,6 +9,8 @@ Legacy engine code and defaults are never changed. Inputs and coefficient
 arrays are device resident; Python only allocates and launches kernels.
 """
 from __future__ import annotations
+from functools import lru_cache
+from woof.hex import physics_training_smooth as _smooth
 from woof.hex import numerics as _hex_numerics
 import numpy as np
 from woof.core import rrtmg_lw as _legacy
@@ -952,6 +954,15 @@ FLUX_FIELDS = ('glw','olr','lwcf','lwupt','lwuptc','lwdnt','lwdntc',
                'lwupb','lwupbc','lwdnb','lwdnbc')
 
 
+@lru_cache(maxsize=1)
+def _pressure_mb_kernel():
+    import cupy as cp
+
+    return cp.ElementwiseKernel(
+        'float32 pressure', 'float32 pressure_mb',
+        'pressure_mb = __fdiv_rn(pressure, 100.0f)', 'mpas_pressure_mb_strided')
+
+
 def radiation_lw_from_mpas(state):
     """MPAS: mpas_atmphys_driver_radiation_lw.F:297-611.
 
@@ -1195,6 +1206,8 @@ def rrtmg_lwrad_device(model, interfaces, surface, tables, *, icloud,
     (MPAS: module_ra_rrtmg_lw.F:11801-11806).
     """
     import cupy as cp
+    if isinstance(tables, _ParkedLongwaveTables):
+        tables = tables.upload()
     # MPAS: module_ra_rrtmg_lw.F:11810-12185. Each wrapper column has
     # independent KISS state (IRNG=0, seed=150). Bound the complete wrapper,
     # including its four 140-g-point McICA buffers, before solver chunking.
@@ -1244,6 +1257,8 @@ def rrtmg_lwrad_device(model, interfaces, surface, tables, *, icloud,
               None if members is None else members[first:first+chunk])
              for nl,indices,members in groups
              for first in range(0,int(indices.size),chunk))
+    smooth = _smooth.current()
+    training_group = smooth.radiation_call("lw", nm) if smooth is not None and cldovrlp else None
     for nl,indices,members in batches:
         ng=int(indices.size)
         m=cp.ascontiguousarray(model[indices]);lev_in=cp.ascontiguousarray(interfaces[indices])
@@ -1258,6 +1273,9 @@ def rrtmg_lwrad_device(model, interfaces, surface, tables, *, icloud,
              s,dummy if pin is None else pin,oz,a,lev))
         cloud,liquid,ice,snow=_lw_mcica_wrapper(ng,nl,cldovrlp,idcor,julday,s,a,
             None if mcica_seed is None else mcica_seed.take(indices))
+        if training_group is not None:
+            smooth.radiation(cp, "lw", (cloud, liquid, ice, snow), (a[:,6], a[:,7], a[:,8]), indices,
+                             group=training_group, fraction=a[:,5])
         # The solver runs the whole wrapper batch as one chunk (column_chunk=ng): its per-column
         # kernels (setcoef, inatm, final) otherwise launched on ~2,300 columns at a time, a few
         # threads per SM. Chunk width is workspace shape only (solve_device's contract).
@@ -1293,6 +1311,8 @@ def rrtmg_lwrad_device(model, interfaces, surface, tables, *, icloud,
     result={name:flux[:,j] for j,name in enumerate(FLUX_FIELDS)}
     result.update(rthratenlw=tendency,rre_cloud=radii[:,0],rre_ice=radii[:,1],
                   rre_snow=radii[:,2],mpas_nlay=counts-nm,profiles=profiles)
+    if training_group is not None:
+        training_group.finish()
     return result
 
 
@@ -1310,7 +1330,7 @@ def radiation_lw_to_mpas(result):
     return out
 
 
-def load_tables_device(path, *, decoder='rw_mpas_rrtmg_lw_tables'):
+def load_tables_device(path, *, decoder='rw_mpas_rrtmg_lw_tables', allow_host_storage=False):
     """MPAS: mpas_atmphys_rrtmg_lwinit.F:59-1593.
 
     Rust decodes native Fortran records and rewrites word byte order.
@@ -1331,7 +1351,17 @@ def load_tables_device(path, *, decoder='rw_mpas_rrtmg_lw_tables'):
         view=np.ndarray((field['words'],),dtype='<f4',buffer=payload,
                         offset=field['offset'])
         raw.setdefault(field['module'],{})[field['name']]=cp.asarray(view)
-    return initialize_device(raw)
+    tables = initialize_device(raw)
+    if allow_host_storage:
+        import os
+
+        if os.environ.get("WOOF_HEX_RRTMG_LW_HOST_TABLE") == "1":
+            from .. import time_ledger
+
+            parked = _ParkedLongwaveTables(tables)
+            time_ledger.emit("prep.native.rrtmg_host.lw", attrs={"host_bytes": parked.nbytes})
+            return parked
+    return tables
 
 
 
@@ -1368,7 +1398,7 @@ def load_native_lw_resources(resources, device):
     from .table_resources_v842 import certified_path
     asset = certified_path(resources['table'])
     decoder = certified_path(resources['decoder'])
-    return load_tables_device(asset, decoder=decoder)
+    return load_tables_device(asset, decoder=decoder, allow_host_storage=True)
 
 
 def bind_native_pools(provider, call):
@@ -1434,9 +1464,11 @@ def radiation_lw_slot(call):
     state['cldfra3d']=diag['cldfrac'][:,:nc]
     radii_enabled=(str(call.options['config_microp_scheme']).strip() in
                    RADIUS_SCHEMES and bool(call.options['config_microp_re']))
-    for target in ('re_cloud','re_ice','re_snow'):
-        state[target]=(diag[target][:,:nc] if radii_enabled else
-                       cp.zeros_like(state['p3d']))
+    if radii_enabled:
+        state.update((name, diag[name][:,:nc]) for name in ('re_cloud','re_ice','re_snow'))
+    else:
+        zero_radius=cp.broadcast_to(cp.zeros((),dtype=cp.float32),state['p3d'].shape)
+        state.update(dict.fromkeys(('re_cloud','re_ice','re_snow'),zero_radius))
     for target,source in (('tsk','skintemp'),('xland','xland'),
                           ('xice','xice'),('snow','snow')):
         state[target]=sfc[source][:nc]
@@ -1448,11 +1480,11 @@ def radiation_lw_slot(call):
     if opts.o3input==2:
         # This diagnostic uses model pressures, separately from the extended
         # solver columns, exactly as radiation_lw_from_MPAS does.
-        pressure=cp.ascontiguousarray(state['p3d'].T)
-        pressure_mb=cp.empty_like(pressure)
-        _gpu_kernel('mpas_pressure_mb')(((pressure.size+127)//128,),(128,),
-            (np.int32(pressure.size),pressure,pressure_mb))
+        pressure=state['p3d'].T
+        pressure_mb=cp.empty(pressure.shape,dtype=cp.float32)
+        _pressure_mb_kernel()(pressure,pressure_mb)
         diag['o3vmr'][:,:nc]=vinterp_ozn_device(pressure_mb,pin,ozone).T
+        del pressure_mb
     packed=radiation_lw_from_mpas(state)
     from .mcica_seed_rule import held as _held_seed
     result=rrtmg_lwrad_device(*packed,pools['rrtmg_lw_tables'],
@@ -2429,6 +2461,57 @@ extern "C" __global__ void mpas_cmbgb(int band,int points,int first,int weighted
 
 """
 
+def _bind_band_arrays(tables, reduced):
+    import cupy as cp
+
+    bands = {}
+    for band, names in _legacy.GPU_BAND_TABS.items():
+        arrays = [reduced[f"kg{band:02d}/{name}"] for name in names]
+        pointers = cp.asarray(np.array([array.data.ptr for array in arrays], dtype=np.uint64))
+        bands[band] = (arrays, pointers)
+    tables["band"] = bands
+    tables["bandptrs"] = cp.asarray(np.array([bands[band][1].data.ptr for band in range(1,17)], dtype=np.uint64))
+    tables["reduced"] = reduced
+
+
+class _ParkedLongwaveTables:
+    def __init__(self, tables):
+        import cupy as cp
+        from ..pinned_array import PinnedDeviceArray
+
+        movable = ("rwgt", "tau_tbl", "exp_tbl", "tfn_tbl")
+        derived = ("band", "bandptrs", "reduced")
+        self._constants = {key: value for key, value in tables.items() if key not in (*movable, *derived)}
+        self._lookup = {}
+        self._reduced = {}
+        spans = {}
+        slabs = []
+        offset = 0
+        for entries, target in (
+            (((key, tables[key]) for key in movable), self._lookup),
+            (tables["reduced"].items(), self._reduced),
+        ):
+            for name, value in entries:
+                pointer = int(value.data.ptr)
+                if pointer not in spans:
+                    spans[pointer] = slice(offset, offset + int(value.size))
+                    offset += int(value.size)
+                    slabs.append(value)
+                target[name] = spans[pointer]
+        self._packed = PinnedDeviceArray(cp.concatenate(slabs))
+
+    @property
+    def nbytes(self):
+        return self._packed.nbytes
+
+    def upload(self):
+        packed = self._packed.upload()
+        tables = self._constants | {key: packed[span] for key, span in self._lookup.items()}
+        # The device pointer tables must refer to this call's coefficient views.
+        _bind_band_arrays(tables, {key: packed[span] for key, span in self._reduced.items()})
+        return tables
+
+
 def initialize_device(raw):
     """MPAS: mpas_atmphys_rrtmg_lwinit.F:44-1593; module_ra_rrtmg_lw.F:7987-10623.
 
@@ -2444,7 +2527,7 @@ def initialize_device(raw):
     # Force module compilation and retain owners for constant global views.
     _gpu_kernel('mpas_init_tables')
     module=_MODULES[(int(cp.cuda.Device().id), MAX_RADIATION_LAYERS)]
-    K={'band':{},'module':module}
+    K={'module':module}
     for name,size,integer in _STATIC_ARRAYS:
         address=module.get_global_var('mpas_static_'+name)
         if isinstance(address,tuple):
@@ -2473,12 +2556,6 @@ def initialize_device(raw):
         reduced[dest]=out
         if dest.endswith('/ka') or dest.endswith('/kb'):
             reduced[dest.rsplit('/',1)[0]+'/'+('absa' if dest.endswith('/ka') else 'absb')]=out
-    for band,names in _legacy.GPU_BAND_TABS.items():
-        arrays=[reduced[f'kg{band:02d}/{name}'] for name in names]
-        # Pointer addresses are launch metadata, not decoded weather fields.
-        pointers=cp.asarray(np.array([array.data.ptr for array in arrays],dtype=np.uint64))
-        K['band'][band]=(arrays,pointers)
-    K['bandptrs']=cp.asarray(np.array([K['band'][band][1].data.ptr for band in range(1,17)],dtype=np.uint64))
-    K['reduced']=reduced
+    _bind_band_arrays(K, reduced)
     K['ready']=cp.cuda.Event(disable_timing=True);K['ready'].record()
     return K

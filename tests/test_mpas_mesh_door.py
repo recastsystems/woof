@@ -968,3 +968,72 @@ def test_the_dry_run_still_prints_the_record_alone_on_either_arm():
         assert result.returncode == 0, f"{extra}: {result.stderr}"
         plan = json.loads(result.stdout)
         assert plan["dry_run"] is True, extra
+
+
+# ---------------------------------------------------------------------------
+# 12. geometry 2 (EXPERIMENTAL): a front door on `woof mesh`, and the default
+#     argument vector unchanged
+# ---------------------------------------------------------------------------
+
+def test_the_default_request_names_no_geometry(generate_argv):
+    """THE BREAKAGE: every registered mesh was built on geometry 1 with no
+    geometry word.  A door that started sending `--geometry 1` (or 2) by
+    default would change what a bare `woof mesh` sends; the default
+    argument vector stays the one it always was."""
+
+    calls = generate_argv()
+    assert "--geometry" not in calls[0] and "--ramp-onset" not in calls[0]
+    assert mpas_mesh.geometry_words() == []
+
+
+def test_asking_for_geometry_2_passes_both_words_through(generate_argv):
+    calls = generate_argv(geometry=mpas_mesh.geometry_words(2, 1.0))
+    argv = calls[0]
+    assert argv[argv.index("--geometry") + 1] == "2"
+    assert float(argv[argv.index("--ramp-onset") + 1]) == 1.0
+
+
+def test_a_ramp_onset_without_geometry_2_is_refused_by_name():
+    for geometry in (None, 1):
+        with pytest.raises(mpas_mesh.MeshRequestError) as caught:
+            mpas_mesh.geometry_words(geometry, 1.0)
+        assert "--ramp-onset belongs to --geometry 2" in str(caught.value)
+    with pytest.raises(mpas_mesh.MeshRequestError):
+        mpas_mesh.geometry_words(2, 7.0)
+    with pytest.raises(mpas_mesh.MeshRequestError):
+        mpas_mesh.geometry_words(3)
+
+
+def test_the_cli_offers_geometry_and_defaults_to_none():
+    parser = mpas_mesh.build_parser()
+    base = ["--out", "g.nc", "--background-km", "120", "--cells", "2562"]
+    args = parser.parse_args(base)
+    assert args.geometry is None and args.ramp_onset is None
+    args = parser.parse_args(base + ["--geometry", "2", "--ramp-onset", "1"])
+    assert args.geometry == 2 and args.ramp_onset == 1.0
+    with pytest.raises(SystemExit):
+        parser.parse_args(base + ["--geometry", "3"])
+
+
+@pytest.mark.skipif(_mesh_binary() is None,
+                    reason="rw_mpas_mesh is not built or staged here")
+def test_the_real_binary_plans_geometry_2_and_refuses_an_unknown_word(tmp_path):
+    """Run the exe.  The engine's generator used to keep any `--key value`
+    and read only the keys it knew, so `--geometry 2` was dropped and the
+    request planned and built on geometry 1.  It now plans geometry 2, and a
+    word it does not read is refused by name before any work."""
+
+    plan = mpas_mesh.plan(
+        spec=mpas_mesh.build_spec(background_km=480.0,
+                                  refine=["38.0,-92.0,1500,60,1080"]),
+        cells=20000, workdir=tmp_path,
+        geometry=mpas_mesh.geometry_words(2))
+    assert plan["dry_run"] is True
+    assert plan["geometry"] == 2
+    binary = _mesh_binary()
+    result = subprocess.run(
+        [str(binary), "--background-km", "480", "--cells", "162",
+         "--geometery", "2", "--dry-run"],
+        capture_output=True, text=True, errors="replace", timeout=120)
+    assert result.returncode != 0
+    assert "does not know the option --geometery" in result.stderr

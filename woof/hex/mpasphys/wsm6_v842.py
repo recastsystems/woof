@@ -3544,8 +3544,9 @@ def cuda_source(device_math_header: str, *, max_levels=MAX_LEVELS, corrections=(
     """
     if not isinstance(device_math_header, str) or not device_math_header.strip():
         raise RuntimeError("WSM6 requires the shared RKIND/glibc CUDA math header")
-    if isinstance(max_levels, bool) or not isinstance(max_levels, int) or not 2 <= max_levels <= MAX_LEVELS:
-        raise ValueError(f"WSM6 buffer capacity must be 2..{MAX_LEVELS} levels")
+    # 0.7.3: no upper bound; the per-thread storage follows the call's levels (it was 256, a capacity, not a failure)
+    if isinstance(max_levels, bool) or not isinstance(max_levels, int) or max_levels < 2:
+        raise ValueError("WSM6 buffer capacity must be at least 2 levels")
     # Native automatic arrays follow the call's level bounds. Reserving all
     # 256 levels for every thread made even a two-level launch run out of
     # memory on the actual RTX4090 replay. Only storage capacity changes;
@@ -4260,8 +4261,8 @@ def columns(volume, surface, radii, reflectivity, production, constants, *, dt,
     if len(volume.shape) != 3 or volume.shape[0] != 10:
         raise ValueError("volume must have ten components")
     _, nz, nc = volume.shape
-    if not 1 <= nz <= MAX_LEVELS:
-        raise ValueError(f"WSM6 column storage supports 1..{MAX_LEVELS} levels")
+    if nz < 1:   # 0.7.3: no 256-level cap; the storage follows nz
+        raise ValueError("WSM6 column storage needs at least 1 level")
     ns = nc if solve_cells is None else int(solve_cells)
     if not 0 <= ns <= nc:
         raise ValueError("solve_cells must exclude only trailing halo cells")
@@ -4344,8 +4345,8 @@ def step(fields: Mapping[str, Any], constants, *, dt_microp, dt_dyn,
     import cupy as cp
     import numpy as np
     nz, nc = fields["theta_m"].shape
-    if not 1 <= nz <= MAX_LEVELS or not 1 <= mp_top_level <= nz:
-        raise ValueError("MPAS column storage needs 1..256 levels and a valid mp_top_level")
+    if nz < 1 or not 1 <= mp_top_level <= nz:
+        raise ValueError("MPAS column storage needs at least 1 level and a valid mp_top_level")
     ns = int(solve_cells)
     if not 0 <= ns <= nc:
         raise ValueError("solve_cells must exclude only trailing halo cells")

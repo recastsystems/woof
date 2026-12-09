@@ -309,7 +309,8 @@ def test_the_fetch_hint_table_accepts_every_routed_source():
         fetch.validate_fetch_hints({"source": name}, source="experiment.toml")
 
 
-@pytest.mark.parametrize("spelling", ["nam", "hrrr-ak", "gdass"])
+# nam and hrrr-ak were the examples here until 3.0.10 gave both a route.
+@pytest.mark.parametrize("spelling", ["sref", "hiresw", "gdass"])
 def test_the_fetch_hint_table_refuses_an_unrouted_source_by_name(spelling):
     """An unrouted spelling is refused, and the refusal names it.
 

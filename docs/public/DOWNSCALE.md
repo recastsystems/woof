@@ -210,7 +210,7 @@ emits `nx = 60, ny = 48, dx = 12000.0`.
 `geog_root = "${GPUWM_CASE_DATA_ROOT}/WPS_GEOG"` into the config, which
 resolves to a path that may not hold your staged static data. This is a
 **workaround**, not a fix: the emitted default is not validated at emission
-time. `woof fetch-geog` stages the nine datasets (~16 GiB unpacked) if you
+time. `woof fetch-geog` stages the sixteen default datasets (~34 GB unpacked) if you
 do not have them.
 
 **Sizing on a 10 GiB card.** The grid-independent envelope is about

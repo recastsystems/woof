@@ -153,12 +153,12 @@ The header (`woof/ad/headers/ad_dual_rev.cuh`) also defines tape layout switches
 `AD_TAPE_WARP_STRIDE`, `AD_INLINE_PUSH`, `AD_NOINLINE_PUSH`) and says it builds with nvcc. Only the
 default layout, compiled by NVRTC, is tested; the switches and nvcc are not.
 
-Of the 342 kernel modules in this release, the generator in this tree, run with `--all` over the
-source the engine compiles for each, generates 225 and refuses 117, counted by the first refusal in
-each module: 103 for casting an active value to double (widening it to binary64), 2 for casting an
-active binary64 value to float, 8 for a `__shared__` array shared across threads, 4 for a warp
-shuffle on an active value. Of the 225, 146 compile as float32 tangent-linear and adjoint with the
-module's own NVRTC options (NVRTC 13.4, PTX for compute_120) and 79 do not. Compiling is not a check:
+Of the 342 kernel modules of 3.0.7 (this release has 354), the generator of that tree (25 Nov 2026),
+run with `--all` over the source the engine compiles for each, generated 225 and refused 117, counted
+by the first refusal in each module: 103 for casting an active value to double (widening it to
+binary64), 2 for casting an active binary64 value to float, 8 for a `__shared__` array shared across
+threads, 4 for a warp shuffle on an active value. Of the 225, 146 compiled as float32 tangent-linear
+and adjoint with the module's own NVRTC options (NVRTC 13.4, PTX for compute_120) and 79 did not. Compiling is not a check:
 a generated kernel is differentiated only as far as its own G1 to G4 show. The self-test's two kernels have them, and so
 do the 95 further kernels `woof.ad.reach` offers (see Reach); every other kernel is refused by name
 with its reason. The largest groups left are binary64 microphysics and land code that works in
@@ -206,10 +206,9 @@ Card architectures. The same generated file has been right on one architecture a
 another (above, `__restrict__`), so a check holds for the architectures it ran on. Every offered
 kernel in `REACH.json`, and each self-test kernel in `kernels/generated/MANIFEST.json`, names them in
 `proven_on` (today `sm_89`, a 24 GB card of compute capability 8.9, and `sm_120`, a 16 GB card of compute capability 12.0). `woof adjoint-test
---kernels` (and `--reach`) prints this card's architecture. The kernels are not checked on other
-architectures; there they run and a warning says so, once per run (`--allow-unproven-arch`, or
-`reach.load(..., allow_unproven_arch=True)` in Python, silences it). A pass there is that card's own proof,
-not a recorded one.
+--kernels` (and `--reach`) prints this card's architecture and runs every kernel; a kernel not
+measured on it gets one log line naming the measured architectures, and a pass is then that card's
+own proof, not a recorded one (since 3.0.11; `--allow-unproven-arch` is still accepted and changes nothing).
 
 Scope. Each check is of one kernel alone, at one point, on the inputs named. A derivative holds
 where the forward does not switch branch; nothing here says how a gradient through many calls of

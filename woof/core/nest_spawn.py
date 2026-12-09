@@ -278,10 +278,10 @@ class SpawnConfig:
         else:
             radius = (DEFAULT_CENTROID_RADIUS_KM if self.radius_km is None
                       else float(self.radius_km))
-            if not (RADIUS_KM_MIN <= radius <= RADIUS_KM_MAX):
+            if not (RADIUS_KM_MIN <= radius < RADIUS_KM_MAX):
                 raise ValueError(
                     f"spawn radius_km = {self.radius_km!r} is outside "
-                    f"{RADIUS_KM_MIN}-{RADIUS_KM_MAX} km. It is how far "
+                    f"a finite radius of at least {RADIUS_KM_MIN} km. It is how far "
                     "from the signal's extremum the centroid may draw -- "
                     "the size of the vortex, not of the parent. A tropical "
                     "cyclone's core is 20-100 km; the default is "

@@ -1,6 +1,6 @@
 {
  "profile": "rrfs-mpas-postcntrl-L60",
- "source": "NOAA-EMC/rrfs-workflow 570c81f fix/upp (rrfs_mpas_postcntrl_L60.xml, post_avblflds.xml, params_grib2_tbl_new; UPP 1296eeb); runtime set = postxconfig-NT_L60.txt",
+ "source": "NOAA-EMC/rrfs-workflow 570c81f: the RRFS v2 field list (rrfs_mpas_postcntrl_L60.xml, post_avblflds.xml, params_grib2_tbl_new, postxconfig-NT_L60.txt); identities per NCEP's GRIB2 tables",
  "files": {
   "prslev": "POSTPRS + POSTTWO",
   "natlev": "POSTNAT + POSTTWO",

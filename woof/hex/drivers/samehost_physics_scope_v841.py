@@ -47,7 +47,35 @@ _GROUPS = {
     # TEMPO with the first card's blob and work area (cudaErrorIllegalAddress at step 2), and two thread ranks
     # on one card shared one work area (hung after step 3). Rank processes never shared it.
     "tempo": ("woof.core.tempo", ("_runtime",), {"_RUNTIME": dict}),
+    # Grell-Freitas (gfl, the WRF transcription): one column workspace, one work-stealing column counter (zeroed
+    # before each launch) and one SAVE error flag per card, with no rank in the key; the lane packer keeps small
+    # pointer tables it may clear. THE BREAKAGE THIS PREVENTS (REFS region ensemble, arwen_mpas_column, 30,120
+    # cells, two resident members of one roster on an RTX 5090, 7 Dec 2026): the members' GF launches, each on its
+    # own stream, shared the workspace and the counter, and the group stopped on "cumulus rthcuten contains a
+    # non-finite value" (or a faulted kernel) while each member alone ran clean.
+    "gf_lanes": ("woof.core.gfl_873b414", ("_column_scratch", "_next_column", "_saved_fct_error"),
+                 {"_SCRATCH": dict, "_NEXT": dict}),
+    "gf_pack": ("woof.core.gfl", ("_device_table",), {"_TABLES": dict}),
 }
+
+#: Groups an older engine may not carry; the scope covers them where the engine has them.
+_OPTIONAL_GROUPS = frozenset({"gf_lanes", "gf_pack"})
+
+
+def _group_modules():
+    modules = {}
+    for name, (module_name, functions, initializers) in _GROUPS.items():
+        try:
+            module = importlib.import_module(module_name)
+        except ImportError:
+            if name in _OPTIONAL_GROUPS:
+                continue
+            raise
+        if name in _OPTIONAL_GROUPS and not (all(hasattr(module, f) for f in functions)
+                                             and all(hasattr(module, slot) for slot in initializers)):
+            continue
+        modules[name] = module
+    return modules
 
 
 #: Entrypoints wrapped by cuda_cache(maxsize=None) with neither stream
@@ -147,6 +175,8 @@ class _PhysicsResourceScope:
         self.aliases_restored = []
         self.dispatch_aliases = {}
         for name, (_module_name, functions, initializers) in _GROUPS.items():
+            if name in _OPTIONAL_GROUPS and name not in modules:
+                continue
             module = modules[name]
             originals = {function: getattr(module, function) for function in functions}
             for function, original in originals.items():
@@ -292,8 +322,7 @@ def scoped_physics_resources(*, modules=None):
     call. Unscoped calls retain the original process cache behavior.
     """
     if modules is None:
-        modules = {name: importlib.import_module(module_name)
-                   for name, (module_name, _functions, _initializers) in _GROUPS.items()}
+        modules = _group_modules()
     scope = _PhysicsResourceScope(modules)
     changes = []
     reverse = {}

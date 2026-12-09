@@ -1,0 +1,19 @@
+# Engine tests that run only beside woof hex: the engine's own battery skips them ("the hex package gate runs it",
+# or an importorskip of hexcore), so G0's pairing step (tools/battery/g0.sh) runs them from the paired engine
+# checkout with this tree's src first on the path, in the CuPy venv.  Node ids are relative to the engine root.
+#
+# THE BREAKAGE THIS PREVENTS: until 0.7.2 no gate ran these (3 Dec 2026 count: 5 tests at woof 3.0.9); an engine
+# change that broke the hex side of these contracts read green on both packages' gates.
+# Keep this list equal to the engine's hexcore-gated tests: `git grep -n 'importorskip("hexcore\|importorskip(.hexcore' tests`
+# in the engine checkout lists them.
+
+# the gfs_v17 adjoint's per-thread tape isolation and the TEMPO helper inlining (opt-in adjoint path, beside hex)
+tests/test_ad_gfs_v17_record_replay.py::test_surface_shared_tape_and_work_isolate_per_thread_default_stream
+tests/test_ad_gfs_v17_record_replay.py::test_tempo325_check_and_update_helpers_are_forceinline
+
+# the ocean PWP loader inventory includes hexcore's production header
+tests/test_hip_inventory_loaders.py::test_ocean_inventory_includes_production_pwp_header
+
+# the hex carrier's MYNN aerosol-mixing species rates and the RRFS v2 namelist option reaching the generation
+tests/test_mpas_mynn_aerosol_mixing.py::test_the_hex_carrier_admits_row_species_rates_and_refuses_others
+tests/test_mpas_mynn_aerosol_mixing.py::test_rrfs_v2s_namelist_aerosol_mixing_reaches_the_generation

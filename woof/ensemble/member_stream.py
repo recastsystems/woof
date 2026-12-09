@@ -21,6 +21,7 @@ _STREAM_LOCAL_RELEASERS = (
     ("woof.core.ruc_gpu", "release_ruc_stream_scratch"),
     ("woof.core.rrtmgp", "release_rrtmgp_stream_scratch"),
     ("woof.core.mynn_pbl_runtime", "release_mynn_stream_scratch"),
+    ("woof.core.gfl_873b414", "release_gfl_stream_scratch"),
 )
 
 

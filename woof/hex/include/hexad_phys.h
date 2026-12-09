@@ -29,6 +29,11 @@
 extern "C" {
 #endif
 
+/* Active F08 cloud-input shadow support. Older libraries lack this symbol. */
+uint32_t hexad_tempo_bl_abi(void);
+/* Zero the selected newly formed liquid radius tangents and cotangents on a training tape. */
+uint32_t hexad_cloud_onset_radius_abi(void);
+
 #define HEXAD_ABI_VERSION 2
 
 typedef struct hexad_session hexad_session;
@@ -92,7 +97,7 @@ const char* hexad_last_error(void);
 /* plan_dir: the sealed package (plan.json, reference.jsonl, recording/, catalog-a.json, adjoint/alloc-map.json).
  * kset_dir: kernels.json + cubins/.  bundle_dir: the scheme bundle (schemes.json).  manifest: hexad.operator-manifest/v1.
  * options_json (NULL for defaults): {"steps":18, "bstore":"/local/nvme/dir" (required), "boundary_ram_gib":G
- * (default half of MemAvailable), "context":"own"|"primary", "alloc_map_dir":..., "scale_table":...,
+ * (default half of MemAvailable), "context":"own"|"primary", "device":CUDA-visible ordinal (default 0), "alloc_map_dir":..., "scale_table":...,
  * "expect_manifest_sha256":"...", "check_every_pass":false,
  * "test_direction":{"direction":"field","stable_dir":true,"x_scale":1e-12,"y_scale":1e-20}} */
 hexad_session* hexad_open(const char* plan_dir, const char* kset_dir, const char* bundle_dir, const char* manifest,

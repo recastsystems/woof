@@ -28,7 +28,9 @@ def rank_api(monkeypatch):
     from tilestream.harness import halo_radius
     from tilestream.multigpu import plan_split
     from woof.core.adaptive_clock import acoustic_step_ceiling
-    def halo(cfg, *, max_map_factor=1.0):
+    def halo(cfg, *, max_map_factor=1.0, stage_exchange=True):
+        # The whole-step radius either way: this stand-in prices the door's arithmetic, not
+        # the stage seam (tests/test_stage_halo.py holds ranked_halo's stage radius).
         return halo_radius(replace(cfg, time_step_sound=acoustic_step_ceiling(cfg, max_map_factor))) + (
             max(cfg.spec_zone, cfg.relax_zone) if cfg.specified else 0)
     def specs(cfg, options, *, halo):
@@ -100,6 +102,36 @@ def test_experiment_table_and_restart_identity(exp):
     from woof.core.streaming import StreamingOptions
     with pytest.raises(DevicesRefused, match="two stores and two planners"):
         replace(split, tiles=StreamingOptions(mode="auto"))
+
+
+def test_les_prices_each_inactive_tendency_stack_once(exp):
+    from woof.core.preflight import physics_array_shapes
+
+    les = replace(exp.root.run, km_opt=2, bl_pbl_physics=0, cu_physics=0,
+                  shcu_physics=0, ra_lw_physics=4, ra_sw_physics=4)
+    shapes = physics_array_shapes(les)
+    for family in ("pbl_tendencies", "cumulus_tendencies"):
+        assert {key for key in shapes if key.startswith(f"{family}/")} == {
+            f"{family}/rv"}
+    assert shapes["tendencies/rtheta"] == (les.nz, les.ny, les.nx)
+
+    active = physics_array_shapes(replace(les, bl_pbl_physics=1))
+    assert "pbl_tendencies/rtheta" in active
+    assert "cumulus_tendencies/rtheta" in active
+
+
+def test_ranked_les_pool_bound_is_not_applied_on_one_card(exp):
+    from woof.core import preflight
+
+    les = replace(exp.root.run, km_opt=2, diff_opt=2, mix_isotropic=1,
+                  bl_pbl_physics=0, cu_physics=0, shcu_physics=0, isfflx=1,
+                  mp_physics=8, sf_sfclay_physics=91, sf_surface_physics=2,
+                  sf_lake_physics=0, sf_urban_physics=0, ra_lw_physics=4,
+                  ra_sw_physics=4, ra_rrtmg_variant="rte-rrtmgp")
+    experiment = replace(exp, domains=(replace(exp.root, run=les),))
+    assert preflight.rank_pool_residue_cap_bytes([les]) == 5 * preflight.GIB // 4
+    assert preflight.single_card_pool_residue_cap_bytes(experiment) is None
+    assert preflight.rank_pool_residue_cap_bytes([replace(les, km_opt=3)]) is None
 
 
 @pytest.mark.parametrize("name", ["aifs_single_demo.toml", "aigfs_hybrid_demo.toml"])
@@ -276,19 +308,80 @@ def test_rank_forcing_and_loader_prices_do_not_retain_the_host_series(exp, rank_
     assert priced.category_bytes("lbc") > 0
 
 
-def test_route_admission_calls(exp, tmp_path):
+def test_route_admission_calls(exp, tmp_path, monkeypatch):
+    import sys
     from woof.runtime import run_experiment
     from woof.offline_child import resolve_child_run_config
     from woof.runplan import streaming_decision, PlanError
     split = replace(exp, devices=DeviceOptions(count=2))
-    with pytest.raises(DevicesRefused, match="woof run"):
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(cuda=SimpleNamespace(
+        runtime=SimpleNamespace(getDeviceCount=lambda: 1))))
+    with pytest.raises(DevicesRefused, match=r"ids = \[0, 1\].*visible card count = 1"):
         run_experiment(split, None, tmp_path)
     with pytest.raises(PlanError, match="silent one-card run"):
         streaming_decision(split, chain="experiment")
+    # The offline child routes [devices] through the ranked road now
+    # (woof.offline_child.resolve_child_device_options); beside an
+    # enabled [tiles] it is refused by name, as on every route.
+    from woof.offline_child import (OfflineChildContractError,
+                                     resolve_child_device_options)
     path = tmp_path / "child.toml"
     path.write_text('[devices]\ncount = 2\n')
-    with pytest.raises(DevicesRefused, match="offline child and downscale"):
-        resolve_child_run_config(path)
+    assert resolve_child_device_options(path).count == 2
+    assert resolve_child_device_options(path, 3, log=lambda line: None).count == 3
+    from woof.core import streaming
+    with pytest.raises(OfflineChildContractError, match=r"\[tiles\]"):
+        resolve_child_device_options(
+            path, tiles=streaming.StreamingOptions(mode="on"))
+
+
+@pytest.mark.parametrize("tree", [False, True])
+@pytest.mark.parametrize("count", [1, 2])
+def test_run_enters_ranked_runtime_only_on_opt_in(exp, tree, count, tmp_path, monkeypatch):
+    import sys
+    from contextlib import nullcontext
+    from woof import runtime
+    from woof.core.devices_runtime import RuntimeRanks
+
+    exp = replace(_tree() if tree else exp, devices=DeviceOptions(count=count))
+    activated = []
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(cuda=SimpleNamespace(
+        runtime=SimpleNamespace(getDeviceCount=lambda: 2),
+        Device=lambda card: activated.append(card) or nullcontext())))
+
+    def run(actual, data, outdir, **kwargs):
+        assert actual is exp
+        if count == 1:
+            assert "ranks" not in kwargs
+            assert activated == []
+        else:
+            ranks = kwargs["ranks"]
+            assert isinstance(ranks, RuntimeRanks)
+            assert ranks.split_ids == ((1, 2) if tree else (1,))
+            assert activated == [0]
+        return SimpleNamespace()
+
+    monkeypatch.setattr(runtime, "_run_experiment", run)
+    monkeypatch.setattr(runtime, "_write_runtime_report", lambda *args, **kwargs: None)
+    runtime.run_experiment(exp, None, tmp_path)
+
+
+def test_run_supervisor_preserves_logical_rank_ids_and_locks_selected_cards():
+    from woof.supervisor import GPUIdentity, _ranked_device_lease
+
+    cards = tuple(GPUIdentity(f"GPU-card{index}", "card", "driver", index)
+                  for index in range(3))
+    options = DeviceOptions(count=2, ids=(2, 0))
+    visibility = "GPU-card1,GPU-card2,GPU-card0"
+    locked, mask = _ranked_device_lease(
+        options, cards, visibility=visibility, requested_uuid=None)
+    assert locked == (cards[0], cards[1])
+    assert mask == visibility
+    same_card = replace(options, ids=(1, 1))
+    locked, mask = _ranked_device_lease(
+        same_card, cards, visibility=visibility, requested_uuid=None)
+    assert locked == (cards[2],)
+    assert mask == visibility
 
 
 def test_forecast_flag_reaches_forecast_only():
@@ -346,6 +439,11 @@ def test_memory_gate_and_check_declared_cards(rank_api, declared_two_card_probe,
     output = capsys.readouterr().out
     assert "go: [devices] 2 slabs" in output
     assert "card 0: ADMITTED" in output and "card 1: ADMITTED" in output
+    tight = go_cli.memory_gate({"config": path}, vram_gib=48)
+    assert tight["refuse"]
+    assert "card 0: REFUSED" in tight["verdict"]
+    assert "largest term: resident" in tight["verdict"]
+    assert "needs 2 cards" in tight["fit_advice"]
 
 
 def test_devices_table_relay_preserves_ids():
@@ -659,12 +757,22 @@ def test_boundary_frame_and_host_budget_refusals(exp, rank_api):
     assert gate["refuse"] and "host: REFUSED" in gate["verdict"]
 
 
-def test_downscale_refuses_before_output_reservation(tmp_path):
+def test_downscale_refuses_a_split_beside_tiles_before_output_reservation(tmp_path):
     from woof.downscale import _downscale_main
+    from woof.offline_child import OfflineChildContractError
     path = tmp_path / "child.toml"
-    path.write_text('[devices]\ncount = 2\n')
-    with pytest.raises(DevicesRefused, match="woof downscale.*silent one-card run"):
-        _downscale_main(SimpleNamespace(child_config=path), None, [])
+    path.write_text('[devices]\ncount = 2\n\n[tiles]\nmode = "on"\n')
+    with pytest.raises(OfflineChildContractError, match=r"\[devices\].*\[tiles\]"):
+        _downscale_main(SimpleNamespace(child_config=path, devices=None), None, [])
+
+
+def test_downscale_devices_flag_is_an_opt_in_door():
+    import argparse
+    from woof.downscale import register_cli
+    root = argparse.ArgumentParser()
+    register_cli(root.add_subparsers(dest="command"))
+    assert root.parse_args(["downscale", "parent", "--out", "o", "--devices", "2"]).devices == 2
+    assert root.parse_args(["downscale", "parent", "--out", "o"]).devices is None
 
 
 def test_default_public_snapshot_omits_new_control(exp):
@@ -750,6 +858,33 @@ def test_tree_runner_reads_the_split_beside_the_bound_config():
     assert args.devices == 2
 
 
+def test_ranked_time_spawn_requires_explicit_grid_and_resident_parent(monkeypatch):
+    from woof.core.devices import SPLIT_BIRTH_ENV, validate_tree_devices
+    monkeypatch.setenv(SPLIT_BIRTH_ENV, "1")
+    from woof.core.nest_spawn import SpawnConfig
+    from woof.experiment import active_experiment
+
+    tree = _tree()
+    root, nest = tree.domains
+    nest = replace(nest, spawn=SpawnConfig(trigger="time", at_s=600.0),
+                   run=replace(nest.run, mp_physics=root.run.mp_physics))
+    tree = replace(tree, domains=(root, nest), feedback=0)
+    explicit = DeviceOptions(count=2, domains=(2,))
+    split_tree = replace(tree, devices=explicit)
+    assert validate_tree_devices(split_tree) == (2,)
+    assert not active_experiment(split_tree).devices.enabled
+    activated = active_experiment(
+        split_tree, {2: (nest.i_parent_start, nest.j_parent_start)},
+        birth_times={2: 600.0})
+    assert validate_tree_devices(activated) == (2,)
+
+    with pytest.raises(DevicesRefused, match="d02.*explicit selection"):
+        validate_tree_devices(replace(tree, devices=DeviceOptions(count=2)))
+    both = replace(explicit, domains=(1, 2))
+    with pytest.raises(DevicesRefused, match="d02.*resident parent d01"):
+        validate_tree_devices(replace(tree, devices=both))
+
+
 def test_check_devices_flag_prices_every_card(rank_api, tmp_path, monkeypatch, capsys):
     """``woof check CONFIG --devices N`` reports the per-card envelope.
 
@@ -764,6 +899,13 @@ def test_check_devices_flag_prices_every_card(rank_api, tmp_path, monkeypatch, c
     path = tmp_path / "one.toml"
     path.write_text((ROOT / "tests" / "fixtures" / "devices_hrrr_grid_admission.toml").read_text())
     parser = cli.build_parser()
+    one = parser.parse_args(["check", str(path), "--budget-gib", "96",
+                             "--vram-gib", "96", "--devices", "1"])
+    assert pf.check_main(one) == 1
+    output = capsys.readouterr().out
+    assert "card 0: OVER BUDGET: forecast peak" in output
+    assert "fits on 2 cards: --devices 2" in output
+
     args = parser.parse_args(["check", str(path), "--budget-gib", "96",
                               "--vram-gib", "96", "--devices", "2"])
     assert pf.check_main(args) == 0
@@ -813,6 +955,7 @@ def test_a_split_tree_is_priced_per_card_by_one_function(rank_api):
     estimate = estimate_devices_tree(both)
     assert estimate["split_grid_ids"] == [1, 2]
     rows = {row["card"]: row for row in estimate["cards"]}
+    floors = {card: [] for card in rows}
     host = 0
     for dc in tree.domains:
         alone = estimate_devices(replace(tree, domains=(tree_grid_as_root(dc),),
@@ -820,8 +963,13 @@ def test_a_split_tree_is_priced_per_card_by_one_function(rank_api):
         host += alone["host_bytes"]
         for row in alone["cards"]:
             assert rows[row["card"]]["grids"][int(dc.grid_id)] == row["total_bytes"]
+            floors[row["card"]].append(row["context_and_stack_bytes"])
     assert estimate["host_bytes"] == host
-    assert all(row["total_bytes"] == sum(row["grids"].values()) for row in estimate["cards"])
+    for card, row in rows.items():
+        credit = sum(floors[card]) - max(floors[card])
+        assert credit > 0
+        assert row["shared_context_and_stack_credit_bytes"] == credit
+        assert row["total_bytes"] == sum(row["grids"].values()) - credit
     nest = estimate_devices_tree(
         replace(tree, devices=DeviceOptions(count=2, ids=(0, 1), domains=(2,))))
     rows = {row["card"]: row for row in nest["cards"]}
@@ -830,6 +978,7 @@ def test_a_split_tree_is_priced_per_card_by_one_function(rank_api):
     gate = devices_gate(nest, budgets={0: 96 * GIB, 1: 96 * GIB}, host_budget=None)
     assert not gate["refuse"]
     assert "card 0: ADMITTED: d01 " in gate["verdict"] and "+ d02 " in gate["verdict"]
+    assert "- shared context and stack " in gate["verdict"]
     tight = devices_gate(nest, budgets={0: 1, 1: 96 * GIB}, host_budget=None)
     assert tight["refuse"] and "card 0: REFUSED" in tight["verdict"]
     with pytest.raises(DevicesRefused, match="resident grid"):
@@ -1082,9 +1231,27 @@ def test_checkpoint_echo_keeps_mosaic_and_diffusion_semantics(exp, diff, mix, mo
     assert asdict(cfg)["mosaic_cat"] == 3
 
 
-@pytest.mark.parametrize("selector,reason", [
-    ("sf_surface_mosaic", "LANDUSEF"), ("slope_rad", "shadow"),
-])
+@pytest.mark.parametrize("door", ["source", "tree", "ranked"])
+def test_split_accepts_noah_mosaic(exp, rank_api, door):
+    """Noah mosaic splits: the rank factory builds each slab's land-use tiles
+    with the initialization door's builder (woof.core.streaming.
+    _attach_tile_noah_mosaic), so no split door refuses it any more."""
+    from woof.core import streaming
+    from woof.core.devices import validate_tree_devices
+
+    cfg = replace(exp.root.run, sf_surface_mosaic=1, mosaic_cat=3)
+    domain = replace(exp.root, run=cfg)
+    options = DeviceOptions(count=2, ids=(0, 0))
+    requested = SimpleNamespace(domains=(domain,), root=domain, devices=options)
+    if door == "source":
+        replace(exp, domains=(domain,), devices=options)
+    elif door == "tree":
+        validate_tree_devices(requested)
+    else:
+        streaming.ranked_decision(cfg, requested.devices)
+
+
+@pytest.mark.parametrize("selector,reason", [("slope_rad", "shadow")])
 @pytest.mark.parametrize("door", ["source", "tree", "price", "ranked"])
 def test_split_refuses_physics_without_its_domain_setup(exp, rank_api, selector, reason, door):
     """Every split door must refuse before building a partial physics state."""
@@ -1161,7 +1328,7 @@ def test_split_check_without_a_card_budget_fails_closed(rank_api, monkeypatch, c
     assert "--free-gib" in captured.err or "--budget-gib" in captured.err
 
 
-@pytest.mark.parametrize("selector", ["sf_surface_mosaic", "slope_rad"])
+@pytest.mark.parametrize("selector", ["slope_rad"])
 def test_ranked_constructor_refuses_unbuilt_physics_before_cuda_import(exp, monkeypatch, selector):
     import sys
     from tilestream.ranks import RankedRun
@@ -1183,7 +1350,7 @@ def test_a_split_tree_that_does_not_fit_is_refused_by_name(rank_api, monkeypatch
     ``NameError: name 'DevicesRefused' is not defined`` instead of the
     refusal that says which card is over (shipped in 2.8.7; found by
     tests/test_no_undefined_names.py).  Runs the real pricing with a
-    stand-in CUDA runtime whose cards hold 1 GiB each.
+    stand-in CUDA runtime whose 12 GiB cards have 1 GiB free each.
     """
     import sys
     from woof.core import device_probe, preflight
@@ -1196,14 +1363,16 @@ def test_a_split_tree_that_does_not_fit_is_refused_by_name(rank_api, monkeypatch
         def __enter__(self): return self
         def __exit__(self, *args): return False
     runtime = SimpleNamespace(is_hip=False, getDeviceCount=lambda: 2,
-                              memGetInfo=lambda: (1 * GIB, 2 * GIB))
+                              memGetInfo=lambda: (1 * GIB, 12 * GIB))
     monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(
         cuda=SimpleNamespace(Device=Device, runtime=runtime)))
     monkeypatch.setattr(device_probe, "cuda_device_identity", lambda dev: None)
     monkeypatch.setattr(preflight, "host_available_bytes", lambda: 512 * GIB)
     monkeypatch.delenv(MEMORY_GATE_OVERRIDE_ENV, raising=False)
     tree = replace(_tree(), devices=DeviceOptions(count=2, ids=(0, 1)))
-    with pytest.raises(DevicesRefused, match=r"card 0: REFUSED"):
+    with pytest.raises(DevicesRefused, match=r"card 0: REFUSED") as caught:
         _admit_devices_tree(tree, (1, 2), forcing_intervals=None,
                             forcing_interval_seconds=3600.0, source=None)
+    assert "largest term: d" in str(caught.value)
+    assert "needs 2 cards" in str(caught.value)
     assert "split on cards [0, 1]" in capsys.readouterr().out

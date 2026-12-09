@@ -181,6 +181,7 @@ from typing import Any, Mapping
 
 import numpy as np
 
+from woof.core.lake import LAKE_HISTORY as _LAKE_HISTORY
 from woof.state_serialization_contract import STATE_SETUP_ARRAYS
 
 from tilestream import physics_inventory as physinv
@@ -249,10 +250,22 @@ _DERIVED_RULES = {
     # 'OCEAN_SST_CHANGE']) (full-CONUS HRRR 48 h on 2026-10-21).
     "OCEAN_SST": "fields/ocean_sst where xland > 1.5 and lakemask < 0.5, else NaN",
     "OCEAN_SST_CHANGE": "fields/ocean_sst_change where xland > 1.5 and lakemask < 0.5, else NaN",
+    # The lake columns' history rows (sf_lake_physics = 1) are reductions of
+    # the lake carriers, built fresh at each frame by
+    # woof.core.lake.lake_history_fields, so no carrier identity can match
+    # them either.  Named breakage: every [devices] split of a lake domain,
+    # the wheel's own HRRR recipe included, refused its first frame with
+    # ShortFrameRefused(['LAKE_ICEFRAC', ..., 'SNOWDP2D']) from 3.0.8, when
+    # the rows joined the resident history, to 3.0.14.
+    **{name: "woof.core.lake.lake_history_fields over fields/lake_columns, "
+             "fields/lake_static and fields/lakemask"
+       for name in _LAKE_HISTORY},
 }
 
 _OCEAN_DIAGNOSTIC_ROWS = {"OCEAN_SST": "fields/ocean_sst",
                           "OCEAN_SST_CHANGE": "fields/ocean_sst_change"}
+
+_LAKE_HISTORY_ROWS = tuple(_LAKE_HISTORY)
 
 #: WRF history rows woof emits UNCONDITIONALLY and fills with exact zeros
 #: when the producing scheme is absent.  ``RAINSH`` is always in this set --
@@ -907,6 +920,9 @@ class StoreFrame:
                 "bit-identical, since every one of these rows is REBUILT "
                 "and nothing reads it back.")
         self._statics = setup.output_statics(self.nz, self.ny, self.nx)
+        # Host copies of a DEVICE store's members, one per member, allocated
+        # on first use and refreshed every frame (see _host_members).
+        self._host_copies: dict[str, np.ndarray] = {}
         self._thb = np.asarray(setup.thb)
         self._pb = np.asarray(setup.pb)
         self._phb = np.asarray(setup.phb)
@@ -940,14 +956,19 @@ class StoreFrame:
                        "PSFC": ("state/php", "state/p"),
                        "FS_GEN_IDMAX": ("fire/spotting.control",),
                        **{row: (key, "fields/xland", "fields/lakemask")
-                          for row, key in _OCEAN_DIAGNOSTIC_ROWS.items()}}
+                          for row, key in _OCEAN_DIAGNOSTIC_ROWS.items()},
+                       **{row: ("fields/lake_columns", "fields/lake_static",
+                                "fields/lakemask")
+                          for row in _LAKE_HISTORY_ROWS}}
 
-    def store_keys(self) -> tuple[str, ...]:
+    def store_keys(self, *, temperature_snapshot=False) -> tuple[str, ...]:
         """Every store member :meth:`fields` reads, in frame order."""
         keys = []
         for name in self.plan.order:
             kind = self.plan.source[name]
-            if kind == SOURCE_CARRIER:
+            if name == "T" and temperature_snapshot:
+                keys.append("scratch/wrf_history_t")
+            elif kind == SOURCE_CARRIER:
                 keys.append(self.plan.origin[name])
             elif kind == SOURCE_DERIVED:
                 # An optional input (the lake mask) a run does not hold is not read.
@@ -964,8 +985,56 @@ class StoreFrame:
                    if self.plan.source[n] != SOURCE_DRIVER_DIAGNOSTIC
                    and n in self.plan.shape)
 
-    def _carrier(self, name):
-        array = self._store[self.plan.origin[name]]
+    def _host_members(self, keys):
+        """The store members ``keys`` as host arrays: the frame's own inputs.
+
+        A ``[tiles] store = "host"`` store is returned as it is, so its frame
+        stays zero-copy views of the pinned pages.  A ``store = "device"``
+        store is the resident state's own device arrays
+        (``woof.core.streaming.attach``), while the base state and the
+        output statics this class combines with them come from the host
+        ``DomainSetup``.  Mixing the two in one host ufunc stopped every such
+        run at its first history frame (``np.add(thb, thp)``:
+        ``TypeError: Unsupported type <class 'numpy.ndarray'>``), and the
+        same mix sits in ``P`` (``pb``), ``PSFC`` (``phb``), the dry ``T``
+        (``qv``), the ocean rows and the firebrand control row.  So each
+        device member is copied into a host buffer allocated once, after
+        the card has finished every stream, and the frame is assembled from
+        those copies by the very host arithmetic the pinned store takes:
+        the same input bytes, so the same frame bytes.
+        """
+        store = self._store
+        present = [key for key in keys if key in store]
+        if all(isinstance(store[key], np.ndarray) for key in present):
+            return store
+        from tilestream.gather import is_device_array, pinned_empty
+
+        members = {}
+        finished = set()
+        for key in present:
+            source = store[key]
+            if not is_device_array(source):
+                members[key] = np.asarray(source)
+                continue
+            host = self._host_copies.get(key)
+            if (host is None or host.shape != tuple(source.shape)
+                    or host.dtype != source.dtype):
+                host = self._host_copies[key] = pinned_empty(source.shape, source.dtype)
+            with source.device:
+                if source.device.id not in finished:
+                    source.device.synchronize()
+                    finished.add(source.device.id)
+                source.get(out=host)
+            members[key] = host
+        return members
+
+    def host_member(self, key) -> np.ndarray:
+        """One store member as a host array (a host store's own, no copy)."""
+        return self._host_members((key,))[key]
+
+    def _carrier(self, name, store=None):
+        store = self._store if store is None else store
+        array = store[self.plan.origin[name]]
         if name in self.plan.row:
             array = array[self.plan.row[name]]
         from woof.io.sfire_schema import SFIRE_FINE_FIELDS, SFIRE_SPOTTING_COARSE_FIELDS
@@ -979,7 +1048,7 @@ class StoreFrame:
         np.copyto(dst, array)
         return dst
 
-    def fields(self) -> dict[str, np.ndarray]:
+    def fields(self, *, temperature_snapshot=False) -> dict[str, np.ndarray]:
         """The frame, in the device frame's field order.
 
         MUST be called at a sweep boundary.  ``run_tiled``'s ring mode has
@@ -989,12 +1058,16 @@ class StoreFrame:
         caller owns the discipline.
         """
         plan = self.plan
-        store = self._store
+        store = self._host_members(
+            self.store_keys(temperature_snapshot=temperature_snapshot))
         out: dict[str, np.ndarray] = {}
+        lake_rows = None
         for name in plan.order:
             kind = plan.source[name]
-            if kind == SOURCE_CARRIER:
-                out[name] = self._carrier(name)
+            if name == "T" and temperature_snapshot:
+                out[name] = store["scratch/wrf_history_t"]
+            elif kind == SOURCE_CARRIER:
+                out[name] = self._carrier(name, store)
             elif kind == SOURCE_SETUP:
                 out[name] = self._statics[name]
             elif kind == SOURCE_ZERO:
@@ -1052,6 +1125,19 @@ class StoreFrame:
                               else store["fields/ocean_sst_change"])
                     np.copyto(dst, source, where=wet)
                     out[name] = dst
+                elif name in _LAKE_HISTORY_ROWS:
+                    # lake_history_fields' own rule, on the host copy, in
+                    # the resident frame's order of float32 additions
+                    # (woof.core.lake.layer_sum), once for all seven rows.
+                    if lake_rows is None:
+                        from woof.core.lake import lake_history_fields
+                        lake_rows = lake_history_fields(
+                            {"lake_columns": np.asarray(store["fields/lake_columns"]),
+                             "lake_static": np.asarray(store["fields/lake_static"]),
+                             "lakemask": np.asarray(store["fields/lakemask"])},
+                            xp=np)
+                    np.copyto(self._dst[name], lake_rows[name])
+                    out[name] = self._dst[name]
                 else:                                  # unreachable by _DERIVED_RULES
                     raise KeyError(f"no host rule for derived field {name}")
             else:
@@ -1087,9 +1173,10 @@ class DeferredStoreFrame:
 
     deferred = True
 
-    def __init__(self, frame: StoreFrame, wait):
+    def __init__(self, frame: StoreFrame, wait, *, temperature_snapshot=False):
         self._frame = frame
         self._wait = wait
+        self._temperature_snapshot = temperature_snapshot
         self.names = tuple(n for n in frame.plan.order
                            if frame.plan.source[n] != SOURCE_DRIVER_DIAGNOSTIC)
         self.nbytes = frame.nbytes()
@@ -1102,6 +1189,8 @@ class DeferredStoreFrame:
         waited = self._wait()
         #: Seconds the writer thread waited for this frame's D2H download.
         self.wait_seconds = waited if isinstance(waited, (int, float)) else None
+        if self._temperature_snapshot:
+            return self._frame.fields(temperature_snapshot=True)
         return self._frame.fields()
 
 

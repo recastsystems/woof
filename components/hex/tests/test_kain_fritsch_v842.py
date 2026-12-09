@@ -59,11 +59,11 @@ def test_install_packet_loads_and_binds_only_where_warm_rain_is_unread():
     import pytest
     arguments = kf.load_native_arguments(kf.install_packet(), None)
     assert int(arguments['warm_rain_word']) == 0 and arguments['warm_rain'] == kf.INSTALL_WARM_RAIN
-    kf.check_warm_rain(arguments, np.int32(1))
-    with pytest.raises(RuntimeError, match='no cloud ice'):
-        kf.check_warm_rain(arguments, np.int32(0))
+    assert kf.check_warm_rain(arguments, np.int32(1)) == 0
+    # 0.7.3: no cloud ice runs with warm_rain = .true. (it was refused)
+    assert kf.check_warm_rain(arguments, np.int32(0)) == 1
     measured = kf.load_native_arguments({'warm_rain_word': 32765, 'witness_sha256': 'a' * 64}, None)
-    kf.check_warm_rain(measured, np.int32(0))
+    assert kf.check_warm_rain(measured, np.int32(0)) == 32765
     with pytest.raises(ValueError, match='install_packet'):
         kf.load_native_arguments(kf.install_packet() | {'warm_rain_word': 1}, None)
 

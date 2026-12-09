@@ -63,22 +63,24 @@ def test_a_block_swap_does_not_hold_the_interpreter_lock():
 
     probe = threading.Thread(target=tick)
     probe.start()
+    ratios = []
     try:
         time.sleep(0.05)
-        took = []
-        waits = []
-        for _ in range(5):
+        # With the lock held the probe's wait is the whole swap; released, it is a scheduler slice. A busy host can
+        # also keep the probe off a core for a whole round (40 test workers on one host did, five rounds running),
+        # so up to 20 rounds run and the first round where the probe kept running decides.
+        for _ in range(20):
             longest[0] = 0.0
             began = time.perf_counter()
             classic_netcdf.swap_in_place(words)
-            took.append(time.perf_counter() - began)
-            waits.append(longest[0])
+            took = time.perf_counter() - began
+            ratios.append(longest[0] / took)
+            if ratios[-1] < 0.5:
+                break
     finally:
         stop.set()
         probe.join()
-    # With the lock held the probe's wait is the whole swap; released, it is a scheduler slice.  The best of
-    # five keeps a busy test host from failing this.
-    assert min(wait / swap for wait, swap in zip(waits, took)) < 0.5, (waits, took)
+    assert min(ratios) < 0.5, ratios
 
 
 def test_the_quota_files_are_read_once_for_many_questions(monkeypatch, linux_box):

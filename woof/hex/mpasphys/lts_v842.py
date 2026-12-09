@@ -1173,8 +1173,9 @@ def admission_refusal(arguments, layout, config, moving=None) -> str | None:
     # Retired 2026-10-25 (hex 0.4.6, MPAS physics the hex default): several cards run the classes cut into blocks
     # (run_lts_classes with --samehost-devices; woof.hex.cuda_fullstep_lts_multi drives one MPAS block per card).
     if getattr(config, 'table_key', 'mpasphys_v842') != 'mpasphys_v842':
-        return ('active local time stepping on the MPAS suite route covers the MPAS-A v8.4.2 dycore row: a forked '
-                'dycore (RRFS) steps a different driver whose halo seams the class coordinator has not been checked on')
+        # 0.7.3: one line, not a refusal ("not checked" names no breakage); local time stepping is opt-in.
+        print(f'woof hex: active local time stepping on the {getattr(config, "table_key", "?")} dycore row: the class '
+              'coordinator was measured on the MPAS-A v8.4.2 row only; running (experimental)', flush=True)
     if getattr(arguments, 'lbc_dir', None) or layout.dimensions.get('nCells') != layout.dimensions.get('nCellsSolve'):
         return ('active local time stepping on the MPAS suite route runs global and closed variable meshes: a '
                 'limited-area mesh needs the regional garbage column replicated in every class and the boundary '

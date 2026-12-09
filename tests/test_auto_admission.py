@@ -127,7 +127,16 @@ def test_context_is_finite_and_not_traversed_by_public_identity():
 
 
 def test_tree_just_over_budget_keeps_the_earlier_resident_preference():
-    exp = _tree()
+    # 3.0.10 (the nest residue): the tree's nest term is the
+    # smaller of 5% of the estimate per nest and 16% of the share held
+    # outside the largest domain.  The 64x64 child of _tree() holds 1.7% of
+    # the residency, so the whole tree now prices 23.21 GiB where 3.0.8
+    # priced 24.16, and on a card just under it no mixed road is cheaper
+    # than the whole tree: streaming that child saves less than it costs.
+    # A child that holds 8% (193x193) still has one, which is what this
+    # test is about; test_the_nest_residue_never_streams_what_the_per_nest_price_kept
+    # holds the default to 3.0.8's choices card by card.
+    exp = _tree(child_n=193)
     estimate = _windows_estimate(exp)
     machine = ap.Machine(estimate.peak_envelope_bytes + pf.EXTERNAL_MARGIN_BYTES - 1,
                          256 * GIB)
@@ -410,3 +419,55 @@ def test_tree_public_dispatch_preserves_cold_machine_and_domain_options(tmp_path
     import json
     report = json.loads((tmp_path / "tree" / "report.json").read_text())
     assert report["status"] == "PASS" and report["domain_count"] == 2
+
+
+def test_the_nest_residue_never_streams_what_the_per_nest_price_kept():
+    """3.0.8's resident choice stays: on every card, priced both ways.
+
+    The nest residue only ever lowers the whole tree's price (it is the
+    smaller of two terms), and a root kept alone or beside a streamed child
+    carries no nest term, so no card can see a domain stream, or the tree be
+    refused, where 3.0.8's per-nest price kept it resident.  Swept in
+    0.05 GiB steps from 2 GiB under the new price to 2 GiB over the old one,
+    on the 64x64-child tree (read at the 3.0.10 fold: 3.0.8 price 24.16 GiB,
+    nest residue 23.21; between them the residue keeps the whole tree where
+    3.0.8 streamed a domain).
+    """
+    exp = _tree()
+    nodes = st._config_tree_nodes(exp.domains)
+
+    def roads(free_bytes, per_nest_only):
+        keep = pf.ENVELOPE_NEST_RESIDUE_FRACTION
+        if per_nest_only:
+            pf.ENVELOPE_NEST_RESIDUE_FRACTION = 1e9  # the per-nest term always binds
+        try:
+            estimate = _windows_estimate(exp)
+            rows = {}
+            try:
+                st.decide_tree(nodes, exp.tiles,
+                               machine=ap.Machine(free_bytes, 256 * GIB),
+                               decisions=rows, resident_estimate=estimate)
+            except st.StreamingRefused:
+                return None, estimate.peak_envelope_bytes
+            return ([bool(rows[k].stream) for k in sorted(rows)],
+                    estimate.peak_envelope_bytes)
+        finally:
+            pf.ENVELOPE_NEST_RESIDUE_FRACTION = keep
+
+    _, old_price = roads(64 * GIB, True)
+    _, new_price = roads(64 * GIB, False)
+    assert new_price < old_price
+    gained = 0
+    start = new_price - 2 * GIB + pf.EXTERNAL_MARGIN_BYTES
+    steps = int((old_price - new_price + 4 * GIB) / (GIB // 20)) + 1
+    for step in range(steps):
+        free = int(start + step * (GIB // 20))
+        old, _ = roads(free, True)
+        new, _ = roads(free, False)
+        if old is None:
+            continue
+        assert new is not None, f"{free / GIB:.2f} GiB: refused, 3.0.8 ran it"
+        assert not any(n and not o for o, n in zip(old, new)), (
+            f"{free / GIB:.2f} GiB: 3.0.8 {old}, now {new}")
+        gained += old != new
+    assert gained  # the band where the whole tree now stays resident

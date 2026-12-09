@@ -154,7 +154,8 @@ def test_the_land_state_machinery_the_lift_claims_really_exists():
     source = Path(runtime.__file__).read_text(encoding="utf-8")
     assert "spawn_land_state_from_parent(" in source
     assert "rebuild_child_driver_from_land_state(" in source
-    preparer = runtime.RealSpawnChildPreparer.__call__
+    assert "_prepare" in runtime.RealSpawnChildPreparer.__call__.__code__.co_names
+    preparer = runtime.RealSpawnChildPreparer._prepare
     assert "spawn_land_state_from_parent" in preparer.__code__.co_names
     # The duck-typed receipt seam the runner reads (relocation's idiom).
     assert "last_receipt" in runtime.RealSpawnChildPreparer.__init__.__code__ \

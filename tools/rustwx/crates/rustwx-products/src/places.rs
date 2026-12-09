@@ -628,7 +628,11 @@ pub fn apply_place_label_overlay(
     grid_lon_deg: &[f32],
     projection: Option<&GridProjection>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    if request.projected_domain.is_none() {
+    // A Cartesian model plane has no places: its "degrees" are kilometres,
+    // and a city projected onto it would be a made-up place on the map.
+    let plane = rustwx_core::is_cartesian_projection(projection)
+        || request.resolved_projection.is_some_and(|resolved| resolved.is_cartesian());
+    if plane || request.projected_domain.is_none() {
         return Ok(());
     }
 

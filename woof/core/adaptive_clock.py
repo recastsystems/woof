@@ -146,8 +146,9 @@ def wrf_num_sound_steps(dt: float, dx: float, dy: float,
     Upstream's own comment: "gives 4 for 6*dx and 6 for 10*dx, and returns
     even numbers only".
     """
+    from woof.core.storm_scale_fast import sound_speed_override
     spacing = min(dx, dy) / max(max_msft, 1.0e-6)
-    return max(2 * (int(300.0 * dt / spacing - 0.01) + 1), 4)
+    return max(2 * (int(sound_speed_override() * dt / spacing - 0.01) + 1), 4)
 
 
 def sound_steps_floor(run) -> int:
@@ -504,11 +505,24 @@ class AdaptiveClockDriver:
             saved_baseline = (Fraction(int(resumed["last_dt_num"]),
                                        int(resumed["last_dt_den"]))
                               if resumed else None)
+            from woof.core.storm_scale_fast import (
+                IEVA_LONG_STEP_ENV,
+                ieva_long_step_enabled,
+                max_dt_override,
+                max_inc_pct_override,
+                refuse_if_nested,
+                target_cfl_override,
+                target_hcfl_override,
+            )
+            if ieva_long_step_enabled() and (len(self.order) > 1 or bool(getattr(run, "nested", False))):
+                refuse_if_nested(IEVA_LONG_STEP_ENV, context="nested trees")
+            max_dt = max_dt_override(max_dt)
             if resumed:
                 start = min(start, max_dt)
             ctl = AdaptiveTimestepController(
-                target_cfl=run.target_cfl, target_hcfl=run.target_hcfl,
-                max_step_increase_pct=run.max_step_increase_pct,
+                target_cfl=target_cfl_override(run.target_cfl),
+                target_hcfl=target_hcfl_override(run.target_hcfl),
+                max_step_increase_pct=max_inc_pct_override(run.max_step_increase_pct),
                 starting_dt=start, min_dt=min_dt, max_dt=max_dt)
             if resumed:
                 if resumed.get("radiation_seen") is not None:
@@ -774,6 +788,9 @@ class AdaptiveClockDriver:
 
             self._apply(node, clock, dt, baseline=ctl.last_dt)
             self._last_applied[gid] = dt
+            from woof.core.storm_scale_fast import log_step as _ls_log_step
+            _ls_log_step(period, gid, float(dt), float(proposed), vert, horiz,
+                         int(node.cfg.run.time_step_sound))
             if _TRACE:
                 print(f"ADT p{period:04d} d{gid:02d} cfl_v={vert:.4f} "
                       f"cfl_h={horiz:.4f} dt={float(dt):.4f} "

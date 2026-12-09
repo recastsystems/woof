@@ -276,6 +276,12 @@ impl Fetcher {
         Self::around(client)
     }
 
+    /// The download client, for transports outside this module that must
+    /// keep its retries, stall limits and host pacing (resume.rs).
+    pub(crate) fn client(&self) -> &DownloadClient {
+        &self.client
+    }
+
     /// Maximum selected range width, after object size and host policy.
     pub fn streams_used(&self) -> usize {
         self.streams_used.load(Ordering::Relaxed)

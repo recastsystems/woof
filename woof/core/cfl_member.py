@@ -8,7 +8,8 @@ import os
 
 
 CFL_BANK_NAMES = ("_WRF_CFL_STAT", "_WRF_CFL_LABEL", "_WRF_CFL_LAST",
-                  "_WRF_CFL_CALLS", "_WRF_CFL_DOMAIN_STEP", "_WRF_CFL_EVENTS")
+                  "_WRF_CFL_CALLS", "_WRF_CFL_DOMAIN_STEP", "_WRF_CFL_EVENTS",
+                  "_WRF_CFL_STREAMS", "_WRF_CFL_PINNED", "_WRF_CFL_PENDING")
 
 
 def _probe_enabled():

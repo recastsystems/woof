@@ -154,10 +154,27 @@ def test_symlink_include_directory_uses_compiler(tmp_path):
     store.pool.shutdown()
 
 
-def test_nested_header_escaping_include_tree_uses_compiler(tmp_path):
+def test_nested_header_in_the_parent_directory_is_bound_by_its_bytes(tmp_path):
     include = tmp_path / "include"
     include.mkdir()
     (include / "config.h").write_text('#include "../outside.h"\n')
+    (tmp_path / "outside.h").write_text("#define VALUE 1\n")
+    args = dict(source='#include <config.h>', options=["-I" + str(include)])
+    store = Store(tmp_path / "cache", dict(nvrtc=[13, 4]), "shape", workers=2)
+    assert store.call("nvrtc", args, lambda: (b"first", None)) == (b"first", None)
+    store.flush()
+    store.pool.shutdown()
+    (tmp_path / "outside.h").write_text("#define VALUE 2\n")
+    store = Store(tmp_path / "cache", dict(nvrtc=[13, 4]), "shape", workers=2)
+    assert store.call("nvrtc", args, lambda: (b"second", None)) == (b"second", None)
+    assert store.receipt()["bypasses"] == 0
+    store.pool.shutdown()
+
+
+def test_nested_header_beyond_the_parent_directory_uses_compiler(tmp_path):
+    include = tmp_path / "deep" / "include"
+    include.mkdir(parents=True)
+    (include / "config.h").write_text('#include "../../outside.h"\n')
     (tmp_path / "outside.h").write_text("#define VALUE 1\n")
     store = Store(tmp_path / "cache", dict(nvrtc=[13, 4]), "shape", workers=2)
     args = dict(source='#include <config.h>', options=["-I" + str(include)])
@@ -168,22 +185,38 @@ def test_nested_header_escaping_include_tree_uses_compiler(tmp_path):
     store.pool.shutdown()
 
 
+def test_parent_header_binding_can_be_switched_off(tmp_path, monkeypatch):
+    """WOOF_HEX_WARM_PARENT_INCLUDES=0 keeps the 0.7.5 behaviour: the request compiles every time."""
+    monkeypatch.setenv("WOOF_HEX_WARM_PARENT_INCLUDES", "0")
+    include = tmp_path / "include"
+    include.mkdir()
+    (include / "config.h").write_text('#include "../outside.h"\n')
+    (tmp_path / "outside.h").write_text("#define VALUE 1\n")
+    store = Store(tmp_path / "cache", dict(nvrtc=[13, 4]), "shape", workers=2)
+    args = dict(source='#include <config.h>', options=["-I" + str(include)])
+    assert store.call("nvrtc", args, lambda: (b"first", None)) == (b"first", None)
+    assert store.call("nvrtc", args, lambda: (b"second", None)) == (b"second", None)
+    assert store.receipt()["bypasses"] == 2
+    store.pool.shutdown()
+
+
 @pytest.mark.parametrize("absolute", [False, True])
 @pytest.mark.parametrize("broad_first", [False, True])
 def test_include_root_metadata_does_not_reuse_another_requests_boundary(tmp_path, absolute, broad_first):
-    a, b = tmp_path / "a", tmp_path / "b"
-    a.mkdir(); b.mkdir()
+    a, b = tmp_path / "x" / "a", tmp_path / "b"
+    a.mkdir(parents=True); b.mkdir()
     header = b / "value.h"
     header.write_text("#define VALUE 1\n")
-    operand = str(header) if absolute else "../b/value.h"
+    operand = str(header) if absolute else "../../b/value.h"
     (a / "wrapper.h").write_text('#include "' + operand + '"\n')
     args = dict(source="#include <wrapper.h>", options=["-I" + str(a)])
     broad = dict(args, options=args["options"] + ["-I" + str(b)])
     store = Store(tmp_path / "cache", dict(nvrtc=[13, 4]), "shape", workers=2)
     if broad_first:
         store.request("nvrtc", broad)
-    with pytest.warns(UserWarning, match="escapes the bound header trees"):
-        assert store.call("nvrtc", args, lambda: (b"narrow-first", None)) == (b"narrow-first", None)
+    with pytest.raises(ValueError, match="escapes the bound header trees"):
+        store.request("nvrtc", args)
+    assert store.call("nvrtc", args, lambda: (b"narrow-first", None)) == (b"narrow-first", None)
     store.request("nvrtc", broad)
     assert store.call("nvrtc", args, lambda: (b"narrow-second", None)) == (b"narrow-second", None)
     assert store.receipt()["bypasses"] == 2
@@ -229,8 +262,8 @@ def test_same_header_closure_is_shared_but_executable_keys_are_distinct(tmp_path
 
 @pytest.mark.parametrize('definition', ['source', 'option'])
 def test_shared_closure_revalidates_changed_macro_inputs(tmp_path, definition):
-    include = tmp_path / 'include'
-    include.mkdir()
+    include = tmp_path / 'deep' / 'include'
+    include.mkdir(parents=True)
     (include / 'wrapper.h').write_text('#include CHOICE\n')
     (include / 'safe.h').write_text('#define VALUE 1\n')
     outside = tmp_path / 'outside.h'
@@ -319,19 +352,23 @@ def test_macro_include_header_bytes_invalidate_with_same_timestamp(tmp_path, sty
 
 
 @pytest.mark.parametrize('operand,definition', [
-    ('HEADER', '#define HEADER "../outside.h"\n'),
+    ('HEADER', '#define HEADER "../../outside.h"\n'),
     ('HEADER(value)', '#define HEADER(x) #x\n'),
     ('UNKNOWN_HEADER', ''),
 ])
-def test_unbound_macro_include_warns_and_retains_compilation(tmp_path, operand, definition):
-    include = tmp_path / 'headers'
-    include.mkdir()
+def test_unbound_macro_include_notes_and_retains_compilation(tmp_path, caplog, operand, definition):
+    import logging
+    from woof.hex import kernel_warm
+    kernel_warm._NOTED_BYPASSES.clear()
+    caplog.set_level(logging.DEBUG, logger='woof.hex.kernel_warm')
+    include = tmp_path / 'deep' / 'headers'
+    include.mkdir(parents=True)
     (include / 'wrapper.h').write_text(definition + '#include ' + operand + '\n')
     (tmp_path / 'outside.h').write_text('#define VALUE 1\n')
     args = dict(source='#include <wrapper.h>', options=['-I' + str(include)])
     store = Store(tmp_path / 'cache', dict(nvrtc=[13, 4]), 'shape', workers=2)
-    with pytest.warns(UserWarning, match='ordinary compilation retained'):
-        assert store.call('nvrtc', args, lambda: (b'first', None)) == (b'first', None)
+    assert store.call('nvrtc', args, lambda: (b'first', None)) == (b'first', None)
+    assert any('ordinary compilation retained' in r.getMessage() for r in caplog.records)
     assert store.call('nvrtc', args, lambda: (b'second', None)) == (b'second', None)
     assert store.receipt()['bypasses'] == 2
     assert store.receipt()['writes'] == 0
@@ -514,3 +551,94 @@ def test_box_roots_are_the_default_store_and_the_image_store(tmp_path, monkeypat
     default = tmp_path / "xdg" / "woof hex" / "prep" / "kernel-packs"
     assert kernel_warm.box_roots(tmp_path / "lane") == [default, tmp_path / "image"]
     assert kernel_warm.box_roots(default) == [tmp_path / "image"]
+
+
+def _tempo_layout(root):
+    """The engine's TEMPO layout: the kernel compiles with -I kernels/tempo, and tempo_common.cuh includes
+    ``"../glibc_flt64.cuh"`` from the parent directory, which in turn names a header beside it."""
+    tempo = root / "kernels" / "tempo"
+    tempo.mkdir(parents=True)
+    (tempo / "tempo_common.cuh").write_text('#pragma once\n#include <cmath>\n#include "../glibc_flt64.cuh"\n')
+    (root / "kernels" / "glibc_flt64.cuh").write_text('#pragma once\n#include <stdint.h>\n#include "flt64_tables.cuh"\n')
+    (root / "kernels" / "flt64_tables.cuh").write_text("#define TABLE 1\n")
+    args = dict(source='#include "tempo_common.cuh"\n__global__ void k() {}\n',
+                options=["-std=c++17", "-I" + str(tempo), "-DTEMPO_NZ_MAX=64"], arch="120", filename="k.cu")
+    return args
+
+
+def test_parent_directory_header_is_bound_and_served_warm(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS ENDS (0.7.6 walk, fresh-regional-7, a test host RTX 5070 Ti, 8 Dec 2026): every regional
+    forecast printed five "hex warm artifact bypass: computed include escapes the bound header trees" warnings,
+    and the TEMPO microphysics modules were never stored: the engine's TEMPO headers are compiled with
+    -I kernels/tempo and include "../glibc_flt64.cuh", one directory up, so the store refused to key them and
+    every run compiled them again through NVRTC.  A header found in a bound tree's parent directory is now
+    bound by its bytes (and the headers it names beside it), so the image is stored and served warm, and an
+    edit to any of those headers still misses."""
+    monkeypatch.delenv("WOOF_HEX_WARM_PARENT_INCLUDES", raising=False)
+    monkeypatch.delenv("GPUWM_FWD_SPEED", raising=False)
+    args = _tempo_layout(tmp_path)
+    identity = dict(nvrtc=[12, 9], library="compiler")
+    first = Store(tmp_path / "cache", identity, "shape", workers=2)
+    assert first.call("nvrtc", args, lambda: (b"tempo", None)) == (b"tempo", None)
+    first.flush()
+    assert first.receipt()["bypasses"] == 0 and first.receipt()["writes"] == 1
+    first.pool.shutdown()
+    second = Store(tmp_path / "cache", identity, "shape", workers=2)
+    assert second.call("nvrtc", args, lambda: pytest.fail("a stored TEMPO image compiled again")) == (b"tempo", None)
+    second.pool.shutdown()
+    for name, text in (("glibc_flt64.cuh", '#pragma once\n#include "flt64_tables.cuh"\n// edited\n'),
+                       ("flt64_tables.cuh", "#define TABLE 2\n")):
+        (tmp_path / "kernels" / name).write_text(text)
+        store = Store(tmp_path / "cache", identity, "shape", workers=2)
+        assert store.call("nvrtc", args, lambda n=name: (n.encode(), None)) == (name.encode(), None)
+        assert store.receipt()["bypasses"] == 0 and store.receipt()["compiles"] == 1
+        store.flush()
+        store.pool.shutdown()
+
+
+def test_installed_engine_tempo_headers_are_keyed(tmp_path, monkeypatch):
+    """The installed engine's own TEMPO trees (kernels/tempo, kernels/tempo325) key without a bypass."""
+    import importlib.util
+    from pathlib import Path
+    monkeypatch.delenv("WOOF_HEX_WARM_PARENT_INCLUDES", raising=False)
+    monkeypatch.delenv("GPUWM_FWD_SPEED", raising=False)
+    spec = importlib.util.find_spec("woof")
+    if spec is None or not spec.submodule_search_locations:
+        pytest.skip("woof is not installed")
+    kernels = Path(list(spec.submodule_search_locations)[0]) / "core" / "kernels"
+    trees = [kernels / name for name in ("tempo", "tempo325") if (kernels / name / "tempo_common.cuh").is_file()]
+    if not trees:
+        pytest.skip("this woof carries no TEMPO headers")
+    store = Store(tmp_path / "cache", dict(nvrtc=[12, 9]), "shape", workers=2)
+    try:
+        for tree in trees:
+            store.request("nvrtc", dict(source='#include "tempo_common.cuh"\n',
+                                        options=["-std=c++17", "-I" + str(tree), "-DTEMPO_NZ_MAX=64"]))
+    finally:
+        store.pool.shutdown()
+
+
+def test_bypass_notice_goes_to_the_debug_log_once(tmp_path, caplog, recwarn):
+    """A request that still cannot be keyed compiles as before; its notice is one debug-log line per process
+    and reason, not a UserWarning on the forecast's stderr from every store."""
+    import logging
+    from woof.hex import kernel_warm
+    kernel_warm._NOTED_BYPASSES.clear()
+    include = tmp_path / "deep" / "include"
+    include.mkdir(parents=True)
+    outside = tmp_path / "elsewhere" / "outside.h"
+    outside.parent.mkdir()
+    outside.write_text("#define VALUE 1\n")
+    (include / "config.h").write_text('#include "' + str(outside) + '"\n')
+    args = dict(source="#include <config.h>", options=["-I" + str(include)])
+    caplog.set_level(logging.DEBUG, logger="woof.hex.kernel_warm")
+    total = 0
+    for _ in range(5):
+        store = Store(tmp_path / "cache", dict(nvrtc=[13, 4]), "shape", workers=2)
+        assert store.call("nvrtc", args, lambda: (b"compiled", None)) == (b"compiled", None)
+        total += store.receipt()["bypasses"]
+        store.pool.shutdown()
+    assert total == 5
+    assert not [w for w in recwarn.list if "warm artifact" in str(w.message)]
+    notes = [r for r in caplog.records if "warm artifact bypass" in r.getMessage()]
+    assert len(notes) == 1 and notes[0].levelno == logging.DEBUG

@@ -47,7 +47,8 @@ def pending_contract(*, digest, cells, kernel_set, measured_key, mesh_row):
             "speculative contract identity differs from the measured geometry, class or kernels; "
             "refuses a forecast whose publication gate would check another configuration")
     if not klass.key.finest_edge_measured:
-        raise admission.RegionalAdmissionRefusal("speculative class has no measured finest edge; refuses an unqualified resolution")
+        # 0.7.3: one line, not a refusal; the class's finest edge is measured by the bind when the forecast runs.
+        print("woof hex: speculative class has no measured finest edge; the forecast's bind measures it", flush=True)
     return admission.RegionalContract(
         bdy_mask_sha256=digest, n_cells=int(cells), boundary_zone_width=(measured_key or klass.key).boundary_zone_width,
         class_id=klass.class_id, mesh_row=mesh_row, card="pending", admitted_on="pending",

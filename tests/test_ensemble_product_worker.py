@@ -41,7 +41,7 @@ class ProductWorkerTest(unittest.TestCase):
                 "member_order": [11, 7], "member_metadata": [{"member_id": 11, "seed": (1 << 64) - 1}],
                 "requests": [{"field": "wind10", "units": "m s-1", "thresholds": [10.0],
                               "comparison": "ge", "paintball": True, "spaghetti": False,
-                              "postage_stamp": True}], "events": {}, "tile_rows": 17,
+                              "postage": True}], "events": {}, "tile_rows": 17,
                 "renderer": str(renderer),
                 "coordinate_file": dict(identity, path=str(coordinate)), "available_bytes": 10_000,
                 "frame": {"status": "pending", "valid_time": "2026-10-04T03:00:00Z",
@@ -120,7 +120,7 @@ class ProductWorkerTest(unittest.TestCase):
                 {"field": "wind10", "units": "m s-1", "threshold": 10.0, "comparison": "ge"},
                 {"field": "humidity2", "units": "%", "threshold": 20.0, "comparison": "le"}]}
             request["requests"].append({"field": "fire_weather", "units": "1", "thresholds": [0.5],
-                "comparison": "ge", "paintball": True, "spaghetti": True, "postage_stamp": True})
+                "comparison": "ge", "paintball": True, "spaghetti": True, "postage": True})
             values = np.zeros((2, 2), np.float32)
             dataset = SimpleNamespace(variables={"XLAT": values, "XLONG": values})
             def finish(spool, valid, **unused):

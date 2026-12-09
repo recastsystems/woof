@@ -31,7 +31,7 @@ def test_a_file_that_names_its_model_labels_its_maps(tmp_path):
     assert render.source_label_for(tape) == "ArWen Global"
     versioned = _tape(tmp_path / "wrfout_d01_b.nc",
                       GPUWM_MODEL_LABEL="ArWen Global",
-                      GPUWM_MODEL_VERSION="0.4.0")
+                      WOOF_MODEL_VERSION="0.4.0")
     assert render.source_label_for(versioned) == "ArWen Global 0.4.0"
 
 

@@ -22,6 +22,13 @@ import json
 from pathlib import Path
 import subprocess
 
+#: What a caller may ask of this door for an ensemble member with a declared
+#: companion (rrfs-ens): --fetch-dir alone carries the companion, only the asked
+#: valid times are composed, one per engine process, and the WPS map source of
+#: both member compositions is the deterministic start's.  A caller checks this
+#: name instead of a version number, which an integration line does not bump.
+MEMBER_COMPOSE = "gpuwm-member-compose-v1"
+
 
 def register_cli(sub):
     parser = sub.add_parser("source-intermediate",
@@ -107,7 +114,54 @@ def _fetch_inputs(fetch_dir: Path) -> tuple[str, list[Path], dict[str, list[Path
     role = prep.get("supplement_role")
     if role:
         supplements[str(role)] = [Path(fetch_dir, name).resolve() for name in prep.get("supplement_files") or ()]
-    return str(prep.get("source") or manifest.get("request", {}).get("source") or ""), primary, supplements
+    source = str(prep.get("source") or manifest.get("request", {}).get("source") or "")
+    # The route's further supplements (a member's deterministic companion). Breakage it prevents: --fetch-dir alone
+    # refused every rrfs-ens compose with "missing rrfs_ens_companion_data" because only supplement_role was read, so
+    # each caller had to pass the companion's files by hand (2026-12-07 REFS member start).
+    for extra_role, paths in _extra_supplements(fetch_dir, manifest, source).items():
+        supplements.setdefault(extra_role, []).extend(paths)
+    return source, primary, supplements
+
+
+def _extra_supplements(fetch_dir: Path, manifest: dict, source: str) -> dict[str, list[Path]]:
+    """``{role: [files]}`` of the fetch's extra supplements, in manifest order.
+
+    Read from the manifest's ``prep.extra_supplements``; a manifest written
+    before that key existed (gpuwm 3.0.12 and earlier) is read through the
+    route table's ``prep.extra_supplements`` against its own file rows, which
+    name the same objects.
+    """
+
+    prep = manifest.get("prep") or {}
+    declared = prep.get("extra_supplements")
+    found: dict[str, list[Path]] = {}
+    if declared is not None:
+        for row in declared:
+            found.setdefault(str(row["role"]), []).extend(
+                Path(fetch_dir, name).resolve() for name in row.get("files") or ())
+        return found
+    from woof import fetch_routes
+    route = fetch_routes.table_route(source) if source else None
+    for spec in (route.prep.get("extra_supplements") or ()) if route is not None else ():
+        origin = str(spec.get("from", ""))
+        if not origin.startswith("role:"):
+            continue
+        file_role = origin.split(":", 1)[1]
+        found.setdefault(str(spec["role"]), []).extend(
+            Path(fetch_dir, entry["relpath"]).resolve() for entry in manifest.get("files") or ()
+            if entry.get("role") == file_role and entry.get("relpath"))
+    return found
+
+
+def _fetch_leads(fetch_dir: Path) -> tuple[datetime | None, dict[Path, int]]:
+    """The fetch's cycle and ``{file: lead hour}`` from its manifest's file rows."""
+
+    manifest = json.loads((Path(fetch_dir) / "fetch-manifest.json").read_text(encoding="utf-8"))
+    cycle_text = str((manifest.get("request") or {}).get("cycle") or "").rstrip("Z")
+    cycle = datetime.strptime(cycle_text, "%Y-%m-%dT%H") if cycle_text else None
+    leads = {Path(fetch_dir, entry["relpath"]).resolve(): int(entry["lead"])
+             for entry in manifest.get("files") or () if entry.get("relpath") and entry.get("lead") is not None}
+    return cycle, leads
 
 
 def _met_name(prefix: str, valid_time: str) -> str:
@@ -184,18 +238,19 @@ def _donors(composition_path, out: Path, valid_time: str, receipt: dict, work_di
     return receipt
 
 
-def _tc_transform(args, valid_time):
+def _tc_transform(args, valid_time, work_dir=None):
     from woof.storm_merge import declaration, compose_donor, run_merge
+    work_dir = args.work_dir if work_dir is None else work_dir
     merge = declaration(args)
-    frame_dir = args.work_dir / "composed"
+    frame_dir = work_dir / "composed"
     merge_receipt = None
     if merge:
-        donor, donor_execution, donor_evidence = compose_donor(merge, args.work_dir / "donor", args.workers)
-        merge_receipt, merge_request = run_merge(frame_dir, donor, args.work_dir / "merged",
+        donor, donor_execution, donor_evidence = compose_donor(merge, work_dir / "donor", args.workers)
+        merge_receipt, merge_request = run_merge(frame_dir, donor, work_dir / "merged",
             valid_time=valid_time, declaration=merge, workers=args.workers)
         merge_receipt["donor_compose"] = donor_execution["receipt"]
-        frame_dir = args.work_dir / "merged"
-        evidence_dir = args.work_dir / "merge-evidence"
+        frame_dir = work_dir / "merged"
+        evidence_dir = work_dir / "merge-evidence"
         evidence_dir.mkdir()
         for name, payload in donor_evidence.items():
             (evidence_dir / name).write_bytes(payload)
@@ -214,7 +269,7 @@ def _tc_transform(args, valid_time):
         from woof.tc.mapped_vortex import library_path, relocate
         library = library_path()
         manifest, transform, member_vortex, record = relocate(
-            library=library, input_directory=frame_dir, output_directory=args.work_dir / "relocated",
+            library=library, input_directory=frame_dir, output_directory=work_dir / "relocated",
             valid_time=valid_time, vitals_path=vortex["vitals"],
             size_change_limit=vortex.get("size_change_limit", .15))
         applied = transform.get("declaration", {})
@@ -230,13 +285,12 @@ def _tc_transform(args, valid_time):
               f"{member_vortex['minimum_sea_level_pressure_pa'] / 100:.1f} hPa RMW {member_vortex['rmw_m'] / 1000:.0f} km "
               f"-> vitals {record['latitude_deg']},{record['longitude_deg']} {record['minimum_pressure_pa'] / 100:.0f} hPa "
               f"{record['maximum_wind_m_s']:.0f} m/s RMW {record['radius_maximum_wind_m'] / 1000:.0f} km", flush=True)
-        frame_dir = args.work_dir / "relocated"
+        frame_dir = work_dir / "relocated"
     return frame_dir, merge_receipt, vortex_receipt
 
 
 def main(args):
-    from woof.mapped_authoring import author_input_manifest
-    from woof.mapped_engine_bridge import require_engine, run_engine
+    from woof.mapped_engine_bridge import require_engine
     from woof.source_adapters import get_source_adapter
     from woof.source_authorities import (packaged_authorities,
         packaged_contributing_mappings, packaged_provenance_files)
@@ -290,16 +344,6 @@ def main(args):
         args.out.parent.mkdir(parents=True, exist_ok=True)
     else:
         args.out_dir.mkdir(parents=True, exist_ok=True)
-    manifest = author_input_manifest(
-        args.work_dir / "inputs.json", mapping_path=authorities["mapping"],
-        composition_path=authorities["composition"], primary_files=inputs,
-        supplement_files=supplements, provenance_files=provenance,
-        contributing_mappings=contributors,
-        # Breakage it prevents: --member alone always refused here ("member and member_identity are an atomic pair"),
-        # so no single GEFS member could reach hex through this door (hex TC init, 2026-10-27); the composed frame
-        # carries its own GRIB member number either way
-        member=args.member if getattr(args, "member_identity", None) else None,
-        member_identity=getattr(args, "member_identity", None))
     engine = require_engine()
     capabilities = subprocess.run([str(engine), "capabilities"], check=True,
                                   capture_output=True, text=True)
@@ -308,20 +352,118 @@ def main(args):
         raise ValueError("source-intermediate needs the mapped engine with mesh support export")
     if not features.get("wps_intermediate_v5"):
         raise ValueError("source-intermediate needs this release's mapped engine with WPS intermediate v5 export")
+    context = dict(engine=engine, authorities=authorities, contributors=contributors, provenance=provenance,
+                   box=box, support=support, support_sha256=support_sha256, source=source, profile=profile)
+    batches = _time_batches(args, authorities["composition"], inputs, supplements)
+    if batches is None:
+        written = _compose_and_export(args, context, inputs, supplements, list(args.valid_time), args.work_dir)
+    else:
+        # One valid time at a time, each its own engine process over that time's files alone: a declared companion
+        # is decoded on its whole grid for every valid time its files carry and held to the end of the compose.
+        # Breakage it prevents: rrfs-ens over seven leads in one fetch dir reached 52-56 GB and was killed, priced
+        # at 2.6 GB a time, whatever --valid-time said (2026-12-07, 369 x 279 box); one lead holds about 10 GB.
+        written = []
+        for valid_time, (time_inputs, time_supplements, lead) in batches.items():
+            work = args.work_dir / f"f{lead:03d}"
+            written += _compose_and_export(args, context, time_inputs, time_supplements, [valid_time], work,
+                                           streamed=True)
+            import shutil
+            shutil.rmtree(work / "composed", ignore_errors=True)
+    if len(written) == 1 and args.out is not None:
+        print(json.dumps({key: written[0][key] for key in ("receipt", "output", "nfglevels", "nfgsoillevels")}))
+    else:
+        print(json.dumps({"written": written}))
+    return 0
+
+
+def _declares_companion(composition_path) -> bool:
+    """Whether a composition stacks a companion source's levels onto the primary's columns."""
+
+    composition = json.loads(Path(composition_path).read_text(encoding="utf-8"))
+    return any(isinstance(binding, dict) and "companion" in binding
+               for binding in (composition.get("field_sources") or {}).values())
+
+
+def _time_batches(args, composition_path, inputs, supplements):
+    """``{valid time: (inputs, supplements, lead)}`` for a fetch whose composition declares a companion, else None.
+
+    Only the asked --valid-time frames are composed (every lead of the fetch when none is asked), one valid time per
+    engine process, each over its own lead's files.  A time the fetch does not hold is refused by name before any
+    decode.
+    """
+
+    if args.fetch_dir is None or not _declares_companion(composition_path):
+        return None
+    cycle, leads = _fetch_leads(args.fetch_dir)
+    if cycle is None or not leads:
+        return None
+    from datetime import timedelta
+    held = sorted({leads[path] for path in inputs if path in leads})
+    fetch_manifest = json.loads((Path(args.fetch_dir) / "fetch-manifest.json").read_text(encoding="utf-8"))
+    fetched = str((fetch_manifest.get("request") or {}).get("member") or "")
+    if fetched and getattr(args, "member", None) is None:
+        # Breakage it prevents: without --member the frames carry the GRIB member and the export selects none, so the
+        # run composed for half a minute and ended "wps requires one matching valid-time/member, found 0".
+        policy = (fetch_manifest.get("prep") or {}).get("member_set") or "POLICY"
+        raise ValueError(f"--fetch-dir {args.fetch_dir} holds member {fetched}: pass --member "
+                         f"{int(fetched.lstrip('m') or 0)} --member-identity {policy}")
+    asked = list(args.valid_time) or [f"{cycle + timedelta(hours=lead):%Y-%m-%dT%H:%M:%S}" for lead in held]
+    batches: dict[str, tuple[list[Path], dict[str, list[Path]], int]] = {}
+    for valid_time in asked:
+        try:
+            moment = datetime.strptime(valid_time, "%Y-%m-%dT%H:%M:%S")
+        except ValueError:
+            raise ValueError(f"--valid-time {valid_time}: write it as YYYY-MM-DDTHH:MM:SS") from None
+        lead, rest = divmod(int((moment - cycle).total_seconds()), 3600)
+        if rest or lead not in held:
+            raise ValueError(
+                f"--valid-time {valid_time} is not in the fetch at {args.fetch_dir} (cycle {cycle:%Y-%m-%dT%H}Z, "
+                f"leads {', '.join(f'f{value:03d}' for value in held)}); fetch that lead first")
+        batches[valid_time] = (
+            [path for path in inputs if leads.get(path) == lead],
+            {role: [path for path in paths if leads.get(path, lead) == lead] for role, paths in supplements.items()},
+            lead)
+    return batches
+
+
+def _compose_and_export(args, context, inputs, supplements, valid_times, work_dir, *, streamed=False):
+    """Compose ``inputs`` once into ``work_dir`` and write one WPS file per valid time; the written rows."""
+
+    from woof.mapped_authoring import author_input_manifest
+    from woof.mapped_engine_bridge import run_engine
+
+    engine, authorities = context["engine"], context["authorities"]
+    box, support, support_sha256 = context["box"], context["support"], context["support_sha256"]
+    source, profile = context["source"], context["profile"]
+    work_dir.mkdir(parents=True, exist_ok=True)
+    manifest = author_input_manifest(
+        work_dir / "inputs.json", mapping_path=authorities["mapping"],
+        composition_path=authorities["composition"], primary_files=inputs,
+        supplement_files=supplements, provenance_files=context["provenance"],
+        contributing_mappings=context["contributors"],
+        # Breakage it prevents: --member alone always refused here ("member and member_identity are an atomic pair"),
+        # so no single GEFS member could reach hex through this door (hex TC init, 2026-10-27); the composed frame
+        # carries its own GRIB member number either way
+        member=args.member if getattr(args, "member_identity", None) else None,
+        member_identity=getattr(args, "member_identity", None))
     composed = run_engine(
         "compose", mapping=authorities["mapping"], files=inputs,
         composition=authorities["composition"], supplements=supplements,
-        provenance=provenance, contributing_mappings=contributors,
+        provenance=context["provenance"], contributing_mappings=context["contributors"],
         input_manifest=manifest["manifest"]["path"],
         input_manifest_sha256=manifest["manifest"]["sha256"],
-        output=args.work_dir / "composed", engine=engine, threads=args.workers,
+        output=work_dir / "composed", engine=engine, threads=args.workers,
         # The box's window: atmospheric fields are decoded over the box's
         # support alone (a 2.5 km continental source is 3.3 M points a plane).
         atmospheric_grids=(_LatLonBox(*box),) if box else (),
         lead_batch=True, on_progress=lambda event: print(json.dumps(event), flush=True))
-    valid_times = list(args.valid_time)
+    if streamed and composed.get("decode_memory"):
+        price = composed["decode_memory"]
+        print(json.dumps({"event": "compose_price", "valid_times": valid_times,
+                          "one_time_peak_bytes": price["one_time_peak_bytes"],
+                          "component_per_time_bytes": price["component_per_time_bytes"]}), flush=True)
     if not valid_times:
-        frames = json.loads((args.work_dir / "composed" / "frames.json").read_text(encoding="utf-8"))["frames"]
+        frames = json.loads((work_dir / "composed" / "frames.json").read_text(encoding="utf-8"))["frames"]
         valid_times = sorted({frame["valid_time"] for frame in frames
                               if frame.get("member") == (args.member or None)})
     contract = Path(__file__).with_name("authorities") / "wps-intermediate-fields.v1.json"
@@ -329,7 +471,7 @@ def main(args):
     exported = []
     for valid_time in valid_times:
         out = args.out if args.out is not None else args.out_dir / _met_name(args.prefix, valid_time)
-        frame_dir, merge_receipt, vortex_receipt = _tc_transform(args, valid_time)
+        frame_dir, merge_receipt, vortex_receipt = _tc_transform(args, valid_time, work_dir)
         if getattr(args, "target_area", None):
             check_target_coverage(frame_dir, valid_time, args.target_area, args.member)
         command = [str(engine), "wps", "--frameset", str(frame_dir),
@@ -370,21 +512,19 @@ def main(args):
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=max(1, min(len(exported), int(args.workers)))) as pool:
         donated = list(pool.map(
-            lambda item: _donors(authorities["composition"], item[1], item[0], item[3], args.work_dir),
+            lambda item: _donors(authorities["composition"], item[1], item[0], item[3], work_dir),
             exported))
     written = []
     for (valid_time, out, command, _), receipt in zip(exported, donated):
         receipt.update(source=source, profile=profile, compose=composed["receipt"],
                        input_manifest=manifest["manifest"], command=command)
+        if streamed:
+            receipt["compose_scope"] = {"valid_times": valid_times, "decode_memory": composed.get("decode_memory")}
         receipt_path = out.with_name(out.name + ".receipt.json")
         receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
         written.append({"receipt": str(receipt_path), "output": receipt["output"], "valid_time": valid_time,
                         "nfglevels": receipt["nfglevels"], "nfgsoillevels": receipt["nfgsoillevels"]})
-    if len(written) == 1 and args.out is not None:
-        print(json.dumps({key: written[0][key] for key in ("receipt", "output", "nfglevels", "nfgsoillevels")}))
-    else:
-        print(json.dumps({"written": written}))
-    return 0
+    return written
 
 
 def check_target_coverage(frame_dir, valid_time, area, member=None):

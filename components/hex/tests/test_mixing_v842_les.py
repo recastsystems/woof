@@ -24,6 +24,27 @@ def test_native_surface_selector(name, expected):
     assert les_surface_from_string(name)==expected
 
 
+@pytest.mark.parametrize('model', ['3d_smagorinsky', 'prognostic_1.5_order'])
+def test_native_physics_overrides_reach_the_les_namelist(model):
+    from types import SimpleNamespace
+    from woof.hex.mpasphys.forecast_v842 import native_route, namelist_option
+
+    values = {
+        'config_les_model': model,
+        'config_les_surface': 'varying',
+        'config_mix_scalars': True,
+        'config_surface_drag_coefficient': 0.001,
+        'config_surface_heat_flux': 0.01,
+        'config_surface_moisture_flux': 0.0001,
+    }
+    _, text = native_route(SimpleNamespace(
+        physics_backend='mpasphys', physics_suite='convection_permitting',
+        physics=[f'{key}={value}' for key, value in values.items()],
+    ))
+    for key, value in values.items():
+        assert namelist_option(text, 'nhyd_model', key) == value
+
+
 def test_selectors_match_compiled_native_fortran():
     library=os.environ.get('MPAS_LES_NATIVE_LIBRARY')
     if not library:
@@ -67,6 +88,48 @@ def test_every_native_les_routine_has_complete_boundary():
     assert 'dt' in ROUTINES['scalar_dissipation_3d_les']['args']
 
 
+def test_private_scratch_uses_each_kernel_launch_range():
+    from woof.hex.mixing_v842_les import _scratch_sizes
+
+    values = dict(nvertlevels=55, num_scalars=9, ncells=200, nedges=640,
+                  cellstart=7, cellend=100, cellsolvestart=15, cellsolveend=91,
+                  edgesolvestart=21, edgesolveend=500)
+    assert sum(_scratch_sizes("les_models", values)) == (15 * 55 + 2) * 94
+    assert _scratch_sizes("calculate_n2", values) == (55 * 94,) * 4
+    assert _scratch_sizes("u_dissipation_3d", values) == (55 * 480, 56 * 480)
+    assert _scratch_sizes("w_dissipation_3d", values) == (56 * 77,)
+    assert _scratch_sizes("scalar_dissipation_3d_les", values) == (
+        56 * 77, 56 * 77, 9 * 56 * 77, 55 * 77, 55 * 77,
+    )
+    values["cellsolveend"] = 14
+    assert _scratch_sizes("scalar_dissipation_3d_les", values) == (0,) * 5
+
+
+def test_private_scratch_reuses_capacity_only_on_same_device_and_stream():
+    from types import SimpleNamespace
+    import numpy as np
+    from woof.hex.mixing_v842_les import LesDissipationV842
+
+    device, stream = SimpleNamespace(id=0), SimpleNamespace(ptr=5)
+    cp = SimpleNamespace(
+        empty=np.empty, float32=np.float32,
+        cuda=SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: device.id),
+                             get_current_stream=lambda: stream),
+    )
+    launch = LesDissipationV842()
+    first = launch._scratch_buffer(cp, 100)
+    assert launch._scratch_buffer(cp, 80) is first
+    grown = launch._scratch_buffer(cp, 150)
+    assert grown.size == 150
+    stream.ptr = 6
+    assert launch._scratch_buffer(cp, 150) is not grown
+    device.id = 1
+    stream.ptr = 5
+    assert launch._scratch_buffer(cp, 150) is not grown
+    device.id = 0
+    assert launch._scratch_buffer(cp, 90) is grown
+
+
 def test_later_rk_stages_do_not_touch_retained_frame():
     from woof.hex.mixing_v842_les import LesDissipationV842
     # Stage 2/3 must not even resolve or import CUDA: retained tendencies are
@@ -75,6 +138,55 @@ def test_later_rk_stages_do_not_touch_retained_frame():
     launcher=LesDissipationV842()
     for stage in (2,3):
         assert launcher.apply_rk_mixing(stage,tend_u_euler=sentinel)=={'tend_u_euler':sentinel}
+
+
+def test_rank_les_exchanges_surface_and_tendencies_before_their_consumers():
+    from types import SimpleNamespace
+    import numpy as np
+    from woof.hex.cuda_les_v842 import ResidentLesV842
+
+    les = ResidentLesV842.__new__(ResidentLesV842)
+    les.cp = np
+    les.initialized = set()
+    les.frame = {
+        'ncells': 2,
+        'nedges': 2,
+        'ustm': np.zeros(3, dtype=np.float32),
+        'tend_u_euler': np.zeros((1, 3), dtype=np.float32),
+        'tend_w_euler': np.zeros((2, 3), dtype=np.float32),
+        'tend_theta_euler': np.zeros((1, 3), dtype=np.float32),
+        'tend_scalars': np.zeros((1, 1, 3), dtype=np.float32),
+    }
+    exchanges = []
+
+    def exchange(label, fields):
+        exchanges.append((label, [(name, kind) for name, _, kind in fields]))
+        for _, array, _ in fields:
+            array[..., 1] = 7
+
+    def dispatch(routine):
+        if routine == 'u_dissipation_3d':
+            np.testing.assert_array_equal(les.frame['ustm'], [3, 7, 0])
+        if routine == 'scalar_dissipation_3d_les':
+            les.frame['tend_scalars'][..., 0] = 4
+
+    les.bind_halo(SimpleNamespace(exchange=exchange), 1)
+    les.dispatch = dispatch
+    les.set_surface_fluxes({'ustm': np.array([3], dtype=np.float32)})
+    sources = SimpleNamespace(rho=np.zeros((1, 3)), scalars=np.full((1, 1, 3), 9))
+    u, w, theta = les.tendencies(np.array([[2, 0, 0]], dtype=np.float32), sources)
+
+    assert exchanges == [
+        ('les_surface', [('physics/les_ustm', 'cell')]),
+        ('les_tendencies', [
+            ('physics/les_tend_u_euler', 'edge'), ('physics/les_tend_w_euler', 'cell'),
+            ('physics/les_tend_theta_euler', 'cell'), ('physics/les_tend_scalars', 'cell'),
+        ]),
+    ]
+    np.testing.assert_array_equal(sources.scalars, [[[4, 7, 9]]])
+    np.testing.assert_array_equal(u, [[2, 7, 0]])
+    np.testing.assert_array_equal(w, [[0, 7, 0], [0, 7, 0]])
+    np.testing.assert_array_equal(theta, [[0, 7, 0]])
 
 
 @pytest.mark.parametrize('model', ['3d_smagorinsky','prognostic_1.5_order'])

@@ -35,6 +35,9 @@ def _store_endpoint(shape):
                            _geography={"setup/thb": np.full(shape[0], 300.0, np.float32)})
 
 
+@pytest.mark.skipif(os.environ.get("GPUWM_WRF_EXACT") == "1",
+                    reason="requires a default-arithmetic process (under GPUWM_WRF_EXACT=1 the analysis frame "
+                           "is WRF's own initial array, woof/core/refl.py)")
 def test_analysis_reflectivity_uses_domain_shape_for_slab_template(monkeypatch):
     from woof.core.refl import analysis_refl_10cm
     from woof.io.wrfout import WrfoutWriter
@@ -51,6 +54,9 @@ def test_analysis_reflectivity_uses_domain_shape_for_slab_template(monkeypatch):
     np.testing.assert_array_equal(refl, endpoint.store["state/qv"] * 2)
 
 
+@pytest.mark.skipif(os.environ.get("GPUWM_WRF_EXACT") == "1",
+                    reason="requires a default-arithmetic process (under GPUWM_WRF_EXACT=1 the analysis frame "
+                           "is WRF's own initial array, woof/core/refl.py)")
 def test_store_analysis_uses_host_arrays_without_reading_slab_carriers(monkeypatch):
     from woof.core.refl import analysis_refl_10cm
     _host_staged_diagnostic(monkeypatch)

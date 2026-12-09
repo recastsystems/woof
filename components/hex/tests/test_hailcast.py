@@ -56,8 +56,8 @@ def test_a_kernel_generation_under_the_other_launch_is_refused(monkeypatch):
         hailcast.check_shared()
     monkeypatch.setattr(hailcast, "shared_sources",
                         lambda: {**hailcast.SHARED_GENERATIONS["frame"], "hail.cu": "0" * 16})
-    with pytest.raises(RuntimeError, match="hail.cu 0000000000000000"):
-        hailcast.check_shared()
+    # 0.7.4: kernels that are no compared set run as the generation the launcher takes, with one line (it refused)
+    assert hailcast.check_shared() == "frame"
 
 
 def test_oracle_is_gpuwms_bytes():

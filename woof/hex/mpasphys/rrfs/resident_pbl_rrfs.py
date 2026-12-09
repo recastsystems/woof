@@ -49,8 +49,11 @@ class _Unsupported(Exception):
 
 def resident_slot(provider, call, module=None):
     """The persistent slot for the resident facade route, or None (native library route, or unsupported options)."""
+    cadence = getattr(provider.session.config, 'mynn_cadence_seconds', None)
     from .resident_rrfs import ResidentFrameworkFacade
     if not FUSED or not isinstance(getattr(provider, 'native', None), ResidentFrameworkFacade):
+        if cadence is not None:
+            raise ValueError('MYNN cadence requires the resident CUDA boundary-layer slot')
         _closures.require_resident('pbl', provider)
         return None
     module = mynn if module is None else module
@@ -62,6 +65,8 @@ def resident_slot(provider, call, module=None):
             slot = False
         provider._rrfs_mynnedmf_resident = slot
     if not slot:
+        if cadence is not None:
+            raise ValueError('MYNN cadence requires resident CUDA support for this configuration')
         _closures.require_resident('pbl', provider)
     return slot or None
 
@@ -92,6 +97,10 @@ class ResidentMynnEdmfSlot:
             if value is None:
                 raise RuntimeError('Native MYNN manager scalar is absent: ' + name)
             metadata[name] = value[0].item()
+        if getattr(provider.session.config, 'mynn_cadence_seconds', None) is not None:
+            if metadata['do_chemistry']:
+                raise ValueError('MYNN cadence requires chemistry to be disabled')
+            metadata['dt_pbl'] = call.dt
         metadata.update(its=provider.session.arguments.its, ite=provider.session.arguments.ite)
         if any(metadata[n] != 1 for n in ('ims', 'kms', 'jms')):
             raise RuntimeError('r4 common PBL conversion requires native one-based memory origins')

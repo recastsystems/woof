@@ -213,7 +213,7 @@ def test_mint_refuses_an_empty_or_partial_step_window_before_launch(tmp_path, mo
 
 
 FAST_SWITCHES = {'GPUWM_FWD_SPEED': '1', 'WOOF_HEX_FAST_DYCORE': '1', 'WOOF_HEX_FAST_IO': '1',
-                 'GPUWM_HEX_WARM_PARENT_INCLUDES': '1', 'WOOF_HEX_P2P_HALO': '1',
+                 'WOOF_HEX_WARM_PARENT_INCLUDES': '1', 'WOOF_HEX_P2P_HALO': '1',
                  'WOOF_HEX_GFS_V17_CACHE': '1', 'WOOF_GFS_V17_FP32_POOL': '1',
                  'WOOF_HEX_FAST_REGIONAL_HORIZ': '1'}
 

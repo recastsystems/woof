@@ -1,0 +1,18 @@
+{
+  "source": "gpuwm/core/kernels/gfs_mp_post.cu",
+  "source_sha256": "7275c975ba0ccbcddb62e7da021755f2220ec010bf606b501d1f0ed1d5daa635",
+  "scalar_type": "double",
+  "kernels": [
+    {
+      "name": "gfs_interface_tke",
+      "tl_name": "gfs_interface_tke_tl",
+      "ad_name": "gfs_interface_tke_ad",
+      "args": [
+        {"name": "ncol", "type": "int", "role": "passive_scalar"},
+        {"name": "km", "type": "int", "role": "passive_scalar"},
+        {"name": "tke", "type": "double", "role": "in", "array_id": 0},
+        {"name": "tkeh", "type": "double", "role": "out"}
+      ]
+    }
+  ]
+}

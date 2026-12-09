@@ -39,6 +39,20 @@ def test_ensure_adds_the_default_only_when_no_physics_is_named(flags, defaulted)
     assert out == ([*flags, "--physics-suite=convection_permitting"] if defaulted else flags)
 
 
+def test_les_dynamics_keeps_the_row_suite_and_disables_column_physics():
+    out = physics_default.ensure(
+        ["--dynamics=config_les_model=prognostic_1.5_order"],
+        context={"geometry": "limited-area", "source": "hrrr", "start": "cold"},
+    )
+    assert out == [
+        "--dynamics=config_les_model=prognostic_1.5_order",
+        "--physics-suite=convection_permitting",
+        "--physics=config_pbl_scheme=off",
+        "--physics=config_convection_scheme=off",
+        "--physics=config_gwdo_scheme=off",
+    ]
+
+
 def _forecast_namespace(*extra):
     return build_parser().parse_args(["forecast", "--mesh", "x1.40962", "--hours", "1", *extra])
 
@@ -83,6 +97,11 @@ def _suites(forecast):
 
 def test_global_default_rows_run_the_mpas_suite_and_arwen_is_a_row_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
+    # 0.7.5: a plain global run from a source with a gfs_v17 start runs gfs_v17 (tests/test_global_default_gfs_v17.py)
+    plain = _plan(tmp_path, "global-120km")["commands"]["forecast"]
+    assert "--physics-suite=gfs_v17" in plain
+    # the mesh's own default, which a source without a gfs_v17 start keeps
+    monkeypatch.setattr(global_door, "global_default_suite", lambda *a, **k: None)
     value = _plan(tmp_path, "global-120km")
     forecast = value["commands"]["forecast"]
     assert _suites(forecast) == ["convection_permitting"] and "--dt" not in forecast
@@ -183,6 +202,16 @@ def test_scheme_picks_over_an_arwen_suite_reach_the_cold_init():
     # MPAS-A's own suites still add nothing, picks or not: their forecast allocates its own species.
     assert init_flags(["--physics-suite=convection_permitting"]) == []
     assert init_flags([]) == []
+
+
+@pytest.mark.parametrize("backend", [
+    ["--forecast-arg=--physics-backend=mpasphys"],
+    ["--physics-backend", "mpasphys"],
+])
+def test_explicit_mpas_backend_keeps_native_cold_init_with_les_override(backend):
+    from woof.hex.physics_default import init_flags
+
+    assert init_flags([*backend, "--physics=config_les_model=3d_smagorinsky"]) == []
 
 
 @pytest.mark.parametrize("scheme, species, nonzero", [

@@ -212,8 +212,11 @@ def test_each_arm_matches_the_site_it_claims(receipt):
         # already used.  Same option tuple, new constructor.
         "R2": ("woof/core/rrtmg_sw.py",
                "cupy.cuda.compiler.compile_using_nvrtc", "__init__"),
+        # R3 is the default longwave module.  Since 3.0.12 the file holds a
+        # second direct-NVRTC site with the same option tuple, the module of
+        # the opt-in GPUWM_RRTMG_FAST switch, so the arm names its function.
         "R3": ("woof/core/rrtmg_lw.py",
-               "cupy.cuda.compiler.compile_using_nvrtc", None),
+               "cupy.cuda.compiler.compile_using_nvrtc", "_gpu_module"),
         "R4": ("woof/core/mynn_pbl_gpu.py", "cupy.ReductionKernel",
                "_nonpositive"),
     }

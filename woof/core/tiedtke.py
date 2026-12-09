@@ -127,11 +127,21 @@ def column_step(inputs, *, dt, itimestep=2, stepcu=1, f_qc=True, f_qi=True,
             np.float32(dt), np.int32(itimestep), np.int32(stepcu), np.int32(nz), np.int32(ncol),
             np.int32(f_qc), np.int32(f_qi), np.int32(force_continue),
             np.int32(width if libmvec else 0), np.int32(old_tan))
-    kernel = load_module("tiedtke").get_function("tiedtke_column")
-    grid = ((ncol + 31) // 32,)
+    from woof.core import regional_speed
+    if regional_speed.fast_libm_enabled():
+        # WOOF_REGIONAL_FAST_LIBM (3.0.12): plain operators and CUDA's expf
+        # (kernels/fast/tiedtke*.diff), 128 threads a block at most 96 registers each.
+        from woof.core import physics_fast
+        kernel = physics_fast.get_kernel(
+            "tiedtke", "tiedtke_column", (("TIEDTKE_FAST_MATH", 1),))
+        tpb = 128
+    else:
+        kernel = load_module("tiedtke").get_function("tiedtke_column")
+        tpb = 32
+    grid = ((ncol + tpb - 1) // tpb,)
     if ncol == 1 or width == 1:
         # A one-column row's predicate is its own column's: one launch.
-        kernel(grid, (32,), args(0))
+        kernel(grid, (tpb,), args(0))
     else:
         # F:960 is a row-wide early return: a row's columns stop only when
         # the first ascent found no active column anywhere in that WRF i
@@ -147,12 +157,12 @@ def column_step(inputs, *, dt, itimestep=2, stepcu=1, f_qc=True, f_qi=True,
             raise ValueError(f"cu6 guess {guess!r} must be 1 (continue past F:960) or 0 (early return)")
         activity = workspace[1][-1].reshape(-1, width)
         activity.fill(guess)
-        kernel(grid, (32,), args(2))
+        kernel(grid, (tpb,), args(2))
         active = activity != 0
         row = active.any(axis=1, keepdims=True)
         redo = ~active & (row != bool(guess))
         activity[...] = cp.where(redo, row.astype(cp.int32), cp.int32(-1))
-        kernel(grid, (32,), args(2))
+        kernel(grid, (tpb,), args(2))
     bad = (outputs["cu_act_flag"] < 0).any()
     if refused is not None:
         cp.logical_or(refused, bad, out=refused)

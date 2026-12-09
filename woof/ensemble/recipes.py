@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
+from functools import cached_property
 import hashlib
 import json
 from pathlib import Path
@@ -269,9 +270,14 @@ class SourceRecipe:
             result.setdefault(source.identity, source)
         return tuple(result.values())
 
+    @cached_property
+    def _acquisition_identities(self) -> frozenset:
+        # The recipe is frozen; built once, not once per member (quadratic).
+        return frozenset(item.identity for item in self.acquisitions())
+
     def acquisition_window(self, trajectory: SourceTrajectory) -> tuple[int, int]:
         """Keep donor interpolation coverage separate from the base window."""
-        if trajectory.identity not in {item.identity for item in self.acquisitions()}:
+        if trajectory.identity not in self._acquisition_identities:
             raise ValueError("source is outside the frozen recipe acquisition population")
         # Every recipe kind acquires the published knots that enclose its
         # window, as the single-run door does: native preparation

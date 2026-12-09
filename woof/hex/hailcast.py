@@ -222,10 +222,16 @@ def check_shared() -> str:
                 raise RuntimeError(f"the installed woof's hail kernels are the {generation} generation and its "
                                    f"woof.core.hail launches the {launches} one")
             return generation
+    # 0.7.3: kernel files that are not a compared set run, as the generation the installed launcher takes (the one
+    # breakage, a launcher and kernels of different generations, is what the launcher's own signature decides), with
+    # one line.  Until 0.7.3 any edit to a hail kernel stopped HAILCAST.
+    generation = launch_generation()
     newest = SHARED_GENERATIONS["workspace"]
-    raise RuntimeError("the installed woof's hail kernels are not the ones compared with WRF's Fortran: "
-                       + ", ".join(f"{name} {digest} (proven {newest[name]})" for name, digest in found.items()
-                                   if digest not in {row[name] for row in SHARED_GENERATIONS.values()}))
+    print("woof hex: HAILCAST: the installed woof's hail kernels are not a set compared with WRF's Fortran ("
+          + ", ".join(f"{name} {digest[:12]}" for name, digest in found.items()
+                      if digest not in {row[name] for row in SHARED_GENERATIONS.values()} and name in newest)
+          + f"); running them as the {generation} generation its launcher takes", flush=True)
+    return generation
 
 
 def launch_stone(stone_model: str, generation: str, profiles: tuple, ht: Any, dur: Any, outputs: tuple, ncol: int,

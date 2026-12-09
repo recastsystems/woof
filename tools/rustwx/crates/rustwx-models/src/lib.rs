@@ -1208,6 +1208,49 @@ const FIELD_850_TEMP: GribFieldSpec = field_spec(
     &["TMP:850 mb"],
 );
 
+// The 600 hPa level (render-anywhere item 29, Lhasa and Everest, 22 Nov 2026): over a plateau whose ground stands
+// at 550-650 hPa, 850 and 700 hPa are underground and 500 hPa is the only level offered; 600 hPa is the level
+// people read over high ground.
+const FIELD_600_TEMP: GribFieldSpec = field_spec(
+    "temperature_600mb",
+    "600mb Temperature",
+    ProductFamily::Pressure,
+    GribLevelKind::IsobaricHpa,
+    Some(600),
+    Some(FieldSelector::isobaric(CanonicalField::Temperature, 600)),
+    &["TMP:600 mb"],
+);
+
+const FIELD_600_HEIGHT: GribFieldSpec = field_spec(
+    "height_600mb",
+    "600mb Height",
+    ProductFamily::Pressure,
+    GribLevelKind::IsobaricHpa,
+    Some(600),
+    Some(FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 600)),
+    &["HGT:600 mb"],
+);
+
+const FIELD_600_U: GribFieldSpec = field_spec(
+    "u_600mb",
+    "600mb U Wind",
+    ProductFamily::Pressure,
+    GribLevelKind::IsobaricHpa,
+    Some(600),
+    Some(FieldSelector::isobaric(CanonicalField::UWind, 600)),
+    &["UGRD:600 mb"],
+);
+
+const FIELD_600_V: GribFieldSpec = field_spec(
+    "v_600mb",
+    "600mb V Wind",
+    ProductFamily::Pressure,
+    GribLevelKind::IsobaricHpa,
+    Some(600),
+    Some(FieldSelector::isobaric(CanonicalField::VWind, 600)),
+    &["VGRD:600 mb"],
+);
+
 const FIELD_700_TEMP: GribFieldSpec = field_spec(
     "temperature_700mb",
     "700mb Temperature",
@@ -4495,6 +4538,15 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
         style: RenderStyle::WeatherTemperature,
     },
     PlotRecipe {
+        slug: "600mb_temperature_height_winds",
+        title: "600mb Temperature / Height / Winds",
+        filled: FIELD_600_TEMP,
+        contours: Some(FIELD_600_HEIGHT),
+        barbs_u: Some(FIELD_600_U),
+        barbs_v: Some(FIELD_600_V),
+        style: RenderStyle::WeatherTemperature,
+    },
+    PlotRecipe {
         slug: "2m_relative_humidity",
         title: "2m AGL Relative Humidity",
         filled: FIELD_2M_RH,
@@ -7108,6 +7160,13 @@ pub fn selector_supported_for_model(selector: FieldSelector, model: ModelId) -> 
             | CanonicalField::VWind,
             VerticalSelector::IsobaricHpa(level_hpa),
         ) if is_supported_upper_air_level(level_hpa) => true,
+        (
+            CanonicalField::GeopotentialHeight
+            | CanonicalField::Temperature
+            | CanonicalField::UWind
+            | CanonicalField::VWind,
+            VerticalSelector::IsobaricHpa(600),
+        ) => model_files_carry_600_hpa(model),
         (CanonicalField::Dewpoint, VerticalSelector::IsobaricHpa(level_hpa))
             if matches!(level_hpa, 700 | 850) =>
         {
@@ -9550,6 +9609,28 @@ fn model_specific_surface_field_gap(field: &GribFieldSpec, model: ModelId) -> Op
 // NOTE: rustwx-io has a same-named fn with intentionally wider semantics
 // (every 25 hPa from 100 to 1000): that one is what extraction can admit;
 // this one is what recipe validation/UI exposes.
+/// The models whose wired files carry the 600 hPa temperature, height and wind (25 hPa pressure files, GFS and GDAS
+/// 0.25-degree pgrb2, ECMWF open data's pressure levels) and local WRF output, whose volumes are interpolated on a
+/// 25 hPa ladder. The rest (GEFS pgrb2a, SREF, the AI and ensemble products) do not, or are not verified, and stay
+/// blocked by name.
+fn model_files_carry_600_hpa(model: ModelId) -> bool {
+    matches!(
+        model,
+        ModelId::Hrrr
+            | ModelId::HrrrAk
+            | ModelId::Gfs
+            | ModelId::Gdas
+            | ModelId::Rap
+            | ModelId::Nam
+            | ModelId::RrfsA
+            | ModelId::Rrfs
+            | ModelId::RrfsPublic
+            | ModelId::RrfsFireWx
+            | ModelId::EcmwfOpenData
+            | ModelId::WrfGdex
+    )
+}
+
 fn is_supported_upper_air_level(level_hpa: u16) -> bool {
     matches!(level_hpa, 200 | 250 | 300 | 500 | 700 | 850 | 925)
 }

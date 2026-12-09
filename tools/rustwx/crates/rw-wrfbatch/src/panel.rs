@@ -172,10 +172,19 @@ fn render_panel_impl(
         }
     }
 
-    let mut domain = rusty_weather::batch_render::native_grid_domain_from_coordinates(
-        request.lat_deg,
-        request.lon_deg,
-    )?;
+    // A Cartesian model plane is framed on its own kilometres; the degree
+    // rules (half-degree padding, longitude wrap) would stretch them.
+    let mut domain = if rustwx_core::is_cartesian_projection(request.projection) {
+        rusty_weather::batch_render::cartesian_grid_domain_from_coordinates(
+            request.lat_deg,
+            request.lon_deg,
+        )?
+    } else {
+        rusty_weather::batch_render::native_grid_domain_from_coordinates(
+            request.lat_deg,
+            request.lon_deg,
+        )?
+    };
     if let Some(bounds) = bounds { domain.bounds = bounds; }
     let target_ratio = direct_map_frame_aspect_ratio(
         ProductVisualMode::FilledMeteorology,
@@ -284,6 +293,7 @@ fn render_panel_impl(
     });
     map_request.projected_lines = projected.lines;
     map_request.projected_polygons = projected.polygons;
+    map_request.projected_place_labels.extend(projected.labels);
     map_request.inverse_raster_projection = projected.inverse_raster_projection;
     map_request.resolved_projection = Some(resolved);
     map_request.geographic_bounds = Some(domain.bounds);

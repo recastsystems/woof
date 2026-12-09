@@ -22,6 +22,8 @@ in-process A/B of old and new slot on real hrrrv5 inputs (SPEED-2/glue.md).
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 from . import closures as _closures
@@ -175,6 +177,10 @@ class ResidentRucSlot:
     def __init__(self, provider, call, entry):
         facade = provider.native
         self.provider, self.facade, self.cp, self.entry = provider, facade, provider.cp, entry
+        self.surface_flux = None
+        if entry == _LAND and (table := os.environ.get("WOOF_HEX_SURFACE_FLUX_TABLE")):
+            from ...ad.surface_flux import SurfaceFlux
+            self.surface_flux = SurfaceFlux(provider, table)
         self.scalars, landuse = _scalars(facade, provider, call, entry)
         self.dt = ruc._native_interval(provider) if entry != _DIAG else None
         cp = self.cp
@@ -505,6 +511,8 @@ class ResidentRucSlot:
         if self.blend is not None:
             self.blend(work_for(self.blend))
         self.scatter()
+        if self.surface_flux is not None:
+            self.surface_flux.apply()
         # Every word is set only at a source-native fatal-error call site; read off the step path.
         from ..deferred_checks_v842 import defer
         defer(self.errors, 'RUC reached a pinned native fatal-error branch')

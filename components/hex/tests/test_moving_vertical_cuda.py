@@ -80,6 +80,46 @@ def test_concurrent_moving_products_share_only_finished_geometry(monkeypatch,str
     assert all(a.tobytes()==e.tobytes() for a,e in zip(actual,expected))
 
 
+class _PublishedGeometry(dict):
+    """A published geometry: readers may look, nobody may add to it after the upload was synchronized."""
+
+    def __setitem__(self, key, value):
+        raise AssertionError(f'published moving geometry was written outside its critical section: {key}')
+
+
+@pytest.mark.skipif(os.environ.get('HEX_TEST_CUDA') != '1', reason='requires an owned CUDA card')
+def test_target_area_is_published_with_the_shared_geometry():
+    """target_area is uploaded inside the synchronized publication, never lazily by a reader.
+
+    THE BREAKAGE THIS PREVENTS: interface_integral and _rate_geometry uploaded ``target_area`` on first use,
+    outside the @shared_geometry lock and after its stream synchronization, so a concurrent product on
+    another stream could read the device copy before its upload finished.
+    """
+    cp = pytest.importorskip('cupy')
+    from woof.hex import moving_vertical_cuda as cuda
+    rng = np.random.default_rng(4111)
+    n, levels = 19, 9
+    area = rng.uniform(.5, 2., n)
+    overlap = np.eye(n)*.75 + np.roll(np.eye(n), 1, axis=1)*.25
+    horizontal = ConservativeMap(csr_matrix(overlap), np.ones(n), area, {})
+    source = np.linspace(0., 10000., levels+1)[:, None]*np.ones((1, n))
+    target = source + (1-source/10000.)*rng.uniform(-100., 100., n)
+    w = HeightConservativeMap(horizontal, source, target, np.diff(source[:, 0]), np.diff(source[:, 0]),
+                              endpoint_alignment=False, backend='cuda')
+    geometry = cuda._cumulative_geometry(w)
+    assert 'target_area' in geometry
+    assert cp.asnumpy(geometry['target_area']).tobytes() == np.ascontiguousarray(
+        w.target_area, dtype=np.float64).tobytes()
+    w._cuda_cumulative_geometry = _PublishedGeometry(geometry)
+    values = rng.normal(size=source.shape)
+    w.backend = 'cpu'
+    expected = w.interface_intensive(values)
+    w.backend = 'cuda'
+    assert w.interface_intensive(values).tobytes() == expected.tobytes()
+    rates = cuda._rate_geometry(w)
+    assert rates['arrays'][-1] is geometry['target_area']
+
+
 @pytest.mark.skipif(os.environ.get('HEX_TEST_CUDA') != '1', reason='requires an owned CUDA card')
 @pytest.mark.parametrize('aligned', [False, True])
 @pytest.mark.parametrize('kind', ['positive', 'signed', 'sparse'])

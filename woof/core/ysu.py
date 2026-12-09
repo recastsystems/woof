@@ -76,8 +76,16 @@ def ysu_tile_columns(fn, ncol: int) -> int:
 
 #: The launcher's first-call vertical bound, restated for front doors by
 #: ``woof.physics_vertical_contract.YSU_VERTICAL_LEVEL_BOUNDS`` and bound to
-#: it by ``tests/test_pbl_vertical_bounds.py``.
-VERTICAL_LEVEL_BOUNDS = (4, _KMAX)
+#: it by ``tests/test_pbl_vertical_bounds.py``.  No ceiling: ``YSU_KMAX`` is
+#: the kernel's level guard only (the column arrays live in a runtime
+#: workspace with a runtime stride), so a deeper column compiles its own
+#: ``YSU_KMAX`` (refusal audit, 3 Dec 2026).
+VERTICAL_LEVEL_BOUNDS = (4, None)
+
+
+def ysu_level_defines(nz: int) -> tuple:
+    """The integer define a column deeper than the shipped ``YSU_KMAX`` needs."""
+    return (("YSU_KMAX", int(nz)),) if int(nz) > _KMAX else ()
 
 _YSU_3D_FLOAT_OUTPUTS = (
     "du", "dv", "dtheta", "dqv", "dqc", "dqi", "exch_h", "exch_m",
@@ -106,7 +114,11 @@ def _borrow_ysu_workspace(ws_floats: int) -> cp.ndarray:
     """Per-(device, thread, stream) reusable YSU tile workspace (PTDS-safe)."""
     stream = cp.cuda.get_current_stream()
     if stream.ptr and stream.is_capturing():
-        return cp.empty(ws_floats, dtype=DTYPE)
+        # A captured launch keeps this address: the array lives as long as
+        # the process (device_cache.retain_if_capturing), never handed to an
+        # eager call.
+        from woof.core.device_cache import retain_if_capturing
+        return retain_if_capturing(cp.empty(ws_floats, dtype=DTYPE))
     key = (int(cp.cuda.runtime.getDevice()), threading.get_ident(), int(stream.ptr))
     buf = _YSU_WORKSPACE_CACHE.get(key)
     if buf is None or buf.size < ws_floats:
@@ -240,9 +252,7 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
         raise refuse_vertical_levels(
             "YSU PBL", VERTICAL_LEVEL_BOUNDS, nz,
             breakage=(
-                "one CUDA thread owns a whole column and holds it in "
-                f"per-thread local memory at YSU_KMAX={_KMAX} "
-                "(kernels/ysu.cu), and the counter-gradient and entrainment "
+                "the counter-gradient and entrainment "
                 "layers the scheme indexes need four levels to exist."))
     for name, arr in columns.items():
         if not isinstance(arr, cp.ndarray) or arr.shape != shape:
@@ -349,6 +359,7 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
     ncol = ny * nx
     from woof.wrf_exact import ENABLED
     module, defines = ysu_kernel_selection(ysu_version, strict=ENABLED)
+    defines = tuple(defines) + ysu_level_defines(nz)
     entry = "ysu_column_bep" if bep_args else "ysu_column_topo" if topo_args else "ysu_column"
     kernel = (get_kernel_int_defines(module, entry, defines) if defines
               else get_kernel(module, entry))
@@ -367,8 +378,9 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
     reuse_ws = (regional_speed.ysu_reuse_enabled()
                 and not ENABLED
                 and launch_observer.OBSERVER is None)
+    from woof.core.device_cache import retain_if_capturing
     ws = (_borrow_ysu_workspace(ws_floats) if reuse_ws
-          else cp.empty(ws_floats, dtype=DTYPE))
+          else retain_if_capturing(cp.empty(ws_floats, dtype=DTYPE)))
     try:
         for lo in range(0, ncol, tile):
             count = min(tile, ncol - lo)

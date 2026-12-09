@@ -1,0 +1,60 @@
+{
+  "schema": "rw-wps.members.v1",
+  "name": "rrfs-operational-layout-public-member-subset-ak",
+  "format": "grib2",
+  "layout": "file_per_member",
+  "declared_member_count": 5,
+  "cycle_hours": [
+    0,
+    6,
+    12,
+    18
+  ],
+  "classes": {
+    "perturbed": {
+      "ordinals": {
+        "first": 1,
+        "last": 5
+      },
+      "member_id": "m{ordinal:03d}",
+      "token": "m{ordinal:03d}",
+      "verification": {
+        "product_definition_templates": [
+          1,
+          11
+        ],
+        "type_of_ensemble_forecast": 3,
+        "perturbation_number": "ordinal",
+        "ensemble_size": 5,
+        "type_of_generating_process": 4,
+        "forecast_generating_process_id": 136
+      }
+    }
+  },
+  "statistics": {},
+  "products": {
+    "prslevnomads": {
+      "relative_path": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.prslevnomads.3km.f{fff}.ak.grib2",
+      "statistics_published": false
+    },
+    "2dfldnomads": {
+      "relative_path": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.2dfldnomads.3km.f{fff}.ak.grib2",
+      "statistics_published": false
+    }
+  },
+  "front_doors": [
+    {
+      "name": "aws",
+      "base_url": "https://noaa-rrfs-ops-pds.s3.amazonaws.com/"
+    },
+    {
+      "name": "nomads",
+      "base_url": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/v1.0/"
+    }
+  ],
+  "notes": {
+    "scope": "Verified member addressing and identity for the public 3 km Alaska subset. These files do not supply a complete full-column initial state: 250hPa top and no soil, skin temperature or land mask.",
+    "count": "Five perturbed members are published; no separate ensemble control is declared.",
+    "evidence": "2026-12-07 00 UTC m001 f000 and f003 pressure and surface objects and indexes on noaa-rrfs-ops-pds: the same 112 and 56 records as CONUS, PDT 1, perturbation number 1, ensemble size 5; Section 3 of rrfs.t00z.prslev.3km.f000.ak.grib2 and of rrfs.t00z.m001.prslevnomads.3km.f000.ak.grib2, 2026-12-07 00Z: GDT 3.20, 1649 x 1105, LaD 60N, LoV 210E, Dx = Dy = 2976 m, first point 40.53N 181.429E, north pole on the plane, scan 0x40, grid-relative winds, shape 6"
+  }
+}

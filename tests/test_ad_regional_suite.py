@@ -357,3 +357,33 @@ def test_a_gfs_v17_word_is_refused_by_the_large_eddy_door_too(word, value):
     pat = rf"{word}=.*gfs_v17 adjoint door" if (word in covered or f"{word}={value}" in covered) else rf"{word}=.*has no adjoint"
     with pytest.raises(RefusedOption, match=pat):
         check_les_config(cfg)
+
+
+def test_the_reference_process_runs_the_arithmetic_the_adjoint_differentiates(monkeypatch, tmp_path):
+    """Breakage this prevents: 3.0.13 turned five fast forms on by default in fast numerics and keeps the
+    ordinary kernels while the adjoint is attached, so a reference process with the defaults on ran other
+    arithmetic than the recorded forward: the PyTorch check door's G1 ended 334,420 bytes differing on
+    storm32-radstep (verdict FAIL) and G3 differenced another forward than the gradient's."""
+    from woof.ad.regional import gates as RG
+    from woof.core import regional_speed
+
+    for name in (*regional_speed.FAST_DEFAULT_ENVS, regional_speed.FAST_DEFAULTS_ENV, regional_speed.ALL_FAST_ENV,
+                 "GPUWM_NUMERICS", "GPUWM_WRF_EXACT", "GPUWM_FWD_SPEED"):
+        monkeypatch.delenv(name, raising=False)
+    from woof import numerics
+    monkeypatch.setattr(numerics, "_mode", None)            # an earlier test may have fixed this process strict
+    monkeypatch.setenv(regional_speed.FAST_DEFAULTS_ENV, "1")  # a process inside ArWen's doors (arwen_door_scope)
+    assert regional_speed.fast_defaults_active()            # takes the fast defaults
+    seen = {}
+
+    def run(cmd, **kw):
+        seen.update(kw["env"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(RG.subprocess, "run", run)
+    monkeypatch.setitem(sys.modules, "cupy", None)          # no card here: the pool release is skipped
+    RG._reference(sys.executable, ["forward", "storm32", "1", str(tmp_path / "f.npz")], print)
+    assert seen[regional_speed.FAST_DEFAULTS_ENV] == "0"
+    assert not regional_speed.fast_defaults_active(seen)
+    monkeypatch.setattr(os, "environ", dict(seen))
+    assert all(regional_speed.requested_by(e) is None for e in regional_speed.FAST_DEFAULT_ENVS)

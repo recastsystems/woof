@@ -8,57 +8,98 @@ per-model adapter file fails the test (section 1.6).
 
 ## 5.1 The source registry: ids, coverage, horizons
 
-The registry (`woof/source_adapters.py`) holds 31 rows: 17 runnable (16
-weather-model ids plus the generic `mapped` adapter) and 14 registered but not yet
-runnable. Counting has to be stated precisely, because three defensible countings
-exist: **16 runnable model source ids; folding product variants (HRRR native and
-pressure-level, 20CRv3 member-GRIB2 and mean-NetCDF) they cover 14 distinct
-upstream systems; 14 ids currently have a `woof fetch --source` door.** This
-manual uses the id count and this table [woof/source_adapters.py, read live
-2026-08-18; docs/public/SOURCES.md:20-37 publishes the same sixteen rows and gives
-RAP's native spacing rounded to 32 km where the registry value is 32.463 km].
+The registry (`woof/source_adapters.py`) holds 92 rows. 65 are runnable;
+63 of them launch through `woof go` (62 on the prepared route, `era5` on the
+experiment chain; section 5.8), and 73 ids have a `woof fetch --source` door. The other
+29 rows are registered and refused at the door with their own reason. Every
+count here is a live read of the registry through the functions the doors use
+(`woof.source_drivability.intent_drivability`, `woof.fetch_routes.all_fetchable_sources`),
+held to the text by [tests/test_manual_registry_counts.py].
 
-| id | aliases | boundary cadence | horizon | native grid |
-|---|---|---|---|---|
-| `hrrr` | | 1 h | f048 | Lambert 1799x1059 @ 3 km (CONUS) |
-| `hrrr-prs` | `hrrr-pressure`, `hrrr-wrfprs` | 1 h | f048 | same Lambert grid |
-| `gem-gdps` | `gem`, `gdps`, `gem-global` | 3 h | f240 | global |
-| `icon-eu` | `dwd-icon-eu`, `icon-eu-regular` | 1 h | f120 | regular lat-lon 1377x657, 29.5-70.5 N, 23.5 W-62.5 E |
-| `gfs` | `gfs-0p25`, `gfs-0.25` | 3 h | f384 | global |
-| `gdas` | `gdas-0p25`, `gdas-0.25` | 1 h | f009 | global |
-| `gefs` | `gefs-ensemble` | 3 h | f384 | global |
-| `aigfs` | `ai-gfs` | 6 h | f384 | global |
-| `aigefs` | `ai-gefs` | 6 h | f384 | global |
-| `ecmwf-open-data` | `ecmwf`, `ifs` | 3 h | f360 | global |
-| `aifs` | `aifs-v2`, `aifs-single` | 6 h | f360 | global |
-| `rap` | `rap-awip32` | 1 h | f051 | Lambert 349x277 @ 32.463 km (North America) |
-| `rrfs` | `rrfs-ops` | 1 h | f084 | Lambert 1799x1059 @ 3 km, bit-for-bit HRRR's grid, measured identical |
-| `era5` | | 6 h | analysis only | global |
-| `20crv3` | `20cr`, `twentycrv3`, `20crv3-member` | 3 h | analysis only | global |
-| `20crv3-cf` | `20crv3-netcdf`, `20cr-netcdf`, `20cr-cf` | 3 h | analysis only | global |
+| id | aliases | boundary cadence | horizon | launch chain | fetch door | name |
+|---|---|---|---|---|---|---|
+| `hrrr` |  | 1 h | f048 | `prepared:hrrr` | yes | HRRR (native hybrid levels) |
+| `hrrr-prs` | `hrrr-pressure`, `hrrr-wrfprs` | 1 h | f048 | `prepared:staged` | yes | HRRR (pressure levels) |
+| `gem-gdps` | `gem`, `gdps`, `gem-global` | 3 h | f240 | `prepared:staged` | yes | GEM GDPS (Canadian global) |
+| `gem-hrdps` | `hrdps`, `gem-hrdps-continental`, `hrdps-continental` | 1 h | f048 | `prepared:staged` | yes | GEM HRDPS (Canadian high-resolution, 2.5 km) |
+| `gem-rdps` | `rdps`, `gem-regional` | 1 h | f084 | `prepared:staged` | yes | GEM RDPS (Canadian regional, 10 km) |
+| `icon-global` | `icon`, `icon-13km`, `dwd-icon`, `dwd-icon-global` | 3 h | f180 | `prepared:staged` | yes | ICON global 13 km (DWD) |
+| `icon-eu` | `dwd-icon-eu`, `icon-eu-regular` | 1 h | f120 | `prepared:staged` | yes | ICON-EU (DWD regional) |
+| `icon-d2` | `icon-2km`, `dwd-icon-d2` | 1 h | f048 | `prepared:staged` | yes | ICON-D2 2.2 km (DWD, Germany) |
+| `hrrr-ak` | `hrrrak`, `hrrr-alaska` | 1 h | f048 | `prepared:staged` | yes | HRRR Alaska (3 km polar stereographic) |
+| `gfs` | `gfs-0p25`, `gfs-0.25` | 3 h | f384 | `prepared:go` | yes | GFS (global, 0.25 degree) |
+| `gfs-pressure` |  | 3 h | f120 | `prepared:staged` | yes | GFS canonical pressure initialization |
+| `hafs-a` | `hfsa` | 3 h | f126 | `prepared:staged` | yes | HAFS-A pressure-level parent or storm nest |
+| `hafs-b` | `hfsb` | 3 h | f126 | `prepared:staged` | yes | HAFS-B pressure-level parent or storm nest |
+| `gdas` | `gdas-0p25`, `gdas-0.25` | 1 h | f009 | `prepared:staged` | yes | GDAS analysis (0.25 degree) |
+| `gefs-v11-flat` |  | 6 h | f384 | `prepared:staged` | yes | GEFS v11 flat archive member |
+| `gefs-reforecast` |  | 3 h | f384 | `prepared:staged` | yes | GEFSv12 retrospective daily member |
+| `gefs-reforecast-weekly` |  | 3 h | f840 | `prepared:staged` | yes | GEFSv12 retrospective weekly member |
+| `gefs-v11` | `gefs-legacy` | 6 h | f384 | `prepared:staged` | yes | GEFS v11 legacy archive member |
+| `gefs` | `gefs-ensemble` | 3 h | f384 | `prepared:staged` | yes | GEFS (global ensemble member) |
+| `aigfs` | `ai-gfs` | 6 h | f384 | `prepared:staged` | yes | AIGFS (NOAA AI global forecast) |
+| `aigefs` | `ai-gefs` | 6 h | f384 | `prepared:staged` | yes | AIGEFS (NOAA AI global ensemble member) |
+| `ecmwf-open-data` | `ecmwf`, `ifs` | 3 h | f360 | `prepared:staged` | yes | ECMWF IFS (open data, 0.25 degree) |
+| `ecmwf-open-data-0p1` | `ifs-0p1`, `ifs-hres`, `ecmwf-hres`, `ecmwf-0p1` | 3 h | f360 | `prepared:staged` | yes | ECMWF IFS HRES (open data, 0.1 degree) |
+| `ecmwf-ens` | `ifs-ens`, `ecmwf-ensemble` | 3 h | f360 | `prepared:staged` | yes | ECMWF ENS (open data, member) |
+| `aifs` | `aifs-v2`, `aifs-single` | 6 h | f360 | `prepared:staged` | yes | ECMWF AIFS single (open data) |
+| `earth2` | `earth2studio` | 6 h | f8784 | `prepared:staged` | yes | NVIDIA Earth-2 model output (Earth2Studio NetCDF) |
+| `rap-native` | `rap-awp130bgrb` | 1 h | f051 | `prepared:staged` | yes | RAP hybrid levels (13 km CONUS) |
+| `hrrr-native` | `hrrr-mapped-native` | 1 h | f048 | `prepared:staged` | yes | HRRR native hybrid analysis (mapped) |
+| `nam218` | `nam-218`, `nam218-analysis`, `namanl` | 6 h | analysis only | `prepared:staged` | yes | NAM 12 km analyses (AWIPS grid 218, CONUS) |
+| `rap` | `rap-awip32` | 1 h | f051 | `prepared:staged` | yes | RAP (32 km North America) |
+| `nam` | `nam-12km`, `nam12`, `nam-awphys` | 3 h | f084 | `prepared:staged` | yes | NAM 12 km forecasts (AWIPS grid 218, CONUS) |
+| `rrfs` | `rrfs-ops` | 1 h | f084 | `prepared:staged` | yes | RRFS (operational 3 km CONUS) |
+| `rrfs-ens` | `rrfsens` | 1 h | f060 | `prepared:staged` | yes | RRFS ensemble (public member subset) |
+| `rrfs-public` | `rrfs-retro`, `rrfs-retrospective` | 1 h | f084 | `prepared:staged` | yes | RRFS v1 public retrospectives (3 km CONUS) |
+| `era5` |  | 6 h | analysis only | `experiment (`[case_data]`)` | yes | ERA5 reanalysis (ECMWF) |
+| `era5-l137` | `era5-model-level`, `era5-ml` | 1 h | analysis only | `prepared:staged` (local bytes only) | no | ERA5 reanalysis (native 137 model levels) |
+| `20crv3` | `20cr`, `twentycrv3`, `20crv3-member` | 3 h | analysis only | `prepared:staged` (local bytes only) | no | 20CRv3 reanalysis (member, GRIB2) |
+| `20crv3-cf` | `20crv3-netcdf`, `20cr-netcdf`, `20cr-cf` | 3 h | analysis only | `prepared:staged` | yes | 20CRv3 reanalysis (ensemble mean, NetCDF) |
+| `earth2-fcn3` | `earth2-fourcastnet3` | 6 h | f8784 | `prepared:staged` | yes | FCN3 |
+| `earth2-sfno` | `earth2-fourcastnet-sfno`, `earth2-fcn2` | 6 h | f8784 | `prepared:staged` | yes | SFNO |
+| `earth2-pangu` | `earth2-pangu6` | 6 h | f8784 | `prepared:staged` | yes | Pangu6 |
+| `earth2-aurora` |  | 6 h | f8784 | `prepared:staged` | yes | Aurora |
+| `earth2-fengwu` |  | 6 h | f8784 | `prepared:staged` | yes | FengWu |
+| `earth2-aifs` |  | 6 h | f8784 | `prepared:staged` | yes | AIFS |
+| `earth2-fuxi` |  | 6 h | f8784 | `prepared:staged` | yes | FuXi |
+| `earth2-stormcast` |  | 1 h | f8784 | `prepared:staged` | yes | StormCast |
+| `earth2-atlas` | `earth2-atlascrps` | 6 h | f8784 | `prepared:staged` | yes | Atlas CRPS, selected member |
+| `earth2-atlas-si` | `earth2-atlas-stochastic-interpolant` | 6 h | f8784 | `prepared:staged` | yes | Atlas stochastic interpolant |
+| `earth2-aifs2` |  | 6 h | f8784 | `prepared:staged` | yes | AIFS2 |
+| `earth2-aifs-ens` |  | 6 h | f8784 | `prepared:staged` | yes | AIFSENS |
+| `earth2-aifs2-ens` |  | 6 h | f8784 | `prepared:staged` | yes | AIFS2ENS |
+| `earth2-aurora15` |  | 1 h | f8784 | `prepared:staged` | yes | Aurora1p5 |
+| `earth2-aurora15-6h` |  | 6 h | f8784 | `prepared:staged` | yes | Aurora1p5_6h |
+| `earth2-aurora15-ensemble` |  | 1 h | f8784 | `prepared:staged` | yes | Aurora1p5Ensemble |
+| `earth2-aurora15-ensemble-6h` |  | 6 h | f8784 | `prepared:staged` | yes | Aurora1p5Ensemble_6h |
+| `earth2-gencast-mini` |  | 12 h | f8784 | `prepared:staged` | yes | GenCastMini |
+| `earth2-weathernext2` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext2Cyclones |
+| `earth2-weathernext2-mini` |  | 6 h | f8784 | `prepared:staged` | yes | WeatherNext2CyclonesMini |
+| `earth2-ucast` |  | 12 h | f8784 | `prepared:staged` | yes | UCast |
+| `earth2-graphcast-operational` | `earth2-graphcast` | 6 h | f8784 | `prepared:staged` | yes | GraphCastOperational |
+| `earth2-graphcast-small` |  | 6 h | f8784 | `prepared:staged` | yes | GraphCastSmall |
+| `earth2-stormcast-conus` |  | 1 h | f8784 | `prepared:staged` | yes | StormCastCONUS |
+| `earth2-atlas-crps` |  | 6 h | f8784 | `prepared:staged` | yes | Atlas CRPS |
 
-The 17th runnable row is `mapped` (aliases `generic-mapped`, `mapping-v1`): no
-cadence, no horizon, no coverage; it reads all three from the mapping document a
-caller supplies.
-
-**Certification is not uniform, and the registry says so per row**: `hrrr`, `gfs`,
-and `era5` are `CERTIFIED`; every other runnable row is `RUNNABLE_NOT_CERTIFIED`
-[woof/source_adapters.py, read live]. The 14 registered-but-not-runnable rows
-(`hrrr-ak`, `nam`, `rrfs-a`, `rrfs-public`, `href`, `sref`, `rtma`, `urma`, `nbm`,
-`refs`, `rrfs-firewx`, `hgefs`, `hiresw`, `wrf`) are refused by `woof domain` and
-`woof fetch` with the registry status named, not "invalid choice"
-[docs/public/SOURCES.md]. Every spelling a user can read is a spelling they can
-type, held in both directions [tests/test_documented_source_spellings.py].
+**Certification is not uniform, and the registry says so per row**: `hrrr`, `gfs`, `era5` are
+`certified_stock_wrf`; every other runnable row is
+`runnable_mapping_not_stock_wrf_certified` [woof/source_adapters.py, read live]. The
+29 rows without a launch route (`aorc`, `era5-land`, `ngen-csv`, `nwm-retrospective-forcing`, `gefs-reforecast-land`, `ncep-r1-seaice`, `hgefs`, `narr`, `hiresw`, `href`, `sref`, `rtma`, `urma`, `nbm`, `rrfs-a`, `refs`, `rrfs-firewx`, `wrf`, `hex-global`, `mapped`, `earth2-fcn`, `earth2-corrdiff`, `earth2-dlwp`, `earth2-dlesym`, `earth2-ace2`, `earth2-interpmodafno`, `earth2-fuxi-s2s`, `earth2-derived-ws10m`, `earth2-windgust`) are refused by `woof domain`, `woof go` and `woof fetch` with the
+registry status or reason named, not "invalid choice" [docs/public/SOURCES.md].
+Every spelling a user can read is a spelling they can type, held in both
+directions [tests/test_documented_source_spellings.py].
 
 ## 5.2 Fetch: which sources download, which refuse by name
 
-`woof fetch --source` accepts 14 ids. `era5` downloads keyless from the ARCO
+`woof fetch --source` accepts 73 ids (`woof.fetch_routes.all_fetchable_sources`, read live; the table in 5.1 marks which). `era5` downloads keyless from the ARCO
 store with `--era5-provider arco`. With the CDS provider, it emits the exact
 two-part `cdsapi` request (pressure-level z/t/u/v/r at all 37 levels plus 16
 single-level fields), or retrieves it with `--retrieve` and configured
 credentials. Validate the CDS retrieval with `--validate`
-[docs/public/SOURCES.md; docs/public/DATA.md]. Ten sources ride a packaged route
-table (`woof/authorities/rw-wps-fetch-routes.v1.json`, one engine); `gfs`, `gdas`,
+[docs/public/SOURCES.md; docs/public/DATA.md]. 33 sources ride a packaged route
+table (`woof/authorities/rw-wps-fetch-routes.v1.json`, one engine;
+`woof.fetch_routes.table_route_sources`, read live); `gfs`, `gdas`,
 `hrrr`, and `era5` keep hand-written transports predating the table.
 
 Sources with no fetch door refuse by naming the concrete breakage: `20crv3`'s
@@ -374,9 +415,28 @@ in section 6.6.
 
 ## 5.8 Reachability qualifier
 
-The single-command chain (`woof go`, fetch through render) orchestrates GFS only
-(`ORCHESTRATED_SOURCES = ("gfs",)` [woof/go_cli.py:115]). Every other runnable
-source runs stage by stage: `woof fetch` (or staged bytes), `woof prep`,
-`woof sim`, `woof render`, with the fetch output directory binding the prep
-command for you. This is the largest reachability qualifier on the
-arbitrary-inputs headline and belongs in the same paragraph as the headline.
+The single-command chain (`woof go`, fetch through render) launches a source
+through the chain its registry row declares, not through a list of model names
+[woof/runplan.py `prepared_chain_for_source`; woof/source_drivability.py
+`intent_drivability`]. Read from the registry, of its 92 source rows:
+
+- **62 sources launch on the prepared route**: `gfs` on its own preparation
+  chain (`prepared:go`), `hrrr` on its own (`prepared:hrrr`), and 60 on the
+  mapped preparation chain (`prepared:staged`) from their packaged profiles.
+  2 of the 62 (`20crv3`, `era5-l137`) take local bytes only: `data_dir` in the
+  plan, `woof go --data-dir DIR`, or `[fetch].source_root`.
+- **1 source (`era5`) launches on the experiment chain** (`[case_data]`
+  inputs).
+- **29 rows are refused at the door with the row's own reason** (no runnable
+  implementation route yet, no declared boundary cadence, or a required
+  composition or member selection), followed by `Next: woof sources`. The
+  generic `mapped` adapter is one of them: an authored mapping prepares stage by
+  stage but does not yet run (section 5.4).
+
+`woof sources` prints the verdict per row. `ORCHESTRATED_SOURCES = ("gfs",)`
+survives in `woof/go_cli.py` only as a compatibility export; dispatch does not
+read it. The qualifier that remains on the arbitrary-inputs headline is
+certification, not reachability: 3 rows carry `certified_stock_wrf` and every
+other runnable row is `runnable_mapping_not_stock_wrf_certified` (section 5.1).
+These counts are held to a live registry read by
+[tests/test_manual_registry_counts.py].

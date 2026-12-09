@@ -18,7 +18,6 @@ writes: its tangent was the derivative of another function.
 """
 from __future__ import annotations
 
-import os
 import numpy as np
 
 from woof.ad.gfs_v17.interstitials import SlotTwin
@@ -113,15 +112,11 @@ class MpTempo(SlotTwin):
                 # exactly the slot's runtime (gfs_v17_bind.mp_tempo): GFS host constants, the TEMPO tables
                 self._rt = TempoRuntime(table_dir=ensure_tempo_tables(), hailaware=False, nz_max=nz,
                                         version="v3.2.5", precision="auto", host_constants="gfs")
-            use_fast = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
-            if use_fast:
-                from woof.ad.gfs_v17.analytical.tempo325_ad_fast import Tempo325AnalyticalF32Twin
-                self._twin = Tempo325AnalyticalF32Twin(self._rt, nz)
+            # the stabilisation policy decides the twin (R.twin_choice): held precipitation takes the regularized
+            # twin with or without WOOF_GFS_V17_ANALYTICAL_AD
+            self._twin, self.twin_choice = R.build_twin(self._rt, nz, self.stabilize_policy)
+            if self.twin_choice == "analytical":
                 self.tile = max(self.tile, 163842)
-            else:
-                self._twin = R.TempoGfsTwin(
-                    self._rt, nz, regularized=bool(self.stabilize_policy.tempo_held_precip)
-                )
             self._nz = nz
         return self._twin
 

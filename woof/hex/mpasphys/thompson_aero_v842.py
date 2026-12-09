@@ -505,7 +505,7 @@ def launch_driver(fields: Mapping[str, Any], surface: Mapping[str, Any],
     if tables.get("_file_sha256") != core.TABLE_FILE_SHA256:
         raise ValueError("Rust table preparation must certify the f0 strict MPAS lookup bytes; WRF table values change collision rates")
     shape = _fields({n:fields[n] for n in (*core.FIELD_ARGUMENTS,*AEROSOL_FIELDS)})
-    if len(shape) != 2 or not 1 <= shape[0] <= core.MAX_LEVELS:
+    if len(shape) != 2 or shape[0] < 1:   # 0.7.3: no 256-level cap; capacity follows nz
         raise ValueError("Thompson aerosol driver requires (level, column) buffers within p3 capacity")
     nz,nc = shape
     surface_names = (*core.SURFACE_ARGUMENTS,"nifa2d","nwfa2d")

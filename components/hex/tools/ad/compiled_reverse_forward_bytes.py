@@ -88,8 +88,8 @@ def main() -> int:
         "open_engine_none": E._OPEN_ENGINE is None,
         "rule_modules_empty": not mpas_dycore_ad._MOD_CACHE and mpas_dycore_ad._SPECIAL_MOD is None
         and mpas_dycore_ad._SCATTER_FN is None and all(v is None for v in mpas_dycore_ad._TAPE_POOL.values()),
-        "gather_modules_empty": fg._FAST_MOD is None and fg._FAST_MOD2 is None and not fg._FN1_CACHE
-        and not fg._FN2_CACHE and not fg._MESH_CACHE._edge_slots and not fg._MESH_CACHE._eoe_csr
+        "gather_modules_empty": not (fg._FAST_MODS or fg._FAST_MODS2 or fg._FAST_MODS3 or fg._FAST_MODS4)
+        and not (fg._FN1_CACHE or fg._FN2_CACHE or fg._FN3_CACHE or fg._FN4_CACHE) and not fg._MESH_CACHE._edge_slots and not fg._MESH_CACHE._eoe_csr
         and not fg._MESH_CACHE._adv_csr,
         "scatter_modules_empty": ds._MOD_F32 is None and ds._MOD_F64 is None,
     }

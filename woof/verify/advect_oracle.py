@@ -582,9 +582,12 @@ def control_source(module: str, variant: str) -> str:
     # in the module text otherwise sits in an opt-in WRF-exact branch.
     source = default_source(_default_order_terms(source))
     if variant == "mutation":  # default order-5 flux5; a bare 37.0f now lands first in the opt-in order-6 branch
-        if "__fdiv_rn((vel * (37.0f" not in source:
+        # advection.cu spells the quotient ADV_DIV60(x) (an IEEE __fdiv_rn by 60 unless the opt-in
+        # reciprocal tier is compiled); pd_advection.cu keeps __fdiv_rn.
+        site = next((s for s in ("ADV_DIV60((vel * (37.0f", "__fdiv_rn((vel * (37.0f") if s in source), None)
+        if site is None:
             raise ValueError("flux5 mutation site disappeared")
-        return source.replace("__fdiv_rn((vel * (37.0f", "__fdiv_rn((vel * (38.0f", 1)
+        return source.replace(site, site.replace("37.0f", "38.0f"), 1)
     if variant not in ("wrf_flux", "wrf_flux_no_fma"):
         raise ValueError(variant)
     prefix = "pd_" if module in ("pd_advection", "pd_vertical_sl") else ""
@@ -644,12 +647,17 @@ def _pd_diagnostics(case, a, coord, fluxes, variant):
     source = default_source(control_source("pd_advection", variant))
     signature = re.compile(r"int open_x, int open_y\s*\)\n\{\n    int i = blockIdx\.x")
     replacement = "int open_x, int open_y, real* diag_h, real* diag_z)\n{\n    int i = blockIdx.x"
+    # Only pd_renorm_apply's own text is rewritten: the kernels after it
+    # (pd_renorm_apply_scaled, the opt-in positive-definite stage's) end their
+    # parameter lists the same way and close their own PD_SCALE.
     split = source.index("void pd_renorm_apply(")
-    preamble, apply_source = source[:split], source[split:]
-    if len(signature.findall(apply_source)) != 1:
-        raise ValueError("PD diagnostic signature changed")
-    source = preamble + signature.sub(replacement, apply_source, count=1)
+    end = source.find('extern "C"', split)
+    end = len(source) if end < 0 else end
+    preamble, apply_source, rest = source[:split], source[split:end], source[end:]
     anchor = "#undef PD_SCALE"
+    if len(signature.findall(apply_source)) != 1 or apply_source.count(anchor) != 1:
+        raise ValueError("PD diagnostic signature changed")
+    apply_source = signature.sub(replacement, apply_source, count=1)
     body = r'''
     real m_diag = has_msf ? msft[(size_t)j * nx + i] : 1.0f;
     real x_diag = -m_diag * dx_inv *
@@ -667,7 +675,7 @@ def _pd_diagnostics(case, a, coord, fluxes, variant):
     if (!open_y || (j >= 1 && j <= ny-2))
         diag_h[IDX3(k,j,i)] += y_diag;
 '''
-    source = source.replace(anchor, anchor + "\n" + body)
+    source = preamble + apply_source.replace(anchor, anchor + "\n" + body) + rest
     options = ("-std=c++17", "--fmad=false") if variant.endswith("no_fma") else ("-std=c++17",)
     module = cp.RawModule(code=source, options=options)
     kernel = module.get_function("pd_renorm_apply")

@@ -9,7 +9,7 @@ _HEX_ENV_VARS = (
     "GPUWM_FWD_SPEED",
     "WOOF_HEX_FAST_DYCORE",
     "WOOF_HEX_FAST_IO",
-    "GPUWM_HEX_WARM_PARENT_INCLUDES",
+    "WOOF_HEX_WARM_PARENT_INCLUDES",
 )
 
 
@@ -74,7 +74,7 @@ def test_strict_numerics_refuses_master_and_every_subswitch(monkeypatch, var):
     elif var == "WOOF_HEX_FAST_IO":
         with pytest.raises(ValueError, match="strict"):
             turbo_controls.fast_io_enabled()
-    elif var == "GPUWM_HEX_WARM_PARENT_INCLUDES":
+    elif var == "WOOF_HEX_WARM_PARENT_INCLUDES":
         with pytest.raises(ValueError, match="strict"):
             turbo_controls.warm_parent_includes_enabled()
 
@@ -311,8 +311,6 @@ def test_fast_regional_hooks_preserve_kernel_set_digest_and_bypass_when_off(monk
     _clear_env(monkeypatch)
     monkeypatch.setattr(numerics, "is_strict", lambda: False)
 
-    # Regional kernel-set digest stays byte-identical to shipped pin d132d620...
-    # (Recast WOOF) the digest is the one the fold minted for this tree's names and bytes
     assert kernel_set_sha256() == MINTED_KERNEL_SET_SHA256
 
     calls = []
@@ -341,7 +339,7 @@ def test_fast_regional_hooks_preserve_kernel_set_digest_and_bypass_when_off(monk
 
     cache.post_launch("k_ac", (), module_key="hexcore.cuda_acoustic_fast_v841.v4")
     cache.post_launch("k_dyc", (), module_key="hexcore.cuda_dycore_fast_v841.v4")
-    cache.post_launch("k_tr", (), module_key="woof.hex.cuda_transport_fast_v841.hyb4.nt10")
+    cache.post_launch("k_tr", (), module_key="hexcore.cuda_transport_fast_v841.hyb4.nt10")
     assert calls == []
 
     # Non-fast module still delegates to original scrub

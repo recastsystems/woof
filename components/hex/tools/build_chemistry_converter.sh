@@ -121,9 +121,18 @@ fi
 if ! grep -q "pub const CARRIERS" "$out/source/tools/rustwx/crates/rw-mpas/src/keep/levels.rs"; then
   (cd "$out/source" && patch --batch -p1 < "$root/engine-patches/rw-mpas-levels-mpas-winds.patch")
 fi
+# The RUC snowfall depth in mm (8 Dec 2026): the RRFS-MPAS RUC land model writes `snowfallac` in metres of snow (its
+# Registry says "mm"), WRF's SNOWFALLAC and the renderer's snowfall_window are mm, so the converter reads the row's own
+# carrier times 1000 (fieldmap::carrier_factor). THE BREAKAGE THIS PREVENTS (hex 0.7.6 release walk, a 3 km hrrrv5 run
+# over Montana): every snowfall_window map said "No snowfall accumulated in this window" where 52 mm of snow had
+# fallen, drawn as 0.05 mm. Written against the level winds patch; skipped once the engine carries it.
+if ! grep -q "pub fn carrier_factor" "$out/source/tools/rustwx/crates/rw-mpas/src/fieldmap.rs"; then
+  (cd "$out/source" && patch --batch -p1 < "$root/engine-patches/rw-mpas-snowfallac-units.patch")
+fi
 cd "$out/source/tools/rustwx"
 cargo build --release --locked -p rw-mpas --bin rw_mpas_convert
 cargo test --release --locked -p rw-mpas --lib chemistry_product_tests
+cargo test --release --locked -p rw-mpas --lib snowfall_depth_unit_tests
 cp "${CARGO_TARGET_DIR:-target}/release/rw_mpas_convert" "$out/rw_mpas_convert"
 # The store's start-up (rw_mpas_keepplan: the view plan, the drawing, mesh-cells.bin and cells.wcc in one Rust call),
 # which woof.hex.store_record looks for beside the converter. THE BREAKAGE THIS PREVENTS (globe-keep merge, 27 Nov 2026):
@@ -166,6 +175,7 @@ record = {'schema': 'gpuwm-hex.chemistry-converter-build/v1',
           'record_field_set_patch_sha256': sha(root / 'engine-patches/rw-mpas-record-field-set.patch'),
           'record_repair_patch_sha256': sha(root / 'engine-patches/rw-mpas-record-repair.patch'),
           'remap_cells_patch_sha256': sha(root / 'engine-patches/rw-mpas-remap-cells.patch'),
+          'snowfallac_units_patch_sha256': sha(root / 'engine-patches/rw-mpas-snowfallac-units.patch'),
           'recipe_sha256': sha(root / 'tools/build_chemistry_converter.sh'),
           'engine_version_declaration_sha256': sha(out / 'source/pyproject.toml')}
 (out / 'provenance.json').write_text(json.dumps(record, indent=2) + '\n')

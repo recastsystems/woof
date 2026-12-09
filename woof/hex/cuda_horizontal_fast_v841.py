@@ -709,9 +709,19 @@ def warm_del2_del4_cache(horizontal: Any) -> None:
     horizontal._fast_mixing_scale_warmed = True
 
 
+def solve_vorticity(self, rho: Any, rho_u: Any, *, normal_velocity: Any | None = None) -> Any:
+    from .turbo_controls import fast_dycore_enabled as _fast_vort
+    if _fast_vort() and normal_velocity is not None:
+        from .cuda_dycore_fast_v841 import launch_vorticity_only_fast
+        return launch_vorticity_only_fast(self, self._edge_field("normal_velocity", normal_velocity))
+    from .cuda_horizontal_v841 import CudaHorizontalV841
+    return CudaHorizontalV841.solve_vorticity(self, rho, rho_u, normal_velocity=normal_velocity)
+
+
 def install_fast_horizontal_methods(horizontal: Any) -> None:
     """Bind the opt-in fast v8.4.1 horizontal methods onto a live operator instance."""
     horizontal.mass_flux_divergence = types.MethodType(mass_flux_divergence, horizontal)
     horizontal.solve_diagnostics = types.MethodType(solve_diagnostics, horizontal)
+    horizontal.solve_vorticity = types.MethodType(solve_vorticity, horizontal)
     horizontal.compute_dry_mixing_tendencies_v841 = types.MethodType(compute_dry_mixing_tendencies_v841, horizontal)
     horizontal.pressure_gradient_euler_tendency = types.MethodType(pressure_gradient_euler_tendency, horizontal)

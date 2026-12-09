@@ -774,7 +774,9 @@ _GPU_ROW_GLIBC = {
 GPU_BASELINE_MAX_ULP_BY_NVRTC_BUILD = {
     # Published 2.9.11 and candidate match; attributed receipt in pin-gates.
     "13.4.59": {"NVIDIA GeForce RTX 5090": _GPU_ROW_GLIBC},
-    "13.4.92": {RTX_PRO_6000: _GPU_ROW_GLIBC},
+    "13.4.92": {RTX_PRO_6000: _GPU_ROW_GLIBC,
+                # 3.0.10: read on a development machine's RTX 5090 under this build (receipt in pin-gates).
+                "NVIDIA GeForce RTX 5090": _GPU_ROW_GLIBC},
     "12.9.86": {RTX_PRO_6000: _GPU_ROW_GLIBC}, "13.2.51": {RTX_PRO_6000: _GPU_ROW_GLIBC},  # pin-gates/nvrtc-13.2.51-reading.json
 }
 

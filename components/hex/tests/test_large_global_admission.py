@@ -67,6 +67,9 @@ def test_exact_global_cases_decide_before_driver_loading(tmp_path, monkeypatch, 
             getDeviceProperties=lambda device: {"major": 12, "minor": 0,
                 "name": b"measured 96 GB card", "multiProcessorCount": 188})))
     monkeypatch.setitem(sys.modules, "cupy", cp)
+    # Named cards are read through NVML before any CUDA context (samehost_admission); fake that reading too.
+    monkeypatch.setattr("woof.hex.samehost_admission.cuda_card_memory",
+                        lambda cp, devices: {device: (FREE, TOTAL) for device in devices})
     for variable in ("GPUWM_NO_LOCAL_GPU", "WOOF_HEX_NO_LOCAL_GPU"):
         monkeypatch.delenv(variable, raising=False)
     # The ArWen route's admission (MPAS physics is the hex default since 0.4.6, so the ArWen suite is named).

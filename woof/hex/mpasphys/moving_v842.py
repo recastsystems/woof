@@ -191,7 +191,7 @@ def load_carrier(path) -> dict[str, Any]:
     del data
     from . import checkpoint_shards_v842 as shards
     if payload.get("schema") == shards.SCHEMA:
-        # The assembled payload, or for a same-host resume on the ranks that sealed it (GPUWM_HEX_DIRECT_SHARD_RESTORE,
+        # The assembled payload, or for a same-host resume on the ranks that sealed it (WOOF_HEX_DIRECT_SHARD_RESTORE,
         # checkpoint_shards_v842.direct_restore_for) the manifest's direct carrier.
         payload = shards.restore_sharded(path, payload)
     if payload.get("schema") != SCHEMA:
@@ -200,7 +200,8 @@ def load_carrier(path) -> dict[str, Any]:
     return payload
 
 
-def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any], *,
+                  publish_receipt: bool = True) -> dict[str, Any]:
     began = time.perf_counter()
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,7 +224,8 @@ def _write_sealed(path: Path, payload: dict[str, Any], summary: dict[str, Any]) 
                    time_seconds=payload["time_seconds"], valid_time=payload["valid_time"], registers_empty=True,
                    **summary, wall_seconds=time.perf_counter() - began)
     # The receipt is written last: its presence means the carrier is complete (moving_control.wait_for_carrier).
-    path.with_suffix(path.suffix + ".json").write_text(json.dumps(receipt, indent=2, default=str) + "\n")
+    if publish_receipt:
+        path.with_suffix(path.suffix + ".json").write_text(json.dumps(receipt, indent=2, default=str) + "\n")
     return receipt
 
 
@@ -721,6 +723,11 @@ class MovingRoute:
             raise ValueError("the moving carrier ran the PWP ocean; this member does not select --ocean-mode pwp")
         if ocean is not None:
             ocean.restore_state(physics.get("ocean_pwp"), donors if weights is not None else None)
+        cpl = getattr(session, "ocean_coupled", None)
+        if cpl is None and physics.get("ocean_coupled") is not None:
+            raise ValueError("the checkpoint ran the coupled ocean; this run does not select --ocean-mode coupled")
+        if cpl is not None:
+            cpl.restore_state(physics.get("ocean_coupled"), donors if weights is not None else None)
 
     @staticmethod
     def _pool_name(layout, pool, name):
@@ -797,7 +804,8 @@ class MovingRoute:
         assembles the shards and builds this same payload from them, so every reader gets the words one card's
         carrier holds.
         """
-        native, cp = session.native, dycore.cp
+        # The pools as the step's publication leaves them, read without writing the host pools (SealedPools).
+        native, cp = SealedPools(session), dycore.cp
         atmosphere = dycore.atmosphere
         model_seconds = self.offset_seconds + step * dt
         state = {name: cp.asnumpy(getattr(atmosphere.state, name)) for name in STATE_FIELDS}
@@ -836,6 +844,8 @@ class MovingRoute:
                                            + Fraction(str(step)) * Fraction(str(dt))))
         physics['ocean_pwp'] = (None if getattr(session, 'ocean_pwp', None) is None
                                 else session.ocean_pwp.restart_state())
+        if getattr(session, 'ocean_coupled', None) is not None:
+            physics['ocean_coupled'] = session.ocean_coupled.restart_state()
         physics.update(self.continuation_state(session))
         valid = (datetime.strptime(self.origin_time, TIME_FORMAT) + timedelta(seconds=model_seconds)).strftime(TIME_FORMAT)
         payload = dict(schema=SCHEMA, route="mpas-suite", time_seconds=float(model_seconds),
@@ -931,6 +941,48 @@ def publish_after_output(session) -> None:
     publish = getattr(session, 'publish', None)
     if callable(publish):
         publish()
+
+
+class SealedPools:
+    """``get_field`` for a checkpoint seal: each pool field as the step's publication would leave it in the host
+    pools, taken into a fresh host array the seal owns and lets go of once it is written.
+
+    A field the card holds (the device views' resident buffers) is the host storage outside the card's extent with
+    the card's words inside it, downloaded as ``NativeDevicePoolViews.publish`` downloads them (4-byte words through
+    a uint32 view, Fortran order), so the words are the ones publish + ``get_field`` gave.  Every other field is
+    ``native.get_field`` (the host is its authority).  The host pools themselves are not written.
+
+    THE COST THIS REMOVES (seal-mem, 21 Nov 2026): a seal published every resident pool into the host pools first.
+    Those pages are zero pages the run never touches otherwise (frames read the card), so the first seal made them
+    resident for the rest of the run, and every seal held the pools twice (the mirror and the shard's copy).  On two
+    hosts of the 43,324-cell 3 km disc the lead rank kept 0.55 GiB after the 1 h seal; four ranks of the 337,297-cell
+    disc on one box kept 13.6 GiB, and the 2 h seal over the last frame peaked at 80.7 GiB.
+    """
+
+    def __init__(self, session):
+        self.native = getattr(session, 'native', None)     # a snapshot with no pool words never asks
+        views = getattr(session, 'device_pools', None)
+        self.resident = ({} if views is None or not getattr(views, 'resident', False)
+                         else getattr(views, 'resident_buffers', {}))
+
+    def get_field(self, pool, name, *, level=1):
+        entry = self.resident.get((pool, name, level))
+        # publish() never downloads a 'prepared' (scheme scratch) field, so its host words are the authority there.
+        if entry is None or pool == 'prepared':
+            return self.native.get_field(pool, name, level=level)
+        host, packed, selection = entry
+        words = np.array(host, order='F', copy=True)
+        words[selection] = _download(packed)
+        return words
+
+
+def _download(packed):
+    """A device field's words on the host, as NativeDevicePoolViews.publish downloads them."""
+    if not hasattr(packed, 'get'):
+        return np.asarray(packed)
+    if packed.dtype in (np.float32, np.int32):
+        return packed.view(np.uint32).get(order='F').view(packed.dtype)
+    return packed.get()
 
 
 def _manager_state(session):

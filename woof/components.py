@@ -1,10 +1,15 @@
-"""The component door: ``woof hex``.
+"""The component doors: ``woof hex``, and ``woof rda`` when WOOF-RDA is installed.
 
 The regional engine is the core of this distribution.  The hex model
 (``woof.hex``, an MPAS-style unstructured-mesh port, preview) rides with it
 as a subpackage, regional and global (``woof hex global``).  It keeps its own
 complete command-line parser, so the front door hands the rest of the command
 line to it unchanged instead of re-declaring its options here.
+
+(1.2.3) WOOF-RDA, rapid data assimilation on GPUs, is a separate distribution (recast-woof-rda,
+``pip install "recast-woof[rda]"``), experimental and off by default.  Its door is an optional
+component: it is listed and dispatched only when ``importlib.util.find_spec("woof_rda")`` finds the
+package, so an install without it has the same ``woof --help`` and the same doors as before.
 
 The spectral global model (``woof global``) was retired in WOOF 1.1.1; the
 word stays only to say so and to name the global model that replaced it.
@@ -21,6 +26,12 @@ COMPONENTS = {
             "WOOF-HEX-A, the MPAS engine (hexagonal mesh), preview: woof hex --help"),
 }
 
+#: (1.2.3) word -> (package that must be installed, entry module, entry function, label, one-line help)
+OPTIONAL_COMPONENTS = {
+    "rda": ("woof_rda", "woof_rda.cli", "main", "WOOF-RDA rapid data assimilation (experimental)",
+            "WOOF-RDA, rapid data assimilation on GPUs (experimental; recast-woof-rda): woof rda --help"),
+}
+
 #: retired command words -> what to run instead
 RETIRED = {
     "global": ("the spectral global model was retired in WOOF 1.1.1; global forecasts "
@@ -28,8 +39,24 @@ RETIRED = {
 }
 
 
+def _installed(package: str) -> bool:
+    try:
+        return importlib.util.find_spec(package) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def active_components() -> dict:
+    """COMPONENTS, plus each optional component whose package is installed."""
+    active = dict(COMPONENTS)
+    for word, (package, *row) in OPTIONAL_COMPONENTS.items():
+        if _installed(package):
+            active[word] = tuple(row)
+    return active
+
+
 def component_available(word: str) -> bool:
-    module = COMPONENTS[word][0]
+    module = active_components()[word][0]
     try:
         return importlib.util.find_spec(module) is not None
     except ModuleNotFoundError:
@@ -38,7 +65,7 @@ def component_available(word: str) -> bool:
 
 def register_component_doors(sub) -> None:
     """List each component in the front door's help; dispatch happens earlier."""
-    for word, (_module, _func, _label, text) in COMPONENTS.items():
+    for word, (_module, _func, _label, text) in active_components().items():
         door = sub.add_parser(word, help=text, add_help=False)
         # Every word after the component's name goes to the component's own
         # parser (dispatch_component runs before this one), so this entry
@@ -56,10 +83,11 @@ def dispatch_component(tokens: list[str]) -> int | None:
     if tokens and tokens[0] in RETIRED:
         print(f"woof {tokens[0]}: {RETIRED[tokens[0]]}", file=sys.stderr)
         return 2
-    if not tokens or tokens[0] not in COMPONENTS:
+    components = active_components() if tokens else COMPONENTS
+    if not tokens or tokens[0] not in components:
         return None
     word = tokens[0]
-    module_name, func_name, label, _text = COMPONENTS[word]
+    module_name, func_name, label, _text = components[word]
     try:
         module = importlib.import_module(module_name)
     except ModuleNotFoundError as error:

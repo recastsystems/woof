@@ -89,7 +89,8 @@ stage, including `first_products_ready` with seconds from launch: time to first
 plot, measured by the process that published the pictures; a pinned baseline
 reading with box, card, date, and case exists in the tree
 [docs/public/PIPELINE-STAGES.md; tests/data/pre-sim-stage-baseline.json]. The
-`go` chain currently orchestrates GFS only (section 5.8).
+`go` chain launches every source whose registry row declares a launch route:
+62 on the prepared route and `era5` on the experiment chain (section 5.8).
 
 A 2.5.0 fix worth knowing because it was a composition defect: `woof sim`
 refused the run folder it had just created (the stage door allocated the stamped
@@ -382,7 +383,7 @@ a box where the route using them died, and three render bridges were in no
 bundle at all while doctor printed a green estate)
 [tests/test_doctor_route_accuracy.py].
 
-`doctor --source` accepts every registered source id, the 31 rows of section
+`doctor --source` accepts every registered source id, the 92 rows of section
 5.1: the choice list is the source registry itself, and a registry route
 answers in one line naming its packaged profile, the engine that decodes it,
 and the transport that fetches it, with the engine's own verdict kept on the

@@ -54,6 +54,15 @@ call a view, and the frame's MPAS_PRODUCT_REMAP says \"conservative\": null.
 frames' MPAS_HISTORY_SHA256 and the receipts' history_sha256 then say so in
 words.  At 15 km the digest of the 13.5 GB history is the read's long pole.
 
+The single-view maps (nearest cell, triangles, conservative overlaps) are kept
+on disk between calls, keyed by the mesh digest, window, remap and boundary
+choice: GPUWM_REMAP_CACHE_DIR names the folder (default
+~/.cache/rw-mpas/remap-v3), GPUWM_REMAP_CACHE=0 turns it off.  A kept map is
+never trusted: each call asks the mesh's own k-d tree for every point's
+nearest cell, rebuilds the triangle weights and re-integrates every overlap
+row, and a map that differs in any bit is refused and built again.  The
+frames are the same bytes with the cache on, off, cold or warm.
+
 windows:
   focus   a fixed 240x150 Lambert box at 22 km over the CONUS. Frozen
           geometry: its weights digests are already recorded in evidence.
@@ -1032,18 +1041,14 @@ fn run() -> Result<(), String> {
     }
 
     let want_product = args.remap == "product" || args.remap == "cells";
-    let mesh_area_unit: Option<Vec<f64>> = if want_product {
-        raw_area_cell.as_deref().and_then(|area| {
-            if area.len() != mesh.n_cells() {
-                return None;
-            }
-            let r = footprint_spacing.sphere_radius;
-            if !r.is_finite() || r <= 0.0 {
-                return None;
-            }
-            let scale = 1.0 / (r * r);
-            Some(area.iter().map(|&a| a * scale).collect())
-        })
+    // The k-d tree and the triangles are built before the cache is consulted: a cached map is checked against them
+    // (remap.rs, the v3 cache), and a miss builds from the same ones. A mesh whose triangles cannot be read takes the
+    // cold path, which reads them again at the same place as before and refuses with the same words.
+    let tree_started = std::time::Instant::now();
+    let tree = KdTree::build_from_mesh(&mesh);
+    let tree_seconds = tree_started.elapsed().as_secs_f64();
+    let mut topology_read: Option<rw_mpas::remap::MeshTopology> = if want_product {
+        read_mesh_topology_from_file_with_area(&mesh_file, &mesh_path, mesh.n_cells(), raw_area_cell.as_deref()).ok()
     } else {
         None
     };
@@ -1055,7 +1060,8 @@ fn run() -> Result<(), String> {
         footprint_factor: ON_MESH_SPACING_FACTOR,
         spacing_metres: &footprint_spacing.spacing_metres,
         boundary_rings: boundary_rings.as_deref(),
-        mesh_area_unit: mesh_area_unit.as_deref(),
+        tree: &tree,
+        topology: topology_read.as_ref(),
         expect_product: want_product,
         expect_cells_flag: args.remap == "cells",
         expect_conservative_built: want_product,
@@ -1071,19 +1077,18 @@ fn run() -> Result<(), String> {
     verify_open_mesh_unchanged(&hashed_mesh_file, &mesh_path, &mesh_identity)?;
     let cached_bundle = try_load_remap_cache(&cache_key, &mesh, &cache_expect);
 
-    let (weights, off_mesh, boundary_zone_pair, shared_tree, cached_product_payload, cached_prod_load_s) =
+    let (mut weights, off_mesh, boundary_zone_pair, cache_hit, cached_product_payload, cached_prod_load_s) =
         if let Some(bundle) = cached_bundle {
             (
                 bundle.weights,
                 bundle.off_mesh_points,
                 bundle.boundary_zone,
-                None,
+                true,
                 bundle.product,
                 bundle.product_load_seconds,
             )
         } else {
             let weights_started = std::time::Instant::now();
-            let tree = KdTree::build_from_mesh(&mesh);
             let mut w = build_weights_on(&mesh, &tree, &args.window, &window)
                 .map_err(|e| e.to_string())?;
             w.build_seconds = weights_started.elapsed().as_secs_f64();
@@ -1102,8 +1107,11 @@ fn run() -> Result<(), String> {
                 }
                 None => None,
             };
-            (w, off_mesh, bdy, Some(tree), None, 0.0)
+            (w, off_mesh, bdy, false, None, 0.0)
         };
+    // Both paths built the same tree first: it is part of the map's cost either way.
+    weights.build_seconds += tree_seconds;
+    let weights = weights;
 
     let boundary_zone = match boundary_zone_pair {
         Some((zone_cells, hidden)) => {
@@ -1168,28 +1176,23 @@ fn run() -> Result<(), String> {
             verify_open_mesh_unchanged(&hashed_mesh_file, &mesh_path, &mesh_identity)?;
             payload.into_remap(&weights, cached_prod_load_s)
         } else {
-            let topology = read_mesh_topology_from_file_with_area(
-                &mesh_file,
-                &mesh_path,
-                mesh.n_cells(),
-                raw_area_cell.as_deref(),
-            )
-            .map_err(|e| e.to_string())?;
-            verify_open_mesh_unchanged(&hashed_mesh_file, &mesh_path, &mesh_identity)?;
-            let tree_owned;
-            let tree_ref = match shared_tree.as_ref() {
+            let topology = match topology_read.take() {
                 Some(t) => t,
-                None => {
-                    tree_owned = KdTree::build_from_mesh(&mesh);
-                    &tree_owned
-                }
+                None => read_mesh_topology_from_file_with_area(
+                    &mesh_file,
+                    &mesh_path,
+                    mesh.n_cells(),
+                    raw_area_cell.as_deref(),
+                )
+                .map_err(|e| e.to_string())?,
             };
+            verify_open_mesh_unchanged(&hashed_mesh_file, &mesh_path, &mesh_identity)?;
             let mut remap = ProductRemap::build_with_tree(
                 &mesh,
                 &topology,
                 &footprint_spacing.spacing_metres,
                 &weights,
-                tree_ref,
+                &tree,
             )
             .map_err(|e| e.to_string())?;
             remap.cells = args.remap == "cells";
@@ -1217,7 +1220,7 @@ fn run() -> Result<(), String> {
         Some(remap)
     } else {
         verify_open_mesh_unchanged(&hashed_mesh_file, &mesh_path, &mesh_identity)?;
-        if shared_tree.is_some() {
+        if !cache_hit {
             save_remap_cache(
                 &cache_key,
                 &args.remap,
@@ -1228,7 +1231,8 @@ fn run() -> Result<(), String> {
         }
         None
     };
-    drop(shared_tree);
+    drop(topology_read);
+    drop(tree);
 
     // One frame: what it prints, in order, and its receipt record.  Frames
     // share only read-only state (the mesh, the weights, the remap), so
@@ -1639,7 +1643,7 @@ fn run_views(args: Args, selection: &str) -> Result<(), String> {
         .map(|((view, _), bound)| -> Result<ProductRemap<'_>, String> {
             if args.remap == "cells" {
                 Ok(ProductRemap::cells_only(
-                    &view.weights,
+                    view.weights(),
                     bound.into_inner(),
                     parts.topology.area_unit.clone(),
                     view.seconds,
@@ -1649,7 +1653,7 @@ fn run_views(args: Args, selection: &str) -> Result<(), String> {
                     &parts.coords,
                     &parts.topology,
                     &parts.spacing.spacing_metres,
-                    &view.weights,
+                    view.weights(),
                     &parts.tree,
                     bound,
                 )
@@ -1669,7 +1673,7 @@ fn run_views(args: Args, selection: &str) -> Result<(), String> {
         if let Some(label) = &view.grid_label {
             println!("VIEW\t{name}\tGRID_LABEL\t{label}\tmesh={}", mesh_grid_label.as_deref().unwrap_or("-"));
         }
-        let w = &view.weights;
+        let w = view.weights();
         println!("VIEW\t{name}\tWINDOW\t{}\t{}x{}\tcells={}", view.window_spec, w.ny, w.nx, w.n_cells);
         println!(
             "VIEW\t{name}\tWEIGHTS\t{}\tbuild_s={:.3}\tmesh_read_s={:.3}\tmax_nn_km={:.3}\tmean_nn_km={:.3}",
@@ -1727,7 +1731,7 @@ fn run_views(args: Args, selection: &str) -> Result<(), String> {
         let jobs = if args.view_jobs > 0 {
             args.view_jobs
         } else {
-            let largest = views.iter().map(|(v, _)| v.weights.nx * v.weights.ny).max().unwrap_or(1);
+            let largest = views.iter().map(|(v, _)| v.weights().nx * v.weights().ny).max().unwrap_or(1);
             // eight slabs with their staggered copies and the radar winds: about 12 field-planes of the largest view
             // (measured at 15 km: 18 GB a view in flight beside the 22.7 GB hour)
             let per_view = (largest as u64) * (max_levels as u64) * 4 * 12 + (256u64 << 20);
@@ -1843,11 +1847,11 @@ fn run_views(args: Args, selection: &str) -> Result<(), String> {
             quoted(&view.grid_label),
             quoted(&mesh_grid_label),
             spacing_stats,
-            view.weights.mesh_sha256,
-            view.weights.weights_sha256,
+            view.weights().mesh_sha256,
+            view.weights().weights_sha256,
             rw_mpas::remap::PRODUCT_REMAP_METHOD,
             args.field_set,
-            view.weights.build_seconds,
+            view.weights().build_seconds,
             json_escape(&view.name),
             records[i].join(",\n    ")
         );

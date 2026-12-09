@@ -6,7 +6,11 @@ import pytest
 import json
 from types import SimpleNamespace
 
-from woof.hex.mpasphys.runtime_v842 import (StepRecordWriter, moving_columns_due, moving_publication_due,
+import numpy as np
+
+from woof.hex.cuda_physics_v841 import CudaMpasStageSourcesV842
+from woof.hex.mpasphys.runtime_v842 import (ResidentNativeCoupling, StepRecordWriter,
+                                           moving_columns_due, moving_publication_due,
                                            native_publication_required)
 
 
@@ -62,11 +66,13 @@ def test_step_record_writer_keeps_call_log_bytes_and_order(tmp_path):
     calls = tmp_path / 'physics-calls.jsonl'
     receipt_path = tmp_path / 'native-physics-receipt.json'
     expected = ''
+    call_rows = []
     for step in range(1, 21):
-        line = json.dumps(dict(step=step, calls=[dict(slot='pbl', step=step)])) + '\n'
-        expected += line
-        writer.append(calls, line)
+        call_rows[:] = [dict(slot='pbl', step=step)]
+        expected += json.dumps(dict(step=step, calls=call_rows)) + '\n'
+        writer.append_calls(calls, step=step, calls=call_rows)
         writer.receipt(receipt_path, dict(steps_completed=step), force=step <= 1)
+    call_rows.clear()
     writer.close()
     assert calls.read_text() == expected
     # Forced at step 1, then at most one serialisation per 30 s of the (fake) clock.
@@ -83,6 +89,24 @@ def test_step_record_writer_every_step_when_interval_is_zero(tmp_path):
     writer.drain()
     assert json.loads(path.read_text()) == dict(step=4)
     writer.close()
+
+
+def test_regional_sources_initialize_only_the_extra_column(monkeypatch):
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "0")
+    monkeypatch.setenv("WOOF_HEX_INLINE_SCRUB", "1")
+    physical = np.arange(12, dtype=np.float32).reshape(3, 4)
+    scalars = np.stack([physical, -physical])
+    state = SimpleNamespace(rho=np.empty((3, 5)), scalars=np.empty((2, 3, 5)))
+    saved = SimpleNamespace(normal_velocity=np.empty((3, 5)))
+    sources = CudaMpasStageSourcesV842(physical, physical, None, scalars)
+    padded = ResidentNativeCoupling.pad_regional_sources(
+        SimpleNamespace(cp=np), sources, state=state, saved=saved)
+    assert padded.rho_theta is None
+    for actual, expected in ((padded.rho, physical), (padded.rho_u, physical),
+                             (padded.scalars, scalars)):
+        assert actual.dtype == expected.dtype
+        np.testing.assert_array_equal(actual[..., :-1], expected)
+        assert (actual[..., -1] == 0).all()
 
 
 @pytest.fixture(autouse=True)

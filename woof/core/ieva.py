@@ -122,8 +122,9 @@ _TPB = 128
 
 
 def enabled(cfg) -> bool:
-    """WRF ``zadvect_implicit > 0``."""
-    return int(getattr(cfg, "zadvect_implicit", 0) or 0) > 0
+    """WRF ``zadvect_implicit > 0`` (or opt-in ``WOOF_IEVA_LONG_STEP=1``)."""
+    from woof.core.storm_scale_fast import ieva_override_enabled
+    return int(getattr(cfg, "zadvect_implicit", 0) or 0) > 0 or ieva_override_enabled(cfg)
 
 
 def active_stage(cfg, istage: int, nstages: int = 3) -> bool:

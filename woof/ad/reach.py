@@ -90,9 +90,8 @@ def load(module: str, kernel: str, precision: str = "float32", *,
     """The generated tangent-linear and adjoint kernels of an offered kernel.
 
     Raises :class:`woof.ad.kernels.RefusedKernel` with the recorded reason for
-    a kernel that is not offered, and :class:`woof.ad.kernels.UnprovenArchitecture`
-    when this card's architecture is not among the kernel's "proven_on" (unless
-    ``allow_unproven_arch``).
+    a kernel that is not offered.  A card whose architecture is not among the
+    kernel's "proven_on" gets one log line and runs.
     """
     why = refusal(module, kernel)
     if why is not None:
@@ -283,8 +282,9 @@ def check(module: str, kernel: str, *, seed: int = 7, values=None, scalars=None,
 
 def run_selftest(*, allow_unproven_arch: bool = False) -> dict:
     """``woof adjoint-test --kernels --reach``: the checks again on one offered kernel of each
-    physics family the generator reaches (``REACH.json`` "selftest").  A kernel not checked
-    on this card's architecture runs, and a warning says so once (``allow_unproven_arch`` silences it)."""
+    physics family the generator reaches (``REACH.json`` "selftest").  Kernels not measured
+    on this card's architecture are named in one line and checked here: this run is their
+    check on this card."""
     import time
     t0 = time.time()
     from woof.ad import kernels as _kernels
@@ -292,6 +292,9 @@ def run_selftest(*, allow_unproven_arch: bool = False) -> dict:
     picks = table().get("selftest", [])
     unproven = [f"{e['module']}:{e['kernel']} (proven on {', '.join(proven_on(e['module'], e['kernel'])) or 'none'})"
                 for e in picks if arch not in proven_on(e["module"], e["kernel"])]
+    if unproven:
+        _kernels.note_unmeasured_arch("woof adjoint-test --kernels --reach: " + "; ".join(unproven),
+                                      arch, ())
     cases = []
     for e in picks:
         cases.append(dict(check(e["module"], e["kernel"], allow_unproven_arch=allow_unproven_arch),

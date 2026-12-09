@@ -1074,6 +1074,7 @@ fn mixed_surface_support(
 ///
 /// `method` is 1=bilinear or 2=overlapping parabola. `land_only` fills mixed
 /// water targets. Uniform support retains the original operator's result.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn surface_match_layer(
     field: &[f32], original: &[f32], land: &[bool],
@@ -1087,6 +1088,7 @@ fn surface_match_layer(
         chain, method, land_only, fill, workers, closed_edges, None)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn surface_match_layer_with_nearest(
     field: &[f32], original: &[f32], land: &[bool],
@@ -1095,6 +1097,34 @@ fn surface_match_layer_with_nearest(
     chain: &[u8], method: i32, land_only: bool, fill: f32, workers: usize,
     closed_edges: u32, nearest: Option<(&[i32], &[i32])>,
 ) -> Result<(Vec<f32>, [u64; SURFACE_MATCH_COUNT_SLOTS]), ChainError> {
+    surface_match_layer_within_reach(
+        field, original, land, ny, nx, iy, ix, fy, fx, target_land, chain,
+        method, land_only, fill, workers, closed_edges, nearest, None)
+        .map(|(values, counts, _)| (values, counts))
+}
+
+/// [`surface_match_layer_with_nearest`] with the inland-water source reach.
+///
+/// A water target flagged in `reach` (the flags and a squared distance in
+/// source cells, the search's own metric) takes no source water farther
+/// than the reach.  The nearest source water beyond it belongs to another
+/// basin: a Kansas reservoir GFS does not resolve searched its way to the
+/// Gulf of Mexico and took that 2 m air, 71 F at a 57 F December dawn.
+/// Such a target keeps the original operator's value, the unmasked
+/// analysis of the air around it, which is what WPS metgrid gives every
+/// target of these fields (METGRID.TBL masks no atmospheric field).  The
+/// third value counts those targets; they are in neither the matching nor
+/// the no-matching count.  `reach` None is the original call, value for
+/// value.
+#[allow(clippy::too_many_arguments)]
+fn surface_match_layer_within_reach(
+    field: &[f32], original: &[f32], land: &[bool],
+    ny: usize, nx: usize, iy: &[i32], ix: &[i32],
+    fy: &[f32], fx: &[f32], target_land: &[bool],
+    chain: &[u8], method: i32, land_only: bool, fill: f32, workers: usize,
+    closed_edges: u32, nearest: Option<(&[i32], &[i32])>,
+    reach: Option<(&[bool], f64)>,
+) -> Result<(Vec<f32>, [u64; SURFACE_MATCH_COUNT_SLOTS], u64), ChainError> {
     let mut output = original.to_vec();
     let mut counts = [0u64; SURFACE_MATCH_COUNT_SLOTS];
     let mut land_active = vec![false; original.len()];
@@ -1134,17 +1164,23 @@ fn surface_match_layer_with_nearest(
         }
     }
     if !land_active.iter().chain(&water_active).any(|&v| v) {
-        return Ok((output, counts));
+        return Ok((output, counts, 0));
     }
     let values: Vec<f64> = field.iter().map(|&v| v as f64).collect();
     let yy: Vec<f64> = iy.iter().zip(fy).map(|(&i, &f)| i as f64 + f as f64).collect();
     let xx: Vec<f64> = ix.iter().zip(fx).map(|(&i, &f)| i as f64 + f as f64).collect();
     let water: Vec<bool> = land.iter().map(|&v| !v).collect();
-    for (donors, active) in [(land, &land_active[..]), (&water[..], &water_active[..])] {
+    let mut beyond = 0u64;
+    // The reach limits the water pass only: it is the source WATER a water
+    // target may not take from another basin.
+    for (donors, active, limit) in [
+        (land, &land_active[..], None),
+        (&water[..], &water_active[..], reach),
+    ] {
         if !active.iter().any(|&v| v) { continue; }
         let (answer, passes) = run_call_with_edges(
             &values, ny, nx, donors, &yy, &xx, active, chain,
-            None, f64::NAN, workers, closed_edges, None)?;
+            None, f64::NAN, workers, closed_edges, limit)?;
         counts[3] += passes[COUNT_SEARCH];
         counts[4] += passes[COUNT_SEARCH_PAST_UNUSABLE];
         for t in 0..original.len() {
@@ -1152,13 +1188,15 @@ fn surface_match_layer_with_nearest(
             if answer[t].is_finite() {
                 output[t] = answer[t] as f32;
                 counts[1] += 1;
+            } else if limit.is_some_and(|(flags, _)| flags[t]) {
+                beyond += 1;
             } else {
                 counts[2] += 1;
                 if land_only { output[t] = fill; }
             }
         }
     }
-    Ok((output, counts))
+    Ok((output, counts, beyond))
 }
 
 /// Coastal matching over FP32 fields and the original mapped result.
@@ -1177,6 +1215,39 @@ pub unsafe extern "C" fn gpuwm_surface_match_f32(
     chain: *const u8, nchain: usize, method: i32, land_only: i32, fill: f32,
     closed_edges: u32,
     output: *mut f32, counts: *mut u64, unknown_op: *mut u64,
+    nlayer: usize, ny: usize, nx: usize, ntarget: usize, workers: usize,
+) -> i32 {
+    gpuwm_surface_match_reach_f32(
+        source, original, source_land, donor_y, donor_x, fraction_y, fraction_x,
+        nearest_y, nearest_x, target_land, chain, nchain, method, land_only, fill,
+        closed_edges, std::ptr::null(), f64::INFINITY, output, counts,
+        std::ptr::null_mut(), unknown_op, nlayer, ny, nx, ntarget, workers,
+    )
+}
+
+/// [`gpuwm_surface_match_f32`] with the inland-water source reach.
+///
+/// Every water target flagged in `reach_targets` (one byte per target;
+/// null applies no reach) takes no source water farther than
+/// `reach_cells` source cells in the matching pass, and keeps the original
+/// operator's value instead (see [`surface_match_layer_within_reach`]).
+/// `beyond_reach` (one slot per layer; may be null) counts those targets.
+/// An infinite or non-positive reach or a null mask is the original call,
+/// value for value.
+///
+/// # Safety
+/// As [`gpuwm_surface_match_f32`]; `reach_targets` addresses `ntarget`
+/// bytes when not null and `beyond_reach` `nlayer` slots when not null.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn gpuwm_surface_match_reach_f32(
+    source: *const f32, original: *const f32, source_land: *const u8,
+    donor_y: *const i32, donor_x: *const i32,
+    fraction_y: *const f32, fraction_x: *const f32,
+    nearest_y: *const i32, nearest_x: *const i32, target_land: *const u8,
+    chain: *const u8, nchain: usize, method: i32, land_only: i32, fill: f32,
+    closed_edges: u32, reach_targets: *const u8, reach_cells: f64,
+    output: *mut f32, counts: *mut u64, beyond_reach: *mut u64, unknown_op: *mut u64,
     nlayer: usize, ny: usize, nx: usize, ntarget: usize, workers: usize,
 ) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
@@ -1223,19 +1294,28 @@ pub unsafe extern "C" fn gpuwm_surface_match_f32(
         let land = mask(source_land, nsource);
         let targets = mask(target_land, ntarget);
         let ops = if nchain == 0 { &[][..] } else { std::slice::from_raw_parts(chain, nchain) };
+        let limited = if !reach_targets.is_null() && reach_cells.is_finite() && reach_cells > 0.0 {
+            Some(mask(reach_targets, ntarget))
+        } else {
+            None
+        };
+        let reach = limited.as_deref().map(|flags| (flags, reach_cells * reach_cells));
         let output = std::slice::from_raw_parts_mut(output, output_length);
         let counts = std::slice::from_raw_parts_mut(counts, count_length);
         *unknown_op = u64::MAX;
         for layer in 0..nlayer {
-            let result = surface_match_layer_with_nearest(
+            let result = surface_match_layer_within_reach(
                 &field[layer * nsource..(layer + 1) * nsource],
                 &original[layer * ntarget..(layer + 1) * ntarget],
                 &land, ny, nx, iy, ix, fy, fx, &targets, ops,
-                method, land_only != 0, fill, workers, closed_edges, nearest);
+                method, land_only != 0, fill, workers, closed_edges, nearest, reach);
             match result {
-                Ok((values, tally)) => {
+                Ok((values, tally, beyond)) => {
                     output[layer * ntarget..(layer + 1) * ntarget].copy_from_slice(&values);
                     counts[layer * SURFACE_MATCH_COUNT_SLOTS..(layer + 1) * SURFACE_MATCH_COUNT_SLOTS].copy_from_slice(&tally);
+                    if !beyond_reach.is_null() {
+                        *beyond_reach.add(layer) = beyond;
+                    }
                 }
                 Err(ChainError::UnknownOperator(pos)) => {
                     *unknown_op = pos as u64;
@@ -1885,6 +1965,44 @@ mod tests {
             2, false, 0.0, 1, 15).unwrap();
         assert_eq!(result.0, [296.0]);
         assert_eq!(result.1[3], 1);
+    }
+
+    #[test]
+    fn inland_water_beyond_the_reach_keeps_the_air_around_it() {
+        // A 9x9 source of land with one water cell in its corner, whose 2 m
+        // air is another basin's (296 K); the land air is 287 K.  The water
+        // targets at (4.5, 4.5) have no source water in their stencil, so
+        // the matching chain reaches the search, which finds that corner
+        // 6.36 source cells away.
+        let mut land = vec![true; 81];
+        land[0] = false;
+        let field: Vec<f32> = land.iter().map(|&v| if v { 287.0 } else { 296.0 }).collect();
+        let original = [287.0f32, 287.0];
+        let call = |reach: Option<(&[bool], f64)>| surface_match_layer_within_reach(
+            &field, &original, &land, 9, 9, &[4, 4], &[4, 4], &[0.5, 0.5],
+            &[0.5, 0.5], &[false, false], &SURFACE_CHAIN, 2, false, 0.0, 1, 15,
+            None, reach).unwrap();
+        // No reach: the other basin's air, as the shipped chain gave it.
+        let (open, open_counts, beyond) = call(None);
+        assert_eq!(open, [296.0, 296.0]);
+        assert_eq!((open_counts[0..3].to_vec(), beyond), (vec![2, 2, 0], 0));
+        // A one-cell reach (squared: 1.0), first target inland: it keeps the
+        // air around it, counted apart; the second is open water and still
+        // searches the whole source.
+        let (limited, counts, beyond) = call(Some((&[true, false], 1.0)));
+        assert_eq!(limited[0].to_bits(), original[0].to_bits());
+        assert_eq!(limited[1], 296.0);
+        assert_eq!((counts[0..3].to_vec(), beyond), (vec![2, 1, 0], 1));
+        // Water within the reach is still taken: 6.5 cells hold the corner.
+        let (near, _, beyond) = call(Some((&[true, true], 6.5 * 6.5)));
+        assert_eq!((near, beyond), (vec![296.0, 296.0], 0));
+        // The original entry is the reach form with no reach.
+        let (plain, plain_counts) = surface_match_layer_with_nearest(
+            &field, &original, &land, 9, 9, &[4, 4], &[4, 4], &[0.5, 0.5],
+            &[0.5, 0.5], &[false, false], &SURFACE_CHAIN, 2, false, 0.0, 1, 15,
+            None).unwrap();
+        assert_eq!(plain, open);
+        assert_eq!(plain_counts, open_counts);
     }
 
     #[test]

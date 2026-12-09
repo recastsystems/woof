@@ -151,9 +151,11 @@ def test_the_files_added_in_this_build_name_their_own_release_with_the_staged_by
     assert (pins["assets"][PACK]["bytes"], pins["assets"][PACK]["sha256"]) == (
         1130640, "4dc311521cd02ff6381c16e4b1fc8d2c11a9aae3443a2663068d3863a7a971e0")
     tagged = sorted(n for n, row in pins["assets"].items() if row.get("release_tag"))
-    assert tagged == sorted([NINE, PACK])
+    # 0.7.4 adds the 3 km set with the Grell-Freitas rows, at 0.7.4's own asset release
+    later = {"ad-kset-storm-bs5-lean2-astra2-dyn6-gf-v1.tar.gz": "ad-assets-v0.7.4"}
+    assert tagged == sorted([NINE, PACK, *later])
     for name in pins["assets"]:
-        tag = NEW_RELEASE if name in tagged else "ad-assets-v0.6.0"
+        tag = later.get(name) or (NEW_RELEASE if name in tagged else "ad-assets-v0.6.0")
         assert assets.asset_url(name, pins) == (
             f"https://github.com/recastsystems/gpuwm-hex/releases/download/{tag}/{name}"), name
 

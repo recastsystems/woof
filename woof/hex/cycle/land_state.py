@@ -391,8 +391,9 @@ def land_receipt(fields):
 
 # These are disabled in Registry defaults. Their private running sums and timed
 # input clocks are outside Noah's public fields, so never claim a warm restart.
+# 0.7.3: config_sst_update is not here.  SST/ice update keeps no running sums: its input is read again when its alarm
+# rings, which it does at the warm start, so a warm start carries nothing for it (it was refused).
 UNSUPPORTED_WARM_SURFACE = {
-    'config_sst_update': 'timed SST/ice input state',
     'config_sstdiurn_update': 'diurnal SST accumulators',
     'config_deepsoiltemp_update': 'deep-soil annual/daily accumulators',
 }

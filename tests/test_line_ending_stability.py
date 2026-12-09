@@ -249,7 +249,6 @@ _CRLF_DEBT = frozenset({
     # the line-ending hook refuses restoring the CR bytes, so the file stays
     # normalized.
     "tests/test_obs_controls.py",
-    "tests/test_obs_model_source.py",
     "tests/test_obs_promotion.py",
     "tests/test_render_basemap_delivery.py",
     "tests/test_spawn_runner.py",

@@ -508,18 +508,20 @@ def test_a_timestep_that_does_not_divide_the_radiation_cadence_is_refused(
     assert expected in message or True
 
 
-def test_a_timestep_whose_clock_does_not_close_is_refused():
-    """0.1 s is stable, divides 600 s six thousand times, and still cannot run.
+def test_a_timestep_whose_clock_does_not_close_runs_and_the_receipt_says_so():
+    """0.7.3: 0.1 s runs; its multiples are not exact in binary64, which the receipt records, and the drivers'
+    step-clock checks allow the few ulps the summed clock drifts by (clock_at_step)."""
 
-    Its multiples are not exact in binary64, and the runners compare an
-    accumulated clock against a multiplied one every step.
-    """
-
-    with pytest.raises(DtAdmissionError) as caught:
-        dt_admission.schedule_receipt(0.1)
-    message = str(caught.value)
-    assert "clock closure fails" in message
-    assert "DT_SECONDS" in message
+    receipt = dt_admission.schedule_receipt(0.1)
+    assert receipt["clock_closure"]["exact_binary64_multiples"] is False
+    for dt in (7.2, 4.8, 3.6, 2.4, 1.8):
+        dt_admission.require_cadences(dt, radiation_seconds=1800.0, surface_pbl_seconds=None, cumulus_seconds=None,
+                                      clock_steps=2000)
+        clock = 0.0
+        for step in range(1, 2001):
+            clock += dt
+            assert dt_admission.clock_at_step(clock, step, dt)
+        assert not dt_admission.clock_at_step(clock + dt, 2000, dt)
     # and the control: an exact binary fraction of the same order passes
     assert dt_admission.schedule_receipt(0.125, run_steps=100)["clock_closure"][
         "exact_binary64_multiples"

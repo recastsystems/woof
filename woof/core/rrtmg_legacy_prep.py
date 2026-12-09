@@ -1191,7 +1191,10 @@ def _effective_radii_b(xp, icloud, has_reqc, has_reqi, has_reqs,
         rei = xp.maximum(F("5.0"), (re_ice * F("1.e6")).astype(
             f32)).astype(f32)
         redo = (rei <= F("5.0")) & (cldfra3d > _ZERO)
-        if bool(redo.any()):
+        # On the card the interpolation runs whether or not any cell needs it: the
+        # where() below keeps every other cell's word, and the any() it replaces
+        # cost a device-to-host wait each call.
+        if xp is not np or bool(redo.any()):
             retab = _tables(xp)["retab"]
             idx = _trunc_int_b(xp, (t3d - F("179.0")).astype(f32))
             idx = xp.minimum(xp.maximum(idx, 1), 75)

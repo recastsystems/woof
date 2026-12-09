@@ -407,7 +407,7 @@ def test_stochastic_array_ledger_matches_independent_buffer_shapes(skeb, extra_s
     assert stochastic_array_ledger(12, 7, 3, extra_scales=extra_scales, skeb=skeb) == expected
 
 
-@pytest.mark.parametrize('options', [dict(levels=0), dict(extra_scales=6), dict(skeb=1)])
+@pytest.mark.parametrize('options', [dict(levels=0), dict(skeb=1)])   # 0.7.4: more than five SPPT scales is no error
 def test_stochastic_array_ledger_validates_shapes(options):
     from woof.hex.device_admission import stochastic_array_ledger
     with pytest.raises(ValueError):

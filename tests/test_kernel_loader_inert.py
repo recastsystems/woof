@@ -282,8 +282,11 @@ _EXPECTED_HEADERS = {
     "physics_exner": ("glibc_flt32.cuh",),
     "topo_radiation": ("glibc_flt32.cuh", "glibc_trig_flt32.cuh",
                        "atan_scalar_flt32.cuh"),
+    # exact/3.0.13 (b64262be94): the strict classic unit takes glibc's FMA
+    # powf, glibc_flt32_fma.cuh; no default unit includes it.
     "thompson_classic": ("glibc_flt32.cuh", "glibc_flt32_extra.cuh",
-                         "glibc_flt64.cuh", "thompson_classic_constants.cuh"),
+                         "glibc_flt32_fma.cuh", "glibc_flt64.cuh",
+                         "thompson_classic_constants.cuh"),
     "morrison": ("glibc_flt32.cuh", "glibc_flt32_extra.cuh", "glibc_flt64.cuh",
                  "glibc_trig_flt32.cuh", "morrison_constants.cuh"),
     "thompson_fork": ("glibc_flt32.cuh", "glibc_flt64.cuh",

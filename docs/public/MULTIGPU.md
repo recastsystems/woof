@@ -1,10 +1,15 @@
 # One forecast across cards
 
-`[devices]` splits a prepared forecast into permanently resident slabs, one
-domain or every grid of a nested tree. Each slab is built at its own
+Multi-card execution in engine 3.0.10 is experimental. Select it with
+`--devices N` or a `[devices]` table.
+
+`[devices]` splits a forecast into permanently resident slabs, for a single
+domain or selected grids of a nested tree. Each slab is built at its own
 compute-window size. A split domain stays in one pinned host store and is never
-restored onto a card whole. The slabs of a domain share one adaptive clock and
-exchange a wide halo after each model step.
+restored onto a card whole. The slabs of a domain share one adaptive clock.
+They exchange their stage-advanced fields between Runge-Kutta stages and every
+carrier the next step reads after each model step, so each slab's halo covers
+one stage rather than the whole step (see "Halo and seam" below).
 
 ```toml
 [devices]
@@ -26,6 +31,12 @@ count and print which count won. A count that contradicts explicit `grid` or
 `ids` is refused. `--devices 1` selects the one-card road when the table has no
 split-only keys. Remove those keys when turning a configured split off.
 
+`woof run CONFIG.toml` reads `[devices]` from the file and initializes from
+its `[case_data]` inputs. Its supervisor locks the selected cards and passes
+the same CUDA visibility order to the forecast worker. To choose physical
+cards, set `CUDA_VISIBLE_DEVICES` to their UUIDs in the order you want and
+use their logical positions in `ids`.
+
 A prepared bundle binds its experiment TOML byte for byte, so a split for an
 existing bundle travels beside it: `woof sim PREPARED --devices-table JSON`
 takes the table as JSON (for example `{"count": 2, "ids": [0, 1]}`), for a
@@ -44,12 +55,10 @@ one card. A split parent needs its nests split too (see the refusals below).
   device-to-device copy, which needs no peer access.
 - Two-way feedback writes into a split parent through its host store, which
   goes back to the parent's slabs before the parent's next step.
-- The coupler reads a split grid through its host store, so each parent step
-  drains the split parent and nest to the host and the next steps copy them
-  back to their slabs. That is correct and slow: on the one-card proof tree
-  (2.25 km 288 x 288 parent, 750 m 216 x 216 nest) it was 250 drains and 250
-  copies back per grid over 2 h. Reading only the coupler's windows from the
-  slabs is the next step for nested speed.
+- The coupler reads its forcing windows from the slabs that own those cells
+  and assembles them on the coupling card. Local windows stay on that card.
+  Remote windows use the selected rank transport. The periodic health check
+  refreshes only the fields it scans in the host store.
 - A split nest's halo covers the same seam fiction a specified root's does:
   the dependency radius plus `spec_zone` (one cell at the standard
   `spec_zone = 1`). The relaxation frame is masked on a seam side, so it is
@@ -61,8 +70,8 @@ Refused by name on a tree, before anything restores:
 
 - `[relocation]` (moving or following nests): a move rebuilds the nest from
   its live parent, and nothing rebuilds a split grid's slabs.
-- A split grid that starts after the run does: its start rebuilds a `[tiles]`
-  store domain, not slabs. Leave it out of `domains` to run it resident.
+- A split grid with a delayed analysis start. Leave it out of `domains` to
+  restore it resident at its start time.
 - Trees initialized by an external door (wrfinput, met_em): those doors
   restore every grid resident first.
 - A split parent over a resident nest: the nest coupler serves a resident
@@ -75,6 +84,158 @@ tree split: the plan names each grid's road (`d01 split 1x2, d02 split 1x2`, or
 download, and the count reaches the tree runner. `woof check TREE --devices N`
 prints the same per-card prices, grid by grid. A bundle already prepared runs
 split through `woof sim PREPARED --devices-table JSON`, as a single domain does.
+`woof run TREE.toml` uses the same split with a `[devices]` table in the file.
+List the grids active at initialization in `domains` to leave delayed grids
+resident on the lead card.
+
+### Uneven cut (experimental)
+
+`shares` lists the relative width of each slab along the one split axis, in
+rank order. It is opt-in, and without it the axis is cut so that every slab
+computes the same width (see "Halo and seam"). When the resident parents of a
+tree live on the first card, a smaller first share moves nest columns off
+that card:
+
+```toml
+[devices]
+count = 2
+ids = [0, 1]
+domains = [4]
+shares = [0.42, 0.58]
+```
+
+Give one width per slab. `shares` is refused with a `grid` that splits both
+axes. The memory gate and `woof check` price each slab at its own width.
+
+### 200 m large-eddy forecast
+
+For a prepared tree with a resident 1 km parent and a 200 m large-eddy nest
+present from the initial time, split just the nest. The example's nest uses
+`km_opt = 2`, `bl_pbl_physics = 0`, `mix_isotropic = 1`, and
+`inflow_perturbation = true` with a parent that supplies `PBLH`.
+
+```sh
+woof sim les-tree-prepared --experiment-config les-tree.toml \
+  --outdir les-tree-split \
+  --devices-table '{"count":2,"ids":[0,1],"grid":"1x2","domains":[2]}'
+```
+
+`1x2` cuts the nest's west–east axis. Use `2x1` to cut its south–north
+axis. The parent stays on the first selected card in both layouts. The LES
+nest still uses its four physical boundaries for inflow perturbations. Its
+internal seam exchanges the closure's prognostic fields with the other slab.
+
+For a prepared **standalone** large-eddy grid, run the same configuration
+through the memory check with each card count. The two-card check lists each
+card separately and includes the halo and the pinned host store.
+
+```sh
+woof check les.toml --prepared-root les-prepared --wps-namelist les.namelist.wps --devices 1
+woof check les.toml --prepared-root les-prepared --wps-namelist les.namelist.wps --devices 2
+woof sim les-prepared --experiment-config les.toml --wps-namelist les.namelist.wps \
+  --outdir les-split --devices 2
+```
+
+### Experimental time-triggered birth
+
+Refused by default in 3.0.11: a nest born split over cards differs from the
+same nest on one card (up to 0.30 K; on an ERA5 12/3/1 km tree with strict
+numerics the born state matched in every history field and every interior
+cell differed from the first minute after the birth). Leave the grid out of
+`[devices] domains` and it is born on one card; a nest that starts with the
+run splits and matches one card. To run the experimental split birth anyway,
+set `WOOF_EXPERIMENTAL_SPLIT_BIRTH=1`.
+
+For a fixed one-way leaf nest with `spawn = { trigger = "time", at_s = 14400.0 }`,
+list its grid explicitly in `[devices] domains`. `woof go` and `woof prep`
+prepare the nest's statics corridor from the experiment configuration.
+
+```toml
+[devices]
+count = 2
+ids = [0, 1]
+domains = [4]
+```
+
+Check the per-card estimate with `woof check TREE`. To select cards at the
+command line for a prepared tree containing d04, use:
+
+```sh
+woof sim PREPARED --experiment-config tree.toml --outdir forecast \
+  --devices-table '{"count":2,"ids":[0,1],"domains":[4]}'
+```
+
+The memory gate prices d04 on both cards before stepping its parent. At
+14,400 model seconds, d04 builds its slabs from live d03 donors and the sealed
+d04 statics. Each slab uses its compute window, with the same coordinates and
+terrain blend as the resident birth. The host mirror takes the owned cells
+from those slabs for output.
+
+This road requires an established resident parent with matching microphysics
+and a nonperiodic leaf nest. It refuses retirement, two-way feedback, fire
+and chemistry at birth, and restart from a checkpoint after the split nest
+has spawned.
+
+`woof run TREE.toml` runs the same birth from the file's `[case_data]`
+inputs. At the trigger the nest's slabs are built on their cards from the
+live parent, while the parents stay where they are. The birth is reported as
+a write sized by its bytes (`writing:spawn-d04` in `run-progress.json`), so
+the supervisor does not mistake a birth of several minutes for a stalled
+worker. Once the tree integrates, every domain step in `progress.jsonl` counts
+as a sign of life. One outer step of a deep tree can take minutes: one 45 s
+step of a 9 km parent is 45 steps of a 200 m nest. A worker that writes
+nothing is still stopped. `woof go` on an ERA5 case file refuses a
+time-triggered nest during preparation, because the ERA5-direct
+prepared-cache route does not implement spawn-triggered nests. Use
+`woof run` for such a file.
+
+## Halo and seam
+
+A slab recomputes a band of its neighbours' cells, its halo, so that the cells
+it owns see the same neighbours they would on one card. Three things set how
+wide that band is and what crosses it. None of them changes a forecast value:
+a split run's history and checkpoints are the same bytes with or without them.
+
+- **One stage, not one step.** Slabs that step on their own threads (every
+  front door) exchange the fields each Runge-Kutta stage advances after the
+  first and second stages: the winds, theta, the geopotential and column-mass
+  perturbations, every transported scalar the stage's own update loops over
+  (microphysics masses and numbers, QKE and the PBL scalars, passive tracers,
+  the lightning scalars, prognostic ozone), prognostic TKE, the emdiv mass
+  tendency one stage leaves for the next and, in strict numerics, WRF's carried
+  stage mass. The halo then pays the widest single stage, `3 + ns` cells plus
+  the specified zone (and the updraft-helicity stencil when that diagnostic is
+  on), instead of the whole step's `10 + 3 * ns / 2`. On the 3 km 200 x 160 x 49
+  HRRR-route run that is 12 cells instead of 22; where the adaptive step's acoustic
+  ceiling reaches `ns = 10` it is 14 cells instead of 26 (the ceiling depends on
+  the largest step and the domain's largest map factor). The radius has no
+  margin: on the 3 km mp 8 suite at `ns = 8` one cell less changed values next
+  to the seams. Configurations no home run has shown with the stage exchange:
+  cumulus, a ranked nest, a sea-ice or ocean model, `rk_ord = 2`, IEVA,
+  `WOOF_ACOUSTIC_GRAPH` and open or periodic boundaries on ranks. The
+  exchange after the step is unchanged. Chemistry
+  (`chem_sets`) and the fire grid (`ifire = 2`) advance fields the stage
+  exchange does not list, so those runs keep the whole-step halo; so does the
+  one-thread `sequential` step mode the gates use, which cannot meet between
+  stages. The receipt's `stage_seam` names the fields and bytes per exchange.
+- **The seam carries only what is read there.** The exchange after the step
+  leaves out carriers no slab reads in its halo before rewriting them:
+  accumulators and history-only diagnostics (every column builds its own, and
+  history, checkpoints and the digest read owned cells only), geography that
+  only a column-local update changes, the radiation tendency components kept
+  as one shared zero array, the cumulus tendencies with no cumulus scheme, the
+  PBL tendencies when the PBL runs every step (`bldt = 0`), and, in default
+  numerics, the pressure, inverse density and hydrostatic pressure each step
+  rebuilds before reading. Strict numerics keeps p and al on the seam (its
+  first stage reads them as the previous step left them), and a run with an
+  ocean or sea-ice model keeps SST and sea ice on it. The receipt's
+  `seam_carriers` counts what the seam moves.
+- **Every slab computes the same width.** On a split axis that is not
+  periodic, the two end slabs have one halo and every inner slab two. With
+  three or more slabs on such an axis the end slabs take the wider interiors,
+  so every slab's window, halo included, is the same width to within one
+  column, and no step waits on a wider inner slab. One or two slabs, a
+  periodic axis and `shares` keep their cut.
 
 ## What a card needs and what it is given
 
@@ -110,21 +271,29 @@ while the model steps on. The next copy into the store waits until the writer
 has released the previous frame. Running maxima the frame resets (`UP_HELI_MAX`)
 are zeroed on the slabs.
 
-A reader that needs the whole store (the final digest, a restart, a nest
-coupler) still drains it, and the next step copies it back to the slabs. The
-forecast receipt's `devices.output_road` counts both roads: frame downloads,
-their bytes, the seconds the stepping thread spent issuing them and the writer
-spent waiting, retained snapshot bytes, direct-copy fallbacks, whole-store
-drains, and copies back.
+The final digest and restart readers can still drain the whole store. A
+writable host-store reader, such as two-way nest feedback, also requires a
+copy back before the next step. The forecast receipt records frame downloads,
+their bytes, issue and wait times, snapshot capacity, and direct-copy
+fallbacks. It also records the count and duration of full drains and copies
+back. The report is `devices.output_road` for a single grid and
+`devices.grids.dNN.output_road` for each split grid in a tree.
 
 ## Transport
 
 `auto` chooses peer copies when both directions can reach the other card and
 CUDA staging otherwise. When the run's cards sit on more than one NUMA node
-(two sockets), `auto` stages every cross-card pair: on a two-socket box the
-2x2 exchange's concurrent peer copies, mixing in-socket and cross-socket pairs,
-took 245 ms per step against 15 ms staged. The receipt names that reason on
-each staged pair. `peer` requires direct access and refuses an unreachable
+(two sockets), `auto` stages every cross-card pair that no NVLink joins: on a
+two-socket PCIe box the 2x2 exchange's concurrent peer copies, mixing
+in-socket and cross-socket pairs, took 245 ms per step against 15 ms staged.
+A pair joined by NVLink, directly or through NVSwitch (NVML's NVLink peer
+status, the query behind `nvidia-smi topo -p2p n`), stays peer: its copies do
+not cross PCIe or the socket link. NVLink must be read in both directions of
+a pair; a link state NVML cannot read counts as no NVLink, and the pair's
+receipt says the state was unreadable. On AMD cards an xgmi link plays the
+same part. The receipt's `auto_reason` says on each cross-card pair why its
+path was chosen, and `nvml_link` carries the NVLink answer when one was read.
+`peer` requires direct access and refuses an unreachable
 pair. `staged` leaves peer access off for CUDA staging. `host` explicitly copies
 through pinned host buffers. Slabs on the same card use device copies. Read the
 actual per-pair path in the receipt rather than treating the requested transport
@@ -143,22 +312,35 @@ Run multi-card forecasts under a free-threaded Python 3.14 (`python3.14t`).
 `install.sh` and `install.ps1` make `.venv` on it by default: a `python3.14t`
 already on PATH, or one uv finds or installs (`--python` / `-Python` picks
 another interpreter). For a pip install, make the environment with
-`uv venv --seed --python 3.14t` and install into it with
-`pip install --prefer-binary 'recast-woof[gpu-cu13]'`. CuPy, NumPy and netCDF4
-publish free-threaded wheels. `cftime` publishes one for 1.6.5 but not 1.6.6,
-so the installers pass `--prefer-binary`, and a pip install needs it too:
-without it pip builds cftime 1.6.6 from source, which needs a C compiler. The render
-extra's `wrf-rust` publishes none, so it builds from source with the Rust
-toolchain the installers already require. The slab threads then run at once.
+these commands on Linux:
+
+```bash
+uv venv --seed --python 3.14t
+. .venv/bin/activate
+python -m pip install --prefer-binary 'recast-woof[gpu-cu13]'
+python -m pip check
+```
+
+The published 3.0.8 wheel installed on Linux with CPython 3.14t using
+binary wheels for CuPy, NumPy, netCDF4 and cftime. `--prefer-binary` lets
+pip choose a compatible wheel if a newer release has only a source archive.
+The render extra can build `wrf-rust` from source and needs the Rust toolchain.
 Importing netCDF4 would switch the lock back on, so the `woof` command line
 and both prepared runners (single domain and domain tree) re-run once with
 `PYTHON_GIL=0` on a free-threaded build (every netCDF4 session in the
 process is already serialized by its own lock). On Windows, where `exec`
 cannot keep the process, the re-run is a child bound to the first process by
 a job object, so stopping either one stops both. An explicit `PYTHON_GIL` in
-the environment is respected, including `PYTHON_GIL=1`. A multi-card run on a
-locked interpreter prints one `[devices]` line saying so; the run continues.
-`woof doctor` reports which build the environment runs.
+the environment is respected. On an interpreter whose lock is on (a standard
+build, or `PYTHON_GIL=1`) a multi-card admission or forecast still runs and
+writes the same history bytes, slower: every multi-card door prints one line
+saying so and naming the remedy (install with `install.sh`, or run under
+`python3.14t` with `PYTHON_GIL=0`). Give `PYTHON_GIL=0` to the 3.14t command
+only, never to a whole shell: every Python 3.13 or later built with the lock
+refuses to start when it sees it ("Disabling the GIL is not supported by this
+build"), and so does the system `python3` of any tool the run calls when it is
+3.13 or later. Python 3.11 and 3.12 ignore the variable. `woof doctor`
+reports the interpreter build and lock status.
 
 On a host with more than one NUMA node, each slab thread is bound to the CPUs
 sysfs lists as local to its card. Nothing is bound on a one-node host or when
@@ -168,12 +350,17 @@ slab's card, node, CPUs and whether the binding took.
 
 ## Admission and receipt
 
-Split grids with `sf_surface_mosaic = 1` or `slope_rad = 1` are refused before
-restoring or allocating ranks. Noah mosaic needs land-use tiles built from
-`LANDUSEF`, which the rank factory does not build. Terrain-shadow radiation
-needs full-domain terrain and held radiation state that slabs do not carry.
-These schemes remain available on resident grids. Leave an affected grid out
-of `[devices] domains`, or run the experiment without a split.
+Split grids with `slope_rad = 1` are refused before restoring or allocating
+ranks: terrain-shadow radiation needs full-domain terrain and held radiation
+state that slabs do not carry. It remains available on resident grids. Leave
+an affected grid out of `[devices] domains`, or run the experiment without a
+split.
+
+Noah mosaic (`sf_surface_mosaic = 1`) and the revised MM5 form drag
+(`kim_tofd = .true.`) split (experimental, 3.0.10). Each slab builds its
+land-use tiles with the initialization door's own builder and is then filled
+with the domain's tiles, and the slab geography carries the `VAR` plane the
+form drag reads. The same holds on the `[tiles]` road.
 
 `woof check --devices` requires a declared budget or a measured budget for
 every selected card. Missing budgets return exit 2 with a named refusal and
@@ -187,16 +374,199 @@ retained forcing tables, and explicit host staging buffers. Before preparation,
 the host carrier census is a conservative bound; at the forecast stage the
 prepared store supplies its actual array inventory. On a tree, each split grid
 is priced that way, each resident grid as a resident domain on the first card,
-and the sums are compared with every card's free memory.
+and each card shares one device context and kernel-local backing allocation
+across grids. The resulting totals are compared with each card's free memory.
 
 `woof check CONFIG --devices N` prices the run split into `N` slabs and prints
 every card's envelope and the host store before a run. `woof check` on a config
 with `[devices]`, a devices-enabled `go --dry-run`, and the forecast stage print
-the same per-card totals and verdicts. The forecast's `devices` receipt contains
+the per-card totals and verdicts at their respective stages. A memory refusal
+names the card, its free budget and the largest estimated term. When the same
+forecast fits a measured two-card layout, a one-card refusal can print
+`fits on 2 cards: --devices 2`. It remains a one-card refusal until you select
+the split. If the visible cards are too small, the planner can estimate how
+many cards of that size the forecast needs and the free memory they need.
+An offline check uses the per-card budget you declare.
+
+The forecast's `devices` receipt contains
 options, resolved grid, rank shapes, cards, halo, admission terms, actual
 transport, the stepper report, clock history, per-card pool high-water samples
 after committed steps, and the output road. Samples can miss transient peaks.
-A tree's receipt carries the same per split grid.
+Tree receipts describe each split grid's transport and output road under
+`devices.grids`.
+
+## Worked example on two 80 GB cards
+
+This 303 × 273 × 118 forecast covers central Kentucky at 3 km from
+19:00 to 22:00 UTC on 2 March 2012. It uses hourly ERA5 forcing, 30-arcsecond
+terrain and Thompson microphysics, YSU, revised MM5, Noah and RRTMGP.
+Use the [experiment TOML](../../configs/multigpu-3km.toml) with its
+[WPS namelist](../../configs/multigpu-3km.namelist.wps). Set
+`GPUWM_CASE_DATA_ROOT` to the directory containing `era5/era5-combined.nc`
+and `WPS_GEOG`. The geography needs the WRF datasets plus `lai_modis_30s`
+for this namelist. To stage them, run `woof fetch-geog --datasets wrf`
+and then `woof fetch-geog --datasets lai_modis_30s`, both with
+`--root "$GPUWM_CASE_DATA_ROOT/WPS_GEOG"`. The TOML uses the shipped
+`Vtable.ERA5_CDO`.
+
+From the checkout root, seal the ERA5 input with `woof prep`. The input
+manifest binds the forcing, static setup files, and installed bridge used
+by this preparation.
+
+```bash
+export GPUWM_NUMERICS=strict
+config=configs/multigpu-3km.toml
+wps=configs/multigpu-3km.namelist.wps
+vtable=configs/Vtable.ERA5_CDO
+forcing="$GPUWM_CASE_DATA_ROOT/era5/era5-combined.nc"
+bridge=$(python -c 'from woof.netcdf_bridge import find_netcdf_bin; print(find_netcdf_bin())')
+
+python - "$forcing" "$vtable" "$bridge" "$wps" "$config" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+roles = ('grib', 'vtable', 'bridge', 'wps_namelist', 'experiment_config')
+files = {}
+for role, path in zip(roles, map(Path, sys.argv[1:]), strict=True):
+    with path.open('rb') as stream:
+        files[role] = {'name': path.name, 'sha256': hashlib.file_digest(stream, 'sha256').hexdigest()}
+Path('inputs-3km.json').write_text(json.dumps({
+    'schema': 'gpuwm-era5-direct-input-manifest-v1', 'files': files,
+}))
+PY
+
+woof prep --source era5 --output-root prepared-3km \
+  --source-sha256s inputs-3km.json \
+  --source-sha256s-sha256 "$(sha256sum inputs-3km.json | cut -d ' ' -f1)" \
+  --experiment-config-suite --experiment-config "$config" \
+  --grib "$forcing" --vtable "$vtable" --bridge "$bridge" \
+  --wps-namelist "$wps" --geog-root "$GPUWM_CASE_DATA_ROOT/WPS_GEOG" \
+  --preprocess-backend cpu
+```
+
+Check the sealed forecast on both cards before starting it.
+
+```bash
+GPUWM_NUMERICS=strict woof check configs/multigpu-3km.toml --devices 2 \
+  --prepared-root prepared-3km --wps-namelist configs/multigpu-3km.namelist.wps
+```
+
+The check on two H100 80 GB cards printed the following card lines. The
+budgets are the free memory measured at the time of the check.
+
+```text
+go: [devices] 2 slabs on cards [0, 1], grid 1x2, halo 19, transport auto
+card 0: ADMITTED: resident 10.04 GiB + seams 0.21 GiB + template 0.06 GiB + frame snapshots 0.96 GiB = 11.27 GiB; budget 77.12 GiB
+card 1: ADMITTED: resident 10.07 GiB + seams 0.21 GiB + template 0.00 GiB + frame snapshots 0.96 GiB = 11.24 GiB; budget 77.63 GiB
+```
+
+```bash
+GPUWM_NUMERICS=strict woof sim prepared-3km --devices 2 \
+  --experiment-config configs/multigpu-3km.toml \
+  --wps-namelist configs/multigpu-3km.namelist.wps \
+  --run-stamp off --outdir forecast-3km
+```
+
+In `forecast-3km/report.json`, read `devices.transport_report` for the actual
+path in each direction. Read `devices.peak_memory_per_card` for byte counts.
+`pool_used_bytes` measures allocations in use and `pool_held_bytes` also
+includes blocks retained for reuse. Both are sampled after committed steps.
+
+To initialize the same forecast directly from its `[case_data]` inputs, put
+the two-card selection in a copy of the TOML beside its WPS namelist.
+
+```bash
+cp configs/multigpu-3km.toml configs/multigpu-3km-two.toml
+printf '\n[devices]\ncount = 2\n' >> configs/multigpu-3km-two.toml
+GPUWM_NUMERICS=strict woof run configs/multigpu-3km-two.toml --outdir forecast-3km-run
+```
+
+The `run` route records the same fields in `forecast-3km-run/report.json`.
+It also includes the receipt under `receipts.devices` in
+`forecast-3km-run/certification-capsule.json`. On a tree, each split grid
+reports its transport and per-card peaks under `devices.grids`.
+
+The strict `woof sim` forecast above, run on two H100 80 GB cards joined by
+NVLink (all 720 steps), recorded these fields. The `woof run` route has not
+yet completed this forecast on two cards.
+
+| Receipt field | Measured result |
+| --- | --- |
+| Transport, card 0 → 1 | `peer` (requested `auto`) |
+| Transport, card 1 → 0 | `peer` (requested `auto`) |
+| Card 0 peak pool held | 6,676,082,176 bytes (used 4,355,162,112) |
+| Card 1 peak pool held | 6,456,125,440 bytes (used 4,361,780,224) |
+
+Its four hourly history files and its restart had the same SHA-256 as the
+one-card forecast of the same prepared case.
+
+For experimental profiling of a single-domain forecast, set `WOOF_RANK_TIMING=1`.
+The devices step report samples up to 128 steps on the normal asynchronous
+schedule. It records each rank's step and halo wait, each seam's pack, copy
+legs and unpack, and host dispatch, worker wait and exchange issue.
+These intervals can overlap. A rank's host launch wall time includes time
+waiting inside CUDA calls. Its thread CPU time measures work on that thread
+alone. Use a separate run with profiling off for headline wall times.
+
+## Measured on two 80 GB cards (experimental)
+
+Every number below comes from a run's own output on one host with two NVIDIA
+H100 80 GB HBM3 cards joined by NVLink, with the 3.0.9 source plus the
+3.0.10 multi-card changes on the 3.0.8 compiled packages, free-threaded
+Python 3.14 with the GIL off. The case is central Kentucky, 2 March 2012,
+from ERA5 with specified lateral boundaries.
+
+| What | Shape and numerics | Result |
+| --- | --- | --- |
+| Same answer | 303 × 273 × 118 at 3 km, 720 steps of 15 s, strict numerics, Thompson, YSU, revised MM5, Noah and RTE+RRTMGP; split `1x2` and `2x1` | All 80 history fields, the four history files and the restart have the same SHA-256 as the one-card run on both cuts |
+| Same answer, large-eddy | 600 × 480 × 118 at 200 m under a 1 km parent, `km_opt = 2`, no PBL, inflow perturbation, strict | All 8 files, 132 fields, 15 per-step TKE states and 3 inflow updates identical on both cuts |
+| Faster | 1697 × 999 × 50 at 3 km, full physics, default numerics, the largest grid the one-card planner admits | Median of steps 11–64: 1,187.90 ms on one card, 603.93 ms on two, 1.97 times as fast. `transport = "auto"` chose peer copies; staged copies gave 613.12 ms and host copies 616.52 ms. The history files were identical in every run |
+| Bigger | 1505 × 1135 × 102 at 200 m (174,233,850 cells), default numerics | `woof check --devices 1` refuses one card (needs 143.98 GiB); on two cards 91 steps ran at a median 1.22 s per step, forecast-process peaks 66,806 and 67,648 MiB; both cuts gave the same file |
+
+Speed depends on the card pair and its link; read the receipt's
+`devices.transport_report` before comparing. Split nests in default numerics
+are not identical to one card: on the Kentucky 9 km and 3 km pair, 116 of 132
+fields matched and 2 m temperature differed by at most 0.021 K.
+
+## Measured on 98 GB PCIe cards (experimental)
+
+From the runs' own output on one host with four NVIDIA RTX PRO 6000 Blackwell
+Server Edition cards (97,887 MiB each). Cards 0-1 and 2-3 share a PCIe bridge,
+and there is no NVLink. The software was the published 3.0.9 wheel with the
+3.0.10 multi-card changes, on free-threaded Python 3.14 with the GIL off. The
+case is central Kentucky, 2 March 2012, from ERA5: a 9 km, 3 km and 1 km tree
+with a 200 m nest born at 16Z.
+
+| What | Shape and numerics | Result |
+| --- | --- | --- |
+| Same answer through `woof run` | 303 × 273 × 118 at 3 km, 720 steps of 15 s, full physics, strict numerics, one card against `[devices] count = 2` | All 80 history fields identical, and the four hourly files equal as whole files |
+| A nest born split, one hour | 200 m nest 1505 × 1135 × 118 (201.6 M cells) born at 16Z under the resident tree on card 0, split `shares = [0.42, 0.58]` over two cards, default numerics, 3600 steps of 1 s | Median 1.465 s per nest step, mean 1.561 s; the whole tree ran at 1.62 s wall per model second. Pool high water 85.2 and 87.6 GiB. `transport = "auto"` chose peer copies |
+| Even cut, two cards | the same nest, even cut, 135 steps | Median 1.324 s per nest step, 10% faster than the 0.42 / 0.58 cut. Peaks 86,196 and 69,981 MiB, so the even cut fits these cards although `woof check` refuses it (113.36 GiB on card 0) |
+| Four cards | the same nest, `grid = "1x4"`, `shares = [0.16, 0.28, 0.28, 0.28]`, 135 steps | Median 0.864 s per nest step, 1.53 times the even two-card cut. Another job shared two of the cards |
+| Same answer across cuts | the same nest, default numerics, two cards even against four cards 1x4 | Every nest field in the frames at birth and 90 s later is identical, and the files are equal as whole files. The 0.42 / 0.58 cut writes the same birth frame. `transport = "staged"` gives the same bytes as peer copies, at the same speed (1.321 s) |
+| Memory estimate against use | the same run | `woof check` prices the two cards at 102.05 and 91.71 GiB and refuses card 0 on a 94.4 GiB budget. The run's pools held 85.2 and 87.6 GiB, of which 61.8 and 64.1 GiB were in use. One card would need 181.22 GiB |
+
+At the nest's birth each card's free memory is checked against its estimate,
+and the birth is refused if another process holds the difference.
+
+## Radiation
+
+`[devices]` is experimental and opt-in. On its threads step mode (the
+default), a slab computes legacy RRTMG (`ra_lw_physics = ra_sw_physics = 4`,
+or `ra_physics = 4`, with `ra_rrtmg_variant = "rrtmg_legacy"`) on the columns
+it owns, not on its halo, in default and in strict numerics. The slabs meet
+once per radiation call: first to agree that every slab's radiation can take
+its owned columns (if one cannot, all of them compute their whole window for
+that call), then to copy the halo columns of every radiation output from the
+slabs that own them, over the same seam bands and transport as the step's
+halo exchange. Radiation is per column, so the forecast is the same word for
+word as when each slab computed its halo too. Other radiation schemes, the
+sequential step mode and one card compute the whole window as before. A slab
+that fails releases the others from the meeting at once and its own error is
+reported; a slab that has not reached the meeting after 900 s stops the run
+with a refusal instead of holding the others.
 
 ## Gates
 
@@ -216,12 +586,25 @@ because that error poisons its process.
 ## Refusals
 
 An enabled `[tiles]` table beside `count > 1` is refused: one domain has one road,
-and two planners would price different stores. Per-domain `devices` tables,
-offline children, downscale, and routes without the ranked builder are refused
-before a silent one-card allocation can occur. Nonexistent card ids are refused
+and two planners would price different stores. Per-domain `devices` tables
+and routes without the ranked builder (the legacy `woof run` case path, moving
+nests) are refused before a silent one-card allocation can occur. Nonexistent card ids are refused
 before rank allocation and at the download door's probe. An interior too narrow
 for the halo or boundary frame is refused because it cannot serve a seam from a
 unique owned interior.
+
+## Downscaled children
+
+`woof downscale` splits its child (experimental, off by default, 3.0.10):
+`--devices N` puts the child on cards 0 to N-1, or a `[devices]` table in
+`--child-config` names `count`, `ids`, `grid` and `transport`. The child is
+built whole on the first card, as without a split, then copied once into a
+pinned host store and stepped as slabs on the ranked road, with its own
+archived-parent forcing windowed per slab on the child's clock. Frames,
+health and checkpoints read the child back from the store. A split beside
+`--tiles` or `[tiles]` is refused, and so is physics the slabs cannot build.
+Because the whole child is built on the first card, that card must hold it
+once; the split spreads the stepping, not the build.
 
 ## Byte identity gate
 

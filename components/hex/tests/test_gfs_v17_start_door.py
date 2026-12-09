@@ -52,3 +52,21 @@ def test_the_start_without_a_decoder_says_so(monkeypatch):
     monkeypatch.setattr(woof.bridges, "find_bridge", lambda name: None)
     with pytest.raises(FileNotFoundError, match="met_intermediate decoder"):
         gfs_v17_start.engine_met_intermediate()
+
+
+def test_a_killed_start_names_its_signal_and_memory(tmp_path):
+    """A start ended by SIGKILL (the out-of-memory killer) writes no error line; the failure names the signal instead
+    of '(no message)', and a silent exit names its status."""
+    import signal
+    import subprocess
+    import sys
+
+    killed = subprocess.run([sys.executable, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)"],
+                            capture_output=True, text=True)
+    assert killed.returncode == -int(signal.SIGKILL)
+    text = gfs_v17_start.start_failure_text(killed.returncode, killed.stderr, tmp_path / "x.log")
+    assert "SIGKILL" in text and "out of memory" in text and "(no message)" not in text
+    silent = gfs_v17_start.start_failure_text(1, "", tmp_path / "x.log")
+    assert "exit status 1" in silent and "(no message)" not in silent
+    named = gfs_v17_start.start_failure_text(1, "Traceback\n  frame\nValueError: bad sfcanl\n", tmp_path / "x.log")
+    assert "exit status 1: ValueError: bad sfcanl" in named

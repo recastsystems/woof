@@ -22,21 +22,35 @@ def test_diagnosed_reflectivity_selects_native_peak_without_guess_position():
     assert result['longitude'] == -88
 
 
-def test_continuity_projection_preserves_parent_convergence_and_vertical_flux():
+def test_continuity_projection_preserves_rim_and_recovers_compatible_interior():
     from woof.hex.nest_handoff import balance_regional_mass_flux
     from woof.hex.moving_state import mass_flux_divergence
-    arrays = dict(cellsOnEdge=np.array([[-1, 0], [0, 1], [1, -1]]),
-                  edgesOnCell=np.array([[0, 1], [1, 2]]), nEdgesOnCell=np.array([2, 2]),
-                  areaCell=np.array([2., 3.]), dcEdge=np.array([1., 2., 1.]), dvEdge=np.array([2., 1., 2.]))
-    ru = np.array([[1., 2., 4.], [2., 5., 3.]], np.float32)
-    rw = np.array([[0., 0.], [2., -3.], [0., 0.]], np.float32)
+
+    # An open row, with a prescribed cell at each end and three free cells inside.
+    cells = np.array([[-1, 0], [0, 1], [1, 2], [2, 3], [3, 4], [4, -1]])
+    arrays = dict(cellsOnEdge=cells, edgesOnCell=np.column_stack((np.arange(5), np.arange(1, 6))),
+                  nEdgesOnCell=np.full(5, 2), bdyMaskCell=np.array([1, 0, 0, 0, 1]),
+                  areaCell=np.array([2., 3., 5., 7., 11.]),
+                  dcEdge=np.ones(6), dvEdge=np.ones(6))
+    ru = np.array([[1., 2., 4., 3., 2., 1.], [2., 5., 3., 6., 7., 9.]], np.float32)
+    rw = np.array([[0., 0., 0., 0., 0.], [2., -3., 1., -2., 4.], [0., 0., 0., 0., 0.]], np.float32)
     before_w = rw.copy()
-    dz = np.array([100., 200.])
-    # A deliberately nonzero density tendency, different at each level/cell.
-    expected = np.array([[.04, -.02], [.1, -.2]])
-    fixed, receipt = balance_regional_mass_flux(ru, rw, expected, SimpleNamespace(dzw=dz), arrays)
-    actual = mass_flux_divergence(fixed, arrays) + np.diff(rw, axis=0) / dz[:, None]
-    np.testing.assert_allclose(actual, expected, atol=1e-7)
+    vertical = SimpleNamespace(dzw=np.array([100., 200.]))
+    vertical_divergence = np.diff(rw.astype(np.float64), axis=0) / vertical.dzw[:, None]
+
+    intended = ru.copy()
+    intended[:, 2:4] += [[.5, -.5], [2., -2.]]
+    compatible = mass_flux_divergence(intended, arrays) + vertical_divergence
+    expected = compatible.copy()
+    expected[:, [0, 4]] += [[40., -50.], [-60., 30.]]
+    expected[:, 1:4] += [[.125], [-.25]]  # incompatible with the prescribed net flux
+
+    fixed, receipt = balance_regional_mass_flux(ru, rw, expected, vertical, arrays)
+    healthy, _ = balance_regional_mass_flux(ru, rw, compatible, vertical, arrays)
+    np.testing.assert_array_equal(healthy, intended)
+    np.testing.assert_array_equal(fixed[:, [0, 1, 4, 5]], ru[:, [0, 1, 4, 5]])
+    np.testing.assert_array_equal(fixed, intended)
+    np.testing.assert_array_equal(fixed, healthy)
     np.testing.assert_array_equal(rw, before_w)
     assert receipt['fp64_solve_residual_abs_max'] < 1e-12
     assert receipt['total_divergence_error_after_rms'] < 1e-7

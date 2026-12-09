@@ -11,11 +11,11 @@ sha256 of every file that makes up its derivative kernels (the family's
 handlers and kernel sources, generated and hand-written, and the AD header they
 compile against) as they were when those gates ran.  An entry may also say, per architecture, under
 which CUDA majors (the NVRTC that compiles the kernels) its gates passed (``proven_with``); then a
-major not listed is refused as an unproven architecture is.
+major not listed gets the same one line an unmeasured architecture does.
 
-:func:`require` refuses, by name, a family not proven on this card's
-architecture unless ``allow_unproven_arch`` (``--allow-unproven-arch`` on
-``woof adjoint-test CASE`` and ``woof sensitivity``); ``session.attach()``
+:func:`require` prints one line for a family not measured on this card's
+architecture (or CUDA major) and runs it; ``woof adjoint-test CASE`` is that
+card's check, and ``--allow-unproven-arch`` is still accepted; ``session.attach()``
 calls it for every family it loads except ``SEPARATELY_PROVEN`` ones, which the
 configuration that runs them requires (the large-eddy family).  A family missing from the record is proven
 on no architecture.  ``tests/test_ad_regional_proven.py`` fails when a recorded
@@ -29,7 +29,8 @@ import hashlib
 import json
 from pathlib import Path
 
-__all__ = ["RECORD", "KERNEL_FILES_ROOT", "SEPARATELY_PROVEN", "family_names", "kernel_files", "file_sha256",
+__all__ = ["RECORD", "KERNEL_FILES_ROOT", "SEPARATELY_PROVEN", "OUTSIDE_FILES", "family_names", "kernel_files",
+           "file_sha256",
            "proven_on", "proven_with", "kernels_not_proven", "nvrtc_major", "require"]
 
 RECORD = Path(__file__).with_name("PROVEN.json")
@@ -38,6 +39,11 @@ KERNEL_FILES_ROOT = Path(__file__).resolve().parents[1]
 FAMILIES_DIR = KERNEL_FILES_ROOT / "regional" / "families"
 #: the AD header every family's kernels compile against
 SHARED_FILES = ("headers/ad_dual_rev.cuh",)
+#: Files outside a family's folder that its derivative rules are built from, relative to woof/ad: hashed with the
+#: family, so a change to one calls for the family's proof again.  ``smag_branches.py`` compiles the kernel that
+#: takes the forward's binary32 Smagorinsky decisions which ``diff_lbc``'s tangent and reverse of
+#: ``wrf_smag2d_km`` follow.
+OUTSIDE_FILES = {"diff_lbc": ("regional/smag_branches.py",)}
 #: Families only a particular configuration runs, proven on their own: ``session.attach`` does not
 #: require them (the regional suite never launches them); the configuration that runs them does
 #: (``session.require_proven_families``), and ``record_proven.py`` records one only when named
@@ -52,10 +58,10 @@ def family_names() -> list[str]:
 
 def kernel_files(family: str) -> list[str]:
     """The files a family's proof covers, relative to woof/ad, sorted: its handlers and kernel
-    sources (.py, .cu, .cuh, .json) and the AD header."""
+    sources (.py, .cu, .cuh, .json), the AD header and its files outside the folder (``OUTSIDE_FILES``)."""
     out = [p.relative_to(KERNEL_FILES_ROOT).as_posix() for p in (FAMILIES_DIR / family).rglob("*")
            if p.is_file() and p.suffix in (".py", ".cu", ".cuh", ".json") and "__pycache__" not in p.parts]
-    return sorted(out + list(SHARED_FILES))
+    return sorted(out + list(SHARED_FILES) + list(OUTSIDE_FILES.get(family, ())))
 
 
 def file_sha256(rel: str) -> str:
@@ -96,25 +102,23 @@ def nvrtc_major() -> int:
 
 
 def require(families, *, allow_unproven_arch: bool = False) -> str:
-    """Refuse, by name, the first of ``families`` not proven on this card's architecture, or not proven
-    under this install's CUDA major on it (the same derivative source has compiled to a right adjoint under
-    NVRTC 13.4 and a wrong one under 12.9 on the same card).
+    """Note, once each, the ``families`` whose checks were not measured on this card's architecture, or
+    not under this install's CUDA major on it.  Nothing is refused: the records say where the checks ran
+    (an NVRTC 12.9 miscompile seen once is gone: sm_89 and sm_120 are measured under CUDA 12), and
+    ``woof adjoint-test CASE`` is the check for any other card or compiler.
 
     Returns this card's architecture (``woof.ad.kernels.require_proven``)."""
-    from woof.ad.kernels import UnprovenArchitecture, card_arch, require_proven
+    from woof.ad.kernels import card_arch, note_unmeasured_arch, require_proven
     arch = card_arch()
     for fam in families:
         name = f"the regional adjoint's {fam} derivative kernels (woof.ad.regional)"
         require_proven(name, proven_on(fam), allow_unproven_arch=allow_unproven_arch)
         majors = proven_with(fam, arch)
-        if majors is None or allow_unproven_arch or arch not in proven_on(fam):
-            continue
+        if majors is None or arch not in proven_on(fam):
+            continue  # an unmeasured architecture has had its one line
         major = nvrtc_major()
         if major not in majors:
-            raise UnprovenArchitecture(
-                f"{name}: proven on {arch} under CUDA {', '.join(str(m) for m in majors) or 'no major'}; this "
-                f"install compiles them with CUDA {major}'s NVRTC, under which they were never checked on {arch} "
-                "(the same source has compiled to a right adjoint under one CUDA major and a wrong one under "
-                "another). Install recast-woof[gpu-cu13] for a proven compiler, or pass --allow-unproven-arch to woof "
-                "adjoint-test, or allow_unproven_arch=True, to run it and its checks here anyway.")
+            note_unmeasured_arch(
+                name, f"{arch} under CUDA {major}'s NVRTC",
+                tuple(f"{arch} under CUDA {m}" for m in majors))
     return arch

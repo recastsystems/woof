@@ -35,6 +35,8 @@ mod wrf_chart_planes;
 mod wrf_column_planes;
 mod ivt;
 mod wrf_vertical_velocity;
+mod wrf_level_planes;
+mod observed_radar;
 mod mslp_smoothing;
 mod snowfall;
 mod visibility;
@@ -76,7 +78,9 @@ use wrf_process::{WrfProcessMessage, WrfProcessOptions, spawn_process_paths};
 /// `wrf`, whose only registered fetch source is GDEX -- a label this lane
 /// never fetched from.  `--source-label` renames it for stock-WRF files,
 /// which ArWen did not produce and must not claim.
-const DEFAULT_SOURCE_LABEL: &str = concat!("WOOF ", env!("GPUWM_ENGINE_VERSION"));
+fn default_source_label() -> String {
+    cli_contracts::default_source_label()
+}
 
 /// The exact `--abi` line `gpuwm.rustwx.RENDERER_ABI_MARKER` pins.
 ///
@@ -150,7 +154,8 @@ gpuwm-rw-wrfbatch-inputs-json-v1\t\
 gpuwm-rw-wrfbatch-vocabulary-v2\tgeneric\tvar:\tvariables\txsec:\tmesh:\tmeshdiff:\tselectable_slugs\t\
 gpuwm-rw-wrfbatch-layout-v1\t--layout\tauto\tfixed\t--size-class\t--scale\t--pair-sheet\t\
 gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t--diff-label-a\t--diff-label-b\t--diff-labels\t--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\t\
-gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder";
+gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder\t\
+gpuwm-rw-wrfbatch-observed-radar-v1\t--radar-volumes\tobs_radar_lowest_tilt\tobs_radar_composite";
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -306,9 +311,13 @@ fn with_scale_overrides(
         theme.set_ladder(&product, ladder);
     }
     for name in theme.scale_override_names() {
-        // A `var:NAME` product's scale is keyed `var_NAME`.
+        // A `var:NAME` product's scale is keyed by the generic lane's own
+        // spelling of NAME (`var:W@1500m` is `var_-57-401500m`).
         if let Some(variable) = name.strip_prefix("var:") {
-            theme.alias_scale_overrides(&name, &format!("var_{variable}"));
+            theme.alias_scale_overrides(
+                &name,
+                &rusty_weather::render_all::store_render::generic_variable_output_slug(variable),
+            );
         }
         if let Some(recipe) = rustwx_models::plot_recipe(&name) {
             theme.alias_scale_overrides(&name, recipe.filled.key);
@@ -324,7 +333,7 @@ fn usage() -> &'static str {
     "usage: rw_wrfbatch --store-root DIR --out-dir DIR [--products all|SLUGS] \
 [--frames all|N] [--layout auto|fixed] [--size-class standard|phone|large] [--scale S] \
 [--width N] [--height N] [--heavy] [--streamlines|--barbs] \
-[--source-label TEXT] [--theme NAME|FILE.json] [--radar-colors standard|classic] [--range PRODUCT=LOW:HIGH[:STEP]]... [--ladder PRODUCT=NAME|FILE]... [--section lat,lon,lat,lon|FILE.json] \
+[--source-label TEXT] [--theme NAME|FILE.json] [--radar-colors standard|classic] [--range PRODUCT=LOW:HIGH[:STEP]]... [--ladder PRODUCT=NAME|FILE]... [--radar-volumes FILES|DIRS] [--section lat,lon,lat,lon|FILE.json] \
 [--section-across KM] [--isotherms L,L,...[@H]] [--section-top-km N] \
 [--section-size WxH] [--section-reference-km N] \
 [--mesh-grid FILE.nc] [--mesh-reference DIR|FILE] [--mesh-labels A,B] [--mesh-bounds W,E,S,N] [--bounds W,E,S,N] [--bare-frame W,E,S,N [--bare-inside W,E,S,N --bare-under DIR]] [--forecast-start YYYY-MM-DD_HH:MM:SS] \
@@ -846,7 +855,7 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
     let mut save_import: Option<PathBuf> = None;
     let mut from_import: Option<PathBuf> = None;
     let mut streamlines: Option<bool> = None;
-    let mut source_label = DEFAULT_SOURCE_LABEL.to_string();
+    let mut source_label = default_source_label();
     let mut overlays_path: Option<PathBuf> = None;
     let mut annotate_path: Option<PathBuf> = None;
     let mut theme_spec: Option<String> = None;
@@ -993,6 +1002,18 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
             // The radar colour set: `standard` (the radar tables) or
             // `classic` (the reflectivity ladder and blue-red velocity scale
             // they replaced).  One name selects every radar-table product.
+            // Level II volumes for `var:obs_radar_lowest_tilt` and
+            // `var:obs_radar_composite`, read by every import in this process
+            // and its workers through RUSTWX_RADAR_VOLUMES.
+            "--radar-volumes" => {
+                let value = raw.next().ok_or("--radar-volumes requires files or folders")?;
+                if value.trim().is_empty() {
+                    return Err(CliError::Usage("--radar-volumes must not be blank".to_string()));
+                }
+                // SAFETY: the command line is read once, before any import
+                // thread or worker starts.
+                unsafe { std::env::set_var("RUSTWX_RADAR_VOLUMES", &value) };
+            }
             "--range" | "--ladder" => {
                 let value = raw
                     .next()
@@ -2404,6 +2425,7 @@ fn import_run(
         } else {
             None
         },
+        asked_planes: wrf_process::asked_planes_for_products(store_products),
         ..WrfProcessOptions::default()
     };
     if !heavy {
@@ -3551,7 +3573,7 @@ mod tests {
             keep_planes: Vec::new(),
             list_products: false,
             streamlines: None,
-            source_label: DEFAULT_SOURCE_LABEL.to_string(),
+            source_label: default_source_label(),
             overlays: None,
             annotations: None,
             theme: None,
@@ -4179,6 +4201,12 @@ fn dispatch() -> Result<(), CliError> {
 }
 
 fn render_main() -> ExitCode {
+    // A malformed user scale (RUSTWX_SCALES, `--scale product=...`) is
+    // refused by name before anything is drawn, never ignored.
+    if let Some(problem) = rustwx_products::plot_design::user_scales_error() {
+        eprintln!("FAILED\t{problem}");
+        return ExitCode::from(2);
+    }
     if let Some(result) = rw_wrfbatch::hubwind_products::cli(&std::env::args().skip(1).collect::<Vec<_>>()) {
         return match result { Ok(()) => ExitCode::SUCCESS, Err(message) => { eprintln!("FAILED\t{message}"); ExitCode::FAILURE } };
     }
@@ -4284,6 +4312,11 @@ fn install_rayon_worker_stack() {
 }
 
 fn main() -> ExitCode {
+    let mut probe_args = std::env::args().skip(1);
+    if probe_args.next().as_deref() == Some("--abi-version") && probe_args.next().is_none() {
+        println!("{}", cli_contracts::LAUNCHER_ABI_VERSION);
+        return ExitCode::SUCCESS;
+    }
     install_rayon_worker_stack();
     if std::env::args().any(|arg| arg == "--cf") {
         return rw_wrfbatch::cf_render::main();

@@ -616,19 +616,31 @@ def wrf_radar_words(hail_opt: int, *, initialization="column_oracle"):
 WSM6_SHALLOW_KMAX = 64
 WSM6_DEEP_KMAX = 80
 WSM6_KERNEL_LEVEL_TIERS = (WSM6_SHALLOW_KMAX, WSM6_DEEP_KMAX)
+#: Past the 80 tier the ladder continues in steps of this many levels.
+#: ``WSM6_KMAX`` sizes nothing in ``wsm6.cu`` since the column workspace
+#: (the arrays live in a per-call global workspace of (25 nz + 8) x 4 B per
+#: column, sized from the runtime nz); it is the kernel's level guard, and
+#: ``preflight.WSM6_TIER_FRAME`` prices a deeper tier upward from the measured
+#: row (over-pricing, the safe direction).  Refusal audit, 3 Dec 2026: 80 was
+#: the top of a compile ladder, not a breakage, and refused ordinary 90-100
+#: level WRF grids.
+WSM6_DEEP_TIER_STEP = 16
 #: ``(minimum, maximum)`` levels WSM6 admits: 2 (the scheme needs a layer
-#: above and below to sediment between) up to the deepest compiled tier.
-WSM6_VERTICAL_LEVEL_BOUNDS = (2, WSM6_DEEP_KMAX)
+#: above and below to sediment between); no maximum.
+WSM6_VERTICAL_LEVEL_BOUNDS = (2, None)
 
 
 def wsm6_level_tier(nz: int) -> int:
     """Return the ``WSM6_KMAX`` tier ``wsm6.cu`` compiles for ``nz``."""
     nz = int(nz)
-    minimum, maximum = WSM6_VERTICAL_LEVEL_BOUNDS
-    if not minimum <= nz <= maximum:
+    minimum, _ = WSM6_VERTICAL_LEVEL_BOUNDS
+    if nz < minimum:
         raise ValueError(
-            f"WSM6 requires {minimum} <= nz <= {maximum}, got {nz}")
-    return next(tier for tier in WSM6_KERNEL_LEVEL_TIERS if nz <= tier)
+            f"WSM6 requires {minimum} <= nz, got {nz}")
+    if nz <= WSM6_DEEP_KMAX:
+        return next(tier for tier in WSM6_KERNEL_LEVEL_TIERS if nz <= tier)
+    step = WSM6_DEEP_TIER_STEP
+    return -(-nz // step) * step
 
 
 # ---------------------------------------------------------------------------

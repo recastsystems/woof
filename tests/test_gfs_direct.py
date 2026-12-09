@@ -791,15 +791,15 @@ def test_the_wizard_default_multi_domain_config_passes_its_own_front_door(
     # Every domain of the tree is recorded, not just the root: a child
     # selects its own cumulus and radiation cadence.
     assert sorted(receipt["domains"]) == ["1", "2"]
-    assert receipt["domains"]["1"]["selectors"]["cu_physics"] == 1
-    assert receipt["domains"]["2"]["selectors"]["cu_physics"] == 0
-    # 2026-08-06: the wizard's default is the certified Morrison profile
-    # (nocturnal-radiation directive); the unnamed governance path is
-    # unchanged and still records every domain.
-    assert (receipt["domains"]["1"]["components"]["microphysics"]
-            == "morrison-mp10")
-    assert receipt["domains"]["1"]["components"]["cumulus"] == "kain-fritsch"
-    assert receipt["domains"]["2"]["components"]["cumulus"] == "off"
+    # The default 12-3 draft's finest grid is finer than 4 km, so it takes
+    # the storm-scale suite (Thompson aerosol-aware, no cumulus) on every
+    # grid; through 3.0.10 it took Morrison with Kain-Fritsch on the root.
+    # The unnamed governance path still records every domain.
+    for grid in ("1", "2"):
+        assert receipt["domains"][grid]["selectors"]["cu_physics"] == 0
+        assert (receipt["domains"][grid]["components"]["microphysics"]
+                == "thompson-aerosol-mp28")
+        assert receipt["domains"][grid]["components"]["cumulus"] == "off"
 
 
 def test_the_shipped_two_domain_proof_config_still_passes_the_front_door():

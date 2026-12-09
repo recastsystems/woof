@@ -245,6 +245,50 @@ pub fn grid_label(model_label: Option<&str>, cell_spacing_m: &[f64]) -> Option<S
     .then_some(label)
 }
 
+/// The headline of a point product (sounding, meteogram) drawn from this
+/// mesh: `MODEL SPACING` with the spacing written by [`window_spacing_label`]
+/// over every cell, finest first, so a limited-area region's sounding reads
+/// `hex 3-6.9 km` where its maps (which sample every cell of the cull) read
+/// `Core zoom 3-6.9 km`.  Held to the headline's limits; `None` when the mesh
+/// carries no usable spacing or the label would not fit.
+///
+/// THE BREAKAGE THIS PREVENTS (hex 0.7.6 walk, 8 Dec 2026): the Billings
+/// sounding of a 3 km region was headlined `hex 6.2-3 km` (the mesh rule,
+/// coarse first, with a wider coarse band) while every map of the same run
+/// read `Core zoom 3-6.9 km`; at Seattle `hex 2.1-0.9 km` against
+/// `Core zoom 0.9-2.2 km`.  Two rules for one mesh gave a reader two ranges.
+pub fn points_grid_label(
+    model_label: Option<&str>,
+    cell_spacing_m: &[f64],
+    boundary_mask: Option<&[i32]>,
+) -> Option<String> {
+    // A limited-area mesh is named by the cells the forecast owns: its boundary rings (bdyMaskCell > 0) are the
+    // driving model's, and the maps draw none of them.  THE BREAKAGE THIS PREVENTS (hex 0.7.6 fold, the 3 km
+    // Montana region, 280 km core): over every cell the sounding read `hex 3-8.6 km`, the rings' 7-8.6 km cells
+    // setting its coarse end, while the maps of the same run read `Core zoom 3-6.9 km`; over the interior it is
+    // `3-6.9 km`.  A mask that marks no cell (a global mesh) or does not match the cells leaves every cell in.
+    let interior: Vec<f64> = match boundary_mask {
+        Some(mask) if mask.len() == cell_spacing_m.len() && mask.iter().any(|m| *m > 0) => cell_spacing_m
+            .iter()
+            .zip(mask)
+            .filter(|(_, m)| **m == 0)
+            .map(|(s, _)| *s)
+            .collect(),
+        _ => cell_spacing_m.to_vec(),
+    };
+    let cell_spacing_m: &[f64] = &interior;
+    let every: Vec<usize> = (0..cell_spacing_m.len()).collect();
+    let spacing = window_spacing_label(cell_spacing_m, &every)?;
+    let model = model_label
+        .map(|m| m.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| "mesh".to_string());
+    let label = format!("{model} {spacing}");
+    (label.chars().count() <= GRID_LABEL_MAX_CHARS
+        && !label.chars().any(|ch| ch.is_control() || ch == '|'))
+    .then_some(label)
+}
+
 /// The token a caller's grid label (`rw_mpas_convert --grid-label`) may
 /// carry where the spacing THIS PICTURE shows goes ([`window_spacing_label`]):
 /// `Core zoom {spacing}` -> `Core zoom 8-38 km`.
@@ -1502,6 +1546,54 @@ mod tests {
         assert_eq!(window_spacing_label(&uniform, &[0, 50, 99]).as_deref(), Some("120 km"));
         assert_eq!(window_spacing_label(&uniform, &[]), None);
         assert_eq!(window_spacing_label(&[f64::NAN, 3_000.0], &[0]), None);
+    }
+
+    /// hex 0.7.6 walk, 8 Dec 2026: a 3 km region's sounding read `hex 6.2-3 km`
+    /// while its maps read `Core zoom 3-6.9 km`. A point product's headline
+    /// names the mesh with the maps' own rule over every cell.
+    #[test]
+    fn a_point_headline_names_the_spacing_the_maps_name() {
+        // A 3 km limited-area cull: the 280 km core, then a ramp out to ~7 km.
+        let mut region: Vec<f64> = (0..600).map(|i| 2_980.0 + 0.1 * i as f64).collect();
+        region.extend((0..40).map(|i| 3_500.0 + 80.0 * i as f64)); // ramp 3.5-6.6 km
+        region.extend((0..30).map(|i| 6_400.0 + 20.0 * i as f64)); // outer cells 6.4-7.0 km
+        let every: Vec<usize> = (0..region.len()).collect();
+        let map = caller_grid_label("Core zoom {spacing}",
+                                    window_spacing_label(&region, &every).as_deref()).unwrap();
+        let point = points_grid_label(Some("hex"), &region, None).unwrap();
+        assert_eq!(map.strip_prefix("Core zoom "), point.strip_prefix("hex "),
+                   "the sounding {point:?} and the maps {map:?} name different ranges");
+        assert_eq!(point, "hex 3-6.7 km");
+        // A uniform mesh is one value, as the mesh rule names it.
+        let uniform15: Vec<f64> = (0..101).map(|i| 14_400.0 + 12.0 * i as f64).collect();
+        assert_eq!(points_grid_label(Some("hex"), &uniform15, None).as_deref(), Some("hex 15 km"));
+        assert_eq!(points_grid_label(None, &uniform15, None).as_deref(), Some("mesh 15 km"));
+        assert_eq!(points_grid_label(Some("a|b"), &uniform15, None), None);
+        assert_eq!(points_grid_label(Some("hex"), &[], None), None);
+    }
+
+    /// A region's sounding names the cells its maps draw: the interior, not the driving model's boundary rings.
+    #[test]
+    fn a_point_headline_leaves_out_the_boundary_rings() {
+        let mut region: Vec<f64> = (0..600).map(|i| 2_980.0 + 0.1 * i as f64).collect();
+        region.extend((0..40).map(|i| 3_500.0 + 80.0 * i as f64)); // ramp 3.5-6.6 km
+        region.extend((0..30).map(|i| 6_400.0 + 20.0 * i as f64)); // outer interior cells 6.4-7.0 km
+        let interior = region.len();
+        region.extend((0..70).map(|i| 7_000.0 + 25.0 * i as f64)); // seven boundary rings 7.0-8.7 km
+        let mut mask = vec![0_i32; interior];
+        mask.extend((0..70).map(|i| 1 + i / 10));
+        let drawn: Vec<usize> = (0..interior).collect();
+        let map = caller_grid_label("Core zoom {spacing}",
+                                    window_spacing_label(&region, &drawn).as_deref()).unwrap();
+        let point = points_grid_label(Some("hex"), &region, Some(&mask)).unwrap();
+        assert_eq!(map.strip_prefix("Core zoom "), point.strip_prefix("hex "),
+                   "the sounding {point:?} and the maps {map:?} name different ranges");
+        assert_eq!(point, "hex 3-6.7 km");
+        // Every cell named when the mask marks none (a global mesh) or does not fit the cells.
+        assert_eq!(points_grid_label(Some("hex"), &region, Some(&vec![0; region.len()])),
+                   points_grid_label(Some("hex"), &region, None));
+        assert_eq!(points_grid_label(Some("hex"), &region, Some(&[1, 2])),
+                   points_grid_label(Some("hex"), &region, None));
     }
 
     #[test]

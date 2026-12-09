@@ -163,7 +163,7 @@ def test_validate_hrrr_domain_is_an_exclusive_inventory_action(capsys):
     ) in capsys.readouterr().err
 
 
-def test_validate_hrrr_domain_subprocess_exit_and_lf_are_stable():
+def _validate_ohio(**extra: str) -> subprocess.CompletedProcess:
     # The provenance banner (one line on stderr at every front door) is
     # silenced through its own documented switch: this test pins the
     # RECEIPT's byte stability, and "stderr carries nothing but what
@@ -172,7 +172,8 @@ def test_validate_hrrr_domain_subprocess_exit_and_lf_are_stable():
     # design.
     environment = dict(os.environ)
     environment["WOOF_PROVENANCE_BANNER"] = "0"
-    completed = subprocess.run(
+    environment.update(extra)
+    return subprocess.run(
         [
             sys.executable,
             "-m",
@@ -186,11 +187,44 @@ def test_validate_hrrr_domain_subprocess_exit_and_lf_are_stable():
         env=environment,
     )
 
+
+def _static_workaround_lines_only(stderr: bytes) -> bool:
+    # The note is one print; its reason may name searched paths on lines
+    # of their own, each indented.
+    lines = stderr.decode("utf-8").splitlines()
+    return bool(lines) and lines[0].startswith("[static] WORKAROUND:") and all(
+        line.startswith(("[static] WORKAROUND:", "  ")) for line in lines)
+
+
+def _assert_canonical_receipt(completed: subprocess.CompletedProcess) -> None:
     assert completed.returncode == 0, completed.stderr.decode()
-    assert completed.stderr == b""
     assert completed.stdout.endswith(b"\n")
     assert not completed.stdout.endswith(b"\r\n")
     receipt = json.loads(completed.stdout)
     assert receipt["schema"] == SCHEMA
     assert receipt["status"] == "PASS"
     assert completed.stdout == (_canonical(receipt) + "\n").encode("utf-8")
+
+
+def test_validate_hrrr_domain_subprocess_exit_and_lf_are_stable():
+    from woof.static import rust_bridge
+
+    completed = _validate_ohio()
+    _assert_canonical_receipt(completed)
+    if rust_bridge.unavailable_reason() is None:
+        assert completed.stderr == b""
+    else:
+        # Where the static-fields library cannot load (the public Windows
+        # cpu job builds none) the door says so once on stderr, never on
+        # the stdout receipt; nothing else may be there.
+        assert _static_workaround_lines_only(completed.stderr), completed.stderr.decode()
+
+
+def test_the_receipt_stays_canonical_json_on_the_static_fallback():
+    """THE BREAKAGE THIS PREVENTS: on the static fallback the WORKAROUND note
+    was printed to stdout ahead of the receipt, so ``json.loads`` of the
+    door's stdout failed at char 1 (public ci 48102746724, cpu windows-2025).
+    WOOF_STATIC_PYTHON=1 takes the same fallback on every platform."""
+    completed = _validate_ohio(WOOF_STATIC_PYTHON="1")
+    _assert_canonical_receipt(completed)
+    assert _static_workaround_lines_only(completed.stderr), completed.stderr.decode()

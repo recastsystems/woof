@@ -197,6 +197,27 @@ def finalize_history_fields(fields):
     fields["LTG3_MAX"]=cp.asnumpy(out) if host else out
     return fields
 
+
+def domain_lightning_threat_host(ltg1, ltg2):
+    """Evaluate gsd_lightning3 on assembled float32 checkpoint planes."""
+    f = np.float32
+    threat = f(.95) * ltg1
+    max_ltg2 = ltg2.max()
+    if max_ltg2 > f(0):
+        # The kernel rounds each division, multiplication and addition.
+        weight = f(.05) * (ltg1.max() / max_ltg2)
+        threat += weight * ltg2
+    threat[threat < f(.02) * f(1.22)] = f(0)
+    return threat
+
+
+def finalize_host_lightning_carriers(members):
+    """Replace the slab-local LTG3 member without mutating the borrowed planes."""
+    ltg1, ltg2, ltg3 = ("scratch/ltg1_max", "scratch/ltg2_max", "scratch/ltg3_max")
+    if all(name in members for name in (ltg1, ltg2, ltg3)):
+        members[ltg3] = domain_lightning_threat_host(members[ltg1], members[ltg2])
+
+
 COLUMN_OUTPUTS=("wspd10max","wspd10umax","wspd10vmax","w_up_max","w_dn_max",
     "w_mean","gsd_w_mean_sum","gsd_step_count","grpl_max","refd_max","refdm10c_max",
     "ltg1_max","ltg2_max","gsd_ltg1","gsd_ltg2","wspd10","wspd80","lwp","iwp","maxcldfra")

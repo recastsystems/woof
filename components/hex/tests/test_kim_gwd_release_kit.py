@@ -354,3 +354,29 @@ def test_the_stop_is_a_door_refusal_printed_without_a_traceback(tmp_path, monkey
     err = capsys.readouterr().err
     assert err.startswith("woof hex: the KIM drag") and "Traceback" not in err
     assert "woof fetch-bridges --partial --artifact rw_mpas_static" in err
+
+
+def test_a_netcdf_mesh_whose_read_fails_is_refused_naming_the_read_error(tmp_path, monkeypatch):
+    """A full temp folder made the grid read raise NetcdfDecodeError; mesh_digest keyed the grid by its bytes, and the
+    statistics beside it were refused as another mesh's ('Move that file away') while the read error never showed."""
+    import tempfile
+
+    import woof.netcdf_bridge as bridge
+    from woof.hex.errors import MpasPortError
+    from woof.hex.ugwp_oro import UgwpOroError
+
+    mesh = tmp_path / "x1.40962.grid.nc"
+    mesh.write_bytes(b"CDF\x02" + b"\0" * 64)
+
+    def full(path, *a, **k):
+        raise bridge.NetcdfDecodeError("write /tmp/rw_netcdf-1: No space left on device")
+
+    monkeypatch.setattr(bridge, "open_dataset", full)
+    with pytest.raises(kim.KimGwdStaticError, match="No space left on device") as caught:
+        kim.mesh_digest(mesh)
+    assert tempfile.gettempdir() in str(caught.value) and str(mesh) in str(caught.value)
+    other = tmp_path / "not-netcdf.bin"
+    other.write_bytes(b"mock-mesh-bytes")
+    assert kim.mesh_digest(other) == hashlib.sha256(b"mock-mesh-bytes").hexdigest()
+    # the console prints an MpasPortError's sentence and exits 2 (no traceback)
+    assert issubclass(UgwpOroError, MpasPortError) and issubclass(kim.KimGwdStaticError, MpasPortError)

@@ -90,6 +90,9 @@ def source_preparation(args, config, payload):
     identity = hashlib.sha256(config.read_bytes()).hexdigest()
     case = Path(args.outdir) if args.outdir is not None else config.parent/(config.stem+'-go')
     root = case/'preparation'/identity[:16]
+    if getattr(args, 'dry_run', False):
+        return _dry_run(args, config=config, payload=payload, source=source,
+                        owner=owner, root=root, case=case, ranked=ranked)
     root.mkdir(parents=True,exist_ok=True)
     target = root/'source.toml'
     raw = deepcopy(payload)
@@ -121,3 +124,40 @@ def source_preparation(args, config, payload):
         args.wps_namelist = Path(result['wps_namelist'])
     args.nudging = None
     return _registered_launch(args,config=args.config,payload=tomllib.loads(args.config.read_text()))
+
+
+def _dry_run(args, *, config, payload, source, owner, root, case, ranked):
+    """What a source-prepared launch would do, with nothing fetched or written.
+
+    The breakage this prevents: a ranked or nudged configuration took this
+    route BEFORE go's own dry-run branch, so ``woof go CONFIG --dry-run``
+    ran the source owner's whole preparation.  Reproduced on a two-card
+    Kentucky ERA5 tree: the dry run fetched 2,777.1 MB of ERA5 before the
+    session ended.  A dry run reads the configuration only: no network, no
+    folder, no preparation; a split tree is priced by the same memory gate
+    the registered dry run uses.
+    """
+    from woof.domain_wizard import experiment_from_text
+    from woof.go_cli import GoRefusal, memory_gate, memory_refusal_text
+    exp = experiment_from_text(config.read_text(encoding='utf-8'), source=str(config))
+    why = ('a split across cards' if ranked else '[nudging]')
+    stages = ['fetch', 'prepare source analyses', 'forecast']
+    products = getattr(args, 'render_products', None)
+    if products is None or str(products).strip().lower() != 'none':
+        stages.append('render')
+    print(f'go: {source}, {len(exp.domains)} domain(s); ' + ' -> '.join(stages))
+    print(f'go: dry run: {why} is prepared by {owner} into {root}; '
+          'nothing was fetched, prepared or written', flush=True)
+    if getattr(getattr(exp, 'devices', None), 'enabled', False):
+        from woof.core.devices import describe_split
+        print('go: ' + describe_split(exp))
+        if not getattr(args, 'no_memory_gate', False):
+            fetch = payload.get('fetch') if isinstance(payload.get('fetch'), dict) else {}
+            gate = memory_gate({'config': config, 'source': source,
+                                'cadence': fetch.get('cadence')}, experiment=exp)
+            print(gate['verdict'])
+            if gate['refuse']:
+                raise GoRefusal(memory_refusal_text(gate))
+    print(f'Output: {case}')
+    print('Run: the same command without --dry-run')
+    return 0

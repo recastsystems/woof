@@ -62,6 +62,33 @@ def test_receipt_records_stage_outcomes_and_restores_environment(tmp_path, monke
     assert os.environ["WOOF_HEX_REGIONAL_CONTRACT_DIR"] == "previous-contracts"
 
 
+def test_a_staged_run_keeps_every_stage_in_its_receipt(tmp_path, monkeypatch):
+    # 0.7.6 walk: mesh, then --stage forecast, then --stage products left a receipt holding products only, mesh null.
+    mesh = {"row": "generated-cull", "grid": "grid.nc", "static": "static.nc"}
+    monkeypatch.setattr(door, "_generated", lambda value: {"cull": mesh})
+    monkeypatch.setattr(door, "_RUNNERS", {name: (lambda args, value, status: {"returncode": 0})
+                                           for name in door.STAGES})
+
+    def staged(stage, cycle="2024-05-06T18"):
+        args = build_parser().parse_args([
+            "regional", "--point", "36.5,-97.5", "--cycle", cycle, "--hours", "3",
+            "--work-dir", str(tmp_path / "run"), "--stage", stage])
+        assert door.run_regional(args) == 0
+        return json.loads((args.work_dir / "regional-receipt.json").read_text())
+
+    staged("mesh")
+    staged("forecast")
+    receipt = staged("products")
+    assert list(receipt["stages"]) == ["mesh", "forecast", "products"]
+    assert all(stage["outcome"] == "done" for stage in receipt["stages"].values())
+    assert receipt["mesh"] == mesh and receipt["outcome"] == "done"
+    assert [item["stages"] for item in receipt["invocations"]] == [["mesh"], ["forecast"], ["products"]]
+    assert all(item["outcome"] == "done" for item in receipt["invocations"])
+    # Another plan in the same folder starts a fresh receipt.
+    other = staged("products", cycle="2024-05-07T00")
+    assert list(other["stages"]) == ["products"] and other["mesh"] is None and len(other["invocations"]) == 1
+
+
 def test_hrrr_is_limited_area_and_cannot_initialize_global_mesh():
     from woof.hex.init_sources import load_table, resolve_source
 
@@ -73,6 +100,32 @@ def test_hrrr_is_limited_area_and_cannot_initialize_global_mesh():
     assert gfs["intermediate"]["profile"] == "gfs-pressure-grib2-v1"
     assert gfs["first_guess"]["use_spechumd"] == "yes"
     assert resolve_source(table, "gfs")["first_guess"]["use_spechumd"] == "no"
+
+
+def test_mesh_rows_take_vertical_and_soil_counts_from_the_completed_init(tmp_path):
+    from woof.hex import mesh_rows
+    from netCDF4 import Dataset
+
+    init = tmp_path / "init.nc"
+    with Dataset(str(init), "w", format="NETCDF3_CLASSIC") as ds:
+        ds.createDimension("nVertLevels", 59)
+        ds.createDimension("nSoilLevels", 9)
+    row = mesh_rows.MeshRow(
+        kind="generated-cull", name="cull", n_cells=2, n_edges=6,
+        n_levels=55, n_interfaces=56, n_soil_levels=4, nominal_dx_m=1000.0,
+        dt_seconds=6.0, grid="grid.nc", grid_bytes=0, grid_sha256="0" * 64,
+        static="static.nc", static_bytes=0, static_sha256="1" * 64,
+        spec_sha256="2" * 64, generator_receipt="generator.json",
+        static_receipt="static.json", point_deg=(37.67, -84.11),
+        fine_dx_m=1000.0, core_radius_km=420.0, background_km=3.0,
+        admission={}, parent_row="parent", boundary_zone_width=7,
+        bdy_mask_sha256="3" * 64, lbc_source="hrrr",
+    )
+    rows = mesh_rows.write_rows(tmp_path / "mesh-rows.json", [row])
+    result = door._sync_mesh_rows_to_init(rows, init)
+    updated = mesh_rows.read_rows(rows)[0]
+    assert result == {"n_levels": 59, "n_soil_levels": 9, "rows": 1}
+    assert (updated.n_levels, updated.n_interfaces, updated.n_soil_levels) == (59, 60, 9)
 
 
 def _gfs_region(tmp_path, cycle, lead, hours, *extra, source="gfs"):
@@ -348,3 +401,36 @@ def test_packaged_mapped_source_waits_for_mesh_before_decoding(tmp_path, monkeyp
     monkeypatch.setattr(door, "_cli", lambda argv, status: seen.append(argv) or 0)
     assert door._stage_intermediate(args, value, None)["returncode"] == 0
     assert seen[0][:5] == ["intermediate", "--source", "gem-hrdps", "--from-plan", "generated-plan.json"]
+
+
+def test_contract_deck_is_not_a_default_stage_and_runs_when_asked(tmp_path, monkeypatch):
+    """0.7.3: the forecast no longer waits on the contract deck (its opener stopped requiring it on 2026-10-10)."""
+    assert "contract" not in door.STAGES and "contract" not in door.PARENT_STAGES
+    assert "contract" in door.ON_REQUEST_STAGES
+    mesh = {"row": "generated-cull", "grid": "grid.nc", "static": "static.nc"}
+    monkeypatch.setattr(door, "_generated", lambda value: {"cull": mesh})
+    seen = []
+
+    def runner(name):
+        def run(args, value, status):
+            seen.append(name)
+            return {"returncode": 0, "counts": {"rendered": 1, "skipped": 0, "failed": 0}}
+        return run
+
+    monkeypatch.setattr(door, "_RUNNERS", {name: runner(name) for name in (*door.STAGES, "contract")})
+    assert door.run_regional(arguments(tmp_path)) == 0
+    assert seen == list(door.STAGES)
+    seen.clear()
+    args = build_parser().parse_args([
+        "regional", "--point", "36.5,-97.5", "--cycle", "2024-05-06T18", "--hours", "3",
+        "--work-dir", str(tmp_path / "run2"), "--stage", "contract"])
+    assert door.run_regional(args) == 0
+    assert seen == ["contract"]
+
+
+def test_namelist_step_other_than_the_row_step_runs_with_one_line(tmp_path):
+    namelist = tmp_path / "namelist.atmosphere"
+    namelist.write_text("&nhyd_model\n    config_dt = 15.0\n/\n", encoding="utf-8")
+    line = door.namelist_step_note(str(namelist), 18.0)
+    assert line and "runs at 15 s" in line
+    assert door.namelist_step_note(str(namelist), 15.0) is None

@@ -37,14 +37,26 @@ def test_294_source_set_is_admitted_on_the_ordinary_route():
 #: wheel at the cut; the forecast door refuses by name if they moved.
 #: gpuwm 3.0.9, the 0.7.1 floor: its tree (rel/3.0.9 afc6c47fea) carries the six sources of
 #: engine-3.0.8-candidate-ce41866fe6-source byte for byte (6 of 6 sha256 equal, measured 3 Dec 2026).
+#: gpuwm 3.0.10, the 0.7.4 floor: its candidate (rel/3.0.10 73a9ce6aee) carries the same six sources and
+#: transient_block.py byte for byte (7 of 7 sha256 equal, measured 3 Dec 2026); measured again on the frozen tip.
+#: gpuwm 3.0.12, the 0.7.6 floor: its radiation helpers moved, measured from the public v3.0.12 tag and its three
+#: published wheels by tools/repin_source_tables.py (row engine-3.0.12-source, 7 Dec 2026).
+#: gpuwm 3.0.13, the 0.7.6 floor: measured from the public v3.0.13 tag and its published wheels by
+#: tools/repin_source_tables.py (row engine-3.0.13-source, 8 Dec 2026; its rrtmg_sw.py keeps the ordinary shortwave pair
+#: for a subclass serving its own kernels).
+#: gpuwm 3.0.14, the 0.7.6 floor by release policy: it carries the 3.0.13 seam and radiation helpers byte for byte
+#: (tools/repin_source_tables.py against the 3.0.13 tag with the 3.0.14 wheels known: 0 values moved, 8 Dec 2026).
 FLOOR_HELPER_SET = {"2.9.10": "engine-2.9.7-source", "2.9.11": "engine-2.9.11-source", "2.9.12": "engine-2.9.12-source",
                     "3.0.0": "engine-2.9.12-source", "3.0.8": "engine-2.9.12-source",
-                    "3.0.9": "engine-3.0.8-candidate-ce41866fe6-source"}
+                    "3.0.9": "engine-3.0.8-candidate-ce41866fe6-source",
+                    "3.0.10": "engine-3.0.8-candidate-ce41866fe6-source",
+                    "3.0.12": "engine-3.0.12-source", "3.0.13": "engine-3.0.13-source",
+                    "3.0.14": "engine-3.0.13-source"}
 
 
 def test_the_floor_engine_has_an_admitted_helper_set():
     floor = engine_pin.gpuwm_floor()
     # The patch candidate advances the declared engine floor.
-    assert floor == "3.0.9"
+    assert floor == "3.0.14"
     assert FLOOR_HELPER_SET[floor] in scope.ADMITTED_SOURCE_SETS
     assert FLOOR_HELPER_SET[floor] in scope.PUBLISHED_MODES

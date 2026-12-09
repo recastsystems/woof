@@ -710,6 +710,23 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
             # once why this process runs them.
             _warn_separate_substep(str(refusal))
 
+    # GPUWM_DYCORE_FAST_ACOUSTIC=1 (experimental, opt-in, value-changing;
+    # woof/core/dycore_fast.py): the two column kernels become their _fast
+    # forms.  Asked first, so strict numerics refuses the switch by name.
+    fast_mu = fast_w = None
+    from woof.core import dycore_fast
+    if (dycore_fast.acoustic_enabled() and state.has_msf and not WRF_EXACT
+            and joined_column is None and exact_frame_kernel is None
+            and not (radiative_x or radiative_y)):
+        rf_cache = state.scratch((ny, nx), "acoustic_dmdt_rf_cache")
+        head, tail = mu_args[:28], mu_args[28:]
+        fast_grid = ((ny * nx + _FAST_COLUMN_THREADS - 1) // _FAST_COLUMN_THREADS,)
+        fast_block = (_FAST_COLUMN_THREADS,)
+        fast_mu = (get_kernel("acoustic", "advance_mu_th_msf_fast"),
+                   head + (rf_cache, np.int32(1)) + tail,
+                   head + (rf_cache, np.int32(0)) + tail)
+        fast_w = get_kernel("acoustic", "advance_w_phi_msf_fast")
+
     def launch(*, first: bool) -> None:
         if radiative_x:
             sx[..., 0] = state.u_pp[:, :, 0]
@@ -739,6 +756,16 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
             joined_column[0](column_grid, block,
                              joined_column[1] if first else joined_column[2])
             if frame_after_column:
+                frame_launch()
+            return
+        if fast_mu is not None:
+            # The first substep of a stage forms the reference divergence;
+            # the later ones read it back.
+            fast_mu[0](fast_grid, fast_block, fast_mu[1] if first else fast_mu[2])
+            fast_w(fast_grid, fast_block, w_args)
+            if upper_wind_limiter is not None:
+                upper_wind_limiter()
+            if frame_launch is not None:
                 frame_launch()
             return
         mu_kernel(column_grid, block, mu_args)
@@ -772,6 +799,13 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
             operands += [joined_column[0], *joined_column[1], *joined_column[2]]
             if frame_after_column:
                 operands += [*frame_launch.graph_operands]
+        elif fast_mu is not None:
+            operands += [fast_grid, fast_block, fast_mu[0], *fast_mu[1], *fast_mu[2],
+                         fast_w, *w_args]
+            if upper_wind_limiter is not None:
+                operands += [*upper_wind_limiter.graph_operands]
+            if frame_launch is not None:
+                operands += [*frame_launch.graph_operands]
         else:
             operands += [mu_kernel, *mu_args, w_kernel, *w_args]
             if exact_frame_kernel is not None:
@@ -782,6 +816,11 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
                 operands += [*frame_launch.graph_operands]
         launch.graph_operands = tuple(operands)
     return launch
+
+
+#: The _fast column kernels' block (advance_w_phi_msf_fast declares
+#: __launch_bounds__(128, 6)).
+_FAST_COLUMN_THREADS = 128
 
 
 #: advance_frame_phi_w_ring's block: ring columns x level lanes (the

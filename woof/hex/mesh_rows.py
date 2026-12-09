@@ -91,7 +91,10 @@ CULL_ROW_MARKER = "GENERATED-CULL"
 PARENT_GRID_KIND = "generated-parent-grid"
 
 ARCHIVED_GLOBAL_KIND = "archived-global"
-ROW_KINDS = ("generated-global", "generated-cull", PARENT_GRID_KIND, ARCHIVED_GLOBAL_KIND)
+#: A mesh the user brings (MPAS-Tools, JIGSAW, an NCAR mesh not in the table, a centre's own grid), described from its
+#: own grid, static and init files when the forecast door is given them with no registered ``--mesh`` (0.7.3).
+OWN_MESH_KIND = "own-mesh"
+ROW_KINDS = ("generated-global", "generated-cull", PARENT_GRID_KIND, ARCHIVED_GLOBAL_KIND, OWN_MESH_KIND)
 
 
 class MeshRowRefusal(MpasPortError):
@@ -189,6 +192,13 @@ class MeshRow:
                 f"{self.background_km:g} km background, {self.fine_dx_m:g} m finest requested. "
                 "Grid and static bytes are pinned and admissions are measured at bind. "
                 "Generation is not an observation-skill qualification."
+            )
+        if self.kind == OWN_MESH_KIND:
+            return (
+                f"OWN-MESH: described from its own files (grid {self.grid}, static {self.static}); this mesh is "
+                f"not among the registered rows.  Dimensions, levels and spacing ({self.nominal_dx_m:g} m finest, "
+                f"{self.background_km:g} km coarsest) were read from those files, and every geometry and Courant "
+                f"admission is measured on them at bind.  Bytes are recorded, not reviewed."
             )
         if self.kind == ARCHIVED_GLOBAL_KIND:
             return (
@@ -324,6 +334,34 @@ def append_row(path: Path, row: MeshRow) -> Path:
     return write_rows(location, [*existing, row])
 
 
+def match_init_levels(path: Path, name: str, init: Path) -> MeshRow | None:
+    """Give row ``name`` in ``path`` the level and soil counts ``init`` carries; the new row, or None if they agree.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.1 seal, 3 Dec 2026, a 1 km hrrrv5 deck built by ``woof hex
+    regional``): the cull row kept its parent's vertical spec (55 levels) and the four soil levels a row defaults
+    to, while the init the door built for the suite carried 59 levels and RUC's nine, so the WOOF-ArWen route bound the
+    row's counts and stopped ('rho shape (59, N) != (55, N)').  The row now says what the start file holds; the
+    contract stage already keys the class on the init's own levels."""
+
+    from dataclasses import replace
+
+    dims = _dimensions(Path(init))
+    levels, soil = dims.get("nVertLevels"), dims.get("nSoilLevels")
+    if not levels or soil is None:
+        return None
+    rows = read_rows(path)
+    changed: MeshRow | None = None
+    out: list[MeshRow] = []
+    for row in rows:
+        if row.name == name and (row.n_levels, row.n_soil_levels) != (int(levels), int(soil)):
+            row = changed = replace(row, n_levels=int(levels), n_interfaces=int(levels) + 1,
+                                    n_soil_levels=int(soil))
+        out.append(row)
+    if changed is not None:
+        write_rows(path, out)
+    return changed
+
+
 def row_files(path: Path | str | None = None) -> list[Path]:
     """The documents to read: an explicit path, or ``$WOOF_HEX_MESH_ROWS``."""
 
@@ -441,6 +479,105 @@ def describe_generated(
         core_radius_km=float(core_radius_km),
         background_km=float(background_km),
         admission=MappingProxyType(dict(admission)),
+    )
+
+
+def _variable_values(path: Path, name: str):
+    from netCDF4 import Dataset
+    import numpy as np
+
+    with Dataset(str(path)) as dataset:
+        variable = dataset.variables.get(name)
+        if variable is None:
+            return None, float(getattr(dataset, "sphere_radius", 0.0) or 0.0)
+        return np.asarray(variable[:]), float(getattr(dataset, "sphere_radius", 0.0) or 0.0)
+
+
+def describe_own_mesh(
+    *,
+    name: str,
+    grid: Path,
+    static: Path,
+    init: Path | None = None,
+    lbc_source: str | None = None,
+) -> MeshRow:
+    """A row for a mesh of the user's own, read from its files (0.7.3).
+
+    Until 0.7.3 the forecast door refused any ``--mesh`` that was not a shipped row or one written by hex's own
+    generator, fetcher or cull ("the door cannot size the run").  Every value a row holds is in the files: cells and
+    edges from the grid, levels and soil levels from the init (else the static), the finest spacing from the static's
+    nominalMinDc (else its smallest dcEdge), the coarsest from its largest dcEdge, and the boundary rings from the
+    grid's bdyMask triple when it carries one.  The timestep default is MPAS's 6 s per km of the finest spacing.  The
+    bind measures the geometry and the Courant number on the same files, as it does for every row.
+    """
+
+    import numpy as np
+    from .mpas_defaults import default_dt_seconds
+
+    grid, static = Path(grid), Path(static)
+    dims = _dimensions(grid)
+    for key in ("nCells", "nEdges"):
+        if key not in dims:
+            raise MeshRowRefusal(f"{grid} declares no {key}; it is not an MPAS grid")
+    static_dims = _dimensions(static)
+    if static_dims.get("nCells") != dims["nCells"]:
+        raise MeshRowRefusal(
+            f"{grid} has nCells={dims['nCells']} and {static} has nCells={static_dims.get('nCells')}; the static "
+            "belongs to another mesh, so its fields would land on the wrong cells")
+    init_dims = _dimensions(Path(init)) if init is not None and Path(init).is_file() else {}
+    levels = init_dims.get("nVertLevels") or static_dims.get("nVertLevels")
+    if not levels:
+        raise MeshRowRefusal(
+            f"neither {init} nor {static} declares nVertLevels; the run's arrays are sized by the level count")
+    soil = init_dims.get("nSoilLevels") or static_dims.get("nSoilLevels") or 4
+    nominal, _ = _variable_values(static, "nominalMinDc")
+    dc_edge, _ = _variable_values(static, "dcEdge")
+    if dc_edge is None:
+        raise MeshRowRefusal(f"{static} carries no dcEdge; the step cannot be measured against the mesh spacing")
+    dc_edge = np.asarray(dc_edge, dtype=np.float64)
+    finest = float(np.float32(np.asarray(nominal).ravel()[0])) if nominal is not None else float(
+        np.float32(dc_edge.min()))
+    coarsest = float(dc_edge.max())
+    regional: dict[str, Any] = {}
+    masks = {}
+    from .mesh import REGIONAL_BOUNDARY_MASK_NAMES, regional_boundary_mask_digest
+
+    for mask in REGIONAL_BOUNDARY_MASK_NAMES:
+        values, _ = _variable_values(grid, mask)
+        if values is not None:
+            masks[mask] = values
+    width = max((int(np.asarray(v).max()) for v in masks.values()), default=0)
+    if len(masks) == len(REGIONAL_BOUNDARY_MASK_NAMES) and width > 0:
+        regional = {"boundary_zone_width": width,
+                    "bdy_mask_sha256": regional_boundary_mask_digest(masks),
+                    "lbc_source": lbc_source}
+    grid_sha = sha256_file(grid)
+    return MeshRow(
+        kind=OWN_MESH_KIND,
+        name=name,
+        n_cells=int(dims["nCells"]),
+        n_edges=int(dims["nEdges"]),
+        n_levels=int(levels),
+        n_interfaces=int(levels) + 1,
+        n_soil_levels=int(soil),
+        nominal_dx_m=finest,
+        dt_seconds=float(default_dt_seconds(finest)["dt_seconds"]),
+        grid=str(grid.resolve()),
+        grid_bytes=grid.stat().st_size,
+        grid_sha256=grid_sha,
+        static=str(static.resolve()),
+        static_bytes=static.stat().st_size,
+        static_sha256=sha256_file(static),
+        spec_sha256=grid_sha,
+        generator_receipt="",
+        static_receipt=None,
+        point_deg=(0.0, 0.0),
+        fine_dx_m=finest,
+        core_radius_km=0.0,
+        background_km=coarsest / 1000.0,
+        admission=MappingProxyType({"scope": "own mesh: described from its files; every geometry and Courant "
+                                             "admission is measured on them at bind"}),
+        **regional,
     )
 
 
@@ -580,15 +717,16 @@ def _verify_bytes(row: MeshRow) -> None:
 
 
 def apply_rows(
-    registry: Mapping[str, Any], binding_type: Any, path: Path | str | None = None
+    registry: Mapping[str, Any], binding_type: Any, path: Path | str | None = None,
+    rows: Sequence[MeshRow] | None = None,
 ) -> Mapping[str, Any]:
-    """Return ``registry`` with the runtime rows added.
+    """Return ``registry`` with the runtime rows added (those of ``path``/$WOOF_HEX_MESH_ROWS, or ``rows``).
 
     Returns the mapping UNCHANGED when no runtime row file is named, which
     is every ordinary run.
     """
 
-    rows = load_rows(path)
+    rows = load_rows(path) if rows is None else list(rows)
     if not rows:
         return registry
     patched = dict(registry)
@@ -617,17 +755,23 @@ def apply_rows(
             lineage[row.name] = row
             continue
         regional: dict[str, Any] = {}
+        if row.kind == OWN_MESH_KIND and row.boundary_zone_width is not None:
+            # A limited-area mesh of the user's own: its rings are the grid's own.  With no boundary source the bind
+            # still refuses it by name (admit_regional_row: nothing would force the zone).
+            regional = {
+                "boundary_zone_width": int(row.boundary_zone_width),
+                "bdy_mask_sha256": row.bdy_mask_sha256,
+                "lbc_source": row.lbc_source,
+            }
         if row.kind == "generated-cull":
             if not row.parent_row or (
                 row.parent_row not in patched and row.parent_row not in lineage
             ):
-                raise MeshRowRefusal(
-                    f"the cull row {row.name!r} names parent "
-                    f"{row.parent_row!r}, which is neither in its own row "
-                    f"file nor a registered mesh.  Lineage stops at a "
-                    f"generated-global row: a cull of a mesh nobody described "
-                    f"is how a shape nobody looked at becomes a forecast"
-                )
+                # 0.7.3: recorded, not refused.  The cull's own grid and static are pinned in its own row, so the
+                # parent is not needed to run it; the missing lineage is said once and kept in the row's notes.
+                print(f"woof hex: the cull row {row.name!r} names parent {row.parent_row!r}, which is neither in "
+                      "its own row file nor a registered mesh; its lineage is not recorded, and it runs on its own "
+                      "files", flush=True)
             if not row.lbc_source:
                 raise MeshRowRefusal(
                     f"the cull row {row.name!r} declares a "
@@ -643,7 +787,7 @@ def apply_rows(
         # the convection decision needs from the row alone at preflight (a
         # variable mesh is decided per cell; woof.hex.convection_admission).
         # A cull keeps only part of its parent, so it carries no claim.
-        if row.kind != "generated-cull" and "coarsest_dx_m" in getattr(
+        if row.kind != "generated-cull" and not regional.get("boundary_zone_width") and "coarsest_dx_m" in getattr(
             binding_type, "__dataclass_fields__", {}
         ):
             regional["coarsest_dx_m"] = float(row.background_km) * 1000.0
@@ -676,11 +820,13 @@ __all__ = [
     "ROW_KINDS",
     "MeshRow",
     "MeshRowRefusal",
+    "OWN_MESH_KIND",
     "PARENT_GRID_KIND",
     "append_row",
     "apply_rows",
     "describe_cull",
     "describe_generated",
+    "describe_own_mesh",
     "load_rows",
     "read_rows",
     "row_files",

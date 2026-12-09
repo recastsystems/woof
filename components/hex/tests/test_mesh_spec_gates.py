@@ -384,10 +384,11 @@ def test_widening_the_ramp_scales_whichever_spelling_a_region_uses() -> None:
     assert widened["regions"][1]["transition_km"] == 500.0
 
 
-def test_a_receipt_without_the_gradient_refuses_rather_than_skipping() -> None:
-    with pytest.raises(gates.MeshSpecRefusal) as refusal:
-        gates.gates_from_receipt(DEEP, {"predicted_cells": 1000.0})
-    assert "cannot be applied here" in str(refusal.value)
+def test_a_receipt_without_the_gradient_skips_the_pre_check_with_its_reason(capsys) -> None:
+    # 0.7.4: the build applies the gate; the early copy is skipped with its reason (it refused)
+    doc = gates.gates_from_receipt(DEEP, {"predicted_cells": 1000.0})
+    assert doc["transition_band"]["applied"] is False and "steepest_requested" in doc["transition_band"]["why_not"]
+    assert "pre-check skipped" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------

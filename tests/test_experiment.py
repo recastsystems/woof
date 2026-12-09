@@ -888,10 +888,10 @@ def test_experiment_path_runs_runconfig_invariant_battery(tmp_path):
     # carries WRF's boundary bounds, so it loads.
     assert load_experiment(
         _write(tmp_path, shared="khdif = 100.0")).root.run.khdif == 100.0
-    with pytest.raises(ValueError, match="diff_6th_opt"):
-        load_experiment(_write(
-            tmp_path, shared="moist = true\nmp_physics = 10\n"
-                             "diff_6th_opt = 1"))
+    # diff_6th_opt = 1 with moisture runs as WRF runs it (since 3.0.11).
+    assert load_experiment(_write(
+        tmp_path, shared="moist = true\nmp_physics = 10\n"
+                         "diff_6th_opt = 1")).root.run.diff_6th_opt == 1
     with pytest.raises(ValueError, match="hypsometric_opt"):
         load_experiment(_write(tmp_path, shared="hypsometric_opt = 3"))
 

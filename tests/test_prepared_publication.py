@@ -573,6 +573,8 @@ def test_the_on_demand_set_is_read_from_the_tagged_declaration(publication):
                                                     "rw_opera", "rw_soundings", "rw_nextgen_verify",
                                                     "rw_hydro_world", "rw_hydro_params", "rw_hydrofabric",
                                                     "nextgen-reservoir-prepare", "rw_hydro_init",
+                                                    # 3.0.14: the opt-in NCEP suite programs.
+                                                    "rw_rrfs_upp", "rw_ncep_products", "rw_href",
                                                     # 2.9.4 capability lanes, declared on demand: ocean
                                                     # preparation (cap-waves-couple), ocean SST verification
                                                     # (cap-slab-ocean), ice observation binding (cap-fzra),
@@ -702,3 +704,27 @@ def test_python_inventory_still_expects_manifest_examples_without_the_declaratio
     repo, wheel = declaration_only_fixture(tmp_path, declared=False)
     with pytest.raises(publication.PublicationError):
         publication.check_python_inventory(wheel, repo, "woof")
+
+
+@pytest.mark.parametrize("size,accepted", [
+    (100_344_077, True),   # 3.0.11's Linux wheel: past 100,000,000 B, under the cap
+    (104_857_600, True),   # the cap itself: Warehouse refuses only file_size > the limit
+    (104_857_601, False),
+])
+def test_the_size_gate_is_pypis_own_100_mib(publication, manifest, size, accepted):
+    """3.0.11: this gate read PyPI's cap as 100,000,000 B and refused the packet's 100,344,077 B Linux wheel, which
+    PyPI accepts (Warehouse: MAX_FILESIZE = 100 * ONE_MIB; an upload is refused only when file_size > the limit)."""
+    name = f"gpuwm-{VERSION}-py3-none-manylinux_2_28_x86_64.whl"
+    next(item for item in manifest["pypi"]["artifacts"] if item["filename"] == name)["bytes"] = size
+    if accepted:
+        assert isinstance(load(publication, manifest), dict)
+    else:
+        with pytest.raises(publication.PublicationError, match="exceeds PyPI's per-file cap of 104,857,600 B"):
+            load(publication, manifest)
+
+
+def test_the_publisher_and_the_release_verifier_read_one_cap(publication):
+    """At 3.0.11 the two readings of the cap diverged: the verifier was fixed and this gate still refused the packet."""
+    from tools import verify_release_artifacts
+
+    assert publication.PYPI_FILE_CAP_BYTES == verify_release_artifacts.PYPI_FILE_CAP_BYTES == 100 * 1024 * 1024

@@ -103,6 +103,38 @@ def cuda_cache(*, maxsize=None, stream=False, ready=False):
 
 _READY_LOCK = RLock()
 
+#: Arrays allocated while a stream was capturing a CUDA graph.  A captured
+#: kernel keeps the device address it saw; when the Python array is dropped
+#: at the end of the capturing call, CuPy's pool hands that address to the
+#: next allocation and every replay of the graph writes into it.  The
+#: breakage this prevents (Track 6 audit R3, P1-5/P1-6): replays of captured
+#: YSU, MYNN and diff6 calls overwrote 1,440/5,184, 1,952/1,952 and 925/925
+#: floats of later arrays.  Kept for the life of the process (graphs hold the
+#: addresses as long as they live); release_capture_owned() is for teardown
+#: once no graph that used them will replay.
+_CAPTURE_OWNED: list = []
+_CAPTURE_LOCK = RLock()
+
+
+def retain_if_capturing(array):
+    """Return ``array``; when the current stream is capturing a CUDA graph, keep it alive for the process."""
+    if not type(array).__module__.startswith("cupy"):
+        return array  # host arrays (CPU fallback) are never captured
+    import cupy as cp
+    stream = cp.cuda.get_current_stream()
+    if stream.ptr and stream.is_capturing():
+        with _CAPTURE_LOCK:
+            _CAPTURE_OWNED.append(array)
+    return array
+
+
+def release_capture_owned() -> int:
+    """Drop every array kept by :func:`retain_if_capturing`; returns how many."""
+    with _CAPTURE_LOCK:
+        count = len(_CAPTURE_OWNED)
+        _CAPTURE_OWNED.clear()
+    return count
+
 
 def cached_ready(cp, cache, key, factory):
     """Publish immutable values only after recording their upload event."""

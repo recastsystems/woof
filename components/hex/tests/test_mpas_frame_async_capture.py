@@ -150,9 +150,12 @@ def test_held_first_frame_and_snapshot_overrides_keep_the_synchronous_capture(tm
     assert receipt['output_capture'][0]['download'] == 'forecast thread'
 
 
-@pytest.mark.parametrize('policy,free', [('single', 1 << 30), ('compact', 64 << 30)])
-def test_bounded_frame_download_uses_the_step_stream(tmp_path, monkeypatch, policy, free):
+@pytest.mark.parametrize('policy,free,stage', [
+    ('single', 1 << 30, '1'), ('compact', 64 << 30, '1'), ('single', 64 << 30, '0'),
+])
+def test_bounded_frame_download_uses_the_step_stream(tmp_path, monkeypatch, policy, free, stage):
     monkeypatch.setenv('WOOF_HEX_MEMBER_MEMORY', policy)
+    monkeypatch.setenv('WOOF_HEX_HISTORY_DEVICE_STAGE', stage)
     state, fields, _, start = session(resident=True)
     cp, cuda = _fake_cp()
     cuda.free = free

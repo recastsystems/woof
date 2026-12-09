@@ -145,6 +145,11 @@ RAWMODULE_CONSTRUCTORS_OUTSIDE_THE_MANIFEST = {
         "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
     "woof/ad/tempo_gfs/runtime.py": (
         "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/core/deferred_device_checks.py": (
+        "any_set's one RawKernel: an integer test of a guard's bool mask that ORs a single flag word, with "
+        "default options and no defines; it does no floating arithmetic and computes no forecast field (the "
+        "radiation guards read it instead of a CUB reduction that CuPy compiles per array-length class; "
+        "tests/test_radiation_guard_any_set.py)"),
     "woof/ensemble/device_digest.py": (
         "an integer XXH64 tree checksum over an ensemble member bank's bytes "
         "for integrity receipts; it does no floating arithmetic, computes no "
@@ -563,7 +568,9 @@ def test_option_tuples_are_per_site_and_not_one_global_flags_string():
     # the site's own -fmad=false is that tuple's literal start.
     assert nest == ["options"]
     assert 'options = ("-std=c++17", "-fmad=false")' in _site_text("woof/core/nest_interp.py")
-    assert shortwave == ["('-std=c++17', '--ftz=false')"]
+    # The ordinary module and, since 3.0.12, GPUWM_RRTMG_FAST's module assembled from it
+    # (CudaSW._fast) compile with the same tuple, each recording it.
+    assert shortwave == ["('-std=c++17', '--ftz=false')"] * 2
     assert nest != shortwave
     flattened = [option for options in recorded.values() for option in options]
     assert len(set(flattened)) > 1, (
@@ -713,6 +720,11 @@ def test_gpu_a_compiled_module_records_the_source_the_test_rebuilds():
     # The loader is lru_cached, so an earlier test in this process may already
     # hold the module; the record only fires on a real compile.
     load_module.cache_clear()
+    # diff6 compiles through the diffusion loader and its compile site, whose own caches an earlier file in this
+    # process may hold (R6 card1-shards-9 at 4dbc87df93: tests/test_diff6_wrf471_parity.py ran first).
+    from woof.core.kernels import _load_diffusion_module, compile_diffusion_source
+    _load_diffusion_module.cache_clear()
+    compile_diffusion_source.cache_clear()
     load_module("diff6")
     entry = kernel_manifest()["woof.core.kernels:diff6"]
     expected = hashlib.sha256(

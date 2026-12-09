@@ -39,9 +39,9 @@ def _run(argv):
     return args.func(args)
 
 
-def _stand_in_run(folder, cfg, domains=1, restart=None):
+def _stand_in_run(folder, cfg, domains=1, restart=None, feedback=1):
     exp = types.SimpleNamespace(domains=[types.SimpleNamespace(run=cfg)] * domains,
-                                start_time="2024-05-21 18:00:00")
+                                start_time="2024-05-21 18:00:00", feedback=feedback)
     return types.SimpleNamespace(directory=folder, experiment=exp, restart_paths=restart)
 
 
@@ -201,3 +201,11 @@ def test_a_built_in_case_is_unchanged_without_the_flag(monkeypatch, capsys):
     monkeypatch.setattr(gates, "summary_lines", lambda r: [])
     assert _run(["adjoint-test", "storm32-msf"]) == 0
     assert seen["case"] == "storm32-msf"
+
+
+def test_a_one_way_nest_runs_d01_alone_with_one_line(monkeypatch, folder, suite_cfg, capsys):
+    from woof.ad.regional import door
+    _reader(monkeypatch, _stand_in_run(folder, suite_cfg, 2, None, feedback=0))
+    shape = door.check_wrfinput(folder)
+    assert shape["nx"] == int(suite_cfg.nx)
+    assert "feedback = 0 (one-way nesting)" in capsys.readouterr().err

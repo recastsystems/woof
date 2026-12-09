@@ -10,6 +10,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 
 from woof.hex.mpasphys.device_pools_v842 import NativeDevicePoolViews
+from woof.hex.mpasphys.rrfs.resident_rrfs import ResidentPhysicsGlue
 
 
 def views(monkeypatch, mode=None):
@@ -47,3 +48,21 @@ def test_never_keeps_arrays_and_holders(monkeypatch):
     assert v.release_prepared() == 0
     assert calls == [] and v.prepared_epoch == 0
     assert ('prepared', 'zero_p') in v.resident_buffers
+
+
+def test_rrfs_releases_prepared_before_assembling_tendencies(monkeypatch):
+    monkeypatch.delenv('WOOF_HEX_MEMBER_MEMORY', raising=False)
+    monkeypatch.delenv('GPUWM_FWD_SPEED', raising=False)
+    provider = views(monkeypatch)
+    call = object()
+    marker = object()
+
+    def assemble(glue, actual_call):
+        assert actual_call is call
+        assert ('prepared', 'zero_p') not in glue.provider.resident_buffers
+        assert ('prepared', 'kept_p') in glue.provider.resident_buffers
+        assert glue.provider.prepared_epoch == 1
+        return marker
+
+    glue = NS(provider=provider, _resident_get_tend=assemble)
+    assert ResidentPhysicsGlue.get_tend(glue, call) is marker

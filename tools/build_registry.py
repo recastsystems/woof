@@ -11098,7 +11098,21 @@ def build(registry: dict) -> dict:
         (28, MP28_OPTION_ID),
         (24, WSM7_OPTION_ID),
         (13, "sbu-ylin-mp13"),
+        # WSM5 and WSM6R joined as mass-only edges (no moments, no new
+        # field codes) when they were appended to PORTED_MP_PHYSICS.
+        (4, "wsm5-mp4"),
+        (106, "wsm6r-mp106"),
     )
+    # This table restates PORTED_MP_PHYSICS with option ids; when the two
+    # drifted, WSM5 and WSM6R edges the resolver accepts were missing from
+    # the published matrix.  Hold them to each other at build time.
+    from woof.core.microphysics_transition import (
+        PORTED_MP_PHYSICS as _ported_mp)
+    if {mp for mp, _ in mp_options} != set(_ported_mp):
+        raise RuntimeError(
+            "transitions.microphysics-one-way-v1 mp_options "
+            f"{sorted(mp for mp, _ in mp_options)} disagree with "
+            f"PORTED_MP_PHYSICS {sorted(_ported_mp)}")
     cross_options = []
     for parent_mp, parent_option in mp_options:
         for child_mp, child_option in mp_options:
@@ -11164,6 +11178,16 @@ def build(registry: dict) -> dict:
                 f"-> mp={child} and woof.core.microphysics_transition "
                 f"refuses it at nest construction: {error}") from None
 
+    # The WSM5 and WSM6R rows are additive: a preparation that selects
+    # neither binds the matrix it was prepared under, so their 50 rows bind
+    # only when one of them is selected (as the lin-mp2, wsm7-mp24 and
+    # sbu-ylin-mp13 rows did when those joined).  Their mp 4 and mp 106
+    # entries in MYNN's F_QS table are not additive: both were there in
+    # 3.0.9, so they keep binding every MYNN preparation.
+    for option_id in ("wsm5-mp4", "wsm6r-mp106"):
+        registry["components"]["microphysics"]["options"][option_id][
+            "physics_identity_extension"] = {
+                "transitions": True, "supplied_moisture_species": False}
     registry["transitions"]["microphysics-one-way-v1"] = {
         "component_id": "microphysics",
         "cross_options": cross_options,

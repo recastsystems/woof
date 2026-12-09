@@ -1,0 +1,47 @@
+# HREF-style ensemble products (NCEP HREF v3 product set) on the card.
+#
+# Members: convection-allowing runs read as GRIB2 frames (tools/
+# fetch_members.py), regridded to NCEP grid 227 and reduced on the GPU
+# (kernels/href.cu); the rank sorts of the probability-matched means run
+# across all cores; records are packed with the vendored wx-core writer.
+# Methods are reimplemented from the HREF v3 ensemble-product code written
+# at NCEP (US government work); no NCEP code is compiled.  The localized
+# PMM (src/lpmm.rs, the lpmm file) is written from papers, not bitwise:
+# Clark (2017) and Snook et al. (2019). HREF's lpm.f (CAPS, no licence) was
+# not read or ported.
+[package]
+name = "rw-href"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "rw_href"
+path = "src/main.rs"
+
+# Maps of HREF records through the production render path (render law).
+[[bin]]
+name = "rw_href_maps"
+path = "src/bin/maps.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+grib-core = { path = "../../../grib1_bridge/vendor/grib-core" }
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rustwx-core = { path = "../rustwx-core" }
+rustwx-models = { path = "../rustwx-models" }
+rustwx-products = { path = "../rustwx-products" }
+rustwx-render = { path = "../rustwx-render" }
+rw-wrfbatch = { path = "../rw-wrfbatch" }
+wx-core = { path = "../../vendor/wx-core", version = "0.3.10", default-features = false }
+cudarc = { version = "=0.19.8", default-features = false, features = [
+    "std",
+    "driver",
+    "nvrtc",
+    "dynamic-loading",
+    "cuda-13000",
+] }

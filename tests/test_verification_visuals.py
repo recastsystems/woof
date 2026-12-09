@@ -991,3 +991,20 @@ def test_a_run_with_every_hour_in_the_future_still_queues_the_worker(tmp_path, m
     line = visuals.finish_line(state)
     assert line.startswith(f"verification: CPU check queued as process {_Worker.pid} (no card)")
     assert "--no-verify-visuals" in line and "not made compact" in line
+
+
+def test_a_reference_with_no_point_over_the_domain_is_not_paired(tmp_path):
+    """HRRR covers CONUS only; over Hawaii it joined every pair empty and dropped every station and radar cell."""
+    import numpy as np
+
+    from woof.verification_visuals import _reference_covers
+
+    lat, lon = np.meshgrid(np.linspace(21.1, 52.6, 40), np.linspace(-134.1, -60.9, 60), indexing="ij")
+    path = tmp_path / "hrrr.npz"
+    np.savez(path, lat=lat, lon=lon + 360.0, temperature_2m=np.zeros_like(lat))
+    arm = {"kind": "npz", "path": str(path)}
+    assert not _reference_covers(arm, (-162.87, 15.62, -151.13, 24.29))   # Hawaii
+    assert not _reference_covers(arm, (-68.5, 16.0, -63.0, 20.0))         # Puerto Rico
+    assert _reference_covers(arm, (-100.0, 30.0, -90.0, 40.0))            # CONUS
+    assert _reference_covers(arm, (170.0, 30.0, -120.0, 45.0))            # a box across 180 degrees reaching CONUS
+    assert _reference_covers({"kind": "grib", "path": "x"}, (-162.87, 15.62, -151.13, 24.29))

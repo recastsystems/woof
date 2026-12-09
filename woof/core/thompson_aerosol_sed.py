@@ -79,9 +79,11 @@ _COLUMN_TPB = 32
 _SHALLOW_KMAX = 64
 _KMAX = 256
 
-# The serial host oracle cannot execute a block barrier. Its installer selects
-# the retained column kernels; every device launch uses the parallel route.
-LEVEL_PARALLEL_FALLOUT = True
+# One-thread-per-column snow and graupel fallout is byte-identical to the
+# level-parallel route in default and strict numerics and faster on device
+# (coalesced across columns, no block barrier). Retained as a toggle for parity
+# tests; the serial host oracle also uses the column kernels.
+LEVEL_PARALLEL_FALLOUT = False
 
 #: Advertised vertical extent, matching ``thompson.VERTICAL_LEVEL_BOUNDS``.
 VERTICAL_LEVEL_BOUNDS = (2, _KMAX)
@@ -545,7 +547,10 @@ def _require_wrf39(what: str) -> None:
 def _column_launch(name_stem: str, nz: int, ny: int, nx: int, args) -> None:
     if nz < 2 or nz > _KMAX:
         raise ValueError(f"fallout needs 2 <= nz <= {_KMAX}, got {nz}")
-    if LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX and name_stem in (
+    from woof.core.thompson_f32 import enabled as _binary32_thompson
+    # WOOF_THOMPSON_F32 (3.0.12): snow and graupel take the one-thread-per-column kernels
+    # (coalesced across columns) instead of the level-parallel ones.
+    if (not _binary32_thompson()) and LEVEL_PARALLEL_FALLOUT and nz <= _SHALLOW_KMAX and name_stem in (
             "thompson_aa_snow_sediment", "thompson_aa_graupel_sediment"):
         aerosol_kernel(SED_MODULE, name_stem + "_levels_64")(
             (ny * nx,), (64,), args)

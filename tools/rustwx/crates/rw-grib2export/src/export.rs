@@ -80,7 +80,7 @@ pub(crate) struct Planes {
     renderer_rows: BTreeMap<&'static str, String>,
     renderer_kept: Vec<(String, String)>,
     /// The shared column state (Group A), kept for profiles that derive
-    /// more from it (the RRFS UPP set, `crate::rrfs_upp`).
+    /// more from it (the RRFS field set, `crate::rrfs_upp`).
     pub(crate) state: Option<rw_post::state::ColumnState>,
 }
 

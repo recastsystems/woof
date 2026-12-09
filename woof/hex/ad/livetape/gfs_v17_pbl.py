@@ -7,7 +7,7 @@ The three slots woof.core.gfs_v17_bind binds for the boundary layer, as GFS v17 
 * ``satmedmfvdifq``: SA-TKE-EDMF of the engine unit ``satmedmf_gfsv17_tempo`` (SM_GFS_V17's options, ntrac 10,
   ntke 9) through the live tape's generated kernels (:mod:`woof.hex.ad.livetape.kernels`, options
   ``"gfs_v17_tempo"``), and the interface TKE it hands SAMF (``gfs_interface_tke``: max(tke, 1e-9) averaged to
-  interfaces; the floor's branch is held along the trajectory).
+  interfaces), whose tangent and adjoint are generated from that kernel's text (:mod:`woof.hex.ad.window_rules`).
 * ``GFS_PBL_generic_post`` (tend_opt_pbl 2): the process-split sums take the tendencies; the diagnostics accumulate.
 
 Every map here is the derivative of the code along the branches the trajectory took.  The forward these
@@ -77,9 +77,11 @@ def forward_texts() -> dict[str, str]:
 
 def forward_mismatch() -> list[str]:
     """Pinned forward texts that differ in the installed engine (empty: the derivatives belong to it)."""
+    from .. import window_rules as WR
     texts = forward_texts()
     bad = [name for name, pin in FORWARD_PINS.items() if pin is None or _sha(texts.get(name, "")) != pin]
-    return bad + K.engine_mismatch(("satmedmf_gfsv17_tempo_column_tl", "satmedmf_gfsv17_tempo_column_ad"))
+    return (bad + K.engine_mismatch(("satmedmf_gfsv17_tempo_column_tl", "satmedmf_gfsv17_tempo_column_ad"))
+            + WR.input_mismatch((WR.TKE_STEM,)))
 
 
 _PINS_VERIFIED_SIG: tuple | None = None
@@ -229,22 +231,16 @@ def satmedmf_adjoint_f32(inputs, gy_out, *, dt, options="gfs_v17_tempo_f32"):
 
 
 def interface_tke_tangent(tke, dtke):
-    """(km, n) TKE and its tangent -> the interface TKE's tangent (the 1e-9 floor held along the trajectory)."""
-    import cupy as cp
-    on = (tke > TKMIN).astype(cp.float64)
-    d = dtke * on
-    out = cp.zeros_like(tke)
-    out[:-1] = 0.5 * (d[:-1] + d[1:])
-    return out
+    """(km, n) TKE and its tangent -> the interface TKE's tangent, by the rule generated from the engine's
+    ``gfs_interface_tke`` kernel (:mod:`woof.hex.ad.window_rules`; the floor's branch is the forward's)."""
+    from .. import window_rules as WR
+    return WR.interface_tke_tangent(tke, dtke)[1]
 
 
 def interface_tke_adjoint(tke, g_tkeh):
-    import cupy as cp
-    on = (tke > TKMIN).astype(cp.float64)
-    g = cp.zeros_like(tke)
-    g[:-1] += 0.5 * g_tkeh[:-1]
-    g[1:] += 0.5 * g_tkeh[:-1]
-    return g * on
+    """The transpose of :func:`interface_tke_tangent`, by the rule generated from the same kernel."""
+    from .. import window_rules as WR
+    return WR.interface_tke_adjoint(tke, g_tkeh)
 
 
 # ------------------------------------------------------------------------------------- generic pre / post

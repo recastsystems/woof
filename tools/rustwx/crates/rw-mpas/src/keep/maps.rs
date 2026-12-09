@@ -527,12 +527,17 @@ pub fn resolve_window(spec: &str, parts: &MeshParts) -> MpasResult<Window> {
 /// One view's resampling, built from the shared mesh parts exactly as `rw_mpas_convert` builds it for that window
 /// under `--remap cells`: the nearest-cell map, its footprint, the boundary zone hidden unless kept, and the triangle
 /// weights.
+///
+/// `weights` and `linear` are private: the sealed [`crate::remap::BoundLinear`] token binds the triangle
+/// weights to this view's nearest map, and two same-shaped views' public `linear` fields could be exchanged before the
+/// token was taken, carrying one window's triangles under the other's identity. Read them through
+/// [`PreparedView::weights`] and [`PreparedView::linear`].
 pub struct PreparedView {
     pub name: String,
     pub window_spec: String,
     pub window: Window,
-    pub weights: NearestCellWeights,
-    pub linear: LinearWeights,
+    weights: NearestCellWeights,
+    linear: LinearWeights,
     pub off_mesh_points: usize,
     pub boundary_zone: Option<(usize, usize)>,
     pub grid_label: Option<String>,
@@ -541,6 +546,16 @@ pub struct PreparedView {
 }
 
 impl PreparedView {
+    /// This view's nearest-cell map (its footprint and boundary zone applied).
+    pub fn weights(&self) -> &NearestCellWeights {
+        &self.weights
+    }
+
+    /// This view's triangle weights; empty once [`Self::take_bound_linear`] has moved them out.
+    pub fn linear(&self) -> &LinearWeights {
+        &self.linear
+    }
+
     /// Move out the prepared linear weights wrapped in a sealed token bound to
     /// this view's `weights_sha256` and `mesh_sha256`.
     pub fn take_bound_linear(&mut self) -> crate::remap::BoundLinear {

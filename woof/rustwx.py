@@ -557,7 +557,9 @@ RENDERER_ABI_MARKER = (
     "gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t"
     "--diff-label-a\t--diff-label-b\t--diff-labels\t"
     "--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\t"
-    "gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder")
+    "gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder\t"
+    "gpuwm-rw-wrfbatch-observed-radar-v1\t--radar-volumes\t"
+    "obs_radar_lowest_tilt\tobs_radar_composite")
 
 #: The generic product families, read OUT of the pinned marker rather
 #: than listed again beside it.  The marker is the contract a built
@@ -970,6 +972,21 @@ def renderer_env() -> dict[str, str]:
             if assets.is_dir():
                 env["RUSTWX_BASEMAP_DIR"] = str(assets)
                 break
+    # The renderer's default map label ("WOOF <version>") is read at run time,
+    # so a version-only release reuses the native renderer unchanged. The
+    # executing package is the authority: a value left in the caller's
+    # environment by another install must not label this one's maps.
+    try:
+        from woof.provenance import UNKNOWN_VERSION
+        from woof.provenance_gate import executing_version
+        version = executing_version()
+    except Exception:  # noqa: BLE001
+        version = None
+    if version and version != UNKNOWN_VERSION:
+        env["GPUWM_ENGINE_VERSION"] = version
+    else:
+        # Unknown here: the bare WOOF label, never another install's number.
+        env.pop("GPUWM_ENGINE_VERSION", None)
     return env
 
 
@@ -1188,6 +1205,22 @@ RADAR_COLORS_ENV = "RUSTWX_RADAR_COLORS"
 #: so every worker and sibling binary draws the same bar.
 RANGES_ENV = "RUSTWX_RANGES"
 LADDERS_ENV = "RUSTWX_LADDERS"
+
+#: NEXRAD level II volumes (files or folders, ``;``-separated) the
+#: renderer grids onto each frame for ``var:obs_radar_lowest_tilt`` and
+#: ``var:obs_radar_composite``. ``woof render --radar-volumes`` sets it.
+RADAR_VOLUMES_ENV = "RUSTWX_RADAR_VOLUMES"
+
+
+def radar_volumes_env(volumes) -> dict[str, str]:
+    """The environment row for ``--radar-volumes`` values, paths made
+    absolute; nothing given returns nothing."""
+    paths = []
+    for value in volumes or ():
+        for part in str(value).replace(",", ";").split(";"):
+            if part.strip():
+                paths.append(str(Path(part.strip()).resolve()))
+    return {RADAR_VOLUMES_ENV: ";".join(paths)} if paths else {}
 
 
 def scale_override_env(ranges, ladders) -> dict[str, str]:
@@ -2025,6 +2058,8 @@ def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
                  fills: list | None = None,
                  from_import: Path | None = None,
                  bounds: str | None = None,
+                 scales=None,
+                 scale_hold: Path | None = None,
                  ) -> tuple[list[Path], list[str],
                             list[tuple[str, str]]]:
     """Render one wrfout file into ``out_dir``; (written, failures, skipped).
@@ -2059,7 +2094,7 @@ def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
         section=section, isotherms=isotherms,
         section_across_km=section_across_km, section_size=section_size,
         section_top_km=section_top_km, fills=fills, from_import=from_import,
-        bounds=bounds)
+        bounds=bounds, scales=scales, scale_hold=scale_hold)
 
 
 RESIDENT_ENSEMBLE_ABI = (
@@ -2099,6 +2134,37 @@ def find_ensemble_product_renderer(renderer: Path | None = None) -> Path | None:
     return renderer
 
 
+class RendererPairRefused(RuntimeError, ValueError):
+    """rw_ensbatch refused its sibling rw_wrfbatch: the two are not from one build.
+
+    A RuntimeError for the callers that already catch one, and a ValueError so the
+    ``woof`` refusal boundary prints it as one line with exit 2. Breakage it prevents:
+    ``woof ensemble-products`` with a mismatched pair ended in a Python traceback
+    whose last line was this refusal (rc 1)."""
+
+
+def _sibling_refusal(result) -> None:
+    """Raise the launcher's own one-line refusal when rw_ensbatch stopped on its sibling rw_wrfbatch.
+
+    Breakage it prevents: a mismatched pair was refused as "lacks the Rust CPU ensemble reduction
+    contract; build rw_ensbatch", which names neither binary that differs."""
+    if result.returncode:
+        line = next((text.strip() for text in (result.stderr or "").splitlines() if text.strip()), "")
+        if "sibling rw_wrfbatch" in line:
+            raise RendererPairRefused(line)
+
+
+def require_matched_renderer_pair(renderer: Path) -> None:
+    """Refuse a mismatched rw_ensbatch / rw_wrfbatch pair before any reduction or output.
+
+    Breakage it prevents: ``woof ensemble-products`` reduced the first frame on the
+    GPU and wrote its product files before the first map draw met the refusal."""
+    probe = subprocess.run([str(renderer), "--ensemble-products-abi"],
+                           capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S,
+                           env=renderer_env())
+    _sibling_refusal(probe)
+
+
 def require_ensemble_diagnostic_reducer(renderer: Path | None = None) -> Path:
     """Refuse an older native artifact before any member forecasts begin."""
     renderer = find_ensemble_product_renderer(renderer)
@@ -2108,6 +2174,7 @@ def require_ensemble_diagnostic_reducer(renderer: Path | None = None) -> Path:
     environment["CUDA_VISIBLE_DEVICES"] = ""
     result = subprocess.run([str(renderer), "--ensemble-diagnostic-reduce-abi"],
         capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S, env=environment)
+    _sibling_refusal(result)
     if result.returncode or result.stdout.strip() != CPU_ENSEMBLE_REDUCTION_ABI:
         raise RuntimeError("the native artifact lacks the Rust CPU ensemble reduction contract; "
             "build rw_ensbatch from this source tree before starting the forecast")
@@ -2165,6 +2232,7 @@ def run_ensemble_product_renderer(renderer: Path, product_frame: Path, *,
     probe = subprocess.run([str(renderer), "--ensemble-products-abi"],
                            capture_output=True, text=True, timeout=_PROBE_TIMEOUT_S,
                            env=renderer_env())
+    _sibling_refusal(probe)
     advertised = probe.stdout.strip().split("\t")
     required = RESIDENT_ENSEMBLE_ABI.split("\t")
     # S2S renderers add window/projection capabilities to this same contract.
@@ -2172,6 +2240,9 @@ def run_ensemble_product_renderer(renderer: Path, product_frame: Path, *,
     if (probe.returncode or advertised[0] != required[0]
             or not set(required[1:]).issubset(advertised[1:])):
         raise RuntimeError("the Rust renderer lacks the resident ensemble product contract; build rw_ensbatch from this source tree")
+    lacking = [kind for kind in ("nmep", "lpmm") if kind in products and kind not in advertised[1:]]
+    if lacking:
+        raise RuntimeError(f"the Rust renderer has no {'/'.join(lacking)} ensemble maps; build rw_ensbatch from this source tree")
     command = [str(renderer), "--ensemble-products", str(product_frame),
                "--out-dir", str(out_dir), "--domain", str(domain),
                "--width", str(width), "--height", str(height),
@@ -2380,9 +2451,16 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
                         from_import: Path | None = None,
                         threads: int | None = None,
                         bounds: str | None = None,
+                        scales=None,
+                        scale_hold: Path | None = None,
                         ) -> tuple[list[Path], list[str],
                                    list[tuple[str, str]]]:
     """One invocation over a whole wrfout SERIES, into ONE store.
+
+    ``scales`` (``--scale`` terms) and ``scale_hold`` (the run folder's
+    ``colour-scales``) reach the renderer by environment
+    (:func:`woof.colour_scales.environment`): the user's fixed scales, and
+    the folder where the run holds each map's scale from its first frame.
 
     ``rw_wrfbatch``'s CLI has always taken ``wrfout...``; what this adds
     is a Python caller that uses it.  :func:`run_renderer` renders one
@@ -2497,7 +2575,10 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
         command.extend(("--section-top-km", repr(float(section_top_km))))
     command.extend(str(path) for path in inputs)
     try:
-        environment = renderer_env()
+        from woof import colour_scales
+
+        environment = colour_scales.environment(
+            renderer_env(), scales=scales, hold=scale_hold)
         if threads is not None:
             if type(threads) is not int or threads < 1:
                 raise ValueError("renderer threads must be a positive integer")

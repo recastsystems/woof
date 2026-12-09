@@ -37,12 +37,13 @@ _BATHYMETRY_LOCK = threading.Lock()
 
 def _input_cache_root():
     """Where wave inputs every run reads alike are kept: ``$WOOF_HEX_WAVES_INPUT_CACHE``, else
-    ``$WOOF_HEX_CACHE_ROOT/waves-inputs``, else ``~/.cache/gpuwm-hex/waves-inputs``."""
+    ``$WOOF_HEX_CACHE_ROOT/waves-inputs``, else ``$XDG_CACHE_HOME/gpuwm-hex/waves-inputs``, else
+    ``~/.cache/gpuwm-hex/waves-inputs``."""
     explicit = os.environ.get("WOOF_HEX_WAVES_INPUT_CACHE")
     if explicit:
         return Path(explicit).expanduser()
-    root = os.environ.get("WOOF_HEX_CACHE_ROOT")
-    return (Path(root).expanduser() if root else Path.home() / ".cache" / "woof hex") / "waves-inputs"
+    from .assets import hex_cache_root
+    return hex_cache_root() / "waves-inputs"
 
 
 def shared_bathymetry(options):

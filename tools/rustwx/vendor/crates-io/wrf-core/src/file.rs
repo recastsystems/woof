@@ -812,13 +812,31 @@ impl WrfFile {
     /// Sin of map-rotation angle. Shape: `[ny, nx]`.
     pub fn sinalpha(&self, t: usize) -> WrfResult<SharedField> {
         let key = format!("sinalpha_{t}");
-        self.cached_or_compute(&key, || self.read_var("SINALPHA", t))
+        self.cached_or_compute(&key, || self.map_rotation("SINALPHA", t, 0.0))
     }
 
     /// Cos of map-rotation angle. Shape: `[ny, nx]`.
     pub fn cosalpha(&self, t: usize) -> WrfResult<SharedField> {
         let key = format!("cosalpha_{t}");
-        self.cached_or_compute(&key, || self.read_var("COSALPHA", t))
+        self.cached_or_compute(&key, || self.map_rotation("COSALPHA", t, 1.0))
+    }
+
+    /// The file's SINALPHA or COSALPHA, or, for a `MAP_PROJ = 0` grid that
+    /// does not carry it, the unrotated value WRF's idealized
+    /// initialization gives every such grid (`sina = 0`, `cosa = 1`,
+    /// dyn_em/module_initialize_ideal.F): a Cartesian model plane's axes
+    /// are the axes it is drawn on.
+    ///
+    /// gpuwm local correction (tools/rustwx/VENDOR.md, 2026-12-04): `gpuwm
+    /// les-batch` histories carry no SINALPHA/COSALPHA, and every
+    /// earth-relative wind, SRH, IVT and pressure-level product of them was
+    /// "variable not found in WRF file: SINALPHA".  Files that carry them,
+    /// and every other projection, read them exactly as before.
+    fn map_rotation(&self, name: &str, t: usize, unrotated: f64) -> WrfResult<Vec<f64>> {
+        if !self.has_var(name) && matches!(self.global_attr_i32("MAP_PROJ"), Ok(0)) {
+            return Ok(vec![unrotated; self.nxy()]);
+        }
+        self.read_var(name, t)
     }
 
     /// Pressure in hPa. Shape: `[nz, ny, nx]`.

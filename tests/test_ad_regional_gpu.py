@@ -20,22 +20,26 @@ import subprocess
 import sys
 import textwrap
 
+import pytest
+
 from conftest import requires_gpu
 
 
-def _door(tmp_path, *args, verdict_must_pass=True):
+def _door(tmp_path, *args, verdict_must_pass=True, env=None):
     receipt = tmp_path / "receipt.json"
     cmd = [sys.executable, "-m", "woof", "adjoint-test", *args, "--json", str(receipt),
            "--workdir", str(tmp_path / "work")]
     ref = os.environ.get("WOOF_AD_REFERENCE_PYTHON")
     if ref:
         cmd += ["--reference-python", ref]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=7200)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=7200, env=env)
     print(proc.stdout[-6000:])
     out = os.environ.get("WOOF_AD_REGIONAL_RECEIPT")
     if out and receipt.exists():
-        with open(out, "w", encoding="utf-8") as fh:
+        tmp_out = f"{out}.{os.getpid()}.tmp"
+        with open(tmp_out, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(receipt.read_text(encoding="utf-8"))
+        os.replace(tmp_out, out)
     if verdict_must_pass:
         assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
     else:   # exit 1 is the verdict (it reads G3 too); anything else is a crash
@@ -112,6 +116,27 @@ def test_regional_gates_radiation_every_step_and_filter_off(tmp_path):
     assert r["passed"]
     r = _door(tmp_path, "storm32-diff6off", "--steps", "6", "--directions", "white-dyn", "--no-kernel-g2")
     assert r["passed"]
+
+
+@requires_gpu
+def test_regional_g1_in_the_numerics_a_user_gets(tmp_path):
+    """G1 of ``woof adjoint-test storm32-radstep --steps 6`` in fast numerics with its 3.0.13 defaults, as a user
+    runs it (the battery names strict numerics in tests/conftest.py, which keeps the fast defaults off).
+
+    Breakage this prevents: the reference process of the forward ('forward' mode) attached nothing and took the
+    fast defaults while the recorded forward, and the finite-difference reference ('fd' mode, which attaches a
+    launch observer), kept the ordinary kernels: G1 ended about 335,000 bytes differing and the PyTorch door's
+    verdict was FAIL on the 3.0.13 candidate.  Needs no PyTorch, so the box run of record runs it.
+    """
+    import cupy  # noqa: F401  (device-bound: conftest's detector reads this import)
+    from woof.core import regional_speed
+    env = {k: v for k, v in os.environ.items()
+           if k not in (*regional_speed.FAST_DEFAULT_ENVS, regional_speed.FAST_DEFAULTS_ENV, "GPUWM_WRF_EXACT")}
+    env["GPUWM_NUMERICS"] = "fast"
+    r = _door(tmp_path, "storm32-radstep", "--steps", "6", "--directions", "white-dyn", "--no-kernel-g2",
+              verdict_must_pass=False, env=env)
+    for n, win in r["windows"].items():
+        assert all(v["bytes_differing"] == 0 for v in win["g1"].values()), (n, win["g1"])
 
 
 @requires_gpu
@@ -213,16 +238,17 @@ def test_spilled_tape_swept_temporaries_and_host_slots_give_the_same_bytes():
 
 @requires_gpu
 def test_a_window_holding_radiation_is_refused_by_name():
-    """storm32's window starts on a radiation call: 2 steps hold its heating and are refused by name.
+    """storm32's window starts on a radiation call: 2 steps hold its heating, and the window runs with one line.
 
     Graupel is not refused: a seed on qg runs and the gradient with respect
     to qg is reported (the storm200 graupel ratio was the float32 engine's
     rounding, docs/adjoint.md).
 
-    Breakage this prevents: the php gradient over such a window is off by a
-    steady few per cent (A1, docs/adjoint.md "Held radiation"); it must stop,
-    recorded or checkpointed, rather than return that gradient.  One step on
-    the call, and radiation every step, still run.
+    The name is the one woof/ad/regional/PROVEN.json records.  Until
+    a53c0d1fdc such a window was refused; since then it runs and says once per
+    process, on stderr, what was measured over it (+3 % / -4.5 % on one card,
+    0.996 / 1.002 on another; docs/adjoint.md "Held radiation").  One step on
+    the call, and radiation every step, run with no line.
     """
     import cupy  # noqa: F401
     code = textwrap.dedent("""
@@ -240,13 +266,13 @@ def test_a_window_holding_radiation_is_refused_by_name():
         assert "qg" in g and "refused_responses" not in a.info, (sorted(g), a.info)
         g = session.Adjoint(C.snapshot(snap), cfg).gradient(1, {"qg": seeds["thp"]})
         assert "qg" in g and bool((g["qg"] != 0).any())
-        msgs = []
+        # Since a53c0d1fdc a window that calls radiation and then holds it runs, with one line on stderr
+        # per process (suite.note_held_radiation; docs/adjoint.md, 'Held radiation').
         for slots in (None, 2):
-            try:
-                session.Adjoint(C.snapshot(snap), cfg).gradient(3, seeds, slots=slots)
-            except RefusedOption as e:
-                msgs.append(str(e))
-        assert len(msgs) == 2 and all("holds that heating at its step 2" in m for m in msgs), msgs
+            a = session.Adjoint(C.snapshot(snap), cfg)
+            g = a.gradient(3, seeds, slots=slots)
+            assert a.info["held_radiation_steps"] == [1, 2], a.info
+            assert "qg" in g, sorted(g)
         st1, cfg1 = C.build_case("storm32-radstep")
         a = session.Adjoint(st1, cfg1)
         a.gradient(3, seeds)
@@ -254,10 +280,32 @@ def test_a_window_holding_radiation_is_refused_by_name():
     """)
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=1200)
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    assert proc.stderr.count("holds that heating from its step 2") == 1, proc.stderr[-4000:]
+
+
+@pytest.fixture(scope="module")
+def real_cases_root(tmp_path_factory):
+    """The real cases' WRF-input folder, found or made once for both cases."""
+    return _real_cases_root(tmp_path_factory.mktemp("ad-real"))
+
+
+# One test per case, each under its own bound.  THE BREAKAGE THIS PREVENTS: both cases ran in one test under
+# the GPU leg's single 1,500 s pytest bound; on a loaded host the pair passed its own verdict (1,236 s) and
+# then ran past the bound, so the leg went red on a test that had passed.  Each bound is twice the slowest
+# wall time measured for the case (_REAL_CASE_SECONDS): storm48-real 1,288 s from an empty kernel cache with one
+# reference process per G3 stage (RTX PRO 6000, 24 cores, 8 Dec 2026); storm48calm-real 430 s there with four
+# processes and its kernels compiled, its cold time unmeasured, so it takes storm48-real's.
+_REAL_CASE_SECONDS = {"storm48-real": 1290, "storm48calm-real": 1290}
 
 
 @requires_gpu
-def test_regional_gates_real_domain_one_step(tmp_path, monkeypatch):
+@pytest.mark.parametrize("case,need", [
+    pytest.param("storm48-real", 0, id="storm48-real",
+                 marks=pytest.mark.timeout(2 * _REAL_CASE_SECONDS["storm48-real"])),
+    pytest.param("storm48calm-real", 2, id="storm48calm-real",
+                 marks=pytest.mark.timeout(2 * _REAL_CASE_SECONDS["storm48calm-real"])),
+])
+def test_regional_gates_real_domain_one_step(case, need, real_cases_root, tmp_path, monkeypatch):
     """The release rule on real 3 km states: storm48-real (the most convective mixed 48 x 48 x 49 window of
     the HRRR-started Iowa storm case) and storm48calm-real (its calmest window), Lambert, through the
     WRF-input door, after 1 h of the engine's own spin-up.
@@ -268,14 +316,13 @@ def test_regional_gates_real_domain_one_step(tmp_path, monkeypatch):
     calm box the dynamics must be judged, not only not failed.
     """
     import cupy  # noqa: F401  (device-bound: conftest's detector reads this import)
-    monkeypatch.setenv("WOOF_AD_REAL_CASES", _real_cases_root(tmp_path))
-    for case, need in (("storm48-real", 0), ("storm48calm-real", 2)):
-        (tmp_path / case).mkdir()
-        r = _door(tmp_path / case, case, "--steps", "1", "--directions", "white-all,white-dyn,smooth-dyn,fields",
-                  verdict_must_pass=False)
-        win = r["windows"]["1"]
-        assert all(v["bytes_differing"] == 0 for v in win["g1"].values()), case
-        assert win["g4"]["repeat"]["holds"] and win["g4"]["zero_seed"]["holds"], case
-        assert all(v.get("holds") is not False for v in r["kernels"].values()), case
-        _clean_rows_hold(win["g3_clean"], min_judged_dynamics=need)
-        assert r["passed"], case
+    monkeypatch.setenv("WOOF_AD_REAL_CASES", real_cases_root)
+    (tmp_path / case).mkdir(exist_ok=True)
+    r = _door(tmp_path / case, case, "--steps", "1", "--directions", "white-all,white-dyn,smooth-dyn,fields",
+              verdict_must_pass=False)
+    win = r["windows"]["1"]
+    assert all(v["bytes_differing"] == 0 for v in win["g1"].values()), case
+    assert win["g4"]["repeat"]["holds"] and win["g4"]["zero_seed"]["holds"], case
+    assert all(v.get("holds") is not False for v in r["kernels"].values()), case
+    _clean_rows_hold(win["g3_clean"], min_judged_dynamics=need)
+    assert r["passed"], case

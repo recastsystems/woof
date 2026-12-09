@@ -17,10 +17,14 @@ from woof.remote_artifact_cache import Lease, _owned_directory
 SCHEMA = "arwen.native-plots.v1"
 STATUS_SCHEMA = "arwen.native-plot-progress.v1"
 SELECTIONS_SCHEMA = "arwen.native-plot-selections.v1"
-MAX_PANEL_BYTES = 32 * 1024**2
-MAX_GALLERY_BYTES = 256 * 1024**2
 #: The node renderer's own size bounds for one panel.
 MIN_RENDER_PIXELS, MAX_RENDER_PIXELS = 256, 4096
+#: One panel is at most a MAX_RENDER_PIXELS-square RGBA image, plus PNG framing:
+#: derived from the renderer's bound rather than set beside it.
+MAX_PANEL_BYTES = MAX_RENDER_PIXELS * MAX_RENDER_PIXELS * 4 + 16 * 1024**2
+#: No gallery total of our own: panels move one at a time, so a large selection
+#: or canvas is a longer transfer, not a failure (the old 256 MiB named none).
+MAX_GALLERY_BYTES = 2 ** 62
 RENDER_WIDTH, RENDER_HEIGHT = 1200, 900
 #: How many distinct galleries one job keeps. A reader may hold a few sizes or
 #: product sets at once; an unbounded set would render a job's whole history

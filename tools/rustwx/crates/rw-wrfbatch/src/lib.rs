@@ -73,4 +73,6 @@ pub mod comparison_observations;
 pub mod hubwind_products;
 pub mod lightning_verification;
 mod wrf_vertical_velocity;
+mod wrf_level_planes;
+mod observed_radar;
 mod mslp_smoothing;

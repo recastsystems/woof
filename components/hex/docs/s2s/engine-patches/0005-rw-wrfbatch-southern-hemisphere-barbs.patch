@@ -1,12 +1,9 @@
-diff --git a/tools/rustwx/crates/rustwx-render/src/draw.rs b/tools/rustwx/crates/rustwx-render/src/draw.rs
-index d5921117..eda71909 100644
 --- a/tools/rustwx/crates/rustwx-render/src/draw.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/draw.rs
-@@ -410,6 +410,28 @@ pub fn draw_wind_barb(
-     color: Rgba,
+@@ -464,6 +464,28 @@
      shaft_len: f64,
      width: u32,
-+) {
+ ) {
 +    draw_wind_barb_sided(img, x_tip, y_tip, u, v, color, shaft_len, width, false);
 +}
 +
@@ -28,10 +25,11 @@ index d5921117..eda71909 100644
 +    shaft_len: f64,
 +    width: u32,
 +    southern: bool,
- ) {
++) {
      if !u.is_finite() || !v.is_finite() {
          return;
-@@ -426,8 +448,9 @@ pub fn draw_wind_barb(
+     }
+@@ -479,8 +501,9 @@
      let tail_dy = v / speed;
      // Matplotlib's default barb side lands on the counterclockwise
      // perpendicular in screen space for the tip-anchored shaft.
@@ -43,7 +41,7 @@ index d5921117..eda71909 100644
  
      let tail_x = x_tip + tail_dx * shaft_len;
      let tail_y = y_tip + tail_dy * shaft_len;
-@@ -566,6 +589,34 @@ mod tests {
+@@ -619,6 +642,34 @@
          assert!(blended_neighbor_found);
      }
  
@@ -78,11 +76,9 @@ index d5921117..eda71909 100644
      #[test]
      fn anti_aliased_circle_fill_blends_edge_pixels() {
          let mut img = RgbaImage::from_pixel(24, 24, image::Rgba([255, 255, 255, 255]));
-diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
-index d8cf4aef..28e91d32 100644
 --- a/tools/rustwx/crates/rustwx-render/src/lib.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
-@@ -119,7 +119,7 @@ pub use crate::text::{draw_text, draw_text_bold, text_width, text_width_bold};
+@@ -124,7 +124,7 @@
  // draws with, so its lines and wind barbs are the maps' own.
  pub use crate::draw::{
      draw_circle_fill_aa, draw_circle_stroke_aa, draw_line_aa_width, draw_polyline_aa,
@@ -91,7 +87,7 @@ index d8cf4aef..28e91d32 100644
  };
  pub use crate::theme::{
      FooterTheme, MeshTheme, PresentationTheme, RenderTheme, RenderThemeFile, THEME_ENV,
-@@ -1231,9 +1231,14 @@ fn with_render_state_profile_with_style<T>(
+@@ -1309,9 +1309,14 @@
              })
          });
          let mut barbs = Vec::with_capacity(request.wind_barbs.len());
@@ -106,11 +102,9 @@ index d8cf4aef..28e91d32 100644
                  direction_arrows: layer.direction_arrows,
                  u: layer.u.clone(),
                  v: layer.v.clone(),
-diff --git a/tools/rustwx/crates/rustwx-render/src/overlay.rs b/tools/rustwx/crates/rustwx-render/src/overlay.rs
-index e1c5ba8f..301a1fd1 100644
 --- a/tools/rustwx/crates/rustwx-render/src/overlay.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/overlay.rs
-@@ -128,6 +128,9 @@ pub struct DirectionProjection {
+@@ -141,6 +141,9 @@
  #[derive(Clone, Debug)]
  pub struct BarbOverlay {
      pub direction_projection: Option<std::sync::Arc<DirectionProjection>>,
@@ -120,22 +114,28 @@ index e1c5ba8f..301a1fd1 100644
      pub direction_arrows: bool,
      pub u: Vec<f32>,
      pub v: Vec<f32>,
-diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
-index d1e82b90..2e077107 100644
 --- a/tools/rustwx/crates/rustwx-render/src/render.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/render.rs
-@@ -4380,7 +4380,9 @@ fn draw_barbs(
+@@ -4529,14 +4529,16 @@
                      Some(vector) => vector, None => continue,
                  }
              } else { (overlay.u[idx] as f64, overlay.v[idx] as f64) };
--            draw_wind_barb_with_halo(img, overlay, x, y, u, v);
 +            let southern = overlay.latitude_deg.as_ref()
 +                .and_then(|lat| lat.get(idx)).is_some_and(|lat| *lat < 0.0);
+             // The whole glyph, not only its anchor, inside the drawn domain: the anchor test above
+             // let a shaft and its feathers cross the edge of the masked or projected domain.
+             if [clip_mask, footprint_mask].into_iter().flatten().any(|mask| {
+-                !barb_glyph_inside_mask(mask, local_x, local_y, u, v, overlay.length_px, overlay.direction_arrows)
++                !barb_glyph_inside_mask(mask, local_x, local_y, u, v, overlay.length_px, overlay.direction_arrows, southern)
+             }) {
+                 continue;
+             }
+-            draw_wind_barb_with_halo(img, overlay, x, y, u, v);
 +            draw_wind_barb_with_halo(img, overlay, x, y, u, v, southern);
          }
      }
  }
-@@ -4449,6 +4451,7 @@ fn draw_wind_barb_with_halo(
+@@ -4605,6 +4607,7 @@
      y: f64,
      u: f64,
      v: f64,
@@ -143,7 +143,7 @@ index d1e82b90..2e077107 100644
  ) {
      if overlay.direction_arrows {
          let speed = u.hypot(v);
-@@ -4473,7 +4476,7 @@ fn draw_wind_barb_with_halo(
+@@ -4629,7 +4632,7 @@
          return;
      }
      if overlay.halo_color.a > 0 && overlay.halo_width > 0 {
@@ -152,7 +152,7 @@ index d1e82b90..2e077107 100644
              img,
              x,
              y,
-@@ -4484,9 +4487,10 @@ fn draw_wind_barb_with_halo(
+@@ -4640,9 +4643,10 @@
              overlay
                  .width
                  .saturating_add(overlay.halo_width.saturating_mul(2)),
@@ -164,7 +164,7 @@ index d1e82b90..2e077107 100644
          img,
          x,
          y,
-@@ -4495,6 +4499,7 @@ fn draw_wind_barb_with_halo(
+@@ -4651,6 +4655,7 @@
          overlay.color,
          overlay.length_px,
          overlay.width,
@@ -172,11 +172,29 @@ index d1e82b90..2e077107 100644
      );
  }
  
-diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-index 296e5e73..ffeb5d40 100644
+@@ -4666,6 +4671,7 @@
+     v: f64,
+     length_px: f64,
+     direction_arrows: bool,
++    southern: bool,
+ ) -> bool {
+     let speed = u.hypot(v);
+     if !speed.is_finite() {
+@@ -4696,9 +4702,9 @@
+             .iter()
+             .all(|&(ox, oy)| mask_contains_local_pixel(mask, x + ox, y + oy));
+     }
+-    // draw::draw_wind_barb's frame: tail direction t and the feathered side p
++    // draw::draw_wind_barb_sided's frame: tail direction t and the feathered side p (clockwise south of the equator)
+     let (tx, ty) = (-u / speed, v / speed);
+-    let (px_, py_) = (-ty, tx);
++    let (px_, py_) = if southern { (ty, -tx) } else { (-ty, tx) };
+     let reach = length * 1.25;
+     let height = length * 0.40;
+     let mut corners = Vec::with_capacity(12);
 --- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-@@ -305,6 +305,7 @@ fn supersample_scaling_expands_overlay_dimensions() {
+@@ -307,6 +307,7 @@
      }];
      opts.barbs = vec![BarbOverlay {
          direction_projection: None,
@@ -184,7 +202,7 @@ index 296e5e73..ffeb5d40 100644
          direction_arrows: false,
          u: vec![10.0, 10.0, 10.0, 10.0],
          v: vec![0.0, 0.0, 0.0, 0.0],
-@@ -1485,6 +1486,7 @@ fn render_to_png_suppresses_barbs_when_overlay_data_is_nan() {
+@@ -1528,6 +1529,7 @@
      opts.title = None;
      opts.barbs = vec![BarbOverlay {
          direction_projection: None,
@@ -192,3 +210,19 @@ index 296e5e73..ffeb5d40 100644
          direction_arrows: false,
          u: vec![f32::NAN; 4],
          v: vec![f32::NAN; 4],
+@@ -2595,6 +2597,7 @@
+     };
+     let barbs = |u: Vec<f32>| BarbOverlay {
+         direction_projection: None,
++        latitude_deg: None,
+         direction_arrows: false,
+         v: vec![0.0; u.len()],
+         u,
+@@ -2653,6 +2656,7 @@
+     }
+     let overlay = |u: f32, v: f32| BarbOverlay {
+         direction_projection: None,
++        latitude_deg: None,
+         direction_arrows: false,
+         u: vec![u],
+         v: vec![v],

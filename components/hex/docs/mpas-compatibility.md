@@ -36,7 +36,21 @@ host's GNU libm (`woof.hex.native_geometry_math`, `woof.hex.native_powf`),
 exactly as the native executable does. Eight float libm functions differ
 between glibc 2.39 and 2.43, so hex and the native reference must run on
 the same host, and every receipt names that host's glibc. The measurements
-above used glibc 2.39 and GNU Fortran 13.3.0.
+above used glibc 2.39 and GNU Fortran 13.3.0; each physics-on row below names its own reference.
+
+**Physics on, measured scope.** Strict numerics (`--numerics strict`) and exact physics; every value of every
+output named is compared and none differs. Nothing outside these rows is claimed.
+
+| Case | Hex | Reference | Result |
+|---|---|---|---|
+| MPAS-A `convection_permitting`, every physics slot on the card; public `x1.2562`, GFS 2023-03-31 12Z, 24 h, every native stream | one card, one process; the hex landing gate: the 0.4.11 release, and the 0.7.6 tree with the same count | native MPAS-A v8.4.2, pinned strict build, one process | 650,457,072 values, 0 different |
+| MPAS-A `mesoscale_reference`, 60 km `x1.163842`, GFS 2024-05-21 00Z, 240 steps (24 h), from two starting analyses (the 0.7.6 door's and the 0.7.5 door's) | 0.7.6 (`--numerics strict --physics-mode exact`), one 32 GB card of compute capability 12.0, one process | unmodified native MPAS-A v8.4.2 (tag f34984b2, GNU Fortran 15.2 strict flags, single precision, glibc 2.43, OpenMP off), 16 MPI ranks | per analysis 12,258,310,728 values, 0 different: 25 hourly history files, the 8, 16 and 24 h restarts and 108 of 109 diagnostic variables every hour. `updraft_helicity_max` is excluded: native itself changes it with its rank count (16 against 12 ranks), and hex equals a one-process native run in every value of it at 0 to 3 h |
+| NOAA RRFS `hrrrv5`, every scheme on; 120 km `x1.40962`, 59 layers, GFS 2023-03-31 12Z, dt 720 s, the same partition file and init | 8 rank threads on one card, 5 days; and one card, one process, 24 h; both on earlier hex trees, not rerun on 0.7.6 | native RRFS-MPAS 44c0849 with the project's patch lines, 8 MPI processes; one process | 5 days: 121 history, 121 diagnostic and 5 restart outputs, 9,522,378,780 values, 0 different; 24 h: 786,309,080 values, 0 different |
+| NOAA RRFS `hrrrv5`, every scheme on; 60 km `x1.163842`, 59 layers, GFS 2023-03-31 12Z, dt 360 s, 0 to 120 h | 8 rank threads on one 96 GB card, an earlier hex tree, not rerun on 0.7.6 | the same patched RRFS-MPAS, 8 MPI processes, the same partition file | 14,642,243,520 values, 0 different (121 diagnostic, 21 history and 5 restart outputs) |
+
+The `mesoscale_reference` reference links glibc 2.43; for each physics-on row hex and the reference ran on one host,
+whose glibc the receipt names. The `hrrrv5` rows are against a patched reference, never a pristine
+one.
 
 **Against an optimised native build** (`gnu-o3`, or Intel) hex differs by
 exactly as much as two native builds differ from each other: it sits inside
@@ -62,11 +76,13 @@ ULP distance, the absolute difference, the bound and PASS/FAIL. It refuses
 non-finite values and missing or mismatched arrays, exits nonzero on a
 failure, and never changes a bound to fit a new compiler.
 
-**Not measured, so not claimed:** physics on; terrain-heavy or
-variable-resolution meshes beyond the cases above; multi-card beyond the
-1/2/4-rank moist runs; local time stepping (a different time scheme by
-design, never called identical); another host C library without a fresh
-measurement on that host.
+**Not measured, so not claimed:** physics on for other suites, meshes,
+dates or lengths than the rows above; terrain-heavy or variable-resolution
+meshes beyond the cases above; more than one card against native (the
+8-process physics rows are 8 rank threads on one card; the dycore's moist
+runs used 1, 2 and 4 ranks); default numerics with physics on; local time
+stepping (a different time scheme by design, never called identical);
+another host C library without a fresh measurement on that host.
 
 **Declared residue: where native MPAS reads undefined memory.** A few native
 MPAS-A physics routines read memory they never set, so the pinned strict

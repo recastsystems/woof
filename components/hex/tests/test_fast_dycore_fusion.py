@@ -35,9 +35,9 @@ def test_regional_scrub_skip_audited_allowlist_and_respects_flags(monkeypatch):
     audited = (
         "hexcore.cuda_acoustic_fast_v841.v6",
         "hexcore.cuda_dycore_fast_v841.v6",
-        "woof.hex.cuda_transport_fast_v841.hyb8.rk12.nt10",
-        "woof.hex.cuda_transport_fast_v841.hyb8.fct.nt10",
-        "woof.hex.cuda_transport_fast_v841.hyb8.fct_split.nt5",
+        "hexcore.cuda_transport_fast_v841.hyb8.rk12.nt10",
+        "hexcore.cuda_transport_fast_v841.hyb8.fct.nt10",
+        "hexcore.cuda_transport_fast_v841.hyb8.fct_split.nt5",
         "hexcore.cuda_transport_fast_v841.target.v1",
     )
     for key in audited:
@@ -56,7 +56,7 @@ def test_regional_scrub_skip_audited_allowlist_and_respects_flags(monkeypatch):
     for refused in (
         "hexcore.cuda_dynamics_v841",
         "woof.hex.cuda_acoustic_fast_v841.v999",
-        "woof.hex.cuda_transport_fast_v841.hyb8.fct.nt99",
+        "hexcore.cuda_transport_fast_v841.hyb8.fct.nt99",
         "woof.hex.cuda_dycore_fast_v841.experimental",
     ):
         assert reg_fast._should_skip_fast_scrub(refused) is False
@@ -246,10 +246,14 @@ def test_transport_cuda_source_fixes_split_tus_and_vram_ordering():
     # 4. Multi-card s12_chunk is rank-uniform (no bytes_per_tracer_s12 / rank-local ncells+nedges)
     py_src = open(tr_fast.__file__, encoding="utf-8").read()
     assert "bytes_per_tracer_s12" not in py_src
-    # 5. Single-card global & regional release stage_pk BEFORE allocating mass_skc
-    for section_marker in ("# Single-card path (halo_exchange is None)", "def advance_scalars_rk3_regional_fast_v841"):
-        sec = py_src.split(section_marker)[1].split("def ")[0]
-        assert sec.index("del stage_pk") < sec.index("mass_skc = cp.empty")
+    # 5. Single-card global & regional transport scratch is bounded: the tracer chunks follow the scratch budget
+    #    (WOOF_HEX_FAST_TRANSPORT_BUDGET_MB, 1536 MiB unless set), so the live FCT buffers never scale with the
+    #    tracer count, and a chunk is never more than one budget's worth of tracers.
+    plan = tr_fast._budget_chunk_plan(40, 59, 51_660, 155_000)
+    per_tracer = ((6 * 59 + 1) * 51_660 + 2 * 59 * 155_000) * 4
+    assert sum(nt for _, nt in plan) == 40
+    assert max(nt for _, nt in plan) * per_tracer <= (1536 << 20)
+    assert "_budget_chunk_plan(ntracers, nlev, ncells, nedges)" in py_src
     # 6. Carrier validator rejects wrong dtype / non-contiguous arrays
     good = np.zeros((2, 4, 5), dtype=np.float32)
     tr_fast._validate_transport_carriers(good, good)

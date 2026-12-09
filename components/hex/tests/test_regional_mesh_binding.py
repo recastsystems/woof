@@ -288,14 +288,15 @@ def test_regional_row_with_global_grid_is_refused_by_name(
     assert "carries no bdyMask triple" in str(refusal.value)
 
 
-def test_mask_digest_mismatch_is_refused_by_name(binding_module: object) -> None:
+def test_mask_digest_mismatch_runs_on_the_grids_own_rings(binding_module: object, capsys) -> None:
+    """0.7.3: a re-cull's mask digest differs from the row's; the rings are read from the grid being run."""
     row = _row(
-        binding_module, boundary_zone_width=7, bdy_mask_sha256="b" * 64
+        binding_module, boundary_zone_width=7, bdy_mask_sha256="b" * 64, lbc_source="lbc-dir"
     )
-    with pytest.raises(binding_module.MeshBindingMismatch) as refusal:
-        binding_module.admit_regional_row(row, _REGIONAL_OBSERVED)
-    assert "bdyMask triple SHA-256" in str(refusal.value)
-    assert "wrong cells" in str(refusal.value)
+    admitted = binding_module.admit_regional_row(row, _REGIONAL_OBSERVED)
+    assert admitted["regional"] is True
+    assert admitted["bdy_mask_sha256"] == _REGIONAL_OBSERVED["regional_masks"]["sha256"]
+    assert "bdyMask triple SHA-256" in capsys.readouterr().out
 
 
 def test_zone_width_mismatch_is_refused_by_name(binding_module: object) -> None:

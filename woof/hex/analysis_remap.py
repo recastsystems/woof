@@ -296,7 +296,7 @@ def transfer(args):
                    wall_seconds=time.perf_counter()-began, cold_load_roundtrip=roundtrip,
                    template_fields_retained=retained,
                    lateral_boundary_forcing=False, forecast_verified=False, parent_subset=subset,
-                   vertical_balance=('mapped parent mass continuity and target terrain conversion' if
+                   vertical_balance=('flux-constrained interior continuity and target terrain conversion' if
                        receipt.get('continuity_balance') else 'target terrain kinematic conversion; no divergence projection'))
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     args.receipt.write_text(json.dumps(receipt, indent=2) + '\n')

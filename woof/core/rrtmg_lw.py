@@ -3586,8 +3586,156 @@ def _with_march_inline(part):
     while depth:
         depth += (part[end] == "{") - (part[end] == "}")
         end += 1
-    return (part[:end] + "\n\n" + _march_inline_source(part) + "\n"
-            + _CLOUDY_LAYERS_SOURCE + part[end:])
+    inline = _march_inline_source(part)
+    return (part[:end] + "\n\n" + inline + "\n"
+            + _CLOUDY_LAYERS_SOURCE + _MARCH_ORDERED_HEADER
+            + _march_ordered_source(inline) + "\n" + part[end:])
+
+
+#: Threads of one rlw_rtrn_march_accum_ordered block: the column's 140
+#: g-points rounded up to whole warps.
+RLW_ORD_THREADS = 160
+
+_MARCH_ORDERED_HEADER = """
+// rlw_rtrn_march_accum_ordered (3.0.12): rlw_rtrn_march_inline and
+// rlw_rtrn_accum_rows in one kernel, one block per column (RLW_ORD_THREADS
+// threads, thread g-1 marching g-point g; threads past the 140 g-points
+// march g-point 1 again and store nothing, so every thread of the block
+// reaches the barriers).  The march statements are rlw_rtrn_march_inline's,
+// verbatim (gpuwm.core.rrtmg_lw._march_ordered_source); its seven per-g-point
+// radiance slabs are replaced by a shared tile of RLW_ORD_CHUNK levels.  When
+// the tile is full (and after the last level) the block runs
+// rlw_rtrn_accum_rows' sums on it in rlw_rtrn_accum_rows' order: per (level,
+// band) the band's g-points in order, the clear sum following the total
+// where the level's iclddn flag is 0; then per level the sixteen bands in
+// order, each scaled by wtdiff then delwave.  Same statements, same order,
+// same operands: the fluxes are those of the slab route bit for bit
+// (tests/test_rrtmg_legacy_wiring.py::test_ordered_march_equals_the_slab_route).
+#define RLW_ORD_CHUNK 16
+__device__ __forceinline__ void rlw_ord_flush(
+    int nslots, float (*s_rad)[NGPTLW], float (*s_radc)[NGPTLW],
+    const unsigned char* s_flag, const int* s_lev,
+    float (*s_band)[NBNDLW], float (*s_bandc)[NBNDLW],
+    const int* __restrict__ ngs, const float* __restrict__ delwave,
+    float wtdiff, float* __restrict__ tot, float* __restrict__ totc,
+    long long row0)
+{
+    __syncthreads();
+    for (int task = threadIdx.x; task < nslots * NBNDLW; task += blockDim.x) {
+        int slot = task / NBNDLW, ib = task % NBNDLW;
+        int g_lo = (ib == 0) ? 0 : ngs[ib - 1];
+        int g_hi = ngs[ib];
+        bool flag = s_flag[slot] != 0;
+        float rad = 0.0f, radc = 0.0f;
+        for (int g = g_lo; g < g_hi; ++g) {
+            rad = RLW_AD(rad, s_rad[slot][g]);
+            if (flag)
+                radc = RLW_AD(radc, s_radc[slot][g]);
+            else
+                radc = rad;
+        }
+        s_band[slot][ib] = rad;
+        s_bandc[slot][ib] = radc;
+    }
+    __syncthreads();
+    for (int task = threadIdx.x; task < 2 * nslots; task += blockDim.x) {
+        int slot = task >> 1;
+        const float* band = (task & 1) ? s_bandc[slot] : s_band[slot];
+        float sum = 0.0f;
+        for (int ib = 0; ib < NBNDLW; ++ib)
+            sum = RLW_AD(sum, RLW_MU(RLW_MU(band[ib], wtdiff), delwave[ib]));
+        ((task & 1) ? totc : tot)[row0 + s_lev[slot]] = sum;
+    }
+    __syncthreads();
+}
+#define RLW_ORD_PUT(buf, v) do { \\
+    if (ord_active) buf[ord_slot][igc - 1] = (v); } while (0)
+#define RLW_ORD_LEVEL(flag, level, out, outc, last) do { \\
+    if (threadIdx.x == 0) { \\
+        s_flag[ord_slot] = (unsigned char)(flag); s_lev[ord_slot] = (level); } \\
+    if (++ord_slot == RLW_ORD_CHUNK || (last)) { \\
+        rlw_ord_flush(ord_slot, s_rad, s_radc, s_flag, s_lev, s_band, s_bandc, \\
+                      ngs, delwave, wtdiff, out, outc, (long long)col * (nl + 1)); \\
+        ord_slot = 0; } } while (0)
+"""
+
+
+def _march_ordered_source(inline):
+    """``rlw_rtrn_march_accum_ordered`` from ``rlw_rtrn_march_inline``'s
+    text: the same statements, the thread mapping one block per column, and
+    each radiance store a store into the block's shared tile, the tile summed
+    in rlw_rtrn_accum_rows' order (_MARCH_ORDERED_HEADER).  Each edit must
+    occur exactly once, so a reshaped inline march stops the build instead of
+    compiling a march nobody read."""
+    text = inline
+    head = "    float* __restrict__ radld_p,"
+    i = text.index(head)
+    j = text.index("\n{\n", i) + 3
+    text = (text[:i]
+            + "    const int* __restrict__ ngs,        // (16) cumulative g-points\n"
+              "    const float* __restrict__ delwave,  // (16)\n"
+              "    float wtdiff,\n"
+              "    float* __restrict__ totuflux,       // (ncol, nl+1)\n"
+              "    float* __restrict__ totdflux,\n"
+              "    float* __restrict__ totuclfl,\n"
+              "    float* __restrict__ totdclfl)\n{\n"
+            + text[j:])
+    p0 = "    long long tid = (long long)blockIdx.x * blockDim.x + threadIdx.x;\n"
+    p1 = "    int igc = (int)(tid % NGPTLW) + 1;\n"
+    a = text.index(p0)
+    b = text.index(p1) + len(p1)
+    text = (text[:a]
+            + "    const int col = blockIdx.x;\n"
+              "    if (col >= ncol) return;\n"
+              "    if (nl > RLW_MAXLAY) return;   // host asserts nl <= RLW_MAXLAY\n"
+              "    const bool ord_active = threadIdx.x < NGPTLW;\n"
+              "    int igc = ord_active ? (int)threadIdx.x + 1 : 1;\n"
+            + text[b:])
+    edits = (
+        ("void rlw_rtrn_march_inline(", "void rlw_rtrn_march_accum_ordered("),
+        ("          bbutot[RLW_MAXLAY];\n",
+         "          bbutot[RLW_MAXLAY];\n"
+         "    __shared__ float s_rad[RLW_ORD_CHUNK][NGPTLW];\n"
+         "    __shared__ float s_radc[RLW_ORD_CHUNK][NGPTLW];\n"
+         "    __shared__ float s_band[RLW_ORD_CHUNK][NBNDLW];\n"
+         "    __shared__ float s_bandc[RLW_ORD_CHUNK][NBNDLW];\n"
+         "    __shared__ unsigned char s_flag[RLW_ORD_CHUNK];\n"
+         "    __shared__ int s_lev[RLW_ORD_CHUNK];\n"
+         "    int ord_slot = 0;\n"),
+        ("    float radld = 0.0f;\n    float radclrd = 0.0f;\n    int iclddn = 0;\n",
+         "    float radld = 0.0f;\n    float radclrd = 0.0f;\n    int iclddn = 0;\n"
+         "    // Level nl: no g-point adds into it (rlw_rtrn_accum_rows' lev <= nl - 1).\n"
+         "    RLW_ORD_PUT(s_rad, 0.0f);\n"
+         "    RLW_ORD_PUT(s_radc, 0.0f);\n"
+         "    RLW_ORD_LEVEL(0, nl, totdflux, totdclfl, false);\n"),
+        ("        PRO(radld_p, lev) = radld;\n", "        RLW_ORD_PUT(s_rad, radld);\n"),
+        ("        PRO(radclrd_p, lev) = radclrd;\n", "        RLW_ORD_PUT(s_radc, radclrd);\n"),
+        ("        iclddn_p[((long long)col * nl + (lev - 1)) * NGPTLW + (igc - 1)] =\n"
+         "            (unsigned char)iclddn;\n",
+         "        RLW_ORD_LEVEL(iclddn, lev - 1, totdflux, totdclfl, lev == 1);\n"),
+        ("    radlu_sfc[(long long)col * NGPTLW + (igc - 1)] = radlu;\n",
+         "    RLW_ORD_PUT(s_rad, radlu);\n"),
+        ("    radclru_sfc[(long long)col * NGPTLW + (igc - 1)] = radclru;\n",
+         "    RLW_ORD_PUT(s_radc, radclru);\n"
+         "    // The upward sums read the column's last iclddn (rlw_rtrn_accum_rows' flag0).\n"
+         "    RLW_ORD_LEVEL(iclddn, 0, totuflux, totuclfl, nl == 0);\n"),
+        ("        PRO(radlu_p, lev) = radlu;\n", "        RLW_ORD_PUT(s_rad, radlu);\n"),
+        ("        PRO(radclru_p, lev) = radclru;\n",
+         "        RLW_ORD_PUT(s_radc, radclru);\n"
+         "        RLW_ORD_LEVEL(iclddn, lev, totuflux, totuclfl, lev == nl);\n"),
+    )
+    for old_text, new_text in edits:
+        if text.count(old_text) != 1:
+            raise RuntimeError(
+                "rlw_rtrn_march_inline changed shape; rlw_rtrn_march_accum_ordered "
+                f"cannot be derived (expected one {old_text!r})")
+        text = text.replace(old_text, new_text)
+    for gone in ("radld_p", "radclrd_p", "radlu_p", "radclru_p", "iclddn_p",
+                 "radlu_sfc", "radclru_sfc", "tid"):
+        if gone in text:
+            raise RuntimeError(
+                f"rlw_rtrn_march_accum_ordered still names {gone}")
+    return text
 
 
 def _setcoef_layers_source(serial):
@@ -3707,12 +3855,54 @@ def _gpu_module():
 
 
 @cuda_cache(maxsize=None)
-def _gpu_kernel(name):
+def _gpu_kernel_ordinary(name):
     import cupy as cp
     key = (int(cp.cuda.Device().id), name)
     if key not in _GPU_KERNELS:
         _GPU_KERNELS[key] = _gpu_module().get_function(name)
     return _GPU_KERNELS[key]
+
+
+_GPU_MODULE_FAST = {}
+_GPU_KERNELS_FAST = {}
+
+
+def _gpu_module_fast():
+    """GPUWM_RRTMG_FAST's longwave module (experimental, opt-in;
+    woof/core/rrtmg_fast.py), assembled from :func:`_gpu_source` and
+    compiled the way :func:`_gpu_module` compiles the ordinary one."""
+    import cupy as cp
+    device = int(cp.cuda.Device().id)
+    if device not in _GPU_MODULE_FAST:
+        from woof import nvrtc_ptx_cache as _cc
+        from woof.core import rrtmg_fast
+        source = rrtmg_fast.lw_fast_source(_gpu_source())
+        ptx, _mapping = _cc.compile_using_nvrtc(
+            source, ("-std=c++17", "--ftz=false"), None, "rrtmg_lw_fast.cu")
+        mod = cp.cuda.function.Module()
+        mod.load(ptx.encode() if isinstance(ptx, str) else ptx)
+        # Like the ordinary module above, recorded in no kernel manifest
+        # (tests/test_kernel_manifest.py: rrtmg_lw.py is not a manifest site).
+        _GPU_MODULE_FAST[device] = mod
+    return _GPU_MODULE_FAST[device]
+
+
+@cuda_cache(maxsize=None)
+def _gpu_kernel_fast(name):
+    import cupy as cp
+    key = (int(cp.cuda.Device().id), name)
+    if key not in _GPU_KERNELS_FAST:
+        _GPU_KERNELS_FAST[key] = _gpu_module_fast().get_function(name)
+    return _GPU_KERNELS_FAST[key]
+
+
+def _gpu_kernel(name):
+    """A longwave kernel: from the ordinary module, or from GPUWM_RRTMG_FAST's
+    while that switch is on (every kernel of a call from the same module)."""
+    from woof.core import rrtmg_fast
+    if rrtmg_fast.enabled():
+        return _gpu_kernel_fast(name)
+    return _gpu_kernel_ordinary(name)
 
 
 def gpu_preflight(force=False):
@@ -3727,7 +3917,7 @@ def gpu_preflight(force=False):
     x = cp.asarray(np.array(
         [1.0e-30, 1.0e-10, -100.0, 3.14159, 1.5, 0.65], dtype=np.float32))
     o = cp.zeros(4, dtype=cp.float32)
-    _gpu_kernel("rlw_probe")((1,), (32,), (x, o, np.int32(4)))
+    _gpu_kernel_ordinary("rlw_probe")((1,), (32,), (x, o, np.int32(4)))
     got = cp.asnumpy(o)
     want = np.array([
         np.float32(1.0e-30) * np.float32(1.0e-10),
@@ -4268,6 +4458,7 @@ LW_GPU_KERNEL_NAMES = (
     "rlw_rtrn_accum", "rlw_rtrn_final", "rlw_taumol_batched",
     "rlw_rtrn_accum_rows", "rlw_rtrn_prol_gpoints", "rlw_setcoef_layers",
     "rlw_rtrn_march_inline", "rlw_rtrn_cloudy_layers",
+    "rlw_rtrn_march_accum_ordered",
 ) + tuple("rlw_taugb%d" % b for b in range(1, 17))
 
 
@@ -4440,10 +4631,10 @@ LW_EMPTY_SLOTS = {
     "secdiff": "secdiff writes every column and band",
     "odcld": "prol writes both cloudy and clear branches",
     "efclfrac": "prol writes both cloudy and clear branches",
-    "totuflux": "accum writes every interface",
-    "totdflux": "accum writes every interface",
-    "totuclfl": "accum writes every interface",
-    "totdclfl": "accum writes every interface",
+    "totuflux": "accum, or the ordered march's flushes, write every interface",
+    "totdflux": "accum, or the ordered march's flushes, write every interface",
+    "totuclfl": "accum, or the ordered march's flushes, write every interface",
+    "totdclfl": "accum, or the ordered march's flushes, write every interface",
     "fnet": "final writes every interface before its layer difference",
     "fnetc": "final writes every interface before its layer difference",
     "htr": "final writes every layer and the trailing zero",
@@ -4578,7 +4769,8 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
                                 ciwpmcl, clwpmcl, cswpmcl, reicmcl,
                                 relqmcl, resnmcl, tauaer, C,
                                 column_chunk=None, _stage_probe=None, *,
-                                mcica_layout="gpoint", _march="inline"):
+                                mcica_layout="gpoint", _march="inline",
+                                _accum="ordered"):
     """Batched full LW chain, device-resident: same kernels, same compile
     path, same launch-side numerics as gpu_rrtmg_lw -- the only changes
     are grid sizes (ncol > 1) and host plumbing.  Inputs numpy or cupy
@@ -4597,11 +4789,18 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
     (_march_inline_source); ``"staged"`` runs the taut and prol kernels and
     the coalesced march it replaced, kept as the in-suite reference.  Same
     bits.
+    ``_accum="ordered"`` (the default, with the inline march) runs the march
+    and the flux sums as one kernel, rlw_rtrn_march_accum_ordered, which keeps
+    the radiances in shared memory instead of seven per-g-point slabs;
+    ``"rows"`` runs rlw_rtrn_march_inline and rlw_rtrn_accum_rows on the
+    slabs, kept as the in-suite reference.  Same bits.
     """
     if mcica_layout not in ("gpoint", "column"):
         raise ValueError("mcica_layout must be gpoint or column")
     if _march not in ("inline", "staged"):
         raise ValueError("_march must be inline or staged")
+    if _accum not in ("ordered", "rows"):
+        raise ValueError("_accum must be ordered or rows")
     import cupy as cp
     gpu_preflight()
     if icld < 1:
@@ -4615,6 +4814,14 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
              else batch_column_chunk(NGPTLW, LW_BATCH_COLUMN_CHUNK_CEILING))
     if chunk < 1:
         raise ValueError("column_chunk must be >= 1")
+    from woof.core import rrtmg_fast
+    if rrtmg_fast.enabled() and min(chunk, ncol) * nl * 16 >= rrtmg_fast.LW_INT32_ELEMENTS:
+        # BREAKAGE PREVENTED: every kernel of the fast module (the band helpers first) indexes
+        # (column, layer, g-point) elements in 32 bits; past 2^32 the index wraps and a thread
+        # reads another column.  Refused before the first fast-module launch, on every route.
+        raise ValueError(
+            f"{rrtmg_fast.ENV}=1: a longwave chunk of {min(chunk, ncol)} columns x {nl} layers "
+            "addresses 2^32 band-helper elements or more; pass a smaller column_chunk")
 
     K = _lw_dev_consts(cp, C)
     i32 = np.int32
@@ -4758,74 +4965,121 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
             ((nc + 63) // 64,), (64,),
             (i32(nc), pwvcm_d, K["a0"], K["a1"], K["a2"], secdiff))
 
-        radld_p = scratch.take("radld_p", (nc, nl, NGPTLW), dtype=cp.float32)
-        radclrd_p = scratch.take("radclrd_p", (nc, nl, NGPTLW), dtype=cp.float32)
-        radlu_p = scratch.take("radlu_p", (nc, nl, NGPTLW), dtype=cp.float32)
-        radclru_p = scratch.take("radclru_p", (nc, nl, NGPTLW), dtype=cp.float32)
-        iclddn_p = scratch.take("iclddn_p", (nc, nl, NGPTLW), dtype=cp.uint8)
-        radlu_sfc = scratch.take("radlu_sfc", (nc, NGPTLW), dtype=cp.float32)
-        radclru_sfc = scratch.take("radclru_sfc", (nc, NGPTLW), dtype=cp.float32)
-        icldlyr = cp.zeros((nc, nl), dtype=cp.int32)
-        if _march == "inline":
-            # The cloudy-layer flags alone, then the march forming taut,
-            # odcld and efclfrac per (layer, g-point) in the thread.
+        from woof.core import rrtmg_fast
+        if rrtmg_fast.enabled() and _march == "inline" and nl <= rrtmg_fast.LW_FUSED_MAXLAY:
+            # GPUWM_RRTMG_FAST=1 (experimental, opt-in): march and g-point sums
+            # in one kernel, one block per column (kernels/rrtmg_fast_lw.cu).
+            icldlyr = cp.zeros((nc, nl), dtype=cp.int32)
+            totuflux = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totdflux = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totuclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totdclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
             _gpu_kernel("rlw_rtrn_cloudy_layers")(
                 (nc * nl,), (128,), (i32(nc), i32(nl), cldfmc_d, icldlyr))
-            total = nc * NGPTLW
-            _gpu_kernel("rlw_rtrn_march_inline")(
-                ((total + 127) // 128,), (128,),
+            _gpu_kernel("rlw_rtrn_march_accum_fused")(
+                (nc,), (160,),
                 (i32(nc), i32(nl), cldfmc_d, taucmc_d, icldlyr,
                  secdiff, emis_d, planklay, planklev, plankbnd,
                  fracs_d, taug_d, taua_d, K["tau_tbl"], K["exp_tbl"],
                  K["tfn_tbl"], K["bpade"], K["ngb"],
-                 radld_p, radclrd_p, radlu_p, radclru_p, iclddn_p,
-                 radlu_sfc, radclru_sfc))
+                 K["delwave"], WTDIFF,
+                 totuflux, totdflux, totuclfl, totdclfl))
+            if _stage_probe is not None:
+                _stage_probe("march")
+            del (cldfmc_d, taucmc_d, fracs_d, taug_d, taua_d, planklay,
+                 planklev, plankbnd, secdiff, icldlyr)
+        elif _march == "inline" and _accum == "ordered":
+            # The march and the flux sums in one kernel, one block per column,
+            # the radiances in a shared tile (rlw_rtrn_march_accum_ordered):
+            # the same statements in the same order as the slab pair below.
+            icldlyr = cp.zeros((nc, nl), dtype=cp.int32)
+            totuflux = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totdflux = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totuclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totdclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
+            _gpu_kernel("rlw_rtrn_cloudy_layers")(
+                (nc * nl,), (128,), (i32(nc), i32(nl), cldfmc_d, icldlyr))
+            _gpu_kernel("rlw_rtrn_march_accum_ordered")(
+                (nc,), (RLW_ORD_THREADS,),
+                (i32(nc), i32(nl), cldfmc_d, taucmc_d, icldlyr,
+                 secdiff, emis_d, planklay, planklev, plankbnd,
+                 fracs_d, taug_d, taua_d, K["tau_tbl"], K["exp_tbl"],
+                 K["tfn_tbl"], K["bpade"], K["ngb"],
+                 K["ngs"], K["delwave"], WTDIFF,
+                 totuflux, totdflux, totuclfl, totdclfl))
             if _stage_probe is not None:
                 _stage_probe("march")
             del (cldfmc_d, taucmc_d, fracs_d, taug_d, taua_d, planklay,
                  planklev, plankbnd, secdiff, icldlyr)
         else:
-            taut_d = cp.empty((nc, nl, NGPTLW), dtype=cp.float32)
-            total = nc * nl * NGPTLW
-            _gpu_kernel("rlw_taut")(
-                ((total + 127) // 128,), (128,),
-                (i32(nc), i32(nl), taug_d, taua_d, K["ngb"], taut_d))
-            del taug_d, taua_d
-            odcld = cp.empty((nc, nl, NGPTLW), dtype=cp.float32)
-            efclfrac = cp.empty((nc, nl, NGPTLW), dtype=cp.float32)
-            total = nc * nl
-            _gpu_kernel("rlw_rtrn_prol_gpoints")(
-                (total,), (128,),
-                (i32(nc), i32(nl), cldfmc_d, taucmc_d, secdiff, K["ngb"],
-                 odcld, efclfrac, icldlyr))
-            del taucmc_d
-            total = nc * NGPTLW
-            _gpu_kernel("rlw_rtrn_march_coalesced")(
-                ((total + 127) // 128,), (128,),
-                (i32(nc), i32(nl), cldfmc_d, odcld, efclfrac, icldlyr,
-                 secdiff, emis_d, planklay, planklev, plankbnd,
-                 fracs_d, taut_d, K["tau_tbl"], K["exp_tbl"], K["tfn_tbl"],
-                 K["bpade"], K["ngb"],
-                 radld_p, radclrd_p, radlu_p, radclru_p, iclddn_p,
-                 radlu_sfc, radclru_sfc))
-            if _stage_probe is not None:
-                _stage_probe("march")
-            del (cldfmc_d, odcld, efclfrac, fracs_d, taut_d, planklay,
-                 planklev, plankbnd, secdiff, icldlyr)
+            radld_p = scratch.take("radld_p", (nc, nl, NGPTLW), dtype=cp.float32)
+            radclrd_p = scratch.take("radclrd_p", (nc, nl, NGPTLW), dtype=cp.float32)
+            radlu_p = scratch.take("radlu_p", (nc, nl, NGPTLW), dtype=cp.float32)
+            radclru_p = scratch.take("radclru_p", (nc, nl, NGPTLW), dtype=cp.float32)
+            iclddn_p = scratch.take("iclddn_p", (nc, nl, NGPTLW), dtype=cp.uint8)
+            radlu_sfc = scratch.take("radlu_sfc", (nc, NGPTLW), dtype=cp.float32)
+            radclru_sfc = scratch.take("radclru_sfc", (nc, NGPTLW), dtype=cp.float32)
+            icldlyr = cp.zeros((nc, nl), dtype=cp.int32)
+            if _march == "inline":
+                # The cloudy-layer flags alone, then the march forming taut,
+                # odcld and efclfrac per (layer, g-point) in the thread.
+                _gpu_kernel("rlw_rtrn_cloudy_layers")(
+                    (nc * nl,), (128,), (i32(nc), i32(nl), cldfmc_d, icldlyr))
+                total = nc * NGPTLW
+                _gpu_kernel("rlw_rtrn_march_inline")(
+                    ((total + 127) // 128,), (128,),
+                    (i32(nc), i32(nl), cldfmc_d, taucmc_d, icldlyr,
+                     secdiff, emis_d, planklay, planklev, plankbnd,
+                     fracs_d, taug_d, taua_d, K["tau_tbl"], K["exp_tbl"],
+                     K["tfn_tbl"], K["bpade"], K["ngb"],
+                     radld_p, radclrd_p, radlu_p, radclru_p, iclddn_p,
+                     radlu_sfc, radclru_sfc))
+                if _stage_probe is not None:
+                    _stage_probe("march")
+                del (cldfmc_d, taucmc_d, fracs_d, taug_d, taua_d, planklay,
+                     planklev, plankbnd, secdiff, icldlyr)
+            else:
+                taut_d = cp.empty((nc, nl, NGPTLW), dtype=cp.float32)
+                total = nc * nl * NGPTLW
+                _gpu_kernel("rlw_taut")(
+                    ((total + 127) // 128,), (128,),
+                    (i32(nc), i32(nl), taug_d, taua_d, K["ngb"], taut_d))
+                del taug_d, taua_d
+                odcld = cp.empty((nc, nl, NGPTLW), dtype=cp.float32)
+                efclfrac = cp.empty((nc, nl, NGPTLW), dtype=cp.float32)
+                total = nc * nl
+                _gpu_kernel("rlw_rtrn_prol_gpoints")(
+                    (total,), (128,),
+                    (i32(nc), i32(nl), cldfmc_d, taucmc_d, secdiff, K["ngb"],
+                     odcld, efclfrac, icldlyr))
+                del taucmc_d
+                total = nc * NGPTLW
+                _gpu_kernel("rlw_rtrn_march_coalesced")(
+                    ((total + 127) // 128,), (128,),
+                    (i32(nc), i32(nl), cldfmc_d, odcld, efclfrac, icldlyr,
+                     secdiff, emis_d, planklay, planklev, plankbnd,
+                     fracs_d, taut_d, K["tau_tbl"], K["exp_tbl"], K["tfn_tbl"],
+                     K["bpade"], K["ngb"],
+                     radld_p, radclrd_p, radlu_p, radclru_p, iclddn_p,
+                     radlu_sfc, radclru_sfc))
+                if _stage_probe is not None:
+                    _stage_probe("march")
+                del (cldfmc_d, odcld, efclfrac, fracs_d, taut_d, planklay,
+                     planklev, plankbnd, secdiff, icldlyr)
 
-        totuflux = cp.empty((nc, nl + 1), dtype=cp.float32)
-        totdflux = cp.empty((nc, nl + 1), dtype=cp.float32)
-        totuclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
-        totdclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
-        total = nc * (nl + 1)
-        _gpu_kernel("rlw_rtrn_accum_rows")(
-            ((total + 63) // 64,), (64,),
-            (i32(nc), i32(nl), radld_p, radclrd_p, radlu_p, radclru_p,
-             iclddn_p, radlu_sfc, radclru_sfc,
-             K["ngs"], K["delwave"], WTDIFF,
-             totuflux, totdflux, totuclfl, totdclfl))
-        del (radld_p, radclrd_p, radlu_p, radclru_p, iclddn_p,
-             radlu_sfc, radclru_sfc)
+            totuflux = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totdflux = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totuclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
+            totdclfl = cp.empty((nc, nl + 1), dtype=cp.float32)
+            total = nc * (nl + 1)
+            _gpu_kernel("rlw_rtrn_accum_rows")(
+                ((total + 63) // 64,), (64,),
+                (i32(nc), i32(nl), radld_p, radclrd_p, radlu_p, radclru_p,
+                 iclddn_p, radlu_sfc, radclru_sfc,
+                 K["ngs"], K["delwave"], WTDIFF,
+                 totuflux, totdflux, totuclfl, totdclfl))
+            del (radld_p, radclrd_p, radlu_p, radclru_p, iclddn_p,
+                 radlu_sfc, radclru_sfc)
 
         fnet = cp.empty((nc, nl + 1), dtype=cp.float32)
         fnetc = cp.empty((nc, nl + 1), dtype=cp.float32)

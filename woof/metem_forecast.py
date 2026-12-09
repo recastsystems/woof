@@ -173,6 +173,11 @@ def metgrid_soil(case, cfg, *, fractional_seaice):
         if static[name].shape != (12, *case.shape):
             raise ValueError(f'{name} must contain twelve monthly fields on the domain')
     static['TMN'] = deep_soil_temperature_at_terrain(static['SOILTEMP'], static['HGT_M'], static['LANDMASK'])
+    # WRF's adjust_soil_temp_new lapses TSK and the soil temperatures by
+    # the terrain difference only when flag_soilhgt is 1
+    # (share/module_soil_pre.F, "IF ( flag_toposoil .EQ. 1 )"); a met_em
+    # without SOILHGT keeps them as analysed, so neither terrain is passed.
+    adjust = case.attributes.get('FLAG_SOILHGT') == 1 and case.source_orography is not None
     contract, temperature, moisture = metgrid_soil_columns(case)
     fields = dict(case.snapshot.fields)
     fields.update({name:static[name] for name in ('LANDSEA','SKINTEMP','SST','SEAICE','XICE','SNOW','SNOWH') if name in static})
@@ -181,7 +186,8 @@ def metgrid_soil(case, cfg, *, fractional_seaice):
     prepared = preprocess_land_surface_soil(fields, sf_surface_physics=cfg.sf_surface_physics,
         num_soil_layers=soil_layer_count(cfg), soil_type=static['SCT_DOM'],
         deep_soil_temperature=static['TMN'], soil_layer_contract=contract,
-        landmask=static['LANDMASK'], terrain=static['HGT_M'], source_orography=case.source_orography,
+        landmask=static['LANDMASK'], terrain=static['HGT_M'] if adjust else None,
+        source_orography=case.source_orography if adjust else None,
         water_temperature_policy='wrf_compat', fractional_seaice=fractional_seaice,
         seaice_threshold=float(getattr(cfg, 'seaice_threshold', 100.0)))
     return static, replace(case.snapshot, fields=fields), canonical_noah_surface(prepared), contract
@@ -642,6 +648,9 @@ def prepare_metem_run(run, directory, *, run_seconds=None, preprocess_backend=No
                 # every later time reuses that terrain (ht_smooth).
                 case = _smooth_cg_case(exp, case, root_blend)
             controls = metgrid_initialization_controls(case, run, cfg=cfg)
+            if controls.get('flag_soilhgt', True) is False and index == 0:
+                from woof.ingest.metem import SOILHGT_ABSENT_NOTE
+                print(SOILHGT_ABSENT_NOTE.replace('met_em:', f'met_em d{domain.grid_id:02d}:', 1), flush=True)
             lat, lon = grid.latlon_mass()
             if max(np.max(np.abs(lat-case.statics['XLAT_M'])), np.max(np.abs((lon-case.statics['XLONG_M']+180)%360-180))) > .005:
                 raise ValueError(f'{case.path.name}: met_em coordinates disagree with the resolved domain-tree layout')
@@ -653,7 +662,8 @@ def prepare_metem_run(run, directory, *, run_seconds=None, preprocess_backend=No
             # latitudes/longitudes" while holding them.
             result = initialize_real(case.snapshot, cfg, coord, case.terrain,
                 grid={'XLAT_M': lat, 'XLONG_M': lon},
-                source_orography=case.source_orography, p_top=exp.vertical.p_top,
+                source_orography=(None if controls.get('flag_soilhgt', True) is False
+                                  else case.source_orography), p_top=exp.vertical.p_top,
                 preprocess_backend=backend, state_backend='preprocess',
                 boundary_only=index != 0,
                 landmask=case.statics.get('LANDMASK'), **controls)

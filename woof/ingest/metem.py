@@ -54,10 +54,32 @@ _SPECIFIC_STACKS = (
 #: WRF's six flagged metgrid mass categories, including supplied hail.
 _HYDROMETEOR_STACKS = ("QC", "QR", "QI", "QS", "QG", "QH")
 
-#: 2-D fields read under their own names.  ``PSFC`` and ``SOILHGT`` are
-#: essential -- ``initialize_real`` refuses without a source orography
-#: for either pressure policy: moisture integrates on the analyzed surface.
-_REQUIRED_2D = ("PSFC", "SOILHGT", "HGT_M")
+#: 2-D fields read under their own names.  ``PSFC`` anchors the surface
+#: pseudo-level and ``HGT_M`` is the model terrain.  ``SOILHGT`` (the
+#: driving model's terrain) is NOT here: real.exe treats it as optional
+#: (``flag_soilhgt``, module_initialize_real.F:947-957 and :1392-1428) and
+#: so does this reader; see :data:`SOILHGT_ABSENT_NOTE`.
+_REQUIRED_2D = ("PSFC", "HGT_M")
+
+#: Why each required surface field is needed, and how to supply it, for the
+#: refusal a met_em without it gets.
+_REQUIRED_2D_WHY = {
+    "PSFC": ("PSFC (the driving model's surface pressure) anchors the bottom of "
+             "every column, in real.exe as here; include the surface pressure in "
+             "the ungrib input (ERA5: single-level 'surface_pressure', param 134, "
+             "which Vtable.ECMWF names PSFC) and rerun metgrid"),
+    "HGT_M": ("HGT_M is the model terrain geogrid writes into every met_em; rerun "
+              "metgrid from the domain's geo_em file"),
+}
+
+#: The one run-log sentence for a met_em made without the driving model's
+#: terrain.  Printed by the door, kept in the preparation receipt.
+SOILHGT_ABSENT_NOTE = (
+    "met_em: these files carry no SOILHGT (the driving model's terrain; for ERA5 it "
+    "comes from the invariant surface geopotential). As real.exe does without it, "
+    "surface pressure is taken from sea-level pressure (sfcprs) and the skin and "
+    "soil temperatures are not adjusted for the height difference between the "
+    "driving model's terrain and the WRF terrain.")
 
 #: 2-D fields carried through when present and named when absent only in
 #: the receipt, never as a refusal: ArWen's real initialization does not
@@ -302,8 +324,9 @@ class MetgridCase:
     #: geogrid HGT_M -- the TARGET terrain the model runs on.
     terrain: np.ndarray
     #: met_em SOILHGT -- the SOURCE analysis terrain that the sfcprs2
-    #: surface-pressure adjustment corrects from.
-    source_orography: np.ndarray
+    #: surface-pressure adjustment corrects from.  ``None`` when the file
+    #: carries no SOILHGT (real.exe's flag_soilhgt = 0).
+    source_orography: np.ndarray | None
     geometry: Mapping[str, object]
     landuse: Mapping[str, object]
     statics: Mapping[str, np.ndarray]
@@ -442,11 +465,14 @@ def _read_met_em_dataset(path, domain, valid_time, dataset):
 
     two_d: dict[str, np.ndarray] = {}
     for name in _REQUIRED_2D:
-        two_d[name] = _read(
-            dataset, name, want=mass2,
-            why=("PSFC anchors the surface pseudo-level; SOILHGT is the "
-                 "source orography the sfcprs2 adjustment corrects from; "
-                 "HGT_M is the model terrain"))
+        two_d[name] = _read(dataset, name, want=mass2, why=_REQUIRED_2D_WHY[name])
+    flag_soilhgt = _field_flag(dataset, "SOILHGT")
+    if flag_soilhgt == 1 and "SOILHGT" not in dataset.variables:
+        raise MetgridRefusal(f"{path.name}: FLAG_SOILHGT=1 but SOILHGT is absent")
+    if "SOILHGT" in dataset.variables:
+        two_d["SOILHGT"] = _read(
+            dataset, "SOILHGT", want=mass2,
+            why="SOILHGT is the source orography the sfcprs2/sfcprs3 adjustment corrects from")
 
     # ---- the surface pseudo-level, proven rather than assumed ---------
     difference = np.abs(stacks["PRES"][0] - two_d["PSFC"])
@@ -491,15 +517,28 @@ def _read_met_em_dataset(path, domain, valid_time, dataset):
         fields["PMSL"] = _read(dataset, "PMSL", want=mass2,
             why="FLAG_SLP=1 declares sea-level pressure for sfcprs3")
         field_map["PMSL"] = "PMSL"
-    field_map["SOILHGT"] = "source_orography"
+    if (flag_soilhgt != 1 and _field_flag(dataset, "TAVGSFC") == 1
+            and "TAVGSFC" in dataset.variables):
+        # real.exe's sfcprs takes its "easy way" from the time-averaged
+        # surface temperature when metgrid supplied one (we_have_tavgsfc,
+        # module_initialize_real.F:589-592, :1413-1420).  Only the route
+        # without SOILHGT reads it.
+        fields["TAVGSFC"] = _read(dataset, "TAVGSFC", want=mass2,
+            why="FLAG_TAVGSFC=1 declares the mean surface temperature sfcprs uses")
+        field_map["TAVGSFC"] = "TAVGSFC (sfcprs ez_method)"
+    if "SOILHGT" in two_d:
+        field_map["SOILHGT"] = "source_orography"
     field_map["HGT_M"] = "terrain (initialize_real positional)"
 
     notes: list[str] = []
     if "RH" in stacks and _unit_transform(dataset.variables["RH"], "RH") != (1.0, 0.0):
         rh_units = str(dataset.variables["RH"].attributes.get("units", ""))
         notes.append(f"RH units {rh_units!r} converted to percent by the Rust reader")
-    ght_gap = float(np.abs(stacks["GHT"][surface_level]
-                           - two_d["SOILHGT"]).max())
+    ght_gap = (float(np.abs(stacks["GHT"][surface_level]
+                            - two_d["SOILHGT"]).max())
+               if "SOILHGT" in two_d else 0.0)
+    if "SOILHGT" not in two_d or flag_soilhgt == 0:
+        notes.append(SOILHGT_ABSENT_NOTE)
     if ght_gap > 1.0:
         notes.append(
             f"GHT level {surface_level} differs from SOILHGT by up to "
@@ -606,7 +645,8 @@ def _read_met_em_dataset(path, domain, valid_time, dataset):
             statics[name] = _read(dataset, name, want=(shape[1], ny, nx), why="category fields share the declared C grid")
             field_map[name] = f"static {name}"
     statics["HGT_M"] = two_d["HGT_M"]
-    statics["SOILHGT"] = two_d["SOILHGT"]
+    if "SOILHGT" in two_d:
+        statics["SOILHGT"] = two_d["SOILHGT"]
 
     soil = _read_soil(dataset, mass2, field_map)
 
@@ -642,8 +682,8 @@ def _read_met_em_dataset(path, domain, valid_time, dataset):
     return MetgridCase(
         path=path, domain=domain, valid_time=valid_time, snapshot=snapshot,
         terrain=np.ascontiguousarray(two_d["HGT_M"], dtype=np.float64),
-        source_orography=np.ascontiguousarray(
-            two_d["SOILHGT"], dtype=np.float64),
+        source_orography=(np.ascontiguousarray(two_d["SOILHGT"], dtype=np.float64)
+                          if "SOILHGT" in two_d else None),
         geometry=MappingProxyType(geometry),
         landuse=MappingProxyType(landuse),
         statics=MappingProxyType(statics),

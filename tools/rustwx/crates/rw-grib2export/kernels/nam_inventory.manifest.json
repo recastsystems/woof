@@ -1,0 +1,39 @@
+{
+  "artifact": {
+    "architecture": "compute_60 PTX",
+    "bytes": 1124983,
+    "file": "nam_inventory.ptx",
+    "generator": "NVIDIA NVRTC 12.0",
+    "sha256": "04fb449658a035456503c68988c4f0be742e5828616f7d26a756c063ac7dc5e9"
+  },
+  "kernel_set": "nam_inventory",
+  "kernels": [
+    "nam_inventory_v1"
+  ],
+  "options": [
+    "--ftz=false",
+    "--prec-sqrt=true",
+    "--prec-div=true",
+    "--fmad=false",
+    "--std=c++17",
+    "--gpu-architecture=compute_60"
+  ],
+  "sources": [
+    {
+      "file": "nam_inventory.cu",
+      "sha256": "40b68d882fc6081c4b0ec8b498f2b22d07412a046a1603df36d323bef0c9268d"
+    },
+    {
+      "file": "rrfs_upp.cu",
+      "sha256": "65cf4ffe285a90129767363cd75fa91b64111821b69a0183fdff043197bff10f"
+    },
+    {
+      "file": "woof_math.cuh",
+      "sha256": "9baf385ffe543a28d34b252092a28eef45ac029b21b3805a38f3af256bb4fc55"
+    },
+    {
+      "file": "severe_c.cu",
+      "sha256": "2a851c9f0ca5693d943ca3adcc3380eeee0b3a71b4d6a5b0631d38415cc2fc60"
+    }
+  ]
+}

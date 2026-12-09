@@ -1901,6 +1901,7 @@ def interpolate_hrrr_to_lambert(
     from woof.ingest.horiz import (
         _coastal_surface_match, _masked_chain_for_backend,
         _WPS_FULL_CHAIN, _WPS_SNOW_CHAIN,
+        INLAND_WATER_SOURCE_REACH_M, inland_water_targets,
     )
 
     stencil_native, stencil_workers = _stencil_engine(
@@ -1927,6 +1928,12 @@ def interpolate_hrrr_to_lambert(
     out: dict[str, object] = {}
     coastal_repairs: dict[str, dict[str, int]] = {}
     operators: dict[str, str] = {}
+    # The 2 m air of inland water HRRR does not resolve is the air HRRR has
+    # over that place, not the nearest HRRR water's, which is another
+    # basin's (woof.ingest.horiz.inland_air_reach).  None: no inland water.
+    inland = inland_water_targets(target_land)
+    air_reach = ((inland, INLAND_WATER_SOURCE_REACH_M / HRRR_GRID_SPACING_M)
+                 if np.any(inland) else None)
     for name in (
             "PRES", "HGT", "TT",
             "SPFH", "PSFC", "SOILHGT", "SKINTEMP", "SNOW", "SNOWH",
@@ -1946,7 +1953,8 @@ def interpolate_hrrr_to_lambert(
                 donor_y, donor_x, fraction_y, fraction_x, engine=engine,
                 native=stencil_native, workers=stencil_workers,
                 method="parabolic", chain=chain, land_only=snow,
-                closed_edges=sum(_EDGE_BITS[edge] for edge in _native_edges_of(snapshot)))
+                closed_edges=sum(_EDGE_BITS[edge] for edge in _native_edges_of(snapshot)),
+                reach=air_reach if name in {"T2", "Q2"} else None)
             operators[name] = "parabolic;coastal-matching:" + "+".join(chain)
     _zero_snow_undershoot(out, source, xp, target_name=target_name,
                           valid_time=snapshot.valid_time)

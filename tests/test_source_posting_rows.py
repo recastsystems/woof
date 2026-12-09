@@ -135,7 +135,12 @@ def test_the_shapes_are_the_design_s():
         "gem-rdps", "gem-hrdps",
         # The native hybrid products post lead by lead like their
         # pressure-level siblings.
-        "hrrr-native", "rap-native"}
+        "hrrr-native", "rap-native",
+        # HRRR Alaska (3.0.10) posts lead by lead like HRRR CONUS.
+        "hrrr-ak",
+        # REFS on the Alaska, Hawaii and Puerto Rico domains posts lead by
+        # lead like its CONUS member route.
+        "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr"}
 
 
 def test_a_ready_check_that_asks_for_an_index_names_one_on_every_file():

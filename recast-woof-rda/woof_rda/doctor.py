@@ -1,0 +1,199 @@
+"""Environment, GPU VRAM, config lock, and runtime health diagnostics (`woof-rda doctor`)."""
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from . import __version__
+from .config import load_and_validate_config, load_config_lock_table, verify_config_sha256
+from .configs import CONFIGS_DIR
+from .errors import InsufficientVramError, MissingDataError, RefusedInputError
+
+
+def query_nvidia_gpus() -> List[Dict[str, Any]]:
+    """Query local NVIDIA GPUs via nvidia-smi (returns [] if unavailable)."""
+    if shutil.which("nvidia-smi") is None:
+        return []
+    try:
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=index,name,memory.total,memory.free,compute_cap",
+                "--format=csv,noheader,nounits",
+            ],
+            text=True,
+            timeout=5.0,
+        )
+    except Exception:
+        return []
+    gpus: List[Dict[str, Any]] = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 5:
+            try:
+                gpus.append(
+                    {
+                        "index": int(parts[0]),
+                        "name": parts[1],
+                        "total_gib": round(float(parts[2]) / 1024.0, 2),
+                        "free_gib": round(float(parts[3]) / 1024.0, 2),
+                        "compute_cap": parts[4],
+                    }
+                )
+            except ValueError:
+                continue
+    return gpus
+
+
+def _check_module(name: str) -> Dict[str, Any]:
+    try:
+        mod = importlib.import_module(name)
+        return {"available": True, "version": getattr(mod, "__version__", "unknown")}
+    except Exception as exc:
+        return {"available": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def run_doctor(
+    *,
+    engine: Optional[str] = None,
+    gpu_id: Optional[int] = None,
+    strict: bool = False,
+) -> Dict[str, Any]:
+    """Run comprehensive standalone health check of WOOF-RDA installation and hardware."""
+    locks = load_config_lock_table()
+    config_checks: Dict[str, Any] = {}
+    all_configs_ok = True
+    for fname in sorted(locks.keys()):
+        p = CONFIGS_DIR / fname
+        try:
+            sha = verify_config_sha256(p, strict_builtin=True)
+            eng_guess = "4dvar" if fname.startswith("4dvar") else "fast"
+            src_guess = "rrfs" if "rrfs" in fname else "hrrr"
+            load_and_validate_config(eng_guess, background=src_guess, config_arg=p, verify_lock=True)
+            config_checks[fname] = {"ok": True, "sha256": sha}
+        except Exception as exc:
+            all_configs_ok = False
+            config_checks[fname] = {"ok": False, "error": str(exc)}
+
+    deps = {
+        pkg: _check_module(pkg)
+        for pkg in ("numpy", "scipy", "netCDF4", "yaml", "PIL", "requests", "cupy", "woof", "woof.hex")
+    }
+    gpus = query_nvidia_gpus()
+
+    fp32_env = {
+        k: os.environ.get(k)
+        for k in (
+            "WOOF_SATMEDMF_FAST_FLOAT",
+            "WOOF_SATMEDMF_SCALAR_PROMOTE",
+            "WOOF_SAS_FAST_FLOAT",
+            "WOOF_HEX_NUMERICS",
+        )
+    }
+
+    sku_assessment: Dict[str, Any] = {}
+    if gpus:
+        if gpu_id is not None:
+            target = next((g for g in gpus if g["index"] == gpu_id), None)
+        else:
+            target = gpus[0]
+        if target is not None:
+            sku_assessment = {
+                "selected_gpu": target,
+                "gpu_missing": False,
+                "fourdvar_96gb_ready": target["free_gib"] >= 80.0,
+                "fast_32gb_ready": target["free_gib"] >= 28.6,
+                "low_fp64_blackwell_guard_needed": target["compute_cap"] in ("10.3", "12.0"),
+            }
+        else:
+            sku_assessment = {
+                "selected_gpu": None,
+                "gpu_missing": True,
+                "requested_gpu_id": gpu_id,
+                "fourdvar_96gb_ready": False,
+                "fast_32gb_ready": False,
+            }
+
+    warnings: List[str] = []
+    if not deps["cupy"]["available"]:
+        warnings.append("cupy not installed (CPU-only mode; GPU 4D-Var execution requires CUDA + cupy)")
+    if not deps["woof.hex"]["available"]:
+        warnings.append("woof.hex (WOOF-HEX-A, in recast-woof) does not import in this Python environment")
+    if not gpus:
+        warnings.append("no NVIDIA GPU detected via nvidia-smi")
+
+    report = {
+        "package": "woof-rda",
+        "version": __version__,
+        "standalone_zero_external_da_framework": True,
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "configs_locked_ok": all_configs_ok,
+        "configs": config_checks,
+        "dependencies": deps,
+        "gpus": gpus,
+        "sku_assessment": sku_assessment,
+        "fp32_env": fp32_env,
+        "warnings": warnings,
+        "ok": all_configs_ok,
+    }
+
+    if strict:
+        if not all_configs_ok:
+            raise RefusedInputError("DOCTOR STRICT FAILED: frozen config SHA-256 lock verification failed")
+        if sku_assessment.get("gpu_missing"):
+            raise RefusedInputError(f"REQUESTED GPU NOT FOUND: --gpu {gpu_id} not present in nvidia-smi")
+        if engine == "4dvar":
+            if not gpus or not sku_assessment.get("fourdvar_96gb_ready"):
+                free_g = (sku_assessment.get("selected_gpu") or {}).get("free_gib", 0.0)
+                raise InsufficientVramError(
+                    f"INSUFFICIENT GPU VRAM for the 4dvar engine: need >= 80.0 GiB free, found {free_g:.2f} GiB"
+                )
+        elif engine == "fast":
+            if not gpus or not sku_assessment.get("fast_32gb_ready"):
+                free_g = (sku_assessment.get("selected_gpu") or {}).get("free_gib", 0.0)
+                raise InsufficientVramError(
+                    f"INSUFFICIENT GPU VRAM for the fast engine: need >= 28.6 GiB free, found {free_g:.2f} GiB"
+                )
+        if engine in ("4dvar", "fast"):
+            for req_dep in ("cupy", "woof.hex"):
+                if not deps[req_dep]["available"]:
+                    raise MissingDataError(f"MISSING RUNTIME DEPENDENCY for {engine}: {req_dep}")
+
+    return report
+
+
+def format_doctor_report(report: Dict[str, Any], as_json: bool = False) -> str:
+    if as_json:
+        return json.dumps(report, indent=2)
+    lines = [
+        f"WOOF-RDA v{report['version']} Doctor ({report['python']} on {report['platform']})",
+        f"  Frozen Config SHA-256 Locks : {'PASS' if report['configs_locked_ok'] else 'FAIL'}",
+    ]
+    for fn, info in report["configs"].items():
+        status = f"OK ({info['sha256'][:12]}...)" if info["ok"] else f"FAIL ({info['error']})"
+        lines.append(f"    - {fn}: {status}")
+    lines.append("  Core Dependencies:")
+    for pkg, info in report["dependencies"].items():
+        st = f"OK ({info['version']})" if info["available"] else "MISSING"
+        lines.append(f"    - {pkg}: {st}")
+    if report["gpus"]:
+        lines.append(f"  NVIDIA GPUs ({len(report['gpus'])}):")
+        for g in report["gpus"]:
+            lines.append(
+                f"    - GPU {g['index']}: {g['name']} | {g['free_gib']}/{g['total_gib']} GiB free | sm_{g['compute_cap'].replace('.', '')}"
+            )
+    else:
+        lines.append("  NVIDIA GPUs: none detected (CPU mode)")
+    if report["warnings"]:
+        lines.append("  Notes:")
+        for w in report["warnings"]:
+            lines.append(f"    * {w}")
+    return "\n".join(lines)

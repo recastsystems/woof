@@ -19,9 +19,12 @@ def test_ranked_plan_acoustic_ceiling_and_forcing():
     from woof.core.adaptive_clock import acoustic_step_ceiling
     # The 9-cell relaxation frame is masked on a seam and no longer paid;
     # at spec_zone=1 the slab halo is the padded dependency radius plus the
-    # one specified-zone cell a seam still writes.
-    assert halo == harness.halo_radius(replace(cfg,
-        time_step_sound=acoustic_step_ceiling(cfg))) + 1
+    # one specified-zone cell a seam still writes.  The ranks exchange
+    # between RK stages, so the radius is one stage's; without that
+    # exchange it is the whole step's.
+    padded = replace(cfg, time_step_sound=acoustic_step_ceiling(cfg))
+    assert halo == harness.stage_halo_radius(padded) + 1
+    assert streaming.ranked_halo(cfg, stage_exchange=False) == harness.halo_radius(padded) + 1
     specs = streaming.ranked_specs(cfg, options, halo=halo)
     assert [(s.i0, s.i1, s.j0, s.j1) for s in specs] == [
         (0, 898, 0, 1057), (898, 1797, 0, 1057)]
@@ -63,16 +66,18 @@ def test_runtime_transport_choice(matrix, expected):
 
 def test_live_config_refuses_structure_and_short_halo():
     cfg = harness.make_config(80, 64, 8)
-    run = RankedRun.__new__(RankedRun)
-    run.cfg = cfg
-    run.halo = harness.halo_radius(cfg)
-    run.sub_cfgs = [harness.tile_config(cfg, 56, 64)]*2
-    with pytest.raises(RankedRunError, match="stale setup"):
-        run._set_live_config(replace(cfg, dx=cfg.dx*2))
-    with pytest.raises(RankedRunError, match="live time_step_sound"):
-        run._set_live_config(replace(cfg, time_step_sound=cfg.time_step_sound+100))
-    run._set_live_config(replace(cfg, dt=cfg.dt/2))
-    assert all(rank.dt == cfg.dt/2 for rank in run.sub_cfgs)
+    for stage, radius in ((None, harness.halo_radius), (object(), harness.stage_halo_radius)):
+        run = RankedRun.__new__(RankedRun)
+        run.cfg = cfg
+        run._stage = stage      # no stage seam: the whole-step radius; with one: a stage's
+        run.halo = radius(cfg)
+        run.sub_cfgs = [harness.tile_config(cfg, 56, 64)]*2
+        with pytest.raises(RankedRunError, match="stale setup"):
+            run._set_live_config(replace(cfg, dx=cfg.dx*2))
+        with pytest.raises(RankedRunError, match="live time_step_sound"):
+            run._set_live_config(replace(cfg, time_step_sound=cfg.time_step_sound+2))
+        run._set_live_config(replace(cfg, dt=cfg.dt/2))
+        assert all(rank.dt == cfg.dt/2 for rank in run.sub_cfgs)
 
 
 @pytest.mark.parametrize("carrier", ["elapsed_seconds", "call_counts", "microphysics_updates"])
@@ -126,19 +131,22 @@ def test_nested_ranked_halo_pays_the_seam_fiction():
     cfg = replace(multigpu.forced_config(160, 120, 8), specified=False,
                   nested=True, relax_zone=4, spec_zone=1)
     from woof.core.adaptive_clock import acoustic_step_ceiling
-    bare = harness.halo_radius(replace(cfg, time_step_sound=acoustic_step_ceiling(cfg)))
-    assert streaming.ranked_halo(cfg) == bare + 1
-    assert streaming.ranked_halo(replace(cfg, spec_zone=3)) == bare + 3
-    # Neither nested nor specified: no seam writes anything, nothing is paid.
-    assert streaming.ranked_halo(replace(cfg, nested=False)) == bare
-    specs = streaming.ranked_specs(cfg, DeviceOptions(count=2, ids=(0, 0)),
-                                   halo=streaming.ranked_halo(cfg))
-    with pytest.raises(multigpu.MultiGPUError, match="nested forcing is not wired"):
-        multigpu.validate_forced_plan(cfg, specs, streaming.ranked_halo(cfg), None)
-    multigpu.validate_forced_plan(cfg, specs, streaming.ranked_halo(cfg), None,
-                                  nest_forcing=True)
-    with pytest.raises(multigpu.MultiGPUError, match="nested decomposition radius"):
-        multigpu.validate_forced_plan(cfg, specs, 2, None, nest_forcing=True)
+    padded = replace(cfg, time_step_sound=acoustic_step_ceiling(cfg))
+    for stage, bare in ((True, harness.stage_halo_radius(padded)),
+                        (False, harness.halo_radius(padded))):
+        assert streaming.ranked_halo(cfg, stage_exchange=stage) == bare + 1
+        assert streaming.ranked_halo(replace(cfg, spec_zone=3), stage_exchange=stage) == bare + 3
+        # Neither nested nor specified: no seam writes anything, nothing is paid.
+        assert streaming.ranked_halo(replace(cfg, nested=False), stage_exchange=stage) == bare
+        halo = streaming.ranked_halo(cfg, stage_exchange=stage)
+        specs = streaming.ranked_specs(cfg, DeviceOptions(count=2, ids=(0, 0)), halo=halo)
+        with pytest.raises(multigpu.MultiGPUError, match="nested forcing is not wired"):
+            multigpu.validate_forced_plan(cfg, specs, halo, None, stage_exchange=stage)
+        multigpu.validate_forced_plan(cfg, specs, halo, None, nest_forcing=True,
+                                      stage_exchange=stage)
+        with pytest.raises(multigpu.MultiGPUError, match="nested decomposition radius"):
+            multigpu.validate_forced_plan(cfg, specs, 2, None, nest_forcing=True,
+                                          stage_exchange=stage)
 
 
 def test_store_frame_downloads_exactly_what_fields_reads():
@@ -154,11 +162,14 @@ def test_store_frame_downloads_exactly_what_fields_reads():
     source = inspect.getsource(StoreFrame.fields)
     read = set(re.findall(r'store\["([^"]+)"\]', source))
     declared = {key for keys in StoreFrame._DERIVED_INPUTS.values() for key in keys}
+    declared.add("scratch/wrf_history_t")
     assert read == declared, (read, declared)
     # THM is the USE_THETA_M=0 record, derived as T is (2.9.1).
     # OCEAN_SST/OCEAN_SST_CHANGE are the coupled ocean's masked history rows (2.9.4).
+    # The lake columns' seven history rows are lake_history_fields over the lake carriers (3.0.14 fold).
+    from woof.core.lake import LAKE_HISTORY
     assert set(StoreFrame._DERIVED_INPUTS) == {"T", "THM", "P", "PSFC", "FS_GEN_IDMAX",
-                                               "OCEAN_SST", "OCEAN_SST_CHANGE"}
+                                               "OCEAN_SST", "OCEAN_SST_CHANGE", *LAKE_HISTORY}
 
 
 def test_deferred_frame_waits_then_assembles_once():
@@ -176,6 +187,38 @@ def test_deferred_frame_waits_then_assembles_once():
     assert order == ["wait", "fields"]
     with pytest.raises(RuntimeError, match="assembled once"):
         deferred.materialize()
+
+
+@pytest.mark.parametrize("direct", [False, True])
+def test_ranked_root_frame_downloads_solve_end_temperature(direct):
+    from tilestream.output import DeferredStoreFrame, SOURCE_CARRIER, SOURCE_DERIVED, StoreFrame
+
+    frame = StoreFrame.__new__(StoreFrame)
+    source = SOURCE_CARRIER if direct else SOURCE_DERIVED
+    frame.plan = SimpleNamespace(order=("T",), source={"T": source},
+                                 shape={"T": (1, 2, 3)}, dtype={"T": np.float32})
+    snapshot = np.arange(6, dtype=np.float32).reshape(1, 2, 3)
+    frame._store = {"scratch/wrf_history_t": snapshot}
+    assert frame.store_keys(temperature_snapshot=True) == ("scratch/wrf_history_t",)
+    result = DeferredStoreFrame(frame, lambda: None, temperature_snapshot=True).materialize()
+    assert result["T"] is snapshot
+
+
+def test_newborn_radiation_flag_is_independent_of_step_cadence():
+    from woof.core.physics_step_control import PhysicsStepControl
+
+    driver = SimpleNamespace(radiation_due_override=None, force_radiation_next_step=True)
+    # The canonical state can share the rank-zero driver.
+    rank = SimpleNamespace(physics=driver)
+    control = PhysicsStepControl.from_driver(driver)
+    driver.force_radiation_next_step = False
+    control.apply(rank)
+    assert driver.force_radiation_next_step
+    assert driver.radiation_due_override is None
+    # The physics call consumes the one-shot flag.
+    driver.force_radiation_next_step = False
+    PhysicsStepControl.from_driver(driver).apply(rank)
+    assert not driver.force_radiation_next_step
 
 
 def test_host_frame_composition_order_is_one_rule():

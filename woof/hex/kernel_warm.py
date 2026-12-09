@@ -15,6 +15,7 @@ import concurrent.futures
 from contextlib import contextmanager, ExitStack
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -169,6 +170,56 @@ def _expanded_headers(operand, macros):
     return names
 
 
+def _parent_includes_bound():
+    """Headers in a bound tree's parent directory are keyed by their bytes unless the user sets
+    WOOF_HEX_WARM_PARENT_INCLUDES=0 (the 0.7.5 behaviour: such a request compiles every run)."""
+    from . import turbo_controls as _tc
+    return _tc._flag_explicit("WOOF_HEX_WARM_PARENT_INCLUDES") is not False
+
+
+def _parent_closure(found, bounded_paths, macros):
+    """``(path, "file:<sha256>")`` for a header found in a bound tree's parent directory and for every
+    header it names that the compiler would read outside the bound trees.
+
+    THE BREAKAGE THIS ENDS (0.7.6 walk, fresh-regional-7, 8 Dec 2026): the engine compiles TEMPO with
+    ``-I kernels/tempo`` and ``tempo_common.cuh`` includes ``"../glibc_flt64.cuh"``.  Until 0.7.6 that
+    request was refused a key unless the fast-mode switch was set, so every regional forecast warned five
+    times and compiled the TEMPO modules again.  The key now carries the bytes of each such file and of the
+    headers it reads beside itself; one that reaches beyond a bound tree's parent still compiles, as before.
+    """
+    macros = {name: set(values) for name, values in macros.items()}
+    rows, pending, seen = [], [found], set()
+    while pending:
+        file = pending.pop()
+        if file in seen:
+            continue
+        seen.add(file)
+        content = file.read_bytes()
+        rows.append((str(file), "file:" + hashlib.sha256(content).hexdigest()))
+        definitions, includes = _include_metadata(content.decode("utf-8", "replace"))
+        for name, values in definitions.items():
+            macros.setdefault(name, set()).update(values)
+        for operand in includes:
+            quoted = operand.startswith('"') or not operand.startswith("<")
+            for name in _expanded_headers(operand, macros):
+                include = Path(name)
+                local = include if include.is_absolute() else file.parent / include
+                if not (include.is_absolute() or ".." in include.parts or (quoted and local.is_file())):
+                    continue  # an angle include, or one the compiler finds through the bound -I trees
+                target = local.resolve()
+                if any(target.is_relative_to(base) for base in bounded_paths):
+                    continue
+                if target.is_file() and any(target.is_relative_to(base.parent) for base in bounded_paths):
+                    pending.append(target)
+                    continue
+                raise ValueError("computed include escapes the bound header trees")
+    return sorted(rows)
+
+
+#: Bypass reasons already noted in this process: one debug-log line each, whatever the number of stores.
+_NOTED_BYPASSES = set()
+
+
 def box_roots(primary):
     """Read-only stores a run reads after its own: the box's default store and an image-baked one.
 
@@ -178,8 +229,8 @@ def box_roots(primary):
     checks the entry's own digest and request key, so another store can only serve the identical request;
     this run still writes only to its own store.
     """
-    base = os.environ.get("XDG_CACHE_HOME")
-    roots = [(Path(base).expanduser() if base else Path.home() / ".cache") / "woof hex" / "prep" / "kernel-packs"]
+    from .assets import user_cache_home
+    roots = [user_cache_home() / "prep" / "kernel-packs"]
     declared = os.environ.get(SYSTEM_ENVIRONMENT)
     roots += [Path(part).expanduser() for part in (declared.split(os.pathsep) if declared is not None
                                                    else [SYSTEM_DEFAULT]) if part]
@@ -365,15 +416,15 @@ class Store:
                 if include.is_absolute() or ".." in include.parts:
                     target = (Path(parent) / include).resolve()
                     if not any(target.is_relative_to(base) for base in bounded_paths):
-                        from . import turbo_controls as _tc
                         found = target if target.is_file() else next(
                             ((base / include).resolve() for base in bounded_paths if (base / include).resolve().is_file()),
                             None,
                         )
-                        if (_tc.warm_parent_includes_enabled()
-                                and found is not None
+                        if (found is not None and _parent_includes_bound()
                                 and any(found.is_relative_to(base.parent) for base in bounded_paths)):
-                            result.append((f"parent:{found}", hashlib.sha256(found.read_bytes()).hexdigest()))
+                            for row in _parent_closure(found, bounded_paths, macros):
+                                if row not in result:
+                                    result.append(row)
                         else:
                             raise ValueError("computed include escapes the bound header trees")
                 else:
@@ -581,10 +632,15 @@ class Store:
             reason = str(error) or type(error).__name__
             with self.lock:
                 self.counts["bypasses"] += 1
-                warn = reason not in self.warned_bypasses
                 self.warned_bypasses.add(reason)
-            if warn:
-                warnings.warn(f"hex warm artifact bypass: {reason}; ordinary compilation retained")
+            with _LOCK:
+                note = reason not in _NOTED_BYPASSES
+                _NOTED_BYPASSES.add(reason)
+            if note:
+                # A bypass changes no result (the module compiles as it would with no store); the count is in
+                # the store's receipt.  One debug-log line per process, not a UserWarning from every store.
+                logging.getLogger(__name__).debug(
+                    "hex warm artifact bypass: %s; ordinary compilation retained", reason)
             return function()
         value = self.get(key)
         if value is not None and not (route == "compiler-banner" and value == ""):
@@ -634,8 +690,8 @@ def cache_root():
         declared = os.environ.get(name)
         if declared:
             return Path(declared).expanduser()
-    base = os.environ.get("XDG_CACHE_HOME")
-    return (Path(base).expanduser() if base else Path.home() / ".cache") / "woof hex/prep"
+    from .assets import user_cache_home
+    return user_cache_home() / "prep"
 
 
 def _root():

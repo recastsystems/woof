@@ -499,6 +499,25 @@ def launch_pd_renorm_apply(q0, mu_old, fxl, fxc, fyl, fyc, fzl, fzc,
           tend, np.int32(nz), np.int32(ny), np.int32(nx),
           np.int32(has_msf), np.int32(open_x), np.int32(open_y))
     from woof.wrf_exact import ADVECTION_ENABLED
+    from woof.core import dycore_fast, launch_observer
+    # GPUWM_DYCORE_FAST_ADVECTION=1 (opt-in): the same words in two passes,
+    # each cell's scale formed once into the planned pd_scale field.  Opt-in
+    # because that field is one more domain-sized buffer in the memory plan
+    # (preflight prices it only with the switch on).  The regional adjoint
+    # differentiates pd_renorm_apply by name and has no handler for the
+    # pair, so a recorded window keeps the one-pass kernel.
+    if (not ADVECTION_ENABLED and launch_observer.OBSERVER is None
+            and hasattr(coord, "scratch") and dycore_fast.advection_enabled()):
+        sc = coord.scratch((nz, ny, nx), "pd_scale")
+        block = (32, 8, 1)
+        grid2 = ((nx + 31) // 32, (ny + 7) // 8, nz)
+        get_kernel("pd_advection", "pd_scale_field")(grid2, block, args[:15] + (sc,) + args[16:])
+        get_kernel("pd_advection", "pd_renorm_apply_scaled")(
+            grid2, block,
+            (sc, fxl, fxc, fyl, fyc, fzl, fzc, args[10], msft,
+             args[12], args[13], tend, np.int32(nz), np.int32(ny), np.int32(nx),
+             np.int32(has_msf), np.int32(open_x), np.int32(open_y)))
+        return
     if ADVECTION_ENABLED:
         args += (coord.mub2d, coord.mup0)
     kern(grid, (_TPB, 1, 1), args)
@@ -877,6 +896,105 @@ def _advance_species_wrf(state: DomainState, cfg: RunConfig, name: str, q, q0,
                             mu_row, dt_eff, clamp=False)
 
 
+def _fast_scalar_stage(state, cfg, name, q, q0, ru, rv, ww, mu0, mu, dt_eff, *,
+                       final, implicit, held, recompute, boundary, export,
+                       physics_tendencies, fixed_tendencies) -> bool:
+    """GPUWM_DYCORE_FAST_ADVECTION=1's fused RK stage 1-2 update of one species.
+
+    Experimental and opt-in (woof/core/dycore_fast.py): ``flux_div_scalar_shfl``
+    in its update mode writes ``q`` from ``q0``, the flux divergence of ``q``
+    and the species' physics and fixed tendencies, with no tendency array.
+    Only for a species on a specified-boundary domain at fifth order that
+    carries no lateral tendency of its own, outside the final stage (whose
+    update clamps), without IEVA, and not qv (its advective forcing may be
+    exported).  Returns False, having done nothing, everywhere else.
+    """
+    from woof.core.advection import VERTICAL_ADV_ORDERS
+    nz, ny, nx = q.shape
+    if (final or implicit is not None or name == "qv" or held is not None
+            or recompute or cfg.nested or not boundary or export
+            or scalar_horizontal_order(cfg) != 5
+            # launch_flux_div_scalar's own guard for the shuffle kernel: a
+            # domain narrower than the fifth-order stencil, or a vertical
+            # order the kernel has no ladder for, keeps the ordinary route.
+            or vertical_orders(cfg)[0] not in VERTICAL_ADV_ORDERS
+            or nx < FIFTH_ORDER_STENCIL_AXIS or ny < FIFTH_ORDER_STENCIL_AXIS):
+        return False
+    from woof.core import dycore_fast
+    if not dycore_fast.advection_enabled():
+        return False
+    from woof.core.advection import launch_flux_div_scalar_shfl
+    # The stage's shared tendency slot: this species has no tendency array,
+    # and every other consumer writes it before reading it.
+    out = state.scratch((nz, ny, nx), "moist_rq_t")
+    launch_flux_div_scalar_shfl(
+        q, ru, rv, ww, out, state, cfg.dx, cfg.dy, msf=state.msft,
+        has_msf=state.has_msf, vorder=vertical_orders(cfg)[0], mode=1, q_base=q0,
+        phys=(physics_tendencies.scalar_for(name) if physics_tendencies is not None else None),
+        fix=(fixed_tendencies.get(name) if fixed_tendencies is not None else None),
+        mu0=mu0, mu=mu, dt_eff=dt_eff)
+    q[...] = out
+    return True
+
+
+def _fast_pd_stage(state, cfg, name, q, q0_eff, ru, rv, ww, mu0, mu, dt_eff, bufs, *,
+                   implicit, boundary_x, boundary_y, boundary_forced) -> bool:
+    """GPUWM_DYCORE_FAST_ADVECTION=1's last-stage positive-definite update of one species.
+
+    Experimental and opt-in (woof/core/dycore_fast.py): ``pd_fluxes_fast``
+    (then the ordinary semi-Lagrangian vertical correction at
+    ``v_sca_adv_order = 5``), ``pd_scale_phlow_2d`` and ``pd_apply_divlow_2d``
+    write ``q`` from ``q0_eff`` (sources already folded) with the spec-zone
+    ring excluded and the update's clamp, as the ordinary flux, renorm, ring
+    and update launches do, in other arithmetic.  Not with IEVA or an
+    exported qv forcing (both read the tendency array this route never
+    forms), nor below fifth-order horizontal advection or on an open axis
+    narrower than the fifth-order stencil.  Returns False, having done
+    nothing, everywhere it does not apply.
+    """
+    nz, ny, nx = q.shape
+    if (implicit is not None or (name == "qv" and cfg.cu_physics == 16)
+            or scalar_horizontal_order(cfg) != 5
+            or (boundary_x and nx < FIFTH_ORDER_STENCIL_AXIS)
+            or (boundary_y and ny < FIFTH_ORDER_STENCIL_AXIS)):
+        return False
+    from woof.core import dycore_fast
+    if not dycore_fast.advection_enabled():
+        return False
+    fxl, fxc, fyl, fyc, fzl, fzc = bufs
+    sc = state.scratch((nz, ny, nx), "pd_scale")
+    divlow = state.scratch((nz, ny, nx), "pd_divlow")
+    mut, mu_old = _mut2d(mu, ny, nx), _mut2d(mu0, ny, nx)
+    c1h = cp.asarray(state.c1h, dtype=DTYPE)
+    c2h = cp.asarray(state.c2h, dtype=DTYPE)
+    rdnw = cp.asarray(state.rdnw, dtype=DTYPE)
+    vorder = vertical_orders(cfg)[0]
+    flags = (np.int32(nz), np.int32(ny), np.int32(nx), np.int32(state.has_msf),
+             np.int32(boundary_x), np.int32(boundary_y))
+    fluxes = (q, q0_eff, ru, rv, ww, mut, c1h, c2h, rdnw,
+              cp.asarray(state.fnm, dtype=DTYPE), cp.asarray(state.fnp, dtype=DTYPE),
+              state.msft, DTYPE(cfg.dx), DTYPE(cfg.dy), DTYPE(dt_eff),
+              fxl, fxc, fyl, fyc, fzl, fzc) + flags + (np.int32(vorder),)
+    block = (32, 8, 1)
+    dycore_fast.get_kernel("pd_advection_fast", "pd_fluxes_fast")(
+        ((nx + 1 + 31) // 32, (ny + 1 + 7) // 8, nz + 1), block, fluxes)
+    if vorder == 5:
+        get_kernel("pd_vertical_sl", "pd_vertical_sl")(
+            ((nx + 1 + _TPB - 1) // _TPB, ny + 1, nz + 1), (_TPB, 1, 1), fluxes)
+    grid = ((nx + 31) // 32, (ny + 7) // 8, nz)
+    dx_inv, dy_inv = DTYPE(1.0 / cfg.dx), DTYPE(1.0 / cfg.dy)
+    dycore_fast.get_kernel("pd_advection_fast", "pd_scale_phlow_2d")(
+        grid, block,
+        (q0_eff, mu_old, fxl, fxc, fyl, fyc, fzl, fzc, c1h, c2h, rdnw, state.msft,
+         dx_inv, dy_inv, DTYPE(dt_eff), sc, divlow) + flags)
+    dycore_fast.get_kernel("pd_advection_fast", "pd_apply_divlow_2d")(
+        grid, block,
+        (q0_eff, mu_old, mut, sc, divlow, fxc, fyc, fzc, c1h, c2h, rdnw, state.msft,
+         dx_inv, dy_inv, DTYPE(dt_eff), q) + flags
+        + (np.int32(cfg.spec_zone if boundary_forced else 0),))
+    return True
+
+
 @_ad_seam("moist.advance_scalars_stage")
 def advance_scalars_stage(state: DomainState, cfg: RunConfig,
                           ru, rv, ww, dt_eff: float, final: bool,
@@ -1090,6 +1208,11 @@ def advance_scalars_stage(state: DomainState, cfg: RunConfig,
             # so retaining it would consume B once in q0_eff and again as
             # msft*B in the final update.
             tend[...] = 0
+            if _fast_pd_stage(state, cfg, name, q, q0_eff, ru, rv, ww_explicit,
+                              mu0, mu, dt_eff, bufs, implicit=implicit,
+                              boundary_x=boundary_x, boundary_y=boundary_y,
+                              boundary_forced=boundary_forced):
+                continue
             launch_pd_fluxes(q, q0_eff, ru, rv, ww_explicit, mu, state,
                              cfg.dx, cfg.dy, dt_eff, *bufs,
                              msft=state.msft, has_msf=state.has_msf,
@@ -1113,6 +1236,14 @@ def advance_scalars_stage(state: DomainState, cfg: RunConfig,
                 dt_eff, msft=(msft_row if state.has_msf else None),
                 clamp=True)
         else:
+            if _fast_scalar_stage(state, cfg, name, q, q0, ru, rv, ww_explicit,
+                                  mu0, mu, dt_eff, final=final, implicit=implicit,
+                                  held=held_lbc.get(name), recompute=recompute,
+                                  boundary=(boundary_forced and boundary_x and boundary_y),
+                                  export=export_advective_forcing,
+                                  physics_tendencies=physics_tendencies,
+                                  fixed_tendencies=fixed_tendencies):
+                continue
             # flux_div_scalar accumulates into ``tend`` and deliberately
             # writes nothing at specified-boundary cells, so this branch
             # must start from a clean buffer.

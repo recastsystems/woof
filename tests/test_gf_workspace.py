@@ -164,6 +164,10 @@ _KERNEL_DIR = os.path.dirname(_CU)
 #: gf_host_parity.py's own recipe, so this builds what the grader builds.
 _HARNESS_FLAGS = ("-O2", "-std=c++17", "-ffp-contract=off",
                   "-fno-unsafe-math-optimizations", "-shared", "-fPIC")
+# A Windows (MinGW) build links its C++ runtime in: ctypes does not search PATH for a library's
+# dependencies, so gf_host_harness built without these did not load on the hosted Windows runner.
+if os.name == "nt":
+    _HARNESS_FLAGS += ("-static", "-static-libgcc", "-static-libstdc++")
 
 #: A translation unit that compiles anywhere a C++17 toolchain works.  It is
 #: the discriminator this gate turns on: if THIS fails there is no toolchain

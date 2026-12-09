@@ -92,7 +92,17 @@ converter's own ceiling), and 1
 where `/proc/meminfo` cannot be read. An engine built before these flags is
 asked (its own `--help`) and runs one frame at a time; the door says so.
 `rw_wrfbatch` takes no `--import-jobs`: it imports a series' frames on
-lanes it sizes itself from the host's threads and memory.
+lanes it sizes itself from the host's threads and memory, three quarters
+of the host's available memory per renderer. So the views' renderer passes
+are bounded on their own: as many at once as half of the available memory
+carries at 12 GB each (or eight history files, whichever is more), at most
+`--jobs`, and one at a time where `/proc/meminfo` cannot be read; the
+conversions still run side by side. On a 31 GB host that is one renderer
+at a time (measured: three side by side were killed for memory, 8 Dec 2026;
+one at a time rendered all 3,401 maps of a 120 km global run at a 16,671 MiB
+peak). The log line `PRODUCTS views side by side=...` names the count and
+the manifest records it as `renderer_jobs`. A renderer the kernel kills is
+named as such (`killed by SIGKILL: the host most likely ran out of memory`).
 
 While a forecast runs, its doors draw each frame the moment it is written,
 several frames at once (as many as the host's memory and cores carry), and

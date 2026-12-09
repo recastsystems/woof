@@ -20,6 +20,21 @@ _V842_ROW = _json.loads((_pathlib.Path(__file__).resolve().parents[1] / '..' / '
 _V842_ROUTE = {key: _V842_ROW[key] for key in ('framework', 'resident', 'services') if key in _V842_ROW}
 
 
+def test_initialized_scalar_upload_preserves_owned_words_and_uses_slabs():
+    words = np.resize(np.array([0x80000000, 0x7fc12345, 1, 0x3f800000], np.uint32), (3, 4, 7))
+    source = np.asfortranarray(words.view(np.float32))
+    target = np.full((4, 4, 8), 4, dtype=np.float32)
+    sizes = []
+
+    def asarray(value):
+        sizes.append(value.nbytes)
+        return np.asarray(value)
+
+    runtime._upload_initialized_scalars(NS(asarray=asarray), target[:3, :, :7], source, max_bytes=56)
+    np.testing.assert_array_equal(target[:3, :, :7].view(np.uint32), words)
+    assert np.all(target[3] == 4) and np.all(target[..., -1] == 4)
+    assert sizes == [56] * 6
+
 
 def harness(monkeypatch, tmp_path, *, resident, injected, fail_after=False):
     events = []
@@ -138,7 +153,7 @@ def harness(monkeypatch, tmp_path, *, resident, injected, fail_after=False):
             events.append(('publish', objects.clock))
 
     class Coupling:
-        def __init__(self, session, dycore, geometry, names):
+        def __init__(self, session, dycore, geometry, names, *, single_process=False):
             self.physics_cache = NS(compile_manifest=lambda: [])
             self.iau = None
             objects.coupling = self
@@ -254,6 +269,7 @@ def harness(monkeypatch, tmp_path, *, resident, injected, fail_after=False):
         def __init__(self, session, streams, out, *, final_time, alarms=None, diagnostics=None,
                      contract=None, history_from_minutes=0.0):
             # Mirrors PhysicsStreams.__init__ (streams_output_v842).
+            objects.output = self
             self.missing = {}
             assert history_from_minutes == 0.0
             assert diagnostics is not None
@@ -498,6 +514,35 @@ def test_runtime_execution_boundaries(monkeypatch, tmp_path, resident, injected)
     assert h.events[-1] == (('execution-receipt',) if injected else ('native-exit', None))
 
 
+@pytest.mark.parametrize('enabled,single_card,capable,writer', [
+    (False, True, True, False),
+    (True, False, True, False),
+    (True, True, False, False),
+    (True, True, True, True),
+])
+def test_frame_checks_stay_on_forecast_thread_for_pool_readers(
+        monkeypatch, tmp_path, enabled, single_card, capable, writer):
+    from woof.hex.mpasphys.deferred_checks_v842 import DeferredChecks
+
+    h = harness(monkeypatch, tmp_path, resident=True, injected=True)
+    h.execution.single_card = single_card
+    h.execution.history_writer_checks = capable
+    monkeypatch.setenv('WOOF_HEX_ASYNC_OUTPUT_CHECKS', '1' if enabled else '0')
+    original = DeferredChecks.before_output
+
+    def before_output(checks):
+        h.events.append(('check-frame', h.clock))
+        original(checks)
+
+    monkeypatch.setattr(DeferredChecks, 'before_output', before_output)
+    h.run()
+
+    assert callable(h.output.output_validator) is writer
+    assert (('check-frame', 2) in h.events) is not writer
+    assert (('check-frame', 1) in h.events)
+    assert h.events.index(('check-frame', 1)) < h.events.index(('publish', 1))
+
+
 @pytest.mark.parametrize('resident', [False, True])
 def test_failed_boundary_hook_does_not_commit_clock_or_receipt(monkeypatch, tmp_path, resident):
     h = harness(monkeypatch, tmp_path, resident=resident, injected=True, fail_after=True)
@@ -566,7 +611,7 @@ def test_runtime_loader_and_selected_factory(monkeypatch, tmp_path, variant, iau
         h.layout.configs['config_IAU_option'] = 'on'
     if les:
         h.layout.configs['config_les_model'] = 'test'
-        les_instance = NS(receipt=lambda step: {'step': step})
+        les_instance = NS(receipt=lambda step: {'step': step}, frame={'les_surface_opt': 0})
         h.module('woof.hex.cuda_les_v842', ResidentLesV842=lambda *args: les_instance)
         monkeypatch.setattr(runtime, 'NativePoolHydration',
                             lambda *args: NS(field_buffer=lambda *args: np.ones((1, 3))))

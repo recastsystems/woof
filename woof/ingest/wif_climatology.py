@@ -1110,8 +1110,16 @@ def acquire_wif_climatology(path=None, *, env=None, cwd=None,
         "different forecast from WRF's, so the run stops here. Stage it "
         "with `woof fetch-tables --wif` (or `--wif --from DIR` offline), "
         "set [shared] wif_climatology_path or $" + WIF_CLIMATOLOGY_PATH_ENV
-        + ", or select [shared] mp28_aerosol_source='synthetic' to take the "
-        "synthetic profile deliberately.")
+        + ", point $" + _asset_url_base_env() + " at a mirror that holds the "
+        "raw file, or select [shared] mp28_aerosol_source='synthetic' to take "
+        "the synthetic profile deliberately.")
+
+
+def _asset_url_base_env() -> str:
+    """The mirror variable the pinned download reads (``woof.table_assets``)."""
+    from woof.table_assets import ASSET_URL_BASE_ENV
+
+    return ASSET_URL_BASE_ENV
 
 
 def _not_found_sentence(staged: str, probe: str) -> str:

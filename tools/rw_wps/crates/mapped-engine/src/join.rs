@@ -59,8 +59,9 @@ pub const TERRAIN_TIME_ALIGNMENTS: [&str; 2] = ["valid_time_exact", "cycle_invar
 
 /// The DECLARED clocks a cross-source binding can run on
 /// (`mapped_composition._BOUND_TIME_ALIGNMENTS`).
-pub const BOUND_TIME_ALIGNMENTS: [&str; 5] = [
+pub const BOUND_TIME_ALIGNMENTS: [&str; 6] = [
     "cycle_invariant_broadcast",
+    "static_broadcast",
     "source_cycle_analysis_broadcast",
     "source_cycle_analysis_select_broadcast",
     "source_cycle_window_start_broadcast",
@@ -737,6 +738,11 @@ struct CompanionPlan {
     ascending: bool,
     chosen: BTreeMap<(String, NaiveDateTime), crate::assemble::DirectKey>,
     extension_bytes: u64,
+    /// Fields the companion lends whole on the composed ladder (the
+    /// primary publishes none of them), and for each composed level the
+    /// companion level it is taken from.
+    lent_columns: Vec<String>,
+    lent_levels: Vec<usize>,
 }
 
 /// `mapped_composition.companion_ladder`: the composed ladder, the
@@ -917,6 +923,47 @@ fn apply_companion(
         };
         slice.direct.insert(entry, joined_value);
     }
+    // The lent columns: the companion's own values at every composed
+    // level, over the whole primary grid (they are not among the fields a
+    // decode window was granted for, so the frame publishes them whole).
+    for name in &companion.lent_columns {
+        let donor_key = companion.chosen.get(&(name.clone(), key.0)).ok_or_else(|| {
+            frame_invalid(format!(
+                "contributing source binding {quoted} lacks {} at primary \
+                 valid time(s) [{}]",
+                crate::refusal::python_repr(name),
+                naive_repr(key.0)
+            ))
+        })?;
+        let value = donor.direct.get(donor_key).ok_or_else(|| {
+            frame_invalid(format!(
+                "the contributing source no longer carries {} at {}",
+                crate::refusal::python_repr(name),
+                naive_isoformat(donor_key.0)
+            ))
+        })?;
+        let axis = value
+            .axes
+            .iter()
+            .position(|axis| axis == "vertical")
+            .expect("a lent column was planned on its vertical axis");
+        let column = take_subset(&value.values, &value.axes, &plan.latitude_indices, &plan.longitude_indices)?
+            .select(Axis(axis), &companion.lent_levels);
+        let missing_count = crate::array::contiguous(&column).iter().filter(|item| item.is_nan()).count();
+        slice.direct.insert(
+            (key.0, key.1.clone(), name.clone()),
+            DirectValue {
+                name: name.clone(),
+                valid_time: key.0,
+                member: key.1.clone(),
+                source_cycle: value.source_cycle,
+                axes: value.axes.clone(),
+                values: column,
+                missing_count,
+                references: value.references.clone(),
+            },
+        );
+    }
     slice.vertical_values = companion.composed.clone();
     Ok(())
 }
@@ -1017,10 +1064,14 @@ pub fn plan_bound_fields(
         )));
     }
     let donor_member = donor_members.into_iter().next().expect("one donor member");
+    // A companion's stacked fields and its lent columns: both ride the
+    // composed ladder, so neither is borrowed on the donor's own one.
     let extended: Vec<String> = binding
         .companion
         .as_ref()
-        .map_or_else(Vec::new, |companion| companion.fields.clone());
+        .map_or_else(Vec::new, |companion| {
+            companion.fields.iter().chain(companion.lent_columns.iter()).cloned().collect()
+        });
     // Python's `sorted(..., key=(is not None, str))`: an absent member
     // first, then the declared ones by name.
     let primary_members: Vec<Option<String>> = primary
@@ -1044,7 +1095,8 @@ pub fn plan_bound_fields(
     // GEFS reforecast's land mask, whose GRIB2 says member 1) carries no
     // trajectory, so it lends under any member; refusing it stopped every
     // control-member (c00) reforecast preparation.
-    let static_broadcast = alignment == "cycle_invariant_broadcast";
+    let static_broadcast =
+        alignment == "cycle_invariant_broadcast" || alignment == "static_broadcast";
     if binding.companion.is_none() && donor_member.is_some() && !other.is_empty()
         && !static_broadcast
     {
@@ -1243,6 +1295,24 @@ pub fn plan_bound_fields(
                         naive_isoformat(primary_cycles[0])
                     )));
                 }
+                Some(*entry)
+            }
+            // A donor tied to no forecast cycle at all -- a reanalysis's
+            // fixed-field file, such as NARR's rr-fixed.grb (dated 1979) --
+            // lends its ONE record to every valid time of the series,
+            // whatever cycles the primary times come from.  THE BREAKAGE
+            // THIS PREVENTS: an analysis series has one source cycle per
+            // valid time, so the cycle-invariant broadcast refused NARR's
+            // terrain and land mask as "mixed primary source cycles".
+            "static_broadcast" => {
+                if supplied.len() != 1 {
+                    return Err(frame_invalid(format!(
+                        "contributing source binding {quoted} supplies {} at {}                          valid times; a static broadcast takes exactly one record",
+                        crate::refusal::python_repr(name),
+                        supplied.len()
+                    )));
+                }
+                let (_valid_time, entry) = supplied.iter().next().expect("one record");
                 Some(*entry)
             }
             _ => {
@@ -1499,10 +1569,74 @@ fn plan_companion(
         extension_bytes = extension_bytes
             .saturating_add(cells.saturating_mul(above.len() as u64).saturating_mul(16));
     }
+    // A lent column is taken whole at every composed level, each from the
+    // companion's own record at that exact level: the companion's ladder
+    // must carry every level of the composed column (no interpolation).
+    let lent_levels: Vec<usize> = if declared.lent_columns.is_empty() {
+        Vec::new()
+    } else {
+        composed
+            .iter()
+            .map(|level| {
+                donor.vertical_values.iter().position(|own| own == level).ok_or_else(|| {
+                    frame_invalid(format!(
+                        "contributing source binding {quoted} lends {} on the composed \
+                         column, but its own ladder has no level {level}; a lent column \
+                         is taken level for level, never interpolated",
+                        python_list_repr(&declared.lent_columns)
+                    ))
+                })
+            })
+            .collect::<Result<Vec<usize>>>()?
+    };
+    let mut lent_hashes: BTreeMap<String, String> = BTreeMap::new();
+    for name in &declared.lent_columns {
+        let supplied: BTreeMap<NaiveDateTime, (&crate::assemble::DirectKey, &DirectValue)> = donor
+            .direct
+            .iter()
+            .filter(|(entry, _)| entry.2 == *name)
+            .map(|(entry, value)| (entry.0, (entry, value)))
+            .collect();
+        for key in keys {
+            let Some((entry, value)) = supplied.get(&key.0) else {
+                return Err(frame_invalid(format!(
+                    "contributing source binding {quoted} lacks {} at primary \
+                     valid time(s) [{}]",
+                    crate::refusal::python_repr(name),
+                    naive_repr(key.0)
+                )));
+            };
+            if value.source_cycle != primary.source_cycles[key] {
+                return Err(frame_invalid(format!(
+                    "contributing source binding {quoted} lends {} from cycle {} \
+                     under primary cycle {}; a lent column comes from the same run \
+                     as the stacked levels",
+                    crate::refusal::python_repr(name),
+                    naive_isoformat(value.source_cycle),
+                    naive_isoformat(primary.source_cycles[key])
+                )));
+            }
+            if !lent_hashes.contains_key(name) {
+                let axis = value.axes.iter().position(|axis| axis == "vertical").ok_or_else(|| {
+                    frame_invalid(format!(
+                        "contributing source binding {quoted} lends {}, which has no \
+                         vertical axis",
+                        crate::refusal::python_repr(name)
+                    ))
+                })?;
+                let slab = take_subset(&value.values, &value.axes, latitude_indices, longitude_indices)?
+                    .select(Axis(axis), &lent_levels);
+                lent_hashes.insert(name.clone(), array_digest(&slab));
+            }
+            chosen.insert((name.clone(), key.0), (*entry).clone());
+        }
+        extension_bytes = extension_bytes
+            .saturating_add(cells.saturating_mul(composed.len() as u64).saturating_mul(16));
+    }
     let real: Vec<&String> = primary_members.iter().flatten().collect();
     let mut fields = declared.fields.clone();
     fields.sort();
-    let receipt = json!({
+    let mut receipt = json!({
         "vertical_extension": declared.vertical_extension,
         "fields": fields,
         "primary_member": if real.len() == 1 { Some(real[0].clone()) } else { None },
@@ -1512,6 +1646,15 @@ fn plan_companion(
         "composed_levels": composed,
         "companion_slab_sha256": slab_hashes,
     });
+    if !declared.lent_columns.is_empty() {
+        // Present only when columns are lent, so every companion receipt
+        // written before lent columns existed is unchanged.
+        let mut lent = declared.lent_columns.clone();
+        lent.sort();
+        receipt["lent_columns"] = json!(lent);
+        receipt["lent_column_levels"] = json!(lent_levels.iter().map(|index| donor.vertical_values[*index]).collect::<Vec<f64>>());
+        receipt["lent_column_sha256"] = json!(lent_hashes);
+    }
     Ok((
         CompanionPlan {
             binding: binding_name.to_owned(),
@@ -1522,6 +1665,8 @@ fn plan_companion(
             ascending,
             chosen,
             extension_bytes,
+            lent_columns: declared.lent_columns.clone(),
+            lent_levels,
         },
         receipt,
     ))
@@ -1957,6 +2102,7 @@ mod tests {
             companion: Some(crate::compose::Companion {
                 vertical_extension: "above_primary_top".into(),
                 fields: vec!["air_temperature".into()],
+                lent_columns: Vec::new(),
             }),
             fields: vec![],
             ..binding("valid_time_exact")
@@ -2122,6 +2268,43 @@ mod tests {
     }
 
     #[test]
+    fn a_static_file_lends_to_every_time_of_an_analysis_series() {
+        // NARR: each analysis is its own cycle (12Z and 15Z), and terrain and
+        // the land mask come from one fixed-field record dated 1979.
+        let first = at("2012-03-02 12:00:00");
+        let second = at("2012-03-02 15:00:00");
+        let fixed = at("1979-11-08 00:00:00");
+        let cycles = BTreeMap::from([((first, None), first), ((second, None), second)]);
+        let names = BTreeSet::new();
+        let header = PrimaryHeader {
+            latitude: &[10.0, 11.0],
+            longitude: &[0.0, 1.0, 2.0],
+            vertical_values: &[],
+            source_cycles: &cycles,
+            direct_names: &names,
+        };
+        let mut donor = collection(&[10.0, 11.0], &[0.0, 1.0, 2.0], vec![]);
+        donor.direct.insert((fixed, None, "land_fraction".into()), field(fixed, "land_fraction", grid(2, 3)));
+        donor.source_cycles.insert((fixed, None), fixed);
+        assert!(plan_bound_fields(&header, &donor, &binding("static_broadcast")).is_ok());
+        // The cycle-invariant clock still refuses a broadcast over two cycles.
+        let refusal = match plan_bound_fields(&header, &donor, &binding("cycle_invariant_broadcast")) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("accepted"),
+        };
+        assert!(refusal.message.contains("mixed primary source cycles"), "{}", refusal.message);
+        // A static broadcast takes exactly one record.
+        let later = at("1980-01-01 00:00:00");
+        donor.direct.insert((later, None, "land_fraction".into()), field(later, "land_fraction", grid(2, 3)));
+        donor.source_cycles.insert((later, None), later);
+        let refusal = match plan_bound_fields(&header, &donor, &binding("static_broadcast")) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("accepted"),
+        };
+        assert!(refusal.message.contains("exactly one record"), "{}", refusal.message);
+    }
+
+    #[test]
     fn a_datetime_list_is_spelled_the_way_python_repr_spells_it() {
         let value =
             NaiveDateTime::parse_from_str("2026-08-17 06:00:00", "%Y-%m-%d %H:%M:%S").unwrap();
@@ -2152,6 +2335,20 @@ pub fn register_projected_subset(
         }
         return Err(frame_invalid(
             "projected composition needs both sources on one declared rotated lattice"));
+    }
+    if p.family != d.family {
+        return Err(frame_invalid(format!(
+            "projected composition needs both sources on one projection family; \
+             the primary is {} and the donor {}", p.family, d.family)));
+    }
+    if p.is_polar() || p.is_mercator() {
+        // One declared polar or Mercator grid shared by both: the exact
+        // subset join needs no registration.  Any other pair is not joined.
+        if p.parameters == d.parameters {
+            return Ok(());
+        }
+        return Err(frame_invalid(format!(
+            "projected composition needs both {} sources on one declared grid", p.family)));
     }
     let (Some(p), Some(d)) = (p.parameters, d.parameters) else {
         return Err(frame_invalid("projected composition needs both sources on a declared Lambert grid"));

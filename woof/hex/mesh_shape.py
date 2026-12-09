@@ -256,7 +256,12 @@ def _check_size(row: Mapping[str, Any]) -> tuple[float, float]:
     lat0, lon0 = centroid(row)
     c = _xyz(lat0, lon0)
     reach = float(np.degrees(np.arccos(np.clip(_xyz(*_ring(row).T) @ c, -1.0, 1.0))).max())
-    if reach >= 60.0:
+    if 60.0 <= reach < 90.0:
+        # 0.7.3: 60 degrees was a design opinion; up to a hemisphere from the centroid the outline is still a
+        # limited area the equal-area projection and the cull hold, so it runs with one line.
+        print(f"woof hex: the drawn outline reaches {reach:.1f} deg from its centre; building it as a limited area "
+              "(a global variable-resolution mesh is the other choice)", flush=True)
+    if reach >= 90.0:
         raise ShapeRefusal(
             f"the drawn outline reaches {reach:.1f} deg from its centre; the regional door "
             f"builds a limited-area domain, and a region that size is a global variable-"

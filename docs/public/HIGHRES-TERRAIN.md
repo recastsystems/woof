@@ -252,11 +252,36 @@ with the urban areas drawn as Local Climate Zones from the global LCZ map.
 It is published from 60 S to 78 N at every longitude.
 
 It is one 2.28 GB GeoTIFF. The first preparation with a given
-`cache_root` downloads it (resumable, and it says so on the console);
-every later one reads it from there. The download is checked against the
-published size and MD5 and a pinned SHA-256; a file that fails is removed
-and fetched again next time, never used. Each domain reads only the
-window it covers, one byte per pixel.
+`cache_root` downloads it and says so on the console; every later one
+reads it from there. Each domain reads only the window it covers, one
+byte per pixel.
+
+How the download works (3.0.10):
+
+- **Several sources.** The file's row in
+  `woof/data/static_sources/pinned-files.v1.toml` lists every place that
+  serves the same bytes: the publisher's record page, the publisher's
+  file API, and the project's geography mirror. They are tried in order.
+  A source that refuses (on 3 Dec 2026 the publisher answered one rented
+  machine with HTTP 403) is passed over and the next one is asked.
+- **Your own copy first.** `WOOF_STATIC_MIRRORS="/data/cache https://box/cache"`
+  names folders or web addresses (separated by spaces) that hold the file
+  under its own name. They are tried before the table's sources.
+- **Many streams, and resume.** Each source is read in 32 MiB pieces over
+  several connections at once. If the download stops, the next try
+  fetches only the missing pieces, from whichever source answers.
+- **Checked before use.** A file is used only when its size and SHA-256
+  match the pin (and the publisher's MD5). Nothing half-done is ever used.
+- **A copy carried by hand is accepted.** Put the file at
+  `<cache_root>/cglc_modis_lcz/CGLC_MODIS_LCZ.tif`; the next preparation
+  checks it against the pin and uses it without downloading.
+- **When every source fails,** the message lists each source with what it
+  answered (for example `HTTP status 403`) and names the exact path and
+  checksum the file must have, so it can be copied in by hand.
+
+On a new machine, `woof fetch --prefetch CONFIG` downloads this file,
+the terrain tiles and the soil for every domain, and the geography and
+tables, all at once, before the card is needed.
 
 What the engine does with it:
 

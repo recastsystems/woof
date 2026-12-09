@@ -152,11 +152,10 @@ def test_a_cull_row_needs_its_parent_a_zone_and_a_boundary_source(pair, monkeypa
     assert cull.kind == "generated-cull" and cull.boundary_zone_width == 7
     assert cull.parent_row == parent.name and len(cull.bdy_mask_sha256) == 64
     assert cull.n_levels == parent.n_levels and cull.dt_seconds == parent.dt_seconds
-    # A cull whose parent is in neither the file nor the registry is refused.
+    # 0.7.3: a cull whose parent is in neither the file nor the registry runs on its own files, with one line.
     path = mesh_rows.write_rows(pair["dir"] / "cull-only.json", [cull])
-    with pytest.raises(MeshRowRefusal) as refusal:
-        mesh_rows.apply_rows({}, Binding, path)
-    assert "Lineage stops" in str(refusal.value)
+    alone = mesh_rows.apply_rows({}, Binding, path)
+    assert alone["q1"].kwargs["boundary_zone_width"] == 7
     # With the parent beside it, both bind and the cull carries its regional slots.
     path = mesh_rows.write_rows(pair["dir"] / "mesh-rows.json", [parent, cull])
     patched = mesh_rows.apply_rows({}, Binding, path)
@@ -272,3 +271,47 @@ def test_only_a_grid_only_parent_may_go_without_a_static(pair) -> None:
     with pytest.raises(MeshRowRefusal) as refusal:
         mesh_rows.apply_rows({}, Binding, path)
     assert "describes a parent with no static" in str(refusal.value)
+
+
+def test_the_cull_row_takes_the_level_and_soil_counts_its_init_holds(pair) -> None:
+    """woof hex 0.7.1 seal, 3 Dec 2026: the door's hrrrv5 deck registered 55 levels and 4 soil levels while its
+    init held 59 and RUC's 9, and the WOOF-ArWen route refused ('rho shape (59, N) != (55, N)')."""
+    parent = _parent(pair)
+    cull = _cull_of(pair, parent)
+    rows = mesh_rows.write_rows(pair["dir"] / "mesh-rows.json", [parent, cull])
+    init = pair["dir"] / "init.nc"
+    with netCDF4.Dataset(str(init), "w") as ds:
+        ds.createDimension("nCells", 8)
+        ds.createDimension("nVertLevels", 59)
+        ds.createDimension("nSoilLevels", 9)
+    changed = mesh_rows.match_init_levels(rows, cull.name, init)
+    assert (changed.n_levels, changed.n_interfaces, changed.n_soil_levels) == (59, 60, 9)
+    by_name = {row.name: row for row in mesh_rows.read_rows(rows)}
+    assert (by_name[cull.name].n_levels, by_name[cull.name].n_soil_levels) == (59, 9)
+    assert (by_name[parent.name].n_levels, by_name[parent.name].n_soil_levels) == (55, 4)
+    assert by_name[cull.name].grid_sha256 == cull.grid_sha256
+    assert mesh_rows.match_init_levels(rows, cull.name, init) is None
+
+
+def test_a_mesh_of_ones_own_is_described_from_its_files(pair, tmp_path) -> None:
+    """0.7.3: a mesh that is no registered row runs from its own files (cells, edges, levels, spacing, rings)."""
+    static = tmp_path / "own.static.nc"
+    with netCDF4.Dataset(str(static), "w", format="NETCDF3_CLASSIC") as ds:
+        ds.createDimension("nCells", 12)
+        ds.createDimension("nEdges", 30)
+        ds.createDimension("nVertLevels", 59)
+        ds.createDimension("nSoilLevels", 9)
+        ds.createVariable("dcEdge", "f8", ("nEdges",))[:] = np.linspace(3000.0, 12000.0, 30)
+    row = mesh_rows.describe_own_mesh(name="mine", grid=pair["grid"], static=static)
+    assert row.kind == mesh_rows.OWN_MESH_KIND and row.n_cells == 12 and row.n_edges == 30
+    assert row.n_levels == 59 and row.n_soil_levels == 9
+    assert row.nominal_dx_m == 3000.0 and row.background_km == 12.0 and row.dt_seconds > 0
+    assert row.boundary_zone_width is None   # all-zero masks: a global mesh
+    patched = mesh_rows.apply_rows({}, Binding, rows=[row])
+    assert patched["mine"].kwargs["n_levels"] == 59 and "OWN-MESH" in patched["mine"].kwargs["notes"]
+    # A limited-area mesh of one's own carries its grid's own rings; with no boundary source the bind refuses it.
+    cull = _grid(tmp_path / "own-cull.grid.nc", 12, 30, zone=7)
+    regional = mesh_rows.describe_own_mesh(name="mine-lam", grid=cull, static=static, lbc_source="--lbc-dir x")
+    assert regional.boundary_zone_width == 7 and len(regional.bdy_mask_sha256) == 64
+    back = mesh_rows.read_rows(mesh_rows.write_rows(tmp_path / "own.json", [regional]))
+    assert back == [regional]

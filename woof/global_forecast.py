@@ -35,9 +35,9 @@ def prepare(directory):
     from woof.forecast_gpu import require_forecast_gpu
     cfg,receipt=import_global_ideal_namelist(Path(directory)/'namelist.input')
     require_forecast_gpu()
-    free,_=cp.cuda.runtime.memGetInfo()
-    estimate=cfg.nx*cfg.ny*cfg.nz*1024+64*1024**2
-    if estimate>free:raise MemoryError(f'global resident state needs approximately {estimate} bytes; device has {free} free')
+    # No guessed price here (it was 1 KiB per point, never measured, and refused
+    # runs near card size that fit): a state that does not fit stops with the
+    # allocator's own out-of-memory error.
     source=Path(directory)/'wrfinput_d01'
     if source.is_file():
         raw=_native_fields(source)

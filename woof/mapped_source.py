@@ -4032,12 +4032,21 @@ def _build_grib2_tools() -> tuple[Path, Path]:
 
 GRID_FAMILY_REGULAR = "regular_latitude_longitude"
 GRID_FAMILY_LAMBERT = "lambert_conformal"
+#: A polar-stereographic grid (GRIB2 GDT 3.20, HRRR Alaska), declared with
+#: the Lambert parameter set: latin1 = latin2 is its true latitude (LaD).
+GRID_FAMILY_POLAR = "polar_stereographic"
+#: A Mercator grid (GRIB2 GDT 3.10, RRFS Hawaii and Puerto Rico), declared
+#: with the Lambert parameter set: latin1 = latin2 is its true latitude
+#: (LaD), dx_m = dy_m its one spacing (Di = Dj) and lov its orientation of
+#: the grid, which is 0 (the i direction along the equator).
+GRID_FAMILY_MERCATOR = "mercator"
 #: GRIB2 GDT 3.1, a regular lattice in a rotated spherical frame (ECCC's
 #: HRDPS and RDPS).  Projected like Lambert: canonical axes are distances
 #: along the lattice in PROJECTED_AXIS_UNIT_M units, never degrees.
 GRID_FAMILY_ROTATED = "rotated_latitude_longitude"
 #: Every declared family whose axes are plane distances.
-PROJECTED_GRID_FAMILIES = (GRID_FAMILY_LAMBERT, GRID_FAMILY_ROTATED)
+PROJECTED_GRID_FAMILIES = (GRID_FAMILY_LAMBERT, GRID_FAMILY_ROTATED,
+                           GRID_FAMILY_POLAR, GRID_FAMILY_MERCATOR)
 
 _ROTATED_PARAMETER_KEYS = frozenset({
     "lat1", "lon1", "dlat_deg", "dlon_deg", "nx", "ny",
@@ -4139,15 +4148,27 @@ def _validate_grid_declaration(
         return {"family": GRID_FAMILY_REGULAR, "wind_basis": "earth_relative"}
     if family == GRID_FAMILY_ROTATED:
         return _validate_rotated_declaration(grid, source_format)
-    if family != GRID_FAMILY_LAMBERT:
+    if family not in (GRID_FAMILY_LAMBERT, GRID_FAMILY_POLAR,
+                      GRID_FAMILY_MERCATOR):
         raise ValueError(
             f"unsupported mapping.grid.family {family!r}; supported: "
             f"{GRID_FAMILY_REGULAR}, {GRID_FAMILY_LAMBERT}, "
-            f"{GRID_FAMILY_ROTATED}"
+            f"{GRID_FAMILY_ROTATED}, {GRID_FAMILY_POLAR}, "
+            f"{GRID_FAMILY_MERCATOR}"
         )
-    if source_format not in {"grib2", "netcdf"}:
+    if family == GRID_FAMILY_POLAR and source_format != "grib2":
         raise ValueError(
-            f"mapping.grid.family {GRID_FAMILY_LAMBERT!r} requires GRIB2 or NetCDF"
+            f"mapping.grid.family {GRID_FAMILY_POLAR!r} requires GRIB2 "
+            "(Grid Definition Template 3.20)")
+    if family == GRID_FAMILY_MERCATOR and source_format != "grib2":
+        raise ValueError(
+            f"mapping.grid.family {GRID_FAMILY_MERCATOR!r} requires GRIB2 "
+            "(Grid Definition Template 3.10)")
+    # GRIB1 joined when the Rust engine learned GRIB1 grid type 3 (NARR,
+    # AWIPS grid 221); it checks each object against this declaration.
+    if source_format not in {"grib1", "grib2", "netcdf"}:
+        raise ValueError(
+            f"mapping.grid.family {GRID_FAMILY_LAMBERT!r} requires GRIB1, GRIB2 or NetCDF"
         )
     wind_basis = grid.get("wind_basis")
     if wind_basis not in {"earth_relative", "grid_relative_with_rotation"}:
@@ -4199,10 +4220,28 @@ def _validate_grid_declaration(
             f"{span_units * PROJECTED_AXIS_UNIT_M / 1000.0:.0f} km; the "
             "projected-axis representation covers grids below 18,000 km"
         )
+    if family == GRID_FAMILY_POLAR and (
+            parameters["latin1"] != parameters["latin2"]
+            or parameters["latin1"] == 0.0):
+        raise ValueError(
+            "a polar_stereographic grid declares its true latitude (GRIB2 "
+            "LaD) as latin1 = latin2, away from the equator")
+    # The Rust engine's model.rs states the same refusal: WPS's Mercator
+    # has one spacing and no grid rotation, so any other declaration would
+    # place points where the bytes are not.
+    if family == GRID_FAMILY_MERCATOR and (
+            parameters["latin1"] != parameters["latin2"]
+            or parameters["dx_m"] != parameters["dy_m"]
+            or parameters["lov"] != 0.0
+            or abs(parameters["latin1"]) >= 90.0):
+        raise ValueError(
+            "a mercator grid declares its true latitude (GRIB2 LaD) as "
+            "latin1 = latin2 off the poles, one spacing dx_m = dy_m and its "
+            "orientation lov = 0")
     published = _validate_published_first_points(
         grid.get("published_first_points"), parameters)
     return {
-        "family": GRID_FAMILY_LAMBERT,
+        "family": family,
         "wind_basis": wind_basis,
         "parameters": parameters,
         **({"same_grid_pairing": same_grid_pairing}
@@ -4294,7 +4333,74 @@ def declared_projected_source_grid(projection: Mapping[str, object]):
         from woof.static.rotated_latlon import RotatedLatLonGrid
 
         return RotatedLatLonGrid.from_parameters(parameters)
+    if family == GRID_FAMILY_POLAR:
+        return declared_polar_source_grid(parameters)
+    if family == GRID_FAMILY_MERCATOR:
+        return declared_mercator_source_grid(parameters)
     raise ValueError(f"no declared projected source grid for family {family!r}")
+
+
+def declared_mercator_source_grid(parameters: Mapping[str, object]):
+    """A :class:`woof.static.projection.MercatorGrid` for a DECLARED
+    Mercator source (GRIB2 GDT 3.10), its first point at (1, 1).
+
+    The same reconciliation as :func:`declared_lambert_source_grid`: the
+    declared spacing is scaled by ``R_WPS / earth_radius_m``, which leaves
+    the Mercator geometry (angular) the GRIB sphere's.  ``latin1`` is the
+    true latitude (LaD).  The Rust engine's ``mercator.rs`` is the same
+    transcription.
+    """
+
+    from woof.static.lambert import EARTH_RADIUS_M
+    from woof.static.projection import MercatorGrid
+
+    nx = int(parameters["nx"])
+    ny = int(parameters["ny"])
+    scale = EARTH_RADIUS_M / float(parameters["earth_radius_m"])
+    return MercatorGrid(
+        ref_lat=float(parameters["lat1"]),
+        ref_lon=_wrap180(float(parameters["lon1"])),
+        truelat1=float(parameters["latin1"]),
+        truelat2=float(parameters["latin2"]),
+        stand_lon=_wrap180(float(parameters["lon1"])),
+        dx=float(parameters["dx_m"]) * scale,
+        dy=float(parameters["dy_m"]) * scale,
+        e_we=nx + 1,
+        e_sn=ny + 1,
+        known_x=1.0,
+        known_y=1.0,
+    )
+
+
+def declared_polar_source_grid(parameters: Mapping[str, object]):
+    """A :class:`woof.static.projection.PolarStereoGrid` for a DECLARED
+    polar-stereographic source (GRIB2 GDT 3.20), its first point at (1, 1).
+
+    The same reconciliation as :func:`declared_lambert_source_grid`: the
+    declared spacing is scaled by ``R_WPS / earth_radius_m``.  ``latin1``
+    is the true latitude (LaD), ``lov`` the orientation longitude (LoV).
+    The Rust engine's ``polar.rs`` is the same transcription.
+    """
+
+    from woof.static.lambert import EARTH_RADIUS_M
+    from woof.static.projection import PolarStereoGrid
+
+    nx = int(parameters["nx"])
+    ny = int(parameters["ny"])
+    scale = EARTH_RADIUS_M / float(parameters["earth_radius_m"])
+    return PolarStereoGrid(
+        ref_lat=float(parameters["lat1"]),
+        ref_lon=_wrap180(float(parameters["lon1"])),
+        truelat1=float(parameters["latin1"]),
+        truelat2=float(parameters["latin2"]),
+        stand_lon=_wrap180(float(parameters["lov"])),
+        dx=float(parameters["dx_m"]) * scale,
+        dy=float(parameters["dy_m"]) * scale,
+        e_we=nx + 1,
+        e_sn=ny + 1,
+        known_x=1.0,
+        known_y=1.0,
+    )
 
 
 def _validate_published_first_points(
@@ -4767,6 +4873,11 @@ def _grib2_records(
             )
             nx = int(row["nx"])
             ny = int(row["ny"])
+            if declared_family in (GRID_FAMILY_POLAR, GRID_FAMILY_MERCATOR):
+                raise ValueError(
+                    "the Python mapped engine does not decode a "
+                    f"{declared_family} record; decode this source with "
+                    "the default Rust engine (unset GPUWM_MAPPED_ENGINE)")
             if declared_family == GRID_FAMILY_ROTATED:
                 # The inventory/dump TSV this workaround engine reads has no
                 # GDT 3.1 pole columns, so it cannot prove a record sits on

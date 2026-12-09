@@ -36,6 +36,10 @@ _LOCAL_ONLY = ContextVar("verification_local_only", default=False)
 _BACKGROUND_PROCESSES = []
 TERMINAL_SOURCE_STATES = frozenset(("ready", "unavailable"))
 
+
+class _NoCover(Exception):
+    """The reference arm has no grid point over the domain."""
+
 # Archive posting budgets determine finality, not whether an earlier report
 # can be scored. Before the budget ends a station snapshot stays provisional.
 OBSERVATION_ROWS = (
@@ -326,6 +330,28 @@ def _sources_complete(sources):
                                  for source in sources.values())
 
 
+def _reference_covers(arm, bbox) -> bool:
+    """Whether a prepared reference arm has a grid point inside the domain box (west, south, east, north).
+
+    HRRR, the default reference, covers CONUS only: over Hawaii or Puerto Rico every pair it joins is empty, and the
+    paired scores drop every station and every radar cell.  An arm that cannot be read is taken as covering."""
+    if bbox is None or arm.get("kind") != "npz":
+        return True
+    try:
+        import numpy as np
+        with np.load(arm["path"], allow_pickle=False) as data:
+            if "lat" not in data.files or "lon" not in data.files:
+                return True
+            lat = np.asarray(data["lat"], dtype=float)
+            lon = (np.asarray(data["lon"], dtype=float) + 180.0) % 360.0 - 180.0
+    except (OSError, ValueError, KeyError):
+        return True
+    west, south, east, north = (float(v) for v in bbox)
+    west, east = (west + 180.0) % 360.0 - 180.0, (east + 180.0) % 360.0 - 180.0
+    in_lon = (lon >= west) & (lon <= east) if west <= east else (lon >= west) | (lon <= east)
+    return bool(np.any((lat >= south) & (lat <= north) & in_lon))
+
+
 def _reuse_pair(request, entry, selection):
     pair = entry.get("paired_input")
     if not pair or len(pair.get("arms", [])) < 2:
@@ -559,11 +585,44 @@ def fetch_stations(request, bbox, folder, *, timeout, refresh=False) -> Path:
     return surface
 
 
+#: MRMS's own regional mosaics on the public bucket (noaa-mrms-pds top-level
+#: directories), as (region, south, north, west, east) of the area each
+#: covers; a domain whose centre lies in none of them is graded on CONUS.
+#: Breakage it prevents: a Hawaii domain (HiresW HI, 2026-11-06) asked the
+#: CONUS 7000 x 3500 mosaic for its box and every radar hour stayed pending
+#: ("selects no cell of the 7000x3500 MRMS grid") while HAWAII has the same
+#: MergedReflectivityQCComposite product.
+MRMS_REGIONS = (
+    ("HAWAII", 15.0, 26.5, -165.0, -150.0),
+    ("CARIB", 10.0, 24.0, -76.0, -58.0),
+    ("GUAM", 8.0, 20.0, 139.0, 151.0),
+    ("ALASKA", 48.0, 76.0, -180.0, -125.0),
+)
+
+
+def mrms_region(bbox) -> str:
+    """The MRMS mosaic whose area holds the centre of ``bbox`` (west, south, east, north)."""
+    if bbox is None:
+        return "CONUS"
+    west, south, east, north = (float(v) for v in bbox)
+    lat = 0.5 * (south + north)
+    # A box across the dateline (west 170, east -120: the HiresW Alaska
+    # domain) has its centre at 205 = -155, not at the plain mean 25, which
+    # sent Alaska to the CONUS mosaic (2026-11-06 AK proof: no MRMS echo).
+    if east < west:
+        east += 360.0
+    lon = (0.5 * (west + east) + 180.0) % 360.0 - 180.0
+    for region, s, n, w, e in MRMS_REGIONS:
+        if s <= lat <= n and w <= lon <= e:
+            return region
+    return "CONUS"
+
+
 def fetch_radar(request, row, bbox, folder, *, timeout, refresh=False) -> dict:
     from woof.obs.frontdoor import MRMS
 
     folder.mkdir(parents=True, exist_ok=True)
-    product = ["--product", row["product"]]
+    product = ["--product", row["product"], "--region", mrms_region(bbox)]
     nearest = _door(MRMS, "nearest", [*product, "--valid-time", request["valid_time"],
                      "--window-seconds", "240"], "gpuwm-obs.mrms-nearest.v1", timeout=timeout)
     stamp = nearest["frame"]["valid_time"]
@@ -725,6 +784,7 @@ def score_available(root: Path, *, requests=None, cycle=None, refresh=False,
                 if inventory.get("dy_km") is not None:
                     request.setdefault("dy_km", inventory["dy_km"])
                 if reference and len(request["arms"]) == 1:
+                    single = json.loads(json.dumps(request))
                     try:
                         origin = request.get("cycle") or inventory.get("init_time") or cycle
                         if not origin:
@@ -742,6 +802,9 @@ def score_available(root: Path, *, requests=None, cycle=None, refresh=False,
                             "path": ref["path"], "model": ref["model"], "hour": ref["hour"]}]
                         request = prepare_verification(request, workdir=cache / "paired-inputs",
                                                        timeout=_timeout(max(timeout, 900)))
+                        if not _reference_covers(request["arms"][-1], bbox):
+                            raise _NoCover(f"the {reference} reference has no grid point over this domain; the hour "
+                                           "is scored without a comparison arm")
                         entry["request"] = json.loads(json.dumps(request))
                         entry["paired_input"] = json.loads(json.dumps(request))
                         entry["paired_first_signature"] = _first_input_signature(request)
@@ -750,6 +813,9 @@ def score_available(root: Path, *, requests=None, cycle=None, refresh=False,
                         sources["reference"] = {"status": "ready", "input": request["arms"][-1]["path"]}
                         inventory = verification_inventory(request, workdir=cache, timeout=_timeout(timeout))
                         entry["input_validated_signature"] = _first_input_signature(request)
+                    except _NoCover as error:
+                        request = single
+                        sources["reference"] = {"status": "unavailable", "reason": str(error)}
                     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                         sources["reference"] = {"status": "pending", "reason": str(error)}
                 support_sets = [set(arm.get("quantities", [])) for arm in inventory.get("arms", [])]

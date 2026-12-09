@@ -225,3 +225,87 @@ def test_native_root_authority_keeps_only_its_domain_nudging(tmp_path):
     assert root.nudging.for_domain(1).mode=='spectral'
     assert root.nudging.for_domain(2) is None
     assert not _chains(SimpleNamespace(experiment_config=config))
+
+
+def _ranked_era5_config(tmp_path):
+    """A two-domain ERA5 tree split across two cards, as woof domain writes it."""
+    from tests.test_streaming import _raw_nested_experiment
+    from woof.toml_document import emit_experiment_toml
+    raw = _raw_nested_experiment()
+    raw['fetch'] = {'source': 'era5', 'cycle': '2025-07-15T12', 'hours': 3,
+                    'area': '30,-95,45,-75', 'out': 'data',
+                    'era5_provider': 'arco', 'cadence': 1}
+    raw['devices'] = {'count': 2, 'ids': [0, 1], 'domains': [2]}
+    config = tmp_path / 'ranked.toml'
+    config.write_text(emit_experiment_toml(raw))
+    return config, raw
+
+
+def test_dry_run_of_a_source_prepared_launch_fetches_and_writes_nothing(
+        monkeypatch, tmp_path, capsys):
+    """``woof go CONFIG --dry-run`` on a ranked or nudged config.
+
+    Such a config takes the source owner's preparation before go's own
+    dry-run branch, so the dry run fetched and prepared: 2,777.1 MB of
+    ERA5 on a two-card Kentucky tree.  Now it prints the plan and stops.
+    """
+    import socket
+    from types import SimpleNamespace
+    from woof import era5_preparation, go_cli
+    from woof.spectral_nudging.cli import source_preparation
+
+    def no_network(*_args, **_kwargs):
+        raise AssertionError('a dry run opened a network connection')
+
+    def no_preparation(*_args, **_kwargs):
+        raise AssertionError('a dry run prepared the source')
+
+    gates = []
+    monkeypatch.setattr(socket.socket, 'connect', no_network)
+    monkeypatch.setattr(era5_preparation, 'prepare', no_preparation)
+    monkeypatch.setattr(go_cli, 'geography_refusal', lambda *_a, **_k: None)
+    monkeypatch.setattr(go_cli, 'memory_gate', lambda plan, **_k: gates.append(plan) or {
+        'verdict': 'go: memory -- ADMITTED (test)', 'refuse': False})
+    config, payload = _ranked_era5_config(tmp_path)
+    outdir = tmp_path / 'out'
+    args = SimpleNamespace(dry_run=True, outdir=outdir, geog_root=tmp_path,
+                           data_dir=None, nudging=None, prepare_only=False,
+                           prepared_root=None, restart=None,
+                           render_products=None, no_memory_gate=False)
+    assert source_preparation(args, config, payload) == 0
+    printed = capsys.readouterr().out
+    assert 'era5, 2 domain(s); fetch -> prepare source analyses -> forecast' in printed
+    assert 'nothing was fetched, prepared or written' in printed
+    assert 'ADMITTED (test)' in printed and len(gates) == 1
+    assert not outdir.exists()
+    assert args.prepared_root is None
+
+
+def test_dry_run_of_a_source_prepared_launch_keeps_the_memory_refusal(
+        monkeypatch, tmp_path):
+    """A split the card cannot hold is refused by the dry run, as go's own is."""
+    import socket
+    from types import SimpleNamespace
+    from woof import era5_preparation, go_cli
+    from woof.spectral_nudging.cli import source_preparation
+
+    def no_network(*_args, **_kwargs):
+        raise AssertionError('a dry run opened a network connection')
+
+    def no_preparation(*_args, **_kwargs):
+        raise AssertionError('a dry run prepared the source')
+
+    monkeypatch.setattr(socket.socket, 'connect', no_network)
+    monkeypatch.setattr(era5_preparation, 'prepare', no_preparation)
+    monkeypatch.setattr(go_cli, 'geography_refusal', lambda *_a, **_k: None)
+    monkeypatch.setattr(go_cli, 'memory_gate', lambda plan, **_k: {
+        'verdict': 'go: memory -- REFUSED (test)', 'refuse': True})
+    monkeypatch.setattr(go_cli, 'memory_refusal_text', lambda gate: 'refused (test)')
+    config, payload = _ranked_era5_config(tmp_path)
+    args = SimpleNamespace(dry_run=True, outdir=tmp_path / 'out', geog_root=tmp_path,
+                           data_dir=None, nudging=None, prepare_only=False,
+                           prepared_root=None, restart=None,
+                           render_products='none', no_memory_gate=False)
+    with pytest.raises(go_cli.GoRefusal, match='refused \\(test\\)'):
+        source_preparation(args, config, payload)
+    assert not (tmp_path / 'out').exists()

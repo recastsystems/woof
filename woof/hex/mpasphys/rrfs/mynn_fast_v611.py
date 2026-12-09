@@ -61,14 +61,17 @@ def _build_fast_source(*, hrrrv5_only: bool = True) -> str:
     )
     new_idx_block = (
         'int thread=blockIdx.x*blockDim.x+threadIdx.x;\n'
-        'int column_index=thread;\n'
-        'if(column_index>=batch_count) return;\n'
-        'int index=batch_first+column_index;\n'
+        'int grid_stride=gridDim.x*blockDim.x;\n'
         'constexpr int tile_columns=32;\n'
-        'MynnArena arena{workspace+(unsigned long long)(column_index-(column_index&31))*workspace_stride,0,tile_columns,column_index&31};\n'
+        'unsigned char* slot_ws=workspace+(unsigned long long)(thread-(thread&31))*workspace_stride;\n'
+        'for(int column_index=thread;column_index<batch_count;column_index+=grid_stride){\n'
+        'int index=batch_first+column_index;\n'
+        'MynnArena arena{slot_ws,0,tile_columns,thread&31};\n'
     )
     assert old_idx_block in hrrrv5_body, "MYNN column index block moved"
     hrrrv5_body = hrrrv5_body.replace(old_idx_block, new_idx_block, 1)
+    assert 'error_flags[index]=error_flag;\n}' in hrrrv5_body, "MYNN error_flags tail moved"
+    hrrrv5_body = hrrrv5_body.replace('error_flags[index]=error_flag;\n}', 'error_flags[index]=error_flag;\n}\n}', 1)
 
     call_old = (
         '(f_qc!=0),(f_qi!=0),(f_qs!=0),(f_qoz!=0),(f_qnc!=0),(f_qni!=0),(f_qnifa!=0),(f_qnwfa!=0),(f_qnbca!=0),'
@@ -661,8 +664,26 @@ def run_fast(backend: Any, values: Mapping[str, Any], actuals: list[Any], ncols:
             backend._kernel_generic = kern
 
     bsz = int(os.environ.get('WOOF_HEX_MYNN_FAST_BSZ', '64') or 64)
-    tiles = (ncols + 31) // 32
-    need_bytes = tiles * 32 * stride
+    # Cap persistent fast MYNN workspace (default 3600 MiB -> ~48,128 concurrent threads = ~752 blocks
+    # of 64 threads on 59L = 4 blocks/SM across 188 SMs, saturating the GPU in a SINGLE grid-stride
+    # launch with zero tail barriers and cutting r1100 559k-cell workspace from 40.75 GiB -> 3.5 GiB!).
+    arena_mb = int(os.environ.get('WOOF_HEX_MYNN_FAST_ARENA_MB', '3600') or 3600)
+    tile_bytes = 32 * max(int(stride), 1)
+    if arena_mb > 0:
+        max_tiles = max(1, (arena_mb << 20) // tile_bytes)
+        cap_cols = min(ncols, max_tiles * 32)
+    else:
+        cap_cols = ncols
+
+    if use_hrrrv5:
+        nblocks = max(1, (cap_cols + bsz - 1) // bsz)
+        # Ensure workspace covers every launched thread slot (rounded up to warp tile)
+        slot_threads = ((nblocks * bsz + 31) // 32) * 32
+        need_bytes = slot_threads * stride
+    else:
+        batch_tiles = (cap_cols + 31) // 32
+        need_bytes = batch_tiles * 32 * stride
+
     ws = getattr(backend, '_fast_workspace', None)
     if ws is None or getattr(backend, '_fast_workspace_bytes', 0) < need_bytes:
         # Zeroed ONCE at allocation; verified 0.00e+00 diff vs per-step zeroing on 3km hrrrv5!
@@ -677,8 +698,17 @@ def run_fast(backend: Any, values: Mapping[str, Any], actuals: list[Any], ncols:
         errors = cp.empty(ncols, dtype=cp.int32)
         backend._fast_errors = errors
 
-    nblocks = (ncols + bsz - 1) // bsz
-    kern((nblocks,), (bsz,), (np.int32(0), np.int32(ncols), ws, np.uint64(stride), errors, *actuals))
-    backend.last_batch_columns = ncols
+    if use_hrrrv5:
+        kern((nblocks,), (bsz,), (np.int32(0), np.int32(ncols), ws, np.uint64(stride), errors, *actuals))
+        backend.last_batch_columns = ncols
+    else:
+        zero_each = os.environ.get('WOOF_HEX_MYNN_FAST_ZERO_ARENA', '0') == '1'
+        for first in range(0, ncols, cap_cols):
+            count = min(cap_cols, ncols - first)
+            if zero_each and first > 0:
+                ws[:((count + 31) // 32) * 32 * stride].fill(0)
+            nb = (count + bsz - 1) // bsz
+            kern((nb,), (bsz,), (np.int32(first), np.int32(count), ws, np.uint64(stride), errors, *actuals))
+        backend.last_batch_columns = cap_cols
     backend.last_lane_width = 1
     return errors

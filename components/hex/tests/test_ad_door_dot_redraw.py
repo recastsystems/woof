@@ -354,3 +354,28 @@ def test_two_sizes_judge_on_the_pooled_spread_three_sizes_also_per_direction():
     third = [5.5, -1.0, 1.5, -3.0, 3.5, -2.5, 0.5, 1.0]
     r3 = dot_bar.judge_redraw(first, second, bar(), third)
     assert r3["judged"] and not r3["pass"] and not r3["each_pass"][0], r3["words"]
+
+
+@pytest.mark.parametrize("setting", ["roundings", "strict"])
+@pytest.mark.parametrize("damage", ["missing dot", "nonfinite reverse", "invalid window"])
+def test_a_passing_nominal_dot_requires_three_complete_redraw_windows(setting, damage):
+    nominal = _opposed(1.0)
+    second = _opposed(1.0)
+    third = _opposed(1.0)
+    selected = dot_bar.bar_of(TABLE, setting)
+    fields = _fields_pass()
+    assert ad_doors.self_dot_check(nominal, selected, redraw=second, third=third, field_doc=fields)["pass"]
+    if damage == "missing dot":
+        third["dots"][3]["x_MTy"] = None
+    elif damage == "nonfinite reverse":
+        second["dots"][3]["reverse"] = [{"nonfinite": 1}]
+    else:
+        second["door_validity"] = {"valid": False}
+    result = ad_doors.self_dot_check(nominal, selected, redraw=second, third=third, field_doc=fields)
+    assert not result["pass"]
+
+
+def test_strict_redraw_judges_each_size_at_the_strict_bar():
+    check = ad_doors.self_dot_check(_opposed(1.0), dot_bar.bar_of(TABLE, "strict"),
+                                    redraw=_opposed(1.03), third=_opposed(1.0), field_doc=_fields_pass())
+    assert not check["pass"]

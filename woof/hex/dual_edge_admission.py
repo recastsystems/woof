@@ -53,6 +53,11 @@ __all__ = [
 ]
 
 
+#: 0.7.3: below this dvEdge/dcEdge the mesh is refused (the measured runaway was at 1.7e-4); between it and the policy's
+#: minimum_dv_over_dc it runs with one line.
+DUAL_EDGE_REFUSAL_FLOOR = 1.0e-3
+
+
 class DualEdgeAdmissionError(RuntimeError):
     """The mesh's dual edges cannot carry the TRiSK operators safely."""
 
@@ -193,6 +198,13 @@ def admit_dual_edges(
                 "make zero inverse-geometry denominators valid")
         return admission
     if minimum >= selected.minimum_dv_over_dc:
+        return admission
+    if minimum >= DUAL_EDGE_REFUSAL_FLOOR:
+        # 0.7.3: between 1e-3 and the policy floor (0.02) the mesh runs with one line.  The measured runaway was at
+        # dvEdge/dcEdge = 1.7e-4; 0.02 was a margin by judgement.  Below 1e-3 the refusal stays.
+        print(f"woof hex: {('mesh ' + repr(mesh_name) + ': ') if mesh_name else ''}worst dvEdge/dcEdge {minimum:.4g} "
+              f"(edge {worst}) is under the {selected.minimum_dv_over_dc:g} margin; the measured runaway was at 1.7e-4; "
+              "running", flush=True)
         return admission
 
     cells = ""

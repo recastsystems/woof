@@ -41,14 +41,9 @@ ROCP = float(_host.ROCP)
 _HOST_KMODS: dict[tuple[int, bool], object] = {}
 
 
-def _start_time_from_iso(iso_arr) -> datetime:
-    """Decode GFS ISO initialization array ``[year, month, day, 0, hour, minute, second, ms]`` -> UTC datetime."""
-    if hasattr(iso_arr, "get"):
-        vals = [int(x) for x in iso_arr.get()[:7]]
-    else:
-        vals = [int(x) for x in np.asarray(iso_arr).reshape(-1)[:7]]
-    sec = vals[6] if len(vals) > 6 else 0
-    return datetime(vals[0], vals[1], vals[2], vals[4], vals[5], sec)
+#: Decode GFS ISO initialization array ``[year, month, day, 0, hour, minute, second, ms]`` -> UTC datetime: the
+#: binder's one decoder (woof.core.gfs_v17_bind.start_time_from_iso), shared with the binary64 binder and the twin.
+_start_time_from_iso = _bind.start_time_from_iso
 
 
 def _pool_array_fingerprint(f: dict, extra_arrays: tuple = ()) -> int:
@@ -2472,7 +2467,11 @@ class GfsV17HostF32:
             from woof.core import gfs_radiation_fast as _grf
             _use_fast_rad = _grf.fast_float_enabled(self.numerics)
             _RadCls = _grf.GfsRadiationFast if _use_fast_rad else GfsRadiation
-            self._rad = _RadCls(self.nlev, precision="single", data_dir=rad_dir)
+            from woof.core import gfs_v17_lid   # WOOF_GFS_V17_RAD_LID_LAYERS (experimental; off: _RadCls as is)
+            if _use_fast_rad:
+                gfs_v17_lid.refuse_on_fast_float(self.numerics)
+            self._rad = gfs_v17_lid.build(_RadCls, self.nlev, numerics=self.numerics, precision="single",
+                                          data_dir=rad_dir)
             if self.nlev > 64 and getattr(self._rad, "chunk", 4096) > 2048:
                 self._rad.chunk = 2048
             self._rad_inputs = GfsRadiationInputs(self._lat_rad_host, self._lon_rad_host,
@@ -2898,11 +2897,36 @@ def _fwd_speed_master(numerics_mode: str) -> bool:
 def require_proven_fwd_speed_shape(
     ncol: int, nlev: int, numerics_mode: str = "fast", nmesh: int | None = None
 ) -> None:
-    """Fast mode runs on any GFS v17 shape: column count, level count, mesh and rank count.
+    """Admit every GFS v17 shape under GPUWM_FWD_SPEED=1; only strict numerics is refused.
 
-    3.0.9 refused every shape but the three it had measured (the lists above), which named no breakage; the
-    only refusal kept is strict numerics, which fast mode cannot honour."""
-    _fwd_speed_master(numerics_mode)
+    The measured shapes (docs/gfs-v17.md) are documentation, not an admission list: a
+    shape that is not among them runs, with one log line saying so. A shape whose
+    memory does not fit stops with the allocator's out-of-memory error.
+    """
+    if not _fwd_speed_master(numerics_mode):
+        return
+    nc, nl = int(ncol), int(nlev)
+    nm = None if nmesh is None else int(nmesh)
+    if (nc, nl) in PROVEN_FWD_SPEED_COLUMN_SHAPES and (nm is None or nm == nc):
+        return
+    if nm is not None:
+        for p_nmesh, p_nlev, lo, hi in PROVEN_FWD_SPEED_PARTITIONED_SHAPES:
+            if nm == p_nmesh and nl == p_nlev and lo <= nc <= hi:
+                return
+    key = (nc, nl, nm)
+    if key not in _UNMEASURED_SHAPES_NOTED:
+        _UNMEASURED_SHAPES_NOTED.add(key)
+        import sys
+
+        print(
+            f"woof: GPUWM_FWD_SPEED=1 on GFS v17 shape ncol={nc}, nlev={nl}, nmesh={nm}: "
+            "this shape is not among the measured ones (docs/gfs-v17.md); running it",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+_UNMEASURED_SHAPES_NOTED: set[tuple[int, int, int | None]] = set()
 
 
 def fp32_pool_enabled(numerics_mode: str) -> bool:

@@ -110,6 +110,7 @@ tests/test_verify_release_build_tree.py  needs Git on PATH; it checks real track
 # Ensemble member decks (lane/283-ensemble-batch) skip whole modules when
 # their device or native preparation library is absent.
 tests/test_ensemble_batch_bookkeeping_gpu.py  needs a CUDA device; it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg with the device runs its member bookkeeping word comparisons.
+tests/test_native_abi_preflight.py  needs Linux; it checks the Linux ELF natives' GLIBC and GLIBCXX symbol versions with readelf, and no other platform builds an ELF native.
 tests/test_ensemble_recentered_gpu.py  needs a CUDA device and CuPy; it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg with the device runs its recentered member field comparisons.
 # The PyTorch front on the card (woof.ad.torch, the opt-in [torch] / [torch-cu12] extras).
 tests/test_ad_torch_gpu.py  needs PyTorch, CuPy and a CUDA card; it is skipped without them, and a GPU leg with the [torch] extra installed runs the front's checks on storm32 and the kernel compile with PyTorch loaded.
@@ -245,3 +246,9 @@ tests/test_seal_check.py  needs the release cut tooling (tools/release/cut/drive
 tests/test_build_drops_release_excluded.py  needs RELEASE-EXCLUDE.txt, which the public snapshot does not carry (and with it nothing to drop); every leg on the private tree runs it.
 # 3.0.6 shared-host card lock folder (fix/306-shared-host-global-hints).
 tests/test_card_lock_folder_shared.py  needs POSIX folder modes and an account that is not root: on Windows there are no such modes, and root writes any folder, so the refusal it checks cannot happen; the Linux CPU leg (a non-root runner) runs it.
+# 3.0.13 regional speed decks and the shared-card lock: module-level skips that were not declared.
+tests/test_multi_run_card_sharing.py  needs POSIX file locks: the counted card lock it checks does not exist on Windows; every Linux leg runs it.
+tests/test_regional_fast_physics_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
+tests/test_rrtmg_fast_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
+tests/test_thompson_fast_pow_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.
+tests/test_rrtmg_mcica_cloudy_gpu.py  needs a CUDA device and CuPy; it is skipped without them, and the GPU shard leg (tools/battery/gpu_shard_files.txt) runs it.

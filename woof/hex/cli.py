@@ -319,6 +319,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("examples",), _door(".examples_door", "add_examples_parser")),
     (("verify-dycore", "verify-mpas"), _add_verify_parsers),
     (("doctor",), _door(".doctor", "add_doctor_parser")),
+    (("bench",), _door(".bench_report", "add_bench_parser")),
     (("mesh-plan",), _door(".mesh_plan_door", "add_mesh_plan_parser")),
     (("mesh-check",), _add_mesh_check_parser),
     (("oracle-gate",), _add_oracle_gate_parser),
@@ -335,6 +336,7 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
     (("score",), _door(".observation_scorecard", "add_score_parser")),
     (("moving-ensemble", "ensemble"), _door(".ensemble", "add_ensemble_parser")),
     (("ensemble-prepare",), _door(".ensemble_prepare", "add_ensemble_prepare_parser")),
+    (("recentre",), _door(".recentre", "add_recentre_parser")),
     (("pair",), _door(".pair_door", "add_pair_parser")),
     (("swath",), _door(".swath.door", "add_swath_parser")),
     (("cycle",), _door(".cycle.door", "add_cycle_parser")),
@@ -364,8 +366,15 @@ _DOORS: tuple[tuple[tuple[str, ...], Callable[[argparse._SubParsersAction], None
 #: woof.output_formats as their parsers are built, so ``woof hex --help`` in an install without the engine
 #: (the public CI packaging job installs the wheel with --no-deps) died with ModuleNotFoundError instead of
 #: listing the doors.
-ENGINE_MISSING = ("needs the woof engine, which is not installed: pip install --force-reinstall 'recast-woof' "
-                  "(the engine and woof hex ship together in recast-woof)")
+#: The specifier comes from woof.hex.engine_pin (standard library only), so the floor is stated once: the 3.0.9
+#: literal written here stayed behind when 0.7.4 moved the floor to 3.0.10.
+def _engine_missing_text() -> str:
+    # (Recast WOOF) the engine and woof hex ship together in recast-woof, so the remedy names it without a version
+    return ("needs the woof engine, which is not installed: pip install --force-reinstall 'recast-woof' "
+            "(the engine and woof hex ship together in recast-woof)")
+
+
+ENGINE_MISSING = _engine_missing_text()
 
 
 def _engine_missing(error: BaseException) -> bool:
@@ -505,7 +514,11 @@ def _fold_stochastic_switches(arguments: argparse.Namespace) -> None:
     if not switches or not hasattr(arguments, "stochastic"):
         return
     import json
-    current = json.loads(arguments.stochastic) if arguments.stochastic else {}
+    try:
+        current = json.loads(arguments.stochastic) if arguments.stochastic else {}
+    except json.JSONDecodeError as error:
+        from .forecast_door import stochastic_json_refusal
+        raise ValueError(stochastic_json_refusal(arguments.stochastic, error)) from None
     if not isinstance(current, dict):
         raise ValueError("--stochastic must be a JSON object")
     current.update(switches)
@@ -540,6 +553,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # usage line and exit 2.
         print(version_line())
         return 0
+    # GPUWM_FWD_SPEED=1 is the one switch for the fastest supported configuration: the engine's binary32 GFS v17
+    # column words it covers are set here, before any door reads them, so every process the run starts has them
+    # (woof.hex.turbo_controls.FWD_SPEED_ENGINE_WORDS; a word the user set is kept).
+    from .turbo_controls import apply_fwd_speed_engine_words
+    apply_fwd_speed_engine_words(argv=argv)
     try:
         from woof.backend import consume_backend_option
         argv = consume_backend_option(argv, local_backend_commands=("verify-dycore",))
@@ -601,7 +619,26 @@ def _main_once(argv: Sequence[str]) -> int:
         return int(arguments.handler(arguments))
     except (MpasPortError, OSError, ValueError) as error:
         print(f"woof hex: {error}", file=sys.stderr)
+        if isinstance(error, MpasPortError):
+            _write_refusal(error)
         return 2
+
+
+#: A composing door (global) names a file here for each stage it runs; a stage that refuses by name
+#: (MpasPortError) writes its words to it, so the composing door records the stage as refused, not failed.
+REFUSAL_FILE_ENV = "WOOF_HEX_REFUSAL_FILE"
+
+
+def _write_refusal(error: BaseException) -> None:
+    import os
+    target = os.environ.get(REFUSAL_FILE_ENV)
+    if not target:
+        return
+    try:
+        from pathlib import Path
+        Path(target).write_text(str(error) + "\n", encoding="utf-8")
+    except OSError as failure:
+        print(f"woof hex: could not write the refusal to {target}: {failure}", file=sys.stderr)
 
 
 #: Door commands that hold the device.  Composing doors (global, regional, country) run these in a child
@@ -609,7 +646,7 @@ def _main_once(argv: Sequence[str]) -> int:
 #: (rolling 2.9.4 run, hex global-60km 24 h, 2026-10-21): the in-process forecast kept 11.6 GB of the card
 #: through products, export and observation fetches for scoring, more than 10 min at 0 % GPU, so no other
 #: job could admit on the card.  The stages after it are host work (Rust renderer, NetCDF export, scorer).
-DEVICE_COMMANDS = frozenset({"forecast"})
+DEVICE_COMMANDS = frozenset({"forecast", "recentre"})
 
 
 def run_stage(argv: Sequence[str], env: dict[str, str] | None = None) -> int:

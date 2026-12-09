@@ -168,6 +168,29 @@ class RankHalo:
                     transport='same-host device copies')
 
 
+def _resident_device(dycore):
+    """The device ordinal, as this process numbers it, that holds the rank's dycore state."""
+    array = getattr(getattr(getattr(dycore, 'atmosphere', None), 'state', None), 'scalars', None)
+    device = getattr(getattr(array, 'device', None), 'id', None)
+    return int(device) if device is not None else int(dycore.cp.cuda.runtime.getDevice())
+
+
+def keep_pool_on_dedicated_rank_card(devices, rank, device):
+    """Fast mode: a limited-area rank alone on its card keeps its idle pool blocks down to the pressure floor.
+
+    device_memory_release, "FAST MODE, ONE LIMITED-AREA RANK ALONE ON ITS CARD".  ``devices`` is the run's rank-to-card
+    list, ``device`` the rank's card as this process numbers it.  Held per card, so rank threads that share a card with
+    another rank keep the default rules in the same process.  Returns whether it applied.  Without GPUWM_FWD_SPEED=1
+    the release object is not touched.
+    """
+    from ..turbo_controls import fwd_speed_enabled
+    devices = list(devices or ())
+    if len(devices) < 2 or devices.count(devices[rank]) != 1 or not fwd_speed_enabled():
+        return False
+    from ..device_memory_release import process_release
+    return process_release().keep_on_dedicated_rank_card(device=device)
+
+
 class SameHostRankExecution(RankExecution):
     """RankExecution with the device transport shared by all rank threads."""
 
@@ -203,14 +226,48 @@ class SameHostRankExecution(RankExecution):
 
     def bind_dycore(self, dycore):
         from ..partition_overlap_v841 import interior_edges
-        from ..partition_samehost_v841 import SameHostHaloExchanger
+        from ..partition_samehost_v841 import SameHostHaloExchanger, halo_opt_enabled
+        from ..turbo_controls import fast_dycore_enabled, fwd_speed_enabled
         self.transport = self.shared_transport
+        n_species = int(dycore.atmosphere.state.scalars.shape[0])
+        is_regional = dycore.regional_v841 is not None
+        # B2: native MPAS installs fast dycore methods under fwd_speed_enabled() (runtime_v842),
+        # so require BOTH fwd_speed_enabled() and fast_dycore_enabled() before shortening the schedule.
+        # M1: also verify no outer scalar group mutates owned scalars between A/init and dynamics.
+        has_outer_scalar_writers = bool(getattr(self, 'outer_scalar_groups', None))
+        opt_active = (
+            halo_opt_enabled()
+            and fwd_speed_enabled()
+            and fast_dycore_enabled()
+            and not is_regional
+            and getattr(dycore.config, 'dycore_variant', None) is None
+            and int(getattr(dycore.config, 'config_dynamics_split_steps', 3)) == 3
+            and bool(getattr(dycore.config, 'config_scalar_advection', True))
+            and n_species > 0
+            and not bool(getattr(dycore.config, 'config_scalar_eddy_mix', False))
+        )
+        # MPAS post_transport wrapper issues Round P immediately before any halo scalar reader,
+        # and initialized() exchanges all start-level fields before step 1.
+        skip_d1 = opt_active and not has_outer_scalar_writers
+        skip_final_d = opt_active
+        trim_round_b = opt_active
         # The limiter width the door chose once for every rank (memory_admission.admit), so all ranks agree.
-        sequence = round_sequence(dycore.config, dycore.atmosphere.state.scalars.shape[0],
-                                  regional=dycore.regional_v841 is not None,
-                                  width=getattr(self, 'limiter_species_per_pass', None))
-        self.exchanger = SameHostHaloExchanger(self.tables[self.rank], self.transport,
-                                               expected_sequence=sequence)
+        sequence = round_sequence(
+            dycore.config,
+            n_species,
+            regional=is_regional,
+            width=getattr(self, 'limiter_species_per_pass', None),
+            skip_d1=skip_d1,
+            skip_final_d=skip_final_d,
+        )
+        self.exchanger = SameHostHaloExchanger(
+            self.tables[self.rank],
+            self.transport,
+            expected_sequence=sequence,
+            skip_d1=skip_d1,
+            skip_final_d=skip_final_d,
+            trim_round_b=trim_round_b,
+        )
         mask = interior_edges(self.inputs[0].arrays['cellsOnEdge'],
                               n_owned_cells=self.partition.n_owned_cells,
                               n_owned_edges=self.partition.n_owned_edges)
@@ -219,6 +276,8 @@ class SameHostRankExecution(RankExecution):
             raise ValueError('local device has fewer edges than the partition; prevents incomplete damping')
         self.exchanger.interior_edge_mask = dycore.cp.asarray(np.pad(mask, (0, extent - mask.size)))
         dycore.halo_exchanger_v841 = self.exchanger
+        if getattr(dycore, 'les_dissipation', None) is not None:
+            dycore.les_dissipation.bind_halo(self.physics_halo, self.partition.n_owned_cells)
         if dycore.regional_v841 is not None:
             # A limited-area rank: native exchanges 'dynamics:scalars' between each stage's transport and
             # atm_bdy_adjust_scalars (MPAS-A atm_srk3; MPAS-Model-rrfs atm_srk3:1408-1422,1559-1574), whose relaxation
@@ -227,6 +286,7 @@ class SameHostRankExecution(RankExecution):
             # expects it.
             from ..drivers.samehost_forecast_v841 import _exchange_before_scalar_boundary_adjust
             _exchange_before_scalar_boundary_adjust(dycore.regional_v841, self.exchanger)
+            keep_pool_on_dedicated_rank_card(self.devices, self.rank, _resident_device(dycore))
 
     def bind_coupling(self, coupling):
         super().bind_coupling(coupling)

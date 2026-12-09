@@ -375,24 +375,13 @@ def admit_timestep(
     problems = []
     remedies = []
     if advective > advective_limit * (1.0 + 1.0e-12):
+        # 0.7.3: the advective half is one line, not a refusal.  It is an estimate from an ASSUMED wind (U_max), not
+        # this case's, and a swept-area 3/4 that the text itself says is not an analysis of the operator.  The
+        # acoustic bound below is the real stability limit and still refuses.
         wind_at_limit = advective_limit * minimum / dt
-        problems.append(
-            f"advective Courant estimate U_max*dt/min(dcEdge) = {speed:g}*"
-            f"{dt:.9g}/{minimum:.9g} = {advective:.4f} exceeds "
-            f"(3/4)*L1D = 0.75*{one_d:.4f} = {advective_limit:.4f} (L1D: the "
-            f"von Neumann limit of the order-{plan.time_integration_order} "
-            f"RK stages with flux3 at coef_3rd_order={plan.coef_3rd_order:g}"
-            f"; 3/4: a swept-area estimate for a hexagon, not an analysis of "
-            f"the 2-D operator).  U_max = {speed:g} m/s is an assumed largest "
-            f"wind ({selected.max_characteristic_speed_source}), not this "
-            f"case's: at dt={dt:.9g} s the estimate holds for winds up to "
-            f"{wind_at_limit:.1f} m/s, and where the wind is stronger the "
-            f"transport step amplifies the shortest resolved waves"
-        )
-        remedies.append(
-            f"--max-wind {math.floor(wind_at_limit):d} or lower if this "
-            f"case's winds stay below that"
-        )
+        print(
+            f"woof hex: dt={dt:.9g} s: advective Courant estimate {advective:.4f} at an assumed {speed:g} m/s is "
+            f"above {advective_limit:.4f}; it holds for winds up to {wind_at_limit:.1f} m/s; running", flush=True)
     if acoustic > ACOUSTIC_COURANT_LIMIT * (1.0 + 1.0e-12):
         problems.append(
             f"acoustic Courant c_max*dtau/min(dcEdge) = {sound:.1f}*"

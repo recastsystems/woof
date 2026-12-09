@@ -166,7 +166,9 @@ def _borrow_mynn_scalar_work(size: int) -> cp.ndarray:
     """Per-(device, thread, stream) reusable scalar-diffusion scratch (PTDS-safe)."""
     stream = cp.cuda.get_current_stream()
     if stream.ptr and stream.is_capturing():
-        return cp.empty(size, dtype=DTYPE)
+        # Kept alive for the captured graph's replays (device_cache.retain_if_capturing).
+        from woof.core.device_cache import retain_if_capturing
+        return retain_if_capturing(cp.empty(size, dtype=DTYPE))
     key = (int(cp.cuda.runtime.getDevice()), threading.get_ident(), int(stream.ptr))
     buf = _MYNN_SCALAR_WORK.get(key)
     if buf is None or buf.size < size:
@@ -342,9 +344,10 @@ def mynn_pbl_step(
         from woof.core.mynn_scalar_mix_gpu import scalar_pblmix_columns_cuda
         from woof.core import regional_speed as _rs
         need = piece * (5 * nz + 1)
+        from woof.core.device_cache import retain_if_capturing
         scalar_work = (_borrow_mynn_scalar_work(need)
                        if _rs.mynn_scratch_enabled()
-                       else cp.empty(need, dtype=DTYPE))
+                       else retain_if_capturing(cp.empty(need, dtype=DTYPE)))
     for lo in range(0, ncol, piece):
         hi = min(lo + piece, ncol)
         n = hi - lo

@@ -1969,6 +1969,57 @@ class _solar_split_as:
         return False
 
 
+def _buffer_lbc_weights(run):
+    """The Davies weights the tile buffers of ``run`` stepped with, on the host.
+
+    ``None`` when no buffer has made them (no specified boundary, or no step
+    yet).  Refused when two buffers hold different weights: they would have
+    consumed different lateral forcing, and one buffer's vector would stand
+    in the digest for both.
+    """
+    import cupy as cp
+    from contextlib import nullcontext
+
+    device = getattr(run, "_device_id", None)
+    values = []
+    with (nullcontext() if device is None else cp.cuda.Device(device)):
+        for tile in getattr(run, "tiles", None) or ():
+            value = getattr(tile, "_scratch", {}).get("lbc_weights_0")
+            if value is not None:
+                values.append(cp.asnumpy(value))
+    if not values:
+        return None
+    if any(value.tobytes() != values[0].tobytes() for value in values[1:]):
+        raise StreamingRefused(
+            "tile buffers hold different Davies weights: they consumed "
+            "different lateral forcing")
+    return values[0]
+
+
+def _carry_buffer_lbc_weights(run, target):
+    """Put the Davies weights the tile buffers of ``run`` stepped with on ``target``.
+
+    The domain state a tiled run keeps never steps, so it never makes them
+    (lateral_bc._resident_weights runs on whichever state steps), and the
+    final ``canonical_state_digest`` of that state, which hashes them on the
+    resident road, left them out: a one-card [tiles] run's final digest never
+    equalled the resident run's (3 km HRRR-route case, 200 x 160 x 49:
+    80a6a532... against dc9de16c... with a host store), with a host store and
+    with a device store alike.  2 x spec_bdy_width words.  Returns the
+    ``(device id, stream)`` the copy was queued on, or ``None`` when there is
+    nothing to copy; the caller synchronizes it.
+    """
+    import cupy as cp
+
+    weights = _buffer_lbc_weights(run)
+    if weights is None or not callable(getattr(target, "scratch", None)):
+        return None
+    held = target.scratch(tuple(weights.shape), "lbc_weights_0")
+    with _array_device_scope(held):
+        held[...] = cp.asarray(weights, dtype=held.dtype)
+        return int(cp.cuda.Device().id), cp.cuda.get_current_stream()
+
+
 class StreamedDomain:
     """One domain integrated tile-by-tile, one sweep per ``__call__``.
 
@@ -2233,14 +2284,8 @@ class StreamedDomain:
         physics_control = PhysicsStepControl.from_driver(domain_driver)
         if (physics_control is not None
                 and getattr(domain_driver, "force_radiation_next_step", False)):
-            # A driver rebuilt mid-run (a spawn or a move, dac9ff9417) calls
-            # radiation on its first step. The tile buffers never see the
-            # domain driver's one-step flag, so the whole sweep takes it as
-            # a radiation-due override and the flag clears here, as the
-            # resident physics step clears it.
-            physics_control = PhysicsStepControl(tuple(
-                (name, True if name == "radiation_due_override" else value)
-                for name, value in physics_control.values))
+            # The sweep carries the same one-step flag as the resident
+            # driver. The regular cadence override remains independent.
             domain_driver.force_radiation_next_step = False
         with self.allocation_scope():
             self._run.sweep(
@@ -2370,7 +2415,7 @@ class StreamedDomain:
                                              self._run.cfg, scalars=lambda: self.scalars)
             self._frame_solar_split = live_split
         if self._ranked_road():
-            return self._ranked_frame()
+            return self._ranked_frame(self._state if state is None else state)
         # The frame's non-derived rows are zero-copy VIEWS of the pinned
         # store, so under the deferred sweep seam the previous step's
         # scatter tail must land before they are read.  Idempotent and a
@@ -2383,7 +2428,8 @@ class StreamedDomain:
             # WRF's T is the solve-end snapshot; THM follows feedback and
             # FORCE. The tile hook captured these words before either one.
             fields = dict(fields)
-            fields["T"] = self._run.store["scratch/wrf_history_t"]
+            # A host store's own pages; a copy of a device store's member.
+            fields["T"] = self._frame.host_member("scratch/wrf_history_t")
         state = self._state if state is None else state
         from woof.wrf_exact import ENABLED as wrf_exact
         if wrf_exact and state is not None:
@@ -2444,22 +2490,38 @@ class StreamedDomain:
             return self._run.raw_store
         return self._run.store
 
-    def _frame_keys(self) -> tuple[str, ...]:
-        keys = list(self._frame.store_keys())
+    def _frame_keys(self, *, temperature_snapshot=False) -> tuple[str, ...]:
+        keys = list(self._frame.store_keys(temperature_snapshot=temperature_snapshot))
         if REFL_STORE_KEY in self._store_keys():
             keys.append(REFL_STORE_KEY)
         return tuple(dict.fromkeys(keys))
 
-    def _ranked_frame(self):
+    def _ranked_frame(self, state):
         from tilestream import output as _output
+        from woof.wrf_exact import ENABLED as wrf_exact
 
         run = self._run
-        run.download(self._frame_keys())
+        temperature_snapshot = (
+            wrf_exact and self.steps and getattr(state, "_wrf_history_has_children", False)
+            and "scratch/wrf_history_t" in self._store_keys())
+        run.download(self._frame_keys(temperature_snapshot=temperature_snapshot))
         # This frame's own downloads (its reflectivity's and its members'),
         # captured now: the writer thread waits for exactly these.
         downloads = run.pending_downloads()
+        if wrf_exact and getattr(state, "_wrf_frame_round_trip_due", False):
+            from woof.core.nest_operands import (
+                NestWindowSource, round_tripped_canonical_frame, streamed_chunk_shape)
+            # Capture strict words before the next FORCE changes live ranks.
+            # Bound the temporary CUDA arrays independently of the slab size.
+            run.wait_downloads(downloads)
+            return round_tripped_canonical_frame(
+                NestWindowSource(state, read_only=True), run.cfg,
+                self._frame.fields(temperature_snapshot=temperature_snapshot), self._frame.plan,
+                chunk_shape=tuple(min(128, n) for n in streamed_chunk_shape(state)),
+                destinations={})
         return _output.DeferredStoreFrame(
-            self._frame, lambda: run.wait_downloads(downloads))
+            self._frame, lambda: run.wait_downloads(downloads),
+            temperature_snapshot=temperature_snapshot)
 
     def _stash_domain_refl(self, state) -> None:
         """Hand the assembled domain REFL_10CM to the resident consumer.
@@ -2490,7 +2552,15 @@ class StreamedDomain:
             self._run.download((REFL_STORE_KEY,))
             stash_refl_10cm(state, np.asarray(self._run.raw_store[REFL_STORE_KEY]))
             return
-        stash_refl_10cm(state, np.asarray(self._run.store[REFL_STORE_KEY]))
+        refl = self._run.store[REFL_STORE_KEY]
+        if type(refl).__module__.split(".")[0] == "cupy":
+            # A device store's slot is the state's own scratch, stashed as
+            # the resident road stashes it: the writer stages it off the
+            # card after the frame's drain (``np.asarray`` of a device array
+            # raises, and a copy taken here would race the sweep's tail).
+            stash_refl_10cm(state, refl)
+            return
+        stash_refl_10cm(state, np.asarray(refl))
 
     @property
     def elapsed_seconds(self) -> float:
@@ -2544,8 +2614,17 @@ class StreamedDomain:
             # Device arrays alias the state, but the sweep's clock, call
             # counters and producer ledger are separate scalar carriers.
             # Drain before exposing that generation to an external reader.
+            # The Davies weights are not a store member either: the buffers
+            # made them, so they are put on the state here as on the host
+            # road below (_carry_buffer_lbc_weights).
             self._run.drain()
             target = self._state if state is None else state
+            if target is not None:
+                copied = _carry_buffer_lbc_weights(self._run, target)
+                if copied is not None:
+                    import cupy as cp
+                    with cp.cuda.Device(copied[0]):
+                        copied[1].synchronize()
             if target is not None and self.scalars is not None:
                 from tilestream.physics_inventory import set_carrier_scalars
                 set_carrier_scalars(target, self.scalars)
@@ -2609,6 +2688,11 @@ class StreamedDomain:
                 dst[...] = cp.asarray(src, dtype=dst.dtype)
                 dev = int(cp.cuda.Device().id)
                 copied_streams[dev] = cp.cuda.get_current_stream()
+        # The Davies weights the buffers stepped with
+        # (_carry_buffer_lbc_weights), refreshed with the rest.
+        copied = _carry_buffer_lbc_weights(self._run, target)
+        if copied is not None:
+            copied_streams[copied[0]] = copied[1]
         if self.scalars is not None:
             _physics.set_carrier_scalars(target, self.scalars)
         for dev, stream in copied_streams.items():
@@ -2846,7 +2930,7 @@ class StreamedDomain:
         return self._statics_setup
 
     def write_restart(self, path, cfg, *, run_trackers=None, tree_header=None,
-                      extra_scratch_slots=()):
+                      extra_scratch_slots=(), reproducible=False):
         """Write a woof restart file from the store.  No device state.
 
         Byte-for-byte a ``woof.io.restart`` v5 archive -- same header keys
@@ -2861,11 +2945,13 @@ class StreamedDomain:
 
         return restart_stream.write_streamed_restart(
             path, self.store, cfg, scalars=self.scalars,
+            restart_only=StreamedDomain._restart_only_members(self),
             setup=self.restart_setup(), template_state=self.template_state,
             archive_state=self._nest_archive_state(),
             feedback_state=getattr(self, "_state", None) or self._nest_archive_state(),
             run_trackers=run_trackers, tree_header=tree_header,
             extra_scratch_slots=extra_scratch_slots,
+            reproducible=reproducible,
             stochastic_binding=StreamedDomain._ensemble_stochastic_binding(self),
             # A device store was never page-locked and never needed to be;
             # the pinned check exists to catch a HOST store that was built
@@ -2874,7 +2960,7 @@ class StreamedDomain:
             check_pinned=bool(self.host_store))
 
     def prepare_restart(self, path, cfg, *, run_trackers=None,
-                        tree_header=None, extra_scratch_slots=()):
+                        tree_header=None, extra_scratch_slots=(), reproducible=False):
         """Snapshot :meth:`write_restart` now and publish it later.
 
         Returns ``(publish, deferrable)``.  ``publish()`` writes the file and
@@ -2892,11 +2978,13 @@ class StreamedDomain:
         store = snapshot() if callable(snapshot) else self.store
         publish = restart_stream.prepare_streamed_restart(
             path, store, cfg, scalars=self.scalars,
+            restart_only=StreamedDomain._restart_only_members(self),
             setup=self.restart_setup(), template_state=self.template_state,
             archive_state=self._nest_archive_state(),
             feedback_state=getattr(self, "_state", None) or self._nest_archive_state(),
             run_trackers=run_trackers, tree_header=tree_header,
             extra_scratch_slots=extra_scratch_slots,
+            reproducible=reproducible,
             stochastic_binding=StreamedDomain._ensemble_stochastic_binding(self),
             check_pinned=bool(self.host_store))
         return publish, (bool(getattr(self, "ranked", False))
@@ -2929,7 +3017,23 @@ class StreamedDomain:
             archive_state=self._nest_archive_state(),
             feedback_state=getattr(self, "_state", None) or self._nest_archive_state(),
             extra_scratch_slots=extra_scratch_slots,
-            stochastic_binding=StreamedDomain._ensemble_stochastic_binding(self))
+            stochastic_binding=StreamedDomain._ensemble_stochastic_binding(self),
+            restart_only_slots=StreamedDomain._restart_only_slots(self))
+
+    def _restart_only_slots(self):
+        """``{key: (shape, dtype)}`` of the restart-only members the stepper
+        restores itself (RankedRun/TiledRun.restart_only_slots), checked
+        against the file at validation."""
+        slots = getattr(getattr(self, "_run", None), "restart_only_slots", None)
+        return slots() if callable(slots) else {}
+
+    def _restart_only_members(self):
+        """What the stepper holds for a checkpoint outside its store: legacy
+        RRTMG's ozone grid, from the ranked road's slabs
+        (RankedRun.restart_only_members) or the tiled road's windows
+        (TiledRun.restart_only_members)."""
+        members = getattr(getattr(self, "_run", None), "restart_only_members", None)
+        return members() if callable(members) else None
 
     def _ensemble_stochastic_binding(self):
         binding = getattr(getattr(self, "_state", None), "_ensemble_stochastic", None)
@@ -2940,6 +3044,8 @@ class StreamedDomain:
 
     def apply_restart(self, validated):
         info = validated.apply()
+        if getattr(validated, "restart_only", None):
+            self._run.install_restart_only_members(validated.restart_only)
         # The checkpoint's HAILCAST generation, on every buffer that steps
         # this domain and the template the next checkpoint's header reads.
         from woof.core.hail import adopt_generation
@@ -3011,13 +3117,19 @@ class StreamedDomain:
                 "forecast")
         arrays = dict(self._run.canonical_store()
                       if getattr(self, "ranked", False) else self.store)
-        from woof.wrf_exact import ENABLED as wrf_exact
-        if wrf_exact:
-            # Davies coefficients are the same tiny vector on every tile.
-            # Hash the live producer, rather than a cold facade's absence.
-            weights = self.template_state.existing_scratch("lbc_weights_0")
+        if "scratch/lbc_weights_0" not in arrays:
+            # The Davies weights are made on first FORCE by whichever state
+            # steps (lateral_bc._resident_weights): the resident domain, each
+            # ranked slab (RankedRun.canonical_store), or here each tile
+            # buffer.  They are the same small vector on every buffer, so the
+            # live producer is hashed, as the resident digest hashes its own.
+            # Taken only under wrf_exact before, a one-card [tiles] run's
+            # final digest left this member out in default numerics and so
+            # never equalled the resident run's (3 km HRRR-route case,
+            # 200 x 160 x 49: 80a6a532... against dc9de16c...).
+            weights = _buffer_lbc_weights(self._run)
             if weights is not None:
-                arrays.setdefault("scratch/lbc_weights_0", weights)
+                arrays["scratch/lbc_weights_0"] = weights
         from woof.io.restart import _feedback_manifest
         arrays.update(_feedback_manifest(self._state if self._state is not None
                                          else self._nest_archive_state()))
@@ -3122,6 +3234,8 @@ class StreamedDomain:
         self.scalars["elapsed_seconds"] = float(seconds)
         if getattr(self, "ranked", False):
             self._run.impose_domain_clock(seconds)
+            if "_nwp_itimestep" in self.scalars:
+                self._run.impose_nwp_itimestep(self.scalars["_nwp_itimestep"])
 
     # -- the store, projected onto the state --------------------------------
     #
@@ -3835,7 +3949,9 @@ def domain_field_max(stepper, state, key: str, attr: str) -> float:
     if is_streaming(stepper):
         value = stepper.store.get(key)
         if value is not None:
-            return float(np.asarray(value).max())
+            # A ``store = "device"`` member is a device array, which
+            # ``np.asarray`` refuses; its host copy holds the same words.
+            return float(_as_host_array(value).max())
     return float(cp.max(attr))
 
 
@@ -4674,7 +4790,7 @@ def streamed_store_inventory():
     return diagnostic_inventory(refl_inventory(_physinv.streaming_inventory))
 
 
-def refl_handoff_hook():
+def refl_handoff_hook(*, dry_history_temperature=False):
     """A ``TiledRun`` ``post_step_hook`` that clears each tile's REFL stash.
 
     ``woof.core.refl.stash_refl_10cm`` parks the microphysics call's
@@ -4695,13 +4811,17 @@ def refl_handoff_hook():
     by :meth:`StreamedDomain.__call__` before the first due step rather than
     quietly publishing whatever the slot last held.
     """
+    import numpy as np
     from woof.core.refl import consume_refl_10cm, refl_10cm_is_stashed
 
     def hook(tile_state, tspec, itile, stream):
         history_t = tile_state.existing_scratch("wrf_history_t")
         if history_t is not None:
             with stream:
-                history_t[...] = tile_state.thp
+                if dry_history_temperature and getattr(tile_state, "use_theta_m", 0):
+                    history_t[...] = tile_state.total_theta() - np.float32(300.0)
+                else:
+                    history_t[...] = tile_state.thp
         if refl_10cm_is_stashed(tile_state):
             consume_refl_10cm(tile_state)
         # Only on a step that ends on a history time.  Built every step, the
@@ -4839,20 +4959,10 @@ def attach(state, cfg, decision: StreamingDecision, *, tile_state_factory,
             "holds radiation-time state no tile carries, so it cannot run "
             "streamed.  Run this domain resident ([tiles] mode = 'off'), or "
             "set slope_rad = 0.")
-    if int(getattr(cfg, "sf_surface_mosaic", 0) or 0) == 1:
-        # Named breakage: a tile buffer is built by initialize_physics on
-        # neutral geography (prepared_tile_state_factory) and no door runs
-        # on it, so it holds no land-use tiles (woof/core/
-        # noah_mosaic_door.py builds them only at the initialization
-        # doors); its first Noah step would stop with no tile state, or the
-        # carrier inventory would refuse the store's tile arrays first.
-        raise StreamingRefused(
-            f"grid_id = {int(getattr(cfg, 'grid_id', 0))} sets "
-            "sf_surface_mosaic = 1, and a tile buffer is built without the "
-            "domain's land-use tiles (only the initialization doors build "
-            "them from LANDUSEF), so Noah mosaic cannot run streamed.  Run "
-            "this domain resident ([tiles] mode = 'off'), or set "
-            "sf_surface_mosaic = 0.")
+    # sf_surface_mosaic = 1 streams: prepared_tile_state_factory builds each
+    # buffer's land-use tiles with the initialization door's own builder
+    # (_attach_tile_noah_mosaic) and the carrier gather fills them from the
+    # domain before a buffer serves a tile.
     from woof.config import CU_DOMAIN_EDGE_BAND_SCHEMES
 
     if int(getattr(cfg, "cu_physics", 0) or 0) in CU_DOMAIN_EDGE_BAND_SCHEMES:
@@ -5002,8 +5112,11 @@ def attach(state, cfg, decision: StreamingDecision, *, tile_state_factory,
         # stashed something, and making it conditional would mean deciding
         # at ATTACH time a question -- will refl_10cm_due ever be True? --
         # that only the model's history cadence can answer, and getting it
-        # wrong stops the forecast at the first history frame.
-        post_step_hook=refl_handoff_hook(),global_keys=global_keys(store))
+        # wrong stops the forecast at the first history frame.  The solve-end
+        # T it captures is WRF's dry history T under use_theta_m, as on the
+        # ranked road (tilestream.ranks): a [tiles] run under strict numerics
+        # with use_theta_m = 1 wrote the moist theta perturbation as T.
+        post_step_hook=refl_handoff_hook(dry_history_temperature=True),global_keys=global_keys(store))
     # A store-built root has no resident mirror. Bind its declared clock
     # before even the t=0 history/restart setup is captured, not only when the
     # first tile steps. The same hook verifies this identity on every bind.
@@ -5685,6 +5798,50 @@ def _surface_tile_initialization_inputs(driver, cfg):
     return extra
 
 
+def _attach_tile_noah_mosaic(tile, tile_cfg, driver) -> None:
+    """Noah mosaic tile carriers on a buffer, from the door's own builder.
+
+    The domain's tiles were built from LANDUSEF by an initialization door
+    (woof/core/noah_mosaic_door.py), and a buffer is built on neutral
+    geography with no door run on it.  So the buffer takes the SAME builder
+    (:func:`woof.core.noah_mosaic.attach_noah_mosaic`) on a neutral
+    one-category LANDUSEF: every tile carrier the domain holds, at its
+    shapes and dtypes, urban tiles included when the domain has them.  The
+    values are placeholders, like the rest of the buffer: the carrier gather
+    overwrites each with the domain's own before the buffer serves a tile.
+    The setup (mosaic_cat, the category identities, the XICE threshold) is
+    the domain's: it holds no per-column state.
+
+    Named breakage without it: the buffer had no tile arrays, so its first
+    Noah step stopped ("this initialisation door built no tile state"), or
+    the inventory comparison refused the store's tile arrays first.
+    """
+    import numpy as np
+
+    from woof.core.noah_mosaic import attach_noah_mosaic
+    from woof.core.noah_mosaic_door import mosaic_xice_threshold
+
+    setup = driver.noah_mosaic
+    phys = getattr(tile, "physics", None)
+    if phys is None:
+        raise StreamingRefused(
+            "sf_surface_mosaic = 1 on a buffer with no physics driver: the "
+            "domain's land-use tiles would have nowhere to be gathered")
+    lucats = int(driver.noah_params.lucats)
+    mosaic_cat = int(setup.mosaic_cat)
+    neutral = np.zeros((max(lucats, mosaic_cat), int(tile_cfg.ny),
+                        int(tile_cfg.nx)), dtype=np.float32)
+    neutral[0] = np.float32(1)
+    attach_noah_mosaic(
+        phys.fields, landusef=neutral, mosaic_cat=mosaic_cat,
+        categories=setup.categories,
+        fractional_seaice=(float(setup.xice_threshold)
+                           == mosaic_xice_threshold(True)),
+        lucats=lucats,
+        urban=int(getattr(tile_cfg, "sf_urban_physics", 0) or 0) == 1)
+    phys.noah_mosaic = setup
+
+
 def prepared_tile_state_factory(state, cfg, *, tables0=None, seed: int = 4242,
                                 warmup: int = 0):
     """``tile_state_factory`` for a domain WOOF-ArWen's preparation already built.
@@ -5776,15 +5933,12 @@ def prepared_tile_state_factory(state, cfg, *, tables0=None, seed: int = 4242,
                 twin = _tile_scheme(getattr(driver, attr, None), lat, lon)
                 if twin is not None:
                     extra[key] = twin
-        if (getattr(tile_cfg, "kim_tofd", False)
-                and int(getattr(tile_cfg, "sf_sfclay_physics", 0)) == 1):
-            # Named breakage: the tile geography gather fills the terrain-drag
-            # carrier, not the surface layer's VAR plane, so every tile would
-            # run kim_tofd on the neutral zeros below, i.e. with no form drag.
+        form_drag = (getattr(tile_cfg, "kim_tofd", False)
+                     and int(getattr(tile_cfg, "sf_sfclay_physics", 0)) == 1)
+        if form_drag and getattr(driver, "sfclay_varf", None) is None:
             raise StreamingRefused(
-                "kim_tofd = .true. (WRF v4.8.0 revised MM5 form drag) is not "
-                "carried by streamed tiles yet: the tile geography gather has "
-                "no VAR plane for the surface layer; run it resident")
+                "kim_tofd = .true. but the prepared domain has no VAR plane "
+                "to gather into its tile buffers")
         if (int(getattr(tile_cfg, "topo_wind", 0))
                 or int(getattr(tile_cfg, "gwd_opt", 0))):
             from woof.static.orographic import (drag_static_fields,
@@ -5804,9 +5958,22 @@ def prepared_tile_state_factory(state, cfg, *, tables0=None, seed: int = 4242,
                 **{name: neutral for name in drag_static_fields(
                     int(tile_cfg.topo_wind), int(tile_cfg.gwd_opt),
                     gwdo_version_of(tile_cfg))}}
+        if form_drag:
+            # The surface layer's VAR plane (kim_tofd): a neutral plane here,
+            # the domain's own window from the geography gather
+            # (tilestream.driver.geography_inventory, key "sfclay/varf")
+            # before the buffer serves a tile.  Named breakage it replaces:
+            # with no gathered VAR every tile ran the form drag on zeros,
+            # i.e. with no form drag, so this road refused kim_tofd.
+            static = dict(extra.get("terrain_drag_static") or {})
+            static["VAR"] = np.zeros((int(tile_cfg.ny), int(tile_cfg.nx)),
+                                     dtype=np.float32)
+            extra["terrain_drag_static"] = static
         tile, _drv = _harness.make_physics_state(
             tile_cfg, seed, geography=geo, start_time=start_time,
             coord=coord, **extra)
+        if driver is not None and getattr(driver, "noah_mosaic", None) is not None:
+            _attach_tile_noah_mosaic(tile, tile_cfg, driver)
         # Before any step: a buffer walks MYNN at the tile width
         # (mynn_pbl_scratch.resolve_mynn_tile_column_chunk), the width
         # prepared_tile_memory prices it at, and a scratch slot keeps the
@@ -5839,6 +6006,19 @@ def prepared_tile_state_factory(state, cfg, *, tables0=None, seed: int = 4242,
             from woof.ocean.seaice import prime_like
             make.primed = make.primed + prime_like(
                 tile.physics.fields, driver.fields)
+            # With the domain's ice carriers the buffer's sea ice model
+            # writes xice in place every step, so its Noah-MP surface
+            # identity is no longer static.  initialize_physics judged it on
+            # the neutral, ice-free buffer (its rule: no ice_volume, no
+            # ocean model, no sst_update); the one term priming changes is
+            # ice_volume, so it is applied again here.  Named breakage:
+            # every [devices] split of a Noah-MP domain holding ocean ice
+            # (default seaice_prognostic) compacted its land layout, the ice
+            # model moved xice, and the layout's identity check stopped the
+            # run at step 2 (3.0.12 to 3.0.14).
+            params = getattr(tile.physics, "noahmp_params", None)
+            if params is not None and "ice_volume" in tile.physics.fields:
+                params.static_surface_identity = False
         if tables0 is not None:
             # A buffer retains one interval, whether the host series is
             # sealed or still arriving. The tile hook uses this same mirror
@@ -6143,23 +6323,28 @@ def store_domain_builder(bundle, *, clock=DERIVE_CLOCK, node=None, seam: str = "
                       external_clock=(None if clock is DERIVE_CLOCK
                                       else clock),
                       inventory_fn=streamed_store_inventory())
-        # The slabs use WRF's T carrier in strict mode; checkpoint identity
-        # still binds the immutable full-domain preparation, never a tile's
-        # or the last slab's original base. This is host setup only.
-        if getattr(bundle.template, "_setup_thb", None) is not None:
-            import numpy as np
-            owner._original_setup_thb = np.asarray(bundle.base.thb, dtype=np.float32)
+        bind_original_setup_thb(owner, bundle)
         return owner
 
     return build
 
 
-def ranked_halo(cfg, *, max_map_factor=1.0) -> int:
-    """Dependency reach at the adaptive acoustic ceiling plus forcing reach."""
+def ranked_halo(cfg, *, max_map_factor=1.0, stage_exchange=True) -> int:
+    """Dependency reach at the adaptive acoustic ceiling plus forcing reach.
+
+    With ``stage_exchange`` (the threaded ranked road, unless
+    :func:`tilestream.stage_exchange.refusal` names a reason) the ranks
+    exchange the stage-advanced fields between RK stages, so the reach is one
+    stage's (:func:`tilestream.harness.stage_halo_radius`); otherwise it is
+    the whole step's (:func:`tilestream.harness.halo_radius`).
+    """
     from dataclasses import replace
     from woof.core.adaptive_clock import acoustic_step_ceiling
-    from tilestream.harness import halo_radius
+    from tilestream.harness import halo_radius, stage_halo_radius
     from tilestream.realcase import seam_fiction_width
+    from tilestream.stage_exchange import refusal
+    if stage_exchange and refusal(cfg) is None:
+        halo_radius = stage_halo_radius
     padded = replace(cfg, time_step_sound=acoustic_step_ceiling(cfg, max_map_factor))
     # A nest's boundary application writes the same specified zone as a
     # specified domain's (from its parent's rolling tables, zeros on a
@@ -6177,13 +6362,18 @@ def ranked_specs(cfg, options, *, halo):
     gy, gx = options.resolved_grid(cfg.nx, cfg.ny)
     px, py = _periodic_axes(cfg)
     return plan_split(cfg.nx, cfg.ny, halo, gx=gx, gy=gy,
-                      periodic_x=px, periodic_y=py)
+                      periodic_x=px, periodic_y=py,
+                      shares=getattr(options, "shares", None))
 
 
-def ranked_decision(cfg, options, *, max_map_factor=1.0):
+def ranked_decision(cfg, options, *, max_map_factor=1.0, stage_exchange=True):
+    """The ranked road's decision.  ``stage_exchange`` as :func:`ranked_halo` takes it: False
+    for a run whose ranks step in turn on one thread (``step_mode="sequential"``, the rank
+    gate's other road), which cannot meet between RK stages and allocates the whole-step
+    halo; the decision must price that halo, not the stage halo."""
     from woof.core.devices import validate_ranked_physics
     validate_ranked_physics(cfg)
-    halo = ranked_halo(cfg, max_map_factor=max_map_factor)
+    halo = ranked_halo(cfg, max_map_factor=max_map_factor, stage_exchange=stage_exchange)
     specs = ranked_specs(cfg, options, halo=halo)
     return StreamingDecision(
         stream=True, reason="resident ranks", store="host", road="ranks",
@@ -6196,9 +6386,103 @@ def ranked_decision(cfg, options, *, max_map_factor=1.0):
                 "rank_shapes": [[s.cny, s.cnx] for s in specs]})
 
 
+def bind_original_setup_thb(owner, bundle) -> None:
+    """Hand a store-built domain the full-domain base theta its setup identity binds.
+
+    The slabs use WRF's T carrier in strict numerics, so a slab's ``thb`` is the
+    carrier's 300 K and not the preparation's base; checkpoint identity and the
+    end-of-run seal still bind the immutable full-domain preparation, never a
+    tile's or the last slab's base.  Host setup only.
+
+    BREAKAGE PREVENTED: the ranked builder never bound it, so every strict split
+    run's setup fingerprint hashed the carrier's thb, and the run stopped at the
+    seal ("the sealed prepared cache records a different setup fingerprint than
+    the streamed boundaries reproduce") after its history and checkpoints were
+    written.
+    """
+    base = getattr(bundle, "base", None)
+    if getattr(bundle.template, "_setup_thb", None) is not None and base is not None:
+        import numpy as np
+        owner._original_setup_thb = np.asarray(base.thb, dtype=np.float32)
+
+
+def resident_ranked_bundle(state, cfg, *, boundaries=None, slab_rows: int = 64):
+    """The store bundle :func:`ranked_domain_builder` takes, from a RESIDENT domain.
+
+    A prepared forecast reaches the ranked road store-direct
+    (:class:`woof.ingest.prepared_store.PreparedStore`); a route that has
+    already built its domain whole on one card (the offline child of
+    ``woof downscale``) has the same five things on its state, and this
+    reads them off it: the carriers into a pinned host store, the geography
+    (:func:`tilestream.driver.geography_store`), the carrier scalars, the
+    tabulated forcing, and a SLAB-HEIGHT template built by
+    :func:`prepared_tile_state_factory`.  The store is assembled by
+    gathering each slab window from the domain and scattering its interior,
+    the same construction ``tilestream.ranks_gate`` gates ranked runs on,
+    so its layout is the one a rank scatters into.  Slab buffers are reused
+    by shape: every carrier and geography input is gathered before a
+    scatter reads it.
+    """
+    import cupy as cp
+    from tilestream import driver as _driver
+    from tilestream import gather as _gather
+    from tilestream import harness as _harness
+    from tilestream import multigpu as _multigpu
+    from tilestream import physics_inventory as _physics
+    from tilestream.global_inventory import global_keys
+
+    take = streamed_store_inventory()
+    initial = {k: cp.asnumpy(a) for k, a in take(state).items()}
+    store = {k: _gather.pinned_empty(a.shape, a.dtype)
+             for k, a in initial.items()}
+    owned = global_keys(initial)
+    for key in owned:
+        store[key][...] = initial[key]
+    geography = _driver.geography_store(state, host=True)
+    rows = max(1, int(slab_rows))
+    specs = _multigpu.plan_split(int(cfg.nx), int(cfg.ny), 0, gx=1,
+                                 gy=max(1, (int(cfg.ny) + rows - 1) // rows),
+                                 periodic=False)
+    factory = prepared_tile_state_factory(state, cfg)
+    flags = _driver.geography_scalars(geography)
+    slabs: dict = {}
+    template = None
+    for window in specs:
+        shape = (int(window.cnx), int(window.cny))
+        slab = slabs.get(shape)
+        if slab is None:
+            slab = factory(_harness.tile_config(cfg, *shape))
+            _driver._pin_scheme_geography(slab)
+            slabs[shape] = slab
+        _gather.gather_tile(geography, slab, window,
+                            inventory_fn=_driver.geography_inventory,
+                            nz=int(cfg.nz))
+        for name, value in flags.items():
+            setattr(slab, name, value)
+        _gather.gather_tile(initial, slab, window, allow_pageable=True,
+                            inventory_fn=take, nz=int(cfg.nz),
+                            global_keys=owned)
+        _gather.scatter_tile(slab, store, window, inventory_fn=take,
+                             nz=int(cfg.nz), global_keys=owned)
+        cp.cuda.runtime.deviceSynchronize()
+        template = slab
+    for shape, slab in list(slabs.items()):
+        if slab is not template:
+            del slabs[shape]
+    del initial
+    from types import SimpleNamespace
+    return SimpleNamespace(
+        store=store, scalars=_physics.carrier_scalars(state),
+        geography=geography,
+        boundaries=(getattr(state, "lateral_boundaries", None)
+                    if boundaries is None else boundaries),
+        template=template)
+
+
 def ranked_domain_builder(bundle, *, clock=DERIVE_CLOCK, options, seam="zeros",
                           check_geography=True, step_mode="threads", node=None,
-                          snapshot_limits=None, mynn_column_chunks=None):
+                          snapshot_limits=None, mynn_column_chunks=None,
+                          ready_ranks=None):
     """Build resident slabs directly from a pinned prepared store.
 
     ``node`` is the tree's :class:`woof.core.model.DomainNode` for this
@@ -6251,7 +6535,8 @@ def ranked_domain_builder(bundle, *, clock=DERIVE_CLOCK, options, seam="zeros",
             seam=seam, check_geography=check_geography, step_mode=step_mode,
             nest_hook=nest_hook, snapshot_limits=snapshot_limits,
             mynn_column_chunks=mynn_column_chunks,
-            global_keys=owned_global_keys)
+            global_keys=owned_global_keys, ready_ranks=ready_ranks,
+            halo=None if ready_ranks is None else decision.halo)
         try:
             if smoke_ledger is not None:
                 from tilestream.sfire_smoke import configure_tile
@@ -6268,6 +6553,7 @@ def ranked_domain_builder(bundle, *, clock=DERIVE_CLOCK, options, seam="zeros",
                 inventory_fn=streamed_store_inventory())
             streamed.ranked = True
             streamed.devices_report = run.devices_report
+            bind_original_setup_thb(streamed, bundle)
             if spotting_owner is not None:
                 streamed._spotting_owner = spotting_owner
             if smoke_ledger is not None:
@@ -6620,27 +6906,72 @@ def refuse_unrouted_streaming(exp, route: str, *,
 
 
 def refuse_streamed_nests(exp, *, source: str = "<config>") -> None:
-    """Moving stores use the host reconstruction ownership contract."""
-    relocation = getattr(exp, "relocation", None)
-    if relocation is None or not getattr(relocation, "enabled", False):
+    """Refuse a moving domain that streams from a device store.
+
+    Every grid that can move -- the ``[relocation]`` mover, its
+    ``[relocation.containment]`` ancestor, and each ``[[domain]].follow``
+    storm follower -- is the one union
+    :func:`woof.static.corridor.moving_grid_ids` answers, the same set
+    the corridor planner and the streamed relocation road read.
+
+    The breakage this prevents: a move captures the OUTGOING child's
+    arrays and closes its tile owner, and the reconstruction road
+    publishes a pinned HOST store.  A device store frees the donor the
+    overlap transplant still has to read (keeping it alive would hold two
+    whole domain stores on the card), so such a run loaded, fetched,
+    prepared and then stopped at its first move.  A device store saves no
+    card memory on a mover, so neither remedy costs capability.
+
+    ``mode = 'on'`` with a device store is refused wherever the store
+    comes from.  Under ``mode = 'auto'`` only a device store the domain's
+    own ``tiles`` table declares is refused: auto never selects a device
+    store itself, and a domain with no table of its own inherits the
+    tree-wide table whole (:func:`options_for_domain` replaces rather than
+    merges), which is not a declaration about this domain.
+    """
+    from woof.static.corridor import moving_grid_ids
+
+    movers = moving_grid_ids(exp)
+    if not movers:
         return
-    if (not getattr(relocation, "moves", ())
-            and getattr(relocation, "follow", None) is None):
-        return
-    moving = int(relocation.grid_id)
     options = getattr(exp, "tiles", None) or OFF
-    domains = tuple(getattr(exp, "domains", ()) or ())
-    target = next((dc for dc in domains if int(dc.grid_id) == moving), None)
-    if target is None:
-        return
-    choice = options_for_domain(target, options)
-    if choice.mode != "on" or choice.store == "host":
-        return
-    raise StreamingRefused(
-        f"{source}: [relocation] follow domain d{moving:02d} is configured "
-        "with a device store; moving a streamed child requires the canonical "
-        "host store and its reconstruction reservation. remedy: set "
-        f"tiles.store = 'host' on [[domain]] grid_id = {moving}.")
+    domains = {int(dc.grid_id): dc for dc in (getattr(exp, "domains", ()) or ())}
+    relocation = getattr(exp, "relocation", None)
+    relocated = (None if relocation is None
+                 or not getattr(relocation, "enabled", False)
+                 else getattr(relocation, "grid_id", None))
+    containment = (getattr(relocation, "containment", None)
+                   if relocated is not None else None)
+    for moving in sorted(movers):
+        target = domains.get(moving)
+        if target is None:
+            continue
+        choice = options_for_domain(target, options)
+        if choice.store != "device":
+            continue
+        declared = getattr(target, "tiles", None) is not None
+        if not (choice.mode == "on" or (choice.mode == "auto" and declared)):
+            continue
+        if relocated is not None and int(relocated) == moving:
+            what = "[relocation] follow domain"
+        elif containment is not None and int(containment.grid_id) == moving:
+            what = "[relocation.containment] domain"
+        else:
+            what = "[[domain]].follow domain"
+        where = ("its own [[domain]] tiles table" if declared
+                 else "the tree-wide [tiles] table")
+        raise StreamingRefused(
+            f"{source}: {what} d{moving:02d} is configured with a device "
+            f"store (tiles.store = 'device' from {where}, mode = "
+            f"'{choice.mode}'); moving a streamed child requires the "
+            "canonical host store and its reconstruction reservation.  A "
+            "move closes the outgoing domain's tile owner and rebuilds it "
+            "into the pinned host store, so a device store frees the arrays "
+            "the overlap transplant still has to read and the run would "
+            "stop at its first move. remedy: set tiles.store = 'host' on "
+            f"[[domain]] grid_id = {moving} (a device store saves no card "
+            f"memory on a moving domain), or tiles.mode = 'off' there to "
+            f"keep d{moving:02d} resident.")
 
 
 def _CannotPlan():

@@ -33,45 +33,82 @@ def remap_surface(payload, fresh, weights, layout, target_mesh, donors, cache):
     source_n = len(weights.source_area)
     target_n = len(weights.target_area)
     work = cache.setdefault('coupled_ocean', {}).setdefault(cp.cuda.Device().id, {})
+    layouts = payload['layouts']
+    if not states or len(states) != len(layouts):
+        raise ValueError('moving ocean requires one source state per layout')
     if not work:
-        # Owner-only gathers are device assignments, including the unusual
-        # cell-first (cell,variable,depth) PWP storage.
+        # Validate owner coverage once over the exact (state, layout) pairs used
+        # for assignment, checking local counts and global ID bounds.
+        owner_pairs = []
+        seen = cp.zeros(source_n, dtype=cp.int32)
+        for state, old_layout in zip(states, layouts):
+            count = int(old_layout.n_owned_cells)
+            n_local = len(old_layout.cell_l2g)
+            if count < 0 or count > n_local:
+                raise ValueError('moving ocean owner count exceeds local layout length')
+            ids = cp.asarray(old_layout.cell_l2g[:count], dtype=cp.int64)
+            if count > 0 and (int(cp.min(ids)) < 0 or int(cp.max(ids)) >= source_n):
+                raise ValueError('moving ocean owner cell ID out of source mesh bounds')
+            if count > 0:
+                cp.add.at(seen, ids, 1)
+            owner_pairs.append((state, count, ids, n_local))
+        if not bool(cp.all(seen == 1)):
+            raise ValueError('moving ocean owners must cover every source cell once')
         fields = {}
         for key, first in states[0]['arrays'].items():
             shape = first.shape[1:] if key in _CELL_FIRST else first.shape[:-1]
-            result = cp.empty((*shape,source_n),dtype=first.dtype)
-            seen = cp.zeros(source_n,dtype=cp.int32)
-            for state, old_layout in zip(states,payload['layouts']):
-                a=cp.asarray(state['arrays'][key]);a=cp.moveaxis(a,0,-1) if key in _CELL_FIRST else a
-                if a.shape[:-1]!=shape or a.shape[-1]!=len(old_layout.cell_l2g):
-                    raise ValueError('unknown moving ocean layout: '+key)
-                count=old_layout.n_owned_cells
-                ids=cp.asarray(old_layout.cell_l2g[:count],dtype=cp.int64)
-                result[...,ids]=a[...,:count];cp.add.at(seen,ids,1)
-            if not bool(cp.all(seen==1)):raise ValueError('moving ocean owners must cover every source cell once')
-            fields[key]=result
-        overlap=csr_matrix(weights.overlap)
-        water=(fields['ocean_mask']>0).astype(cp.float64)
-        covered=overlap@water
+            result = cp.empty((*shape, source_n), dtype=first.dtype)
+            for state, count, ids, expected_n in owner_pairs:
+                a = cp.asarray(state['arrays'][key])
+                a = cp.moveaxis(a, 0, -1) if key in _CELL_FIRST else a
+                if a.shape[:-1] != shape or a.shape[-1] != expected_n:
+                    raise ValueError('unknown moving ocean layout: ' + key)
+                if count > 0:
+                    result[..., ids] = a[..., :count]
+            fields[key] = result
+        overlap = csr_matrix(weights.overlap)
+        water = (fields['ocean_mask'] > 0).astype(cp.float64)
+        covered = overlap @ water
         def mean(a, mask=water, denominator=covered):
-            flat=cp.where(mask>0,a,0).reshape(-1,source_n)
-            value=(overlap@flat.T).T.reshape(*a.shape[:-1],target_n)
-            return value/cp.maximum(denominator,cp.finfo(cp.float64).tiny)
-        mapped={key:mean(a) for key,a in fields.items() if key.startswith('ocean_') and key not in _STATIC}
-        def rotate(u,v,mask,denominator):
-            old_lat=cp.asarray(payload['mesh'].arrays['latCell']);old_lon=cp.asarray(payload['mesh'].arrays['lonCell'])
-            new_lat=cp.asarray(target_mesh.arrays['latCell']);new_lon=cp.asarray(target_mesh.arrays['lonCell'])
-            east=(-cp.sin(old_lon),cp.cos(old_lon),cp.zeros_like(old_lon))
-            north=(-cp.sin(old_lat)*cp.cos(old_lon),-cp.sin(old_lat)*cp.sin(old_lon),cp.cos(old_lat))
-            te=(-cp.sin(new_lon),cp.cos(new_lon),cp.zeros_like(new_lon))
-            tn=(-cp.sin(new_lat)*cp.cos(new_lon),-cp.sin(new_lat)*cp.sin(new_lon),cp.cos(new_lat))
-            xyz=[mean(u*east[j]+v*north[j],mask,denominator) for j in range(3)]
-            return sum(xyz[j]*te[j] for j in range(3)),sum(xyz[j]*tn[j] for j in range(3))
-        if 'ocean_hu' in mapped:
-            mapped['ocean_hu'],mapped['ocean_hv']=rotate(fields['ocean_hu'],fields['ocean_hv'],water,covered)
-        pwp_covered=None
-        pwp_failures=None
-        if 'ocean_pwp_columns' in mapped:
+            flat = cp.where(mask > 0, a, 0).reshape(-1, source_n)
+            value = (overlap @ flat.T).T.reshape(*a.shape[:-1], target_n)
+            return value / cp.maximum(denominator, cp.finfo(cp.float64).tiny)
+        # Skip scalar CSR remaps only for fields actually overwritten by vector
+        # rotation (both ocean_hu & ocean_hv present) or active-PWP-masked remap.
+        has_uv_pair = ('ocean_hu' in fields and 'ocean_hv' in fields)
+        deferred = {'ocean_pwp_columns'}
+        if has_uv_pair:
+            deferred.update(('ocean_hu', 'ocean_hv'))
+        mapped = {
+            key: mean(a)
+            for key, a in fields.items()
+            if key.startswith('ocean_') and key not in _STATIC and key not in deferred
+        }
+        rot_basis = None
+        def rotate(u, v, mask, denominator):
+            nonlocal rot_basis
+            if rot_basis is None:
+                old_lat = cp.asarray(payload['mesh'].arrays['latCell'])
+                old_lon = cp.asarray(payload['mesh'].arrays['lonCell'])
+                new_lat = cp.asarray(target_mesh.arrays['latCell'])
+                new_lon = cp.asarray(target_mesh.arrays['lonCell'])
+                cos_ol, sin_ol = cp.cos(old_lon), cp.sin(old_lon)
+                cos_ola, sin_ola = cp.cos(old_lat), cp.sin(old_lat)
+                cos_nl, sin_nl = cp.cos(new_lon), cp.sin(new_lon)
+                cos_nla, sin_nla = cp.cos(new_lat), cp.sin(new_lat)
+                east = (-sin_ol, cos_ol, cp.zeros_like(old_lon))
+                north = (-sin_ola * cos_ol, -sin_ola * sin_ol, cos_ola)
+                te = (-sin_nl, cos_nl, cp.zeros_like(new_lon))
+                tn = (-sin_nla * cos_nl, -sin_nla * sin_nl, cos_nla)
+                rot_basis = (east, north, te, tn)
+            east, north, te, tn = rot_basis
+            xyz = [mean(u * east[j] + v * north[j], mask, denominator) for j in range(3)]
+            return sum(xyz[j] * te[j] for j in range(3)), sum(xyz[j] * tn[j] for j in range(3))
+        if 'ocean_hu' in fields and 'ocean_hv' in fields:
+            mapped['ocean_hu'], mapped['ocean_hv'] = rotate(fields['ocean_hu'], fields['ocean_hv'], water, covered)
+        pwp_covered = None
+        pwp_failures = None
+        if 'ocean_pwp_columns' in fields:
             active=(fields['ocean_pwp_diagnostics'][3]>.5).astype(cp.float64)
             pwp_covered=overlap@active
             columns=mean(fields['ocean_pwp_columns'],active,pwp_covered)

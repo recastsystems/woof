@@ -23,10 +23,12 @@ from woof.backend import compilation_target as _compilation_target
 from woof.hex import numerics as _hex_numerics
 
 from functools import lru_cache
+from math import prod
 from pathlib import Path
 from typing import Mapping, Any
 import ast
 import operator
+import os
 import numpy as np
 
 LES_INVALID_OPT = -1
@@ -1146,10 +1148,34 @@ PHASES = {'les_models': [{'kernel': 'les_models_setup', 'bounds': ['1', '1']},
                                {'kernel': 'scalar_dissipation_3d_les_phase_6',
                                 'bounds': ['cellsolvestart', 'cellsolveend']}]}
 
+# The scratch macros index by the launch-local thread number. The only
+# scratch-using momentum kernels are u phases 5/6 and w phase 3.
+_SCRATCH_BOUNDS = {
+    "les_models": ("cellstart", "cellend"),
+    "calculate_n2": ("cellstart", "cellend"),
+    "u_dissipation_3d": ("edgesolvestart", "edgesolveend"),
+    "w_dissipation_3d": ("cellsolvestart", "cellsolveend"),
+    "scalar_dissipation_3d_les": ("cellsolvestart", "cellsolveend"),
+}
+
 CUDA_SOURCE = r"""
+#if LES_WARP_LEVELS
+// One warp owns an entity. Each lane owns the same levels in every pass.
+#define LES_ENTITY_ID ((blockIdx.x*blockDim.x+threadIdx.x)/32)
+#define LES_LEVEL_LANE (threadIdx.x%32)
+#define LES_LEVELS(first,last) for(k=1+LES_LEVEL_LANE+(1+LES_LEVEL_LANE<(first)?32:0);k<=(last);k+=32)
+#define LES_COLUMN_LEADER if(LES_LEVEL_LANE==0)
+// Only passes that read levels owned by another lane need a barrier.
+#define LES_LEVEL_BARRIER() __syncwarp()
+#else
+#define LES_ENTITY_ID (blockIdx.x*blockDim.x+threadIdx.x)
+#define LES_LEVELS(first,last) for(k=(first);k<=(last);++k)
+#define LES_COLUMN_LEADER
+#define LES_LEVEL_BARRIER()
+#endif
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:208-460
 extern "C" __global__ void les_models_phase_0(int les_model_opt, int les_surface_opt, int dynamics_substep, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_u, float *p_v, float *p_ucell, float *p_vcell, float *p_w, float *p_c_s, float *p_bv_freq2, float *p_zgrid, float *p_config_len_disp, float *p_deformation_coef_c2, float *p_deformation_coef_s2, float *p_deformation_coef_cs, float *p_deformation_coef_c, float *p_deformation_coef_s, float *p_prandtl_3d_inv, float *p_invdt, float *p_h_mom_eddy_visc4, float *p_config_visc4_2dsmag, float *p_h_theta_eddy_visc4, float *p_scalars, float *p_tend_scalars, int index_tke, float *p_rho_zz, float *p_meshscalingdel2, int cellstart, int cellend, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, int ncells, int nedges, int nvertlevels, int maxedges, int num_scalars, float *p_d_11, float *p_d_22, float *p_d_33, float *p_d_12, float *p_d_13, float *p_d_23, float *p_dudx, float *p_dudy, float *p_dvdx, float *p_dvdy, float *p_dwdx, float *p_dwdy, float *p_dudz, float *p_dvdz, float *p_dwdz, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define eddy_visc_horz(x0,x1) p_eddy_visc_horz[(x0-1)+(nvertlevels)*((x1-1))]
 #define eddy_visc_vert(x0,x1) p_eddy_visc_vert[(x0-1)+(nvertlevels)*((x1-1))]
 #define u(x0,x1) p_u[(x0-1)+(nvertlevels)*((x1-1))]
@@ -1178,6 +1204,14 @@ const int tid=blockIdx.x*blockDim.x+threadIdx.x;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
+#if LES_WARP_LEVELS
+#define d_11(level) local_d_11
+#define d_22(level) local_d_22
+#define d_33(level) local_d_33
+#define d_12(level) local_d_12
+#define d_13(level) local_d_13
+#define d_23(level) local_d_23
+#else
 #define d_11(x0) p_d_11[tid*((nvertlevels))+(x0-1)]
 #define d_22(x0) p_d_22[tid*((nvertlevels))+(x0-1)]
 #define d_33(x0) p_d_33[tid*((nvertlevels))+(x0-1)]
@@ -1193,6 +1227,7 @@ const int tid=blockIdx.x*blockDim.x+threadIdx.x;
 #define dudz(x0) p_dudz[tid*((nvertlevels))+(x0-1)]
 #define dvdz(x0) p_dvdz[tid*((nvertlevels))+(x0-1)]
 #define dwdz(x0) p_dwdz[tid*((nvertlevels))+(x0-1)]
+#endif
 int icell;
 int iedge;
 int k;
@@ -1221,7 +1256,47 @@ int test_tke;
 icell=tid+cellstart;
 if(icell>cellend || !(1)) return;
 pr_inv = 0x1.0000000000000p+0f;
-for(k=1;k<=nvertlevels;++k) {
+#if LES_WARP_LEVELS
+// Hold the deformation for this level in registers. Each edge still
+// contributes in connectivity order, with the original rounding at each sum.
+LES_LEVELS(1,nvertlevels) {
+float local_dudx = 0.0f, local_dudy = 0.0f;
+float local_dvdx = 0.0f, local_dvdy = 0.0f;
+float local_dwdx = 0.0f, local_dwdy = 0.0f;
+float local_dwdz, local_dudz, local_dvdz;
+float local_d_11, local_d_22, local_d_33, local_d_12, local_d_13, local_d_23;
+for(iedge=1;iedge<=nedgesoncell(icell);++iedge) {
+ie = edgesoncell(iedge,icell);
+cell1 = cellsonedge(1,ie);
+cell2 = cellsonedge(2,ie);
+local_dudx = __fsub_rn(__fadd_rn(local_dudx,__fmul_rn(deformation_coef_c2(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_cs(iedge,icell),v(k,ie)));
+local_dudy = __fsub_rn(__fadd_rn(local_dudy,__fmul_rn(deformation_coef_cs(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_s2(iedge,icell),v(k,ie)));
+local_dvdx = __fadd_rn(__fadd_rn(local_dvdx,__fmul_rn(deformation_coef_cs(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_c2(iedge,icell),v(k,ie)));
+local_dvdy = __fadd_rn(__fadd_rn(local_dvdy,__fmul_rn(deformation_coef_s2(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_cs(iedge,icell),v(k,ie)));
+wk = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(w(k,cell1),w(k,cell2)));
+local_dwdx = __fadd_rn(local_dwdx,__fmul_rn(deformation_coef_c(iedge,icell),wk));
+local_dwdy = __fadd_rn(local_dwdy,__fmul_rn(deformation_coef_s(iedge,icell),wk));
+}
+rdz = __fdiv_rn(0x1.0000000000000p+0f,__fsub_rn(zgrid((k+1),icell),zgrid(k,icell)));
+local_dwdz = __fmul_rn(__fsub_rn(w((k+1),icell),w(k,icell)),rdz);
+if (k == 1 || k == nvertlevels) {
+    const int lower = k == 1 ? 1 : nvertlevels - 1;
+    rdz = k == 1 ? rdz : __fdiv_rn(1.0f, __fsub_rn(zgrid(lower+1,icell), zgrid(lower,icell)));
+    local_dudz = __fmul_rn(__fsub_rn(ucell(lower+1,icell), ucell(lower,icell)), rdz);
+    local_dvdz = __fmul_rn(__fsub_rn(vcell(lower+1,icell), vcell(lower,icell)), rdz);
+} else {
+rdz = __fdiv_rn(0x1.0000000000000p+0f,__fsub_rn(__fsub_rn(__fadd_rn(zgrid((k+2),icell),zgrid((k+1),icell)),zgrid(k,icell)),zgrid((k-1),icell)));
+local_dudz = __fmul_rn(__fsub_rn(ucell((k+1),icell),ucell((k-1),icell)),rdz);
+local_dvdz = __fmul_rn(__fsub_rn(vcell((k+1),icell),vcell((k-1),icell)),rdz);
+}
+local_d_11 = __fmul_rn(0x1.0000000000000p+1f,local_dudx);
+local_d_22 = __fmul_rn(0x1.0000000000000p+1f,local_dvdy);
+local_d_33 = __fmul_rn(0x1.0000000000000p+1f,local_dwdz);
+local_d_12 = __fadd_rn(local_dudy,local_dvdx);
+local_d_13 = __fadd_rn(local_dwdx,local_dudz);
+local_d_23 = __fadd_rn(local_dwdy,local_dvdz);
+#else
+LES_LEVELS(1,nvertlevels) {
 dudx(k) = 0x0.0p+0f;
 dudy(k) = 0x0.0p+0f;
 dvdx(k) = 0x0.0p+0f;
@@ -1230,7 +1305,7 @@ dudz(k) = 0x0.0p+0f;
 dvdz(k) = 0x0.0p+0f;
 dwdz(k) = 0x0.0p+0f;
 }
-for(k=1;k<=(nvertlevels+1);++k) {
+LES_LEVELS(1,(nvertlevels+1)) {
 dwdx(k) = 0x0.0p+0f;
 dwdy(k) = 0x0.0p+0f;
 }
@@ -1238,27 +1313,28 @@ for(iedge=1;iedge<=nedgesoncell(icell);++iedge) {
 ie = edgesoncell(iedge,icell);
 cell1 = cellsonedge(1,ie);
 cell2 = cellsonedge(2,ie);
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 dudx(k) = __fsub_rn(__fadd_rn(dudx(k),__fmul_rn(deformation_coef_c2(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_cs(iedge,icell),v(k,ie)));
 dudy(k) = __fsub_rn(__fadd_rn(dudy(k),__fmul_rn(deformation_coef_cs(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_s2(iedge,icell),v(k,ie)));
 dvdx(k) = __fadd_rn(__fadd_rn(dvdx(k),__fmul_rn(deformation_coef_cs(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_c2(iedge,icell),v(k,ie)));
 dvdy(k) = __fadd_rn(__fadd_rn(dvdy(k),__fmul_rn(deformation_coef_s2(iedge,icell),u(k,ie))),__fmul_rn(deformation_coef_cs(iedge,icell),v(k,ie)));
 }
-for(k=1;k<=(nvertlevels+1);++k) {
+LES_LEVELS(1,(nvertlevels+1)) {
 wk = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(w(k,cell1),w(k,cell2)));
 dwdx(k) = __fadd_rn(dwdx(k),__fmul_rn(deformation_coef_c(iedge,icell),wk));
 dwdy(k) = __fadd_rn(dwdy(k),__fmul_rn(deformation_coef_s(iedge,icell),wk));
 }
 }
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 rdz = __fdiv_rn(0x1.0000000000000p+0f,__fsub_rn(zgrid((k+1),icell),zgrid(k,icell)));
 dwdz(k) = __fmul_rn(__fsub_rn(w((k+1),icell),w(k,icell)),rdz);
 }
-for(k=2;k<=(nvertlevels-1);++k) {
+LES_LEVELS(2,(nvertlevels-1)) {
 rdz = __fdiv_rn(0x1.0000000000000p+0f,__fsub_rn(__fsub_rn(__fadd_rn(zgrid((k+2),icell),zgrid((k+1),icell)),zgrid(k,icell)),zgrid((k-1),icell)));
 dudz(k) = __fmul_rn(__fsub_rn(ucell((k+1),icell),ucell((k-1),icell)),rdz);
 dvdz(k) = __fmul_rn(__fsub_rn(vcell((k+1),icell),vcell((k-1),icell)),rdz);
 }
+LES_COLUMN_LEADER {
 k = 1;
 rdz = __fdiv_rn(0x1.0000000000000p+0f,__fsub_rn(zgrid((k+1),icell),zgrid(k,icell)));
 dudz(k) = __fmul_rn(__fsub_rn(ucell((k+1),icell),ucell(k,icell)),rdz);
@@ -1267,7 +1343,10 @@ k = (nvertlevels-1);
 rdz = __fdiv_rn(0x1.0000000000000p+0f,__fsub_rn(zgrid((k+1),icell),zgrid(k,icell)));
 dudz((k+1)) = __fmul_rn(__fsub_rn(ucell((k+1),icell),ucell(k,icell)),rdz);
 dvdz((k+1)) = __fmul_rn(__fsub_rn(vcell((k+1),icell),vcell(k,icell)),rdz);
-for(k=1;k<=nvertlevels;++k) {
+}
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(1,nvertlevels) {
 d_11(k) = __fmul_rn(0x1.0000000000000p+1f,dudx(k));
 d_22(k) = __fmul_rn(0x1.0000000000000p+1f,dvdy(k));
 d_33(k) = __fmul_rn(0x1.0000000000000p+1f,dwdz(k));
@@ -1275,19 +1354,28 @@ d_12(k) = __fadd_rn(dudy(k),dvdx(k));
 d_13(k) = __fadd_rn(dwdx(k),dudz(k));
 d_23(k) = __fadd_rn(dwdy(k),dvdz(k));
 }
+#endif
 if((les_model_opt==1)) {
-for(k=1;k<=nvertlevels;++k) {
+#if !LES_WARP_LEVELS
+LES_LEVELS(1,nvertlevels) {
+#endif
 def2 = __fadd_rn(__fadd_rn(__fadd_rn(__fmul_rn(0x1.0000000000000p-1f,__fadd_rn(__fadd_rn(__fmul_rn(d_11(k),d_11(k)),__fmul_rn(d_22(k),d_22(k))),__fmul_rn(d_33(k),d_33(k)))),__fmul_rn(d_12(k),d_12(k))),__fmul_rn(d_13(k),d_13(k))),__fmul_rn(d_23(k),d_23(k)));
 eddy_visc_horz(k,icell) = __fmul_rn(__fmul_rn(__fmul_rn(c_s,config_len_disp),__fmul_rn(c_s,config_len_disp)),__fsqrt_rn(fmaxf(0x0.0p+0f,__fsub_rn(def2,__fmul_rn(pr_inv,bv_freq2(k,icell))))));
 eddy_visc_horz(k,icell) = fminf(eddy_visc_horz(k,icell),__fmul_rn(__fmul_rn(0x1.47ae140000000p-7f,__fmul_rn(config_len_disp,config_len_disp)),invdt));
 delta_z = __fsub_rn(zgrid((k+1),icell),zgrid(k,icell));
 eddy_visc_vert(k,icell) = __fmul_rn(__fmul_rn(__fmul_rn(c_s,delta_z),__fmul_rn(c_s,delta_z)),__fsqrt_rn(fmaxf(0x0.0p+0f,__fsub_rn(def2,__fmul_rn(pr_inv,bv_freq2(k,icell))))));
+#if !LES_WARP_LEVELS
 }
+#endif
 } else if((les_model_opt==2)) {
-for(k=1;k<=nvertlevels;++k) {
+#if !LES_WARP_LEVELS
+LES_LEVELS(1,nvertlevels) {
+#endif
 scalars(index_tke,k,icell) = fmaxf(0x0.0p+0f,scalars(index_tke,k,icell));
+#if !LES_WARP_LEVELS
 }
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
+#endif
 delta_z = __fsub_rn(zgrid((k+1),icell),zgrid(k,icell));
 delta_s = gfk_pow(__fmul_rn(__fmul_rn(config_len_disp,config_len_disp),delta_z),0x1.5555560000000p-2f);
 bv = fmaxf(__fsqrt_rn(fabsf(bv_freq2(k,icell))),0x1.0c6f7a0000000p-20f);
@@ -1326,9 +1414,13 @@ prandtl_3d_inv(k,icell) = __fadd_rn(0x1.0000000000000p+0f,__fdiv_rn(__fmul_rn(0x
 if((dynamics_substep==1)) {
 tend_scalars(index_tke,k,icell) = __fmul_rn(rho_zz(k,icell),__fadd_rn(__fadd_rn(shear_production,buoyancy),dissipation));
 }
+#if !LES_WARP_LEVELS
 }
-} else if(1) {
+#endif
 }
+#if LES_WARP_LEVELS
+}
+#endif
 }
 #undef eddy_visc_horz
 #undef eddy_visc_vert
@@ -1493,7 +1585,7 @@ h_theta_eddy_visc4 = h_mom_eddy_visc4;
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:464-575
 extern "C" __global__ void calculate_n2_phase_0(float *p_bn2, float *p_theta_m, float *p_exner, float *p_pressure_b, float *p_pp, float *p_zgrid, float *p_scalars, int index_qv, int index_qc, float *p_qtot, int cellstart, int cellend, int ncells, int nvertlevels, int maxedges, int num_scalars, float *p_theta, float *p_qvsw, float *p_temp, float *p_coefa, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define bn2(x0,x1) p_bn2[(x0-1)+(nvertlevels)*((x1-1))]
 #define theta_m(x0,x1) p_theta_m[(x0-1)+(nvertlevels)*((x1-1))]
 #define exner(x0,x1) p_exner[(x0-1)+(nvertlevels)*((x1-1))]
@@ -1515,8 +1607,19 @@ float p;
 int dry_bv_frequency;
 icell=tid+cellstart;
 if(icell>cellend || !(1)) return;
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 theta(k) = __fdiv_rn(theta_m(k,icell),__fadd_rn(0x1.0000000000000p+0f,__fmul_rn(0x1.9bbda40000000p+0f,scalars(index_qv,k,icell))));
+#if LES_WARP_LEVELS
+// Saturation is read only by a cloudy interior level and its two neighbors.
+const float cloud_water_min = 0x1.4f8b580000000p-17f;
+const bool wet_here = index_qc > 0 && k > 1 && k < nvertlevels &&
+    scalars(index_qc,k,icell) >= cloud_water_min;
+const bool wet_below = index_qc > 0 && k > 2 &&
+    scalars(index_qc,k-1,icell) >= cloud_water_min;
+const bool wet_above = index_qc > 0 && k < nvertlevels-1 &&
+    scalars(index_qc,k+1,icell) >= cloud_water_min;
+if (!(wet_here || wet_below || wet_above)) continue;
+#endif
 temp(k) = __fmul_rn(exner(k,icell),theta(k));
 p = __fadd_rn(pressure_b(k,icell),pp(k,icell));
 esw = __fmul_rn(0x1.3199980000000p+9f,gfk_exp(__fdiv_rn(__fmul_rn(0x1.1ab8520000000p+4f,__fsub_rn(temp(k),0x1.1126660000000p+8f)),__fsub_rn(temp(k),0x1.da66660000000p+4f))));
@@ -1524,9 +1627,14 @@ if((p<esw)) {
 esw = __fmul_rn(p,0x1.fae1480000000p-1f);
 }
 qvsw(k) = __fdiv_rn(__fmul_rn(0x1.3e56120000000p-1f,esw),__fsub_rn(p,esw));
+#if LES_WARP_LEVELS
+if (!wet_here) continue;
+#endif
 coefa(k) = __fdiv_rn(__fadd_rn(0x1.0000000000000p+0f,__fdiv_rn(__fdiv_rn(__fmul_rn(0x1.312d000000000p+21f,qvsw(k)),0x1.1f00000000000p+8f),temp(k))),__fadd_rn(0x1.0000000000000p+0f,__fdiv_rn(__fdiv_rn(__fdiv_rn(__fdiv_rn(__fmul_rn(0x1.6bcc420000000p+42f,qvsw(k)),0x1.f640000000000p+9f),0x1.cd999a0000000p+8f),temp(k)),temp(k))));
 }
-for(k=2;k<=(nvertlevels-1);++k) {
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(2,(nvertlevels-1)) {
 dz = __fsub_rn(__fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid((k+2),icell),zgrid((k+1),icell))),__fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid(k,icell),zgrid((k-1),icell))));
 rdz = __fdiv_rn(0x1.0000000000000p+0f,dz);
 dry_bv_frequency = 1;
@@ -1541,8 +1649,13 @@ bn2(k,icell) = __fmul_rn(0x1.39cc100000000p+3f,__fsub_rn(__fadd_rn(__fmul_rn(__f
 bn2(k,icell) = __fmul_rn(0x1.39cc100000000p+3f,__fsub_rn(__fmul_rn(coefa(k),__fadd_rn(__fmul_rn(__fdiv_rn(__fsub_rn(theta((k+1)),theta((k-1))),theta(k)),rdz),__fmul_rn(__fmul_rn(__fdiv_rn(0x1.37199c0000000p+11f,temp(k)),__fsub_rn(qvsw((k+1)),qvsw((k-1)))),rdz))),__fmul_rn(__fsub_rn(qtot((k+1),icell),qtot((k-1),icell)),rdz)));
 }
 }
+LES_LEVEL_BARRIER();
+
+LES_COLUMN_LEADER {
+
 bn2(1,icell) = bn2(2,icell);
 bn2(nvertlevels,icell) = bn2((nvertlevels-1),icell);
+}
 }
 #undef bn2
 #undef theta_m
@@ -1559,7 +1672,7 @@ bn2(nvertlevels,icell) = bn2((nvertlevels-1),icell);
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_0(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -1648,10 +1761,10 @@ vertex1 = verticesonedge(1,iedge);
 vertex2 = verticesonedge(2,iedge);
 r_dc = invdcedge(iedge);
 r_dv = fminf(invdvedge(iedge),__fmul_rn(4,invdcedge(iedge)));
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_u(k,iedge) = 0x0.0p+0f;
 }
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 u_diffusion = __fsub_rn(__fmul_rn(__fsub_rn(divergence(k,cell2),divergence(k,cell1)),r_dc),__fmul_rn(__fsub_rn(vorticity(k,vertex2),vorticity(k,vertex1)),r_dv));
 u_diffusion_les = __fadd_rn(u_diffusion,__fmul_rn(__fmul_rn(tau_12_factor,__fsub_rn(divergence(k,cell2),divergence(k,cell1))),r_dc));
 delsq_u(k,iedge) = __fadd_rn(delsq_u(k,iedge),u_diffusion);
@@ -1705,7 +1818,7 @@ tend_u_euler(k,iedge) = __fadd_rn(tend_u_euler(k,iedge),__fmul_rn(__fmul_rn(__fm
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_1(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -1788,13 +1901,13 @@ tau_12_factor = 0x0.0p+0f;
 if((les_model_opt!=0)) {
 tau_12_factor = 0x1.0000000000000p+0f;
 }
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_vorticity(k,ivertex) = 0x0.0p+0f;
 }
 for(i=1;i<=vertexdegree;++i) {
 iedge = edgesonvertex(i,ivertex);
 edge_sign = __fmul_rn(__fmul_rn(invareatriangle(ivertex),dcedge(iedge)),edgesonvertex_sign(i,ivertex));
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_vorticity(k,ivertex) = __fadd_rn(delsq_vorticity(k,ivertex),__fmul_rn(edge_sign,delsq_u(k,iedge)));
 }
 }
@@ -1845,7 +1958,7 @@ delsq_vorticity(k,ivertex) = __fadd_rn(delsq_vorticity(k,ivertex),__fmul_rn(edge
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_2(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -1928,14 +2041,14 @@ tau_12_factor = 0x0.0p+0f;
 if((les_model_opt!=0)) {
 tau_12_factor = 0x1.0000000000000p+0f;
 }
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_divergence(k,icell) = 0x0.0p+0f;
 }
 r = invareacell(icell);
 for(i=1;i<=nedgesoncell(icell);++i) {
 iedge = edgesoncell(i,icell);
 edge_sign = __fmul_rn(__fmul_rn(r,dvedge(iedge)),edgesoncell_sign(i,icell));
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_divergence(k,icell) = __fadd_rn(delsq_divergence(k,icell),__fmul_rn(edge_sign,delsq_u(k,iedge)));
 }
 }
@@ -1986,7 +2099,7 @@ delsq_divergence(k,icell) = __fadd_rn(delsq_divergence(k,icell),__fmul_rn(edge_s
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_3(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -2076,7 +2189,7 @@ vertex2 = verticesonedge(2,iedge);
 u_mix_scale = __fmul_rn(meshscalingdel4(iedge),h_mom_eddy_visc4);
 r_dc = __fmul_rn(__fmul_rn(u_mix_scale,config_del4u_div_factor),invdcedge(iedge));
 r_dv = __fmul_rn(u_mix_scale,fminf(invdvedge(iedge),__fmul_rn(4,invdcedge(iedge))));
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 u_diffusion = __fmul_rn(rho_edge(k,iedge),__fsub_rn(__fmul_rn(__fsub_rn(delsq_divergence(k,cell2),delsq_divergence(k,cell1)),r_dc),__fmul_rn(__fsub_rn(delsq_vorticity(k,vertex2),delsq_vorticity(k,vertex1)),r_dv)));
 tend_u_euler(k,iedge) = __fsub_rn(tend_u_euler(k,iedge),u_diffusion);
 }
@@ -2127,7 +2240,7 @@ tend_u_euler(k,iedge) = __fsub_rn(tend_u_euler(k,iedge),u_diffusion);
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_4(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -2212,7 +2325,7 @@ tau_12_factor = 0x1.0000000000000p+0f;
 }
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=2;k<=(nvertlevels-1);++k) {
+LES_LEVELS(2,(nvertlevels-1)) {
 z1 = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid((k-1),cell1),zgrid((k-1),cell2)));
 z2 = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid(k,cell1),zgrid(k,cell2)));
 z3 = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid((k+1),cell1),zgrid((k+1),cell2)));
@@ -2269,7 +2382,7 @@ tend_u_euler(k,iedge) = __fadd_rn(tend_u_euler(k,iedge),__fdiv_rn(__fmul_rn(__fm
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_5(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -2354,10 +2467,12 @@ tau_12_factor = 0x1.0000000000000p+0f;
 }
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 u_mix(k) = __fadd_rn(__fsub_rn(u(k,iedge),__fmul_rn(u_init(k),glibc_cosf(angleedge(iedge)))),__fmul_rn(v_init(k),glibc_sinf(angleedge(iedge))));
 }
-for(k=2;k<=(nvertlevels-1);++k) {
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(2,(nvertlevels-1)) {
 z1 = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid((k-1),cell1),zgrid((k-1),cell2)));
 z2 = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid(k,cell1),zgrid(k,cell2)));
 z3 = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zgrid((k+1),cell1),zgrid((k+1),cell2)));
@@ -2414,7 +2529,7 @@ tend_u_euler(k,iedge) = __fadd_rn(tend_u_euler(k,iedge),__fdiv_rn(__fmul_rn(__fm
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:579-947
 extern "C" __global__ void u_dissipation_3d_phase_6(int edgestart, int edgeend, int edgesolvestart, int edgesolveend, int vertexstart, int vertexend, int cellstart, int cellend, int ncells, int nedges, int nvertices, int vertexdegree, int *p_cellsonedge, int *p_verticesonedge, int *p_edgesoncell, int *p_edgesonvertex, int *p_nedgesoncell, float *p_edgesoncell_sign, float *p_edgesonvertex_sign, float *p_invareacell, float *p_invareatriangle, float *p_invdvedge, float *p_invdcedge, float *p_angleedge, float *p_dcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_h_mom_eddy_visc4, float *p_v_mom_eddy_visc2, float *p_config_del4u_div_factor, float *p_zgrid, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_zz, float *p_rdzu, float *p_rdzw, float *p_fzm, float *p_fzp, int les_model_opt, int les_surface_opt, float *p_config_surface_drag_coefficient, float *p_delsq_u, float *p_delsq_vorticity, float *p_delsq_divergence, float *p_u, float *p_v, float *p_divergence, float *p_vorticity, float *p_rho_edge, float *p_rho_zz, float *p_u_init, float *p_v_init, float *p_ustm, float *p_tend_u_euler, int nvertlevels, int maxedges, int num_scalars, float *p_u_mix, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
 #define verticesonedge(x0,x1) p_verticesonedge[(x0-1)+(2)*((x1-1))]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
@@ -2499,9 +2614,12 @@ tau_12_factor = 0x1.0000000000000p+0f;
 }
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
+LES_COLUMN_LEADER {
+
 turb_vflux((nvertlevels+1)) = 0x0.0p+0f;
 turb_vflux(1) = 0x0.0p+0f;
-for(k=2;k<=nvertlevels;++k) {
+}
+LES_LEVELS(2,nvertlevels) {
 rho_k_cell1 = __fadd_rn(__fmul_rn(__fmul_rn(__fmul_rn(fzm(k),rho_zz(k,cell1)),zz(k,cell1)),eddy_visc_vert(k,cell1)),__fmul_rn(__fmul_rn(__fmul_rn(fzp(k),rho_zz((k-1),cell1)),zz((k-1),cell1)),eddy_visc_vert((k-1),cell1)));
 rho_k_cell2 = __fadd_rn(__fmul_rn(__fmul_rn(__fmul_rn(fzm(k),rho_zz(k,cell2)),zz(k,cell2)),eddy_visc_vert(k,cell2)),__fmul_rn(__fmul_rn(__fmul_rn(fzp(k),rho_zz((k-1),cell2)),zz((k-1),cell2)),eddy_visc_vert((k-1),cell2)));
 rho_k_at_w = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(rho_k_cell1,rho_k_cell2));
@@ -2510,6 +2628,10 @@ zz_cell2 = __fadd_rn(__fmul_rn(fzm(k),zz(k,cell2)),__fmul_rn(fzp(k),zz((k-1),cel
 zz_at_w = __fmul_rn(0x1.0000000000000p-1f,__fadd_rn(zz_cell1,zz_cell2));
 turb_vflux(k) = __fmul_rn(__fmul_rn(__fmul_rn((-rho_k_at_w),zz_at_w),rdzu(k)),__fsub_rn(u(k,iedge),u((k-1),iedge)));
 }
+LES_LEVEL_BARRIER();
+
+LES_COLUMN_LEADER {
+
 if((les_surface_opt==1)) {
 velocity_magnitude = __fsqrt_rn(__fadd_rn(__fmul_rn(u(1,iedge),u(1,iedge)),__fmul_rn(v(1,iedge),v(1,iedge))));
 turb_vflux(1) = __fmul_rn(__fmul_rn(__fmul_rn((-rho_edge(1,iedge)),config_surface_drag_coefficient),u(1,iedge)),velocity_magnitude);
@@ -2523,7 +2645,10 @@ turb_vflux((nvertlevels+1)) = turb_vflux(nvertlevels);
 turb_vflux(1) = turb_vflux(2);
 turb_vflux((nvertlevels+1)) = turb_vflux(nvertlevels);
 }
-for(k=1;k<=nvertlevels;++k) {
+}
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(1,nvertlevels) {
 tend_u_euler(k,iedge) = __fsub_rn(tend_u_euler(k,iedge),__fmul_rn(rdzw(k),__fsub_rn(turb_vflux((k+1)),turb_vflux(k))));
 }
 }
@@ -2573,7 +2698,7 @@ tend_u_euler(k,iedge) = __fsub_rn(tend_u_euler(k,iedge),__fmul_rn(rdzw(k),__fsub
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:951-1153
 extern "C" __global__ void w_dissipation_3d_phase_0(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, float *p_rdzw, float *p_rdzu, float *p_v_mom_eddy_visc2, float *p_h_mom_eddy_visc4, float *p_delsq_w, float *p_w, float *p_rho_edge, float *p_rho_zz, float *p_divergence, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, int les_model_opt, int les_surface_opt, float *p_tend_w_euler, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -2608,10 +2733,10 @@ float edge_sign;
 float w_turb_flux;
 icell=tid+cellstart;
 if(icell>cellend || !(1)) return;
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_w(k,icell) = 0x0.0p+0f;
 }
-for(k=1;k<=(nvertlevels+1);++k) {
+LES_LEVELS(1,(nvertlevels+1)) {
 tend_w_euler(k,icell) = 0x0.0p+0f;
 }
 r_areacell = invareacell(icell);
@@ -2620,7 +2745,7 @@ iedge = edgesoncell(i,icell);
 edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(0x1.0000000000000p-1f,r_areacell),edgesoncell_sign(i,icell)),dvedge(iedge)),invdcedge(iedge));
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 w_turb_flux = __fmul_rn(__fmul_rn(edge_sign,__fadd_rn(rho_edge(k,iedge),rho_edge((k-1),iedge))),__fsub_rn(w(k,cell2),w(k,cell1)));
 delsq_w(k,icell) = __fadd_rn(delsq_w(k,icell),w_turb_flux);
 w_turb_flux = __fmul_rn(__fmul_rn(__fmul_rn(w_turb_flux,meshscalingdel2(iedge)),0x1.0000000000000p-2f),__fadd_rn(__fadd_rn(__fadd_rn(eddy_visc_horz(k,cell1),eddy_visc_horz(k,cell2)),eddy_visc_horz((k-1),cell1)),eddy_visc_horz((k-1),cell2)));
@@ -2654,7 +2779,7 @@ tend_w_euler(k,icell) = __fadd_rn(tend_w_euler(k,icell),w_turb_flux);
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:951-1153
 extern "C" __global__ void w_dissipation_3d_phase_1(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, float *p_rdzw, float *p_rdzu, float *p_v_mom_eddy_visc2, float *p_h_mom_eddy_visc4, float *p_delsq_w, float *p_w, float *p_rho_edge, float *p_rho_zz, float *p_divergence, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, int les_model_opt, int les_surface_opt, float *p_tend_w_euler, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -2695,7 +2820,7 @@ iedge = edgesoncell(i,icell);
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
 edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(meshscalingdel4(iedge),r_areacell),dvedge(iedge)),edgesoncell_sign(i,icell)),invdcedge(iedge));
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 tend_w_euler(k,icell) = __fsub_rn(tend_w_euler(k,icell),__fmul_rn(edge_sign,__fsub_rn(delsq_w(k,cell2),delsq_w(k,cell1))));
 }
 }
@@ -2726,7 +2851,7 @@ tend_w_euler(k,icell) = __fsub_rn(tend_w_euler(k,icell),__fmul_rn(edge_sign,__fs
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:951-1153
 extern "C" __global__ void w_dissipation_3d_phase_2(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, float *p_rdzw, float *p_rdzu, float *p_v_mom_eddy_visc2, float *p_h_mom_eddy_visc4, float *p_delsq_w, float *p_w, float *p_rho_edge, float *p_rho_zz, float *p_divergence, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, int les_model_opt, int les_surface_opt, float *p_tend_w_euler, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -2761,7 +2886,7 @@ float edge_sign;
 float w_turb_flux;
 icell=tid+cellsolvestart;
 if(icell>cellsolveend || !((1) && ((v_mom_eddy_visc2>0x0.0p+0f)))) return;
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 tend_w_euler(k,icell) = __fadd_rn(tend_w_euler(k,icell),__fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(v_mom_eddy_visc2,0x1.0000000000000p-1f),__fadd_rn(rho_zz(k,icell),rho_zz((k-1),icell))),__fsub_rn(__fmul_rn(__fsub_rn(w((k+1),icell),w(k,icell)),rdzw(k)),__fmul_rn(__fsub_rn(w(k,icell),w((k-1),icell)),rdzw((k-1))))),rdzu(k)));
 }
 }
@@ -2791,7 +2916,7 @@ tend_w_euler(k,icell) = __fadd_rn(tend_w_euler(k,icell),__fmul_rn(__fmul_rn(__fm
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:951-1153
 extern "C" __global__ void w_dissipation_3d_phase_3(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, float *p_rdzw, float *p_rdzu, float *p_v_mom_eddy_visc2, float *p_h_mom_eddy_visc4, float *p_delsq_w, float *p_w, float *p_rho_edge, float *p_rho_zz, float *p_divergence, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, int les_model_opt, int les_surface_opt, float *p_tend_w_euler, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -2826,11 +2951,16 @@ float edge_sign;
 float w_turb_flux;
 icell=tid+cellsolvestart;
 if(icell>cellsolveend || !((1) && ((les_model_opt!=0)))) return;
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 turb_vflux(k) = __fmul_rn(__fmul_rn(__fmul_rn((-rho_zz(k,icell)),eddy_visc_vert(k,icell)),zz(k,icell)),__fadd_rn(__fmul_rn(__fmul_rn(__fmul_rn(0x1.0000000000000p+1f,zz(k,icell)),rdzw(k)),__fsub_rn(w((k+1),icell),w(k,icell))),divergence(k,icell)));
 }
+LES_COLUMN_LEADER {
+
 turb_vflux((nvertlevels+1)) = 0x0.0p+0f;
-for(k=2;k<=nvertlevels;++k) {
+}
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(2,nvertlevels) {
 tend_w_euler(k,icell) = __fsub_rn(tend_w_euler(k,icell),__fmul_rn(rdzu(k),__fsub_rn(turb_vflux(k),turb_vflux((k-1)))));
 }
 }
@@ -2860,7 +2990,7 @@ tend_w_euler(k,icell) = __fsub_rn(tend_w_euler(k,icell),__fmul_rn(rdzu(k),__fsub
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_0(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -2931,7 +3061,7 @@ float theta_cell;
 icell=tid+cellstart;
 if(icell>cellend || !(1)) return;
 iscalar=iscalar_arg;
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_theta(k,icell) = 0x0.0p+0f;
 tend_theta_euler(k,icell) = 0x0.0p+0f;
 }
@@ -2942,7 +3072,7 @@ edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(r_areacell,edgesoncell_sign(i,icell)),
 pr_scale = __fmul_rn(prandtl_inv,meshscalingdel2(iedge));
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 theta_turb_flux = __fmul_rn(__fmul_rn(edge_sign,__fsub_rn(theta_m(k,cell2),theta_m(k,cell1))),rho_edge(k,iedge));
 delsq_theta(k,icell) = __fadd_rn(delsq_theta(k,icell),theta_turb_flux);
 theta_turb_flux = __fmul_rn(__fmul_rn(__fmul_rn(theta_turb_flux,0x1.0000000000000p-1f),__fadd_rn(eddy_visc_horz(k,cell1),eddy_visc_horz(k,cell2))),pr_scale);
@@ -2996,7 +3126,7 @@ tend_theta_euler(k,icell) = __fadd_rn(tend_theta_euler(k,icell),theta_turb_flux)
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_1(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -3073,7 +3203,7 @@ iedge = edgesoncell(i,icell);
 edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(meshscalingdel4(iedge),r_areacell),dvedge(iedge)),edgesoncell_sign(i,icell)),invdcedge(iedge));
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 tend_theta_euler(k,icell) = __fsub_rn(tend_theta_euler(k,icell),__fmul_rn(edge_sign,__fsub_rn(delsq_theta(k,cell2),delsq_theta(k,cell1))));
 }
 }
@@ -3124,7 +3254,13 @@ tend_theta_euler(k,icell) = __fsub_rn(tend_theta_euler(k,icell),__fmul_rn(edge_s
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_2(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+#if LES_WARP_LEVELS
+const int flat = blockIdx.x*blockDim.x + threadIdx.x;
+const int scalars_per_cell = num_scalars*nvertlevels;
+const int tid = flat/scalars_per_cell;
+#else
+const int tid=LES_ENTITY_ID;
+#endif
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -3192,10 +3328,37 @@ float theta_m_flux;
 float qv_cell;
 float theta_m_cell;
 float theta_cell;
+#if LES_WARP_LEVELS
+icell = tid + cellstart;
+if (icell > cellend || !mix_scalars || dynamics_substep != 1) return;
+iscalar = 1 + flat % num_scalars;
+k = 1 + (flat % scalars_per_cell) / num_scalars;
+float tendency = tend_scalars(iscalar,k,icell);
+float laplacian = 0.0f;
+r_areacell = invareacell(icell);
+for(i=1;i<=nedgesoncell(icell);++i) {
+iedge = edgesoncell(i,icell);
+edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(r_areacell,edgesoncell_sign(i,icell)),dvedge(iedge)),invdcedge(iedge));
+pr_scale = __fmul_rn(prandtl_inv,meshscalingdel2(iedge));
+cell1 = cellsonedge(1,iedge);
+cell2 = cellsonedge(2,iedge);
+    theta_turb_flux = __fmul_rn(__fmul_rn(edge_sign,__fsub_rn(scalars(iscalar,k,cell2),scalars(iscalar,k,cell1))),rho_edge(k,iedge));
+    laplacian = __fadd_rn(laplacian,theta_turb_flux);
+    theta_turb_flux = __fmul_rn(__fmul_rn(__fmul_rn(theta_turb_flux,0.5f),__fadd_rn(eddy_visc_horz(k,cell1),eddy_visc_horz(k,cell2))),pr_scale);
+    tendency = __fadd_rn(tendency,theta_turb_flux);
+}
+if (iscalar == num_scalars) {
+    delsq_theta(k,icell) = laplacian;
+} else {
+    // The later vertical flux phase initializes this scratch again.
+    p_turb_vflux_scalars[(icell-cellstart)*num_scalars*(nvertlevels+1) + (k-1)*num_scalars + iscalar-1] = laplacian;
+}
+tend_scalars(iscalar,k,icell) = tendency;
+#else
 icell=tid+cellstart;
 if(icell>cellend || !((1) && ((mix_scalars && (dynamics_substep==1))))) return;
 iscalar=iscalar_arg;
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 delsq_theta(k,icell) = 0x0.0p+0f;
 }
 r_areacell = invareacell(icell);
@@ -3205,13 +3368,14 @@ edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(r_areacell,edgesoncell_sign(i,icell)),
 pr_scale = __fmul_rn(prandtl_inv,meshscalingdel2(iedge));
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 theta_turb_flux = __fmul_rn(__fmul_rn(edge_sign,__fsub_rn(scalars(iscalar,k,cell2),scalars(iscalar,k,cell1))),rho_edge(k,iedge));
 delsq_theta(k,icell) = __fadd_rn(delsq_theta(k,icell),theta_turb_flux);
 theta_turb_flux = __fmul_rn(__fmul_rn(__fmul_rn(theta_turb_flux,0x1.0000000000000p-1f),__fadd_rn(eddy_visc_horz(k,cell1),eddy_visc_horz(k,cell2))),pr_scale);
 tend_scalars(iscalar,k,icell) = __fadd_rn(tend_scalars(iscalar,k,icell),theta_turb_flux);
 }
 }
+#endif
 }
 #undef nedgesoncell
 #undef edgesoncell
@@ -3259,7 +3423,13 @@ tend_scalars(iscalar,k,icell) = __fadd_rn(tend_scalars(iscalar,k,icell),theta_tu
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_3(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+#if LES_WARP_LEVELS
+const int flat = blockIdx.x*blockDim.x + threadIdx.x;
+const int scalars_per_cell = num_scalars*nvertlevels;
+const int tid = flat/scalars_per_cell;
+#else
+const int tid=LES_ENTITY_ID;
+#endif
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -3327,6 +3497,29 @@ float theta_m_flux;
 float qv_cell;
 float theta_m_cell;
 float theta_cell;
+#if LES_WARP_LEVELS
+icell = tid + cellsolvestart;
+if (icell > cellsolveend || !mix_scalars || dynamics_substep != 1) return;
+if (!(h_theta_eddy_visc4 > 0.0f)) return;
+iscalar = 1 + flat % num_scalars;
+k = 1 + (flat % scalars_per_cell) / num_scalars;
+float tendency = tend_scalars(iscalar,k,icell);
+r_areacell = __fmul_rn(__fmul_rn(h_theta_eddy_visc4,prandtl_inv),invareacell(icell));
+for(i=1;i<=nedgesoncell(icell);++i) {
+iedge = edgesoncell(i,icell);
+edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(meshscalingdel4(iedge),r_areacell),dvedge(iedge)),edgesoncell_sign(i,icell)),invdcedge(iedge));
+cell1 = cellsonedge(1,iedge);
+cell2 = cellsonedge(2,iedge);
+    const float laplacian1 = iscalar == num_scalars || cell1 < cellstart || cell1 > cellend
+        ? delsq_theta(k,cell1)
+        : p_turb_vflux_scalars[(cell1-cellstart)*num_scalars*(nvertlevels+1) + (k-1)*num_scalars + iscalar-1];
+    const float laplacian2 = iscalar == num_scalars || cell2 < cellstart || cell2 > cellend
+        ? delsq_theta(k,cell2)
+        : p_turb_vflux_scalars[(cell2-cellstart)*num_scalars*(nvertlevels+1) + (k-1)*num_scalars + iscalar-1];
+    tendency = __fsub_rn(tendency,__fmul_rn(edge_sign,__fsub_rn(laplacian2,laplacian1)));
+}
+tend_scalars(iscalar,k,icell) = tendency;
+#else
 icell=tid+cellsolvestart;
 if(icell>cellsolveend || !(((1) && ((mix_scalars && (dynamics_substep==1)))) && ((h_theta_eddy_visc4>0x0.0p+0f)))) return;
 iscalar=iscalar_arg;
@@ -3336,10 +3529,11 @@ iedge = edgesoncell(i,icell);
 edge_sign = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(meshscalingdel4(iedge),r_areacell),dvedge(iedge)),edgesoncell_sign(i,icell)),invdcedge(iedge));
 cell1 = cellsonedge(1,iedge);
 cell2 = cellsonedge(2,iedge);
-for(k=1;k<=nvertlevels;++k) {
+LES_LEVELS(1,nvertlevels) {
 tend_scalars(iscalar,k,icell) = __fsub_rn(tend_scalars(iscalar,k,icell),__fmul_rn(edge_sign,__fsub_rn(delsq_theta(k,cell2),delsq_theta(k,cell1))));
 }
 }
+#endif
 }
 #undef nedgesoncell
 #undef edgesoncell
@@ -3387,7 +3581,7 @@ tend_scalars(iscalar,k,icell) = __fsub_rn(tend_scalars(iscalar,k,icell),__fmul_r
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_4(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -3458,7 +3652,7 @@ float theta_cell;
 icell=tid+cellsolvestart;
 if(icell>cellsolveend || !(((1) && ((v_theta_eddy_visc2>0x0.0p+0f))) && (config_mix_full))) return;
 iscalar=iscalar_arg;
-for(k=2;k<=(nvertlevels-1);++k) {
+LES_LEVELS(2,(nvertlevels-1)) {
 z1 = zgrid((k-1),icell);
 z2 = zgrid(k,icell);
 z3 = zgrid((k+1),icell);
@@ -3515,7 +3709,7 @@ tend_theta_euler(k,icell) = __fadd_rn(tend_theta_euler(k,icell),__fdiv_rn(__fmul
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_5(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -3586,7 +3780,7 @@ float theta_cell;
 icell=tid+cellsolvestart;
 if(icell>cellsolveend || !(((1) && ((v_theta_eddy_visc2>0x0.0p+0f))) && !(config_mix_full) && (1))) return;
 iscalar=iscalar_arg;
-for(k=2;k<=(nvertlevels-1);++k) {
+LES_LEVELS(2,(nvertlevels-1)) {
 z1 = zgrid((k-1),icell);
 z2 = zgrid(k,icell);
 z3 = zgrid((k+1),icell);
@@ -3643,7 +3837,7 @@ tend_theta_euler(k,icell) = __fadd_rn(tend_theta_euler(k,icell),__fdiv_rn(__fmul
 
 // MPAS v8.4.2 mpas_atm_dissipation_models.F:1157-1606
 extern "C" __global__ void scalar_dissipation_3d_les_phase_6(int cellstart, int cellend, int cellsolvestart, int cellsolveend, int ncells, int nedges, int *p_nedgesoncell, int *p_edgesoncell, int *p_cellsonedge, float *p_edgesoncell_sign, float *p_invareacell, float *p_invdcedge, float *p_dvedge, float *p_meshscalingdel2, float *p_meshscalingdel4, int config_mix_full, float *p_t_init, float *p_zgrid, float *p_rdzw, float *p_rdzu, float *p_fzm, float *p_fzp, float *p_v_theta_eddy_visc2, float *p_h_theta_eddy_visc4, float *p_prandtl_inv, float *p_prandtl_3d_inv, float *p_delsq_theta, float *p_theta_m, float *p_rho_edge, float *p_rho_zz, float *p_zz, float *p_eddy_visc_horz, float *p_eddy_visc_vert, float *p_bv_freq2, float *p_config_len_disp, float *p_scalars, float *p_tend_scalars, int index_tke, int index_qv, int num_scalars_dummy, int mix_scalars, int les_model_opt, int les_surface_opt, float *p_dt, float *p_config_surface_heat_flux, float *p_config_surface_moisture_flux, float *p_ureconstructzonal, float *p_ureconstructmeridional, float *p_hfx, float *p_qfx, float *p_tend_theta_euler, int dynamics_substep, int nvertlevels, int maxedges, int num_scalars, float *p_turb_vflux, float *p_prandtl_1d_inverse, float *p_turb_vflux_scalars, float *p_rho_k_at_w, float *p_zz_at_w, int iscalar_arg) {
-const int tid=blockIdx.x*blockDim.x+threadIdx.x;
+const int tid=LES_ENTITY_ID;
 #define nedgesoncell(x0) p_nedgesoncell[(x0-1)]
 #define edgesoncell(x0,x1) p_edgesoncell[(x0-1)+(maxedges)*((x1-1))]
 #define cellsonedge(x0,x1) p_cellsonedge[(x0-1)+(2)*((x1-1))]
@@ -3714,22 +3908,29 @@ float theta_cell;
 icell=tid+cellsolvestart;
 if(icell>cellsolveend || !((1) && ((les_model_opt!=0)))) return;
 iscalar=iscalar_arg;
+LES_COLUMN_LEADER {
+
 turb_vflux((nvertlevels+1)) = 0x0.0p+0f;
 turb_vflux(1) = 0x0.0p+0f;
+}
 if((les_model_opt==1)) {
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 prandtl_1d_inverse(k) = prandtl_inv;
 }
 } else if(1) {
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 prandtl_1d_inverse(k) = __fadd_rn(__fmul_rn(fzm(k),prandtl_3d_inv(k,icell)),__fmul_rn(fzp(k),prandtl_3d_inv((k-1),icell)));
 }
 }
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 rho_k_at_w(k) = __fadd_rn(__fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(fzm(k),rho_zz(k,icell)),zz(k,icell)),zz(k,icell)),eddy_visc_vert(k,icell)),__fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(fzp(k),rho_zz((k-1),icell)),zz((k-1),icell)),zz((k-1),icell)),eddy_visc_vert((k-1),icell)));
 zz_at_w(k) = __fadd_rn(__fmul_rn(fzm(k),zz(k,icell)),__fmul_rn(fzp(k),zz((k-1),icell)));
 turb_vflux(k) = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn((-prandtl_1d_inverse(k)),rho_k_at_w(k)),zz_at_w(k)),rdzu(k)),__fsub_rn(theta_m(k,icell),theta_m((k-1),icell)));
 }
+LES_LEVEL_BARRIER();
+
+LES_COLUMN_LEADER {
+
 if(((les_surface_opt==1) || (les_surface_opt==2))) {
 if((les_surface_opt==1)) {
 moisture_flux = config_surface_moisture_flux;
@@ -3749,27 +3950,37 @@ turb_vflux((nvertlevels+1)) = turb_vflux(nvertlevels);
 turb_vflux(1) = turb_vflux(2);
 turb_vflux((nvertlevels+1)) = turb_vflux(nvertlevels);
 }
-for(k=1;k<=nvertlevels;++k) {
+}
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(1,nvertlevels) {
 tend_theta_euler(k,icell) = __fsub_rn(tend_theta_euler(k,icell),__fmul_rn(rdzw(k),__fsub_rn(turb_vflux((k+1)),turb_vflux(k))));
 }
 if(mix_scalars) {
+LES_COLUMN_LEADER {
 for(iscalar=1;iscalar<=num_scalars;++iscalar) {
 turb_vflux_scalars(iscalar,(nvertlevels+1)) = 0x0.0p+0f;
 turb_vflux_scalars(iscalar,1) = 0x0.0p+0f;
 }
-for(k=2;k<=nvertlevels;++k) {
+}
+LES_LEVELS(2,nvertlevels) {
 rho_k_at_w(k) = __fadd_rn(__fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(fzm(k),rho_zz(k,icell)),zz(k,icell)),zz(k,icell)),eddy_visc_vert(k,icell)),__fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn(fzp(k),rho_zz((k-1),icell)),zz((k-1),icell)),zz((k-1),icell)),eddy_visc_vert((k-1),icell)));
 zz_at_w(k) = __fadd_rn(__fmul_rn(fzm(k),zz(k,icell)),__fmul_rn(fzp(k),zz((k-1),icell)));
 }
-for(k=2;k<=nvertlevels;++k) {
+LES_LEVELS(2,nvertlevels) {
 for(iscalar=1;iscalar<=num_scalars;++iscalar) {
 turb_vflux_scalars(iscalar,k) = __fmul_rn(__fmul_rn(__fmul_rn(__fmul_rn((-prandtl_1d_inverse(k)),rho_k_at_w(k)),zz_at_w(k)),rdzu(k)),__fsub_rn(scalars(iscalar,k,icell),scalars(iscalar,(k-1),icell)));
 }
 }
+LES_COLUMN_LEADER {
+
 if(((les_surface_opt==1) || (les_surface_opt==2))) {
 turb_vflux_scalars(index_qv,1) = moisture_flux;
 }
-for(k=1;k<=nvertlevels;++k) {
+}
+LES_LEVEL_BARRIER();
+
+LES_LEVELS(1,nvertlevels) {
 for(iscalar=1;iscalar<=num_scalars;++iscalar) {
 tend_scalars(iscalar,k,icell) = __fsub_rn(tend_scalars(iscalar,k,icell),__fmul_rn(rdzw(k),__fsub_rn(turb_vflux_scalars(iscalar,(k+1)),turb_vflux_scalars(iscalar,k))));
 }
@@ -3861,14 +4072,15 @@ def _cuda_source(prognostic_viscosity_floor=True):
 
 
 @lru_cache(maxsize=None)
-def _module(device_id: int, prognostic_viscosity_floor=True):
+def _module(device_id: int, prognostic_viscosity_floor=True, warp_levels=False):
     import cupy as cp
     from cupy.cuda import compiler
     # CuPy RawModule appends forced FTZ after caller options, erasing native
     # subnormal tendencies. Direct NVRTC preserves the explicit strict flags.
     with cp.cuda.Device(device_id):
         binary, _ = compiler.compile_using_nvrtc(
-            _cuda_source(prognostic_viscosity_floor), options=_hex_numerics.options(CUDA_OPTIONS),
+            _cuda_source(prognostic_viscosity_floor),
+            options=_hex_numerics.options(CUDA_OPTIONS + (("-DLES_WARP_LEVELS=1",) if warp_levels else ())),
             arch=_compilation_target(device_id, xp=cp))
         module = cp.cuda.function.Module()
         module.load(binary)
@@ -3887,6 +4099,15 @@ def _surface_extent(name, values):
     return int(values['ncells'] if name == 'ustm' else values['cellend'])
 
 
+def _scratch_sizes(routine, values):
+    start, end = (int(values[name]) for name in _SCRATCH_BOUNDS[routine])
+    columns = max(0, end - start + 1)
+    return tuple(
+        columns * prod(_extent(dim, values) for dim in dims)
+        for dims in ROUTINES[routine]["scratch"].values()
+    )
+
+
 class LesDissipationV842:
     """Resident native-interface launcher with reusable private scratch."""
 
@@ -3894,6 +4115,14 @@ class LesDissipationV842:
         self._scratch = {}
         self._constants = {}
         self.prognostic_viscosity_floor = bool(prognostic_viscosity_floor)
+        self._warp_levels = os.environ.get("WOOF_HEX_LES_WARP_LEVELS") == "1"
+
+    def _scratch_buffer(self, cp, words):
+        key = (cp.cuda.runtime.getDevice(), cp.cuda.get_current_stream().ptr)
+        buffer = self._scratch.get(key)
+        if buffer is None or buffer.size < words:
+            buffer = self._scratch[key] = cp.empty(words, dtype=cp.float32)
+        return buffer
 
     def call(self, routine: str, /, **arguments):
         """Launch one complete routine; mutate the caller's device outputs.
@@ -3946,26 +4175,40 @@ class LesDissipationV842:
                 packed.append(value)
             else:
                 packed.append(dtype.type(value))
-        dimensions = tuple(int(values[n]) for n in ("nvertlevels", "maxedges", "num_scalars"))
         device = cp.cuda.runtime.getDevice()
-        stream = cp.cuda.get_current_stream().ptr
-        workitems = max(int(values.get(name, 0)) for name in ("ncells", "nedges", "nvertices")) + 1
-        for name, dims in spec["scratch"].items():
-            shape = tuple(_extent(d, values) for d in dims) + (workitems,)
-            key = (device, stream, routine, dimensions, workitems, name)
-            if key not in self._scratch:
-                self._scratch[key] = cp.empty(shape, dtype=cp.float32, order="F")
-            packed.append(self._scratch[key])
-        def launch(plan, scalar=0):
+        scalars_per_cell = int(values["nvertlevels"]) * int(values["num_scalars"])
+        if self._warp_levels and routine == "les_models":
+            # Register-only deformation needs no scratch.
+            packed.extend(np.uint64(0) for _ in spec["scratch"])
+        else:
+            # Routines in the same stream reuse bounded, kernel-initialized scratch.
+            sizes = _scratch_sizes(routine, values)
+            buffer = self._scratch_buffer(cp, sum(sizes))
+            offset = 0
+            for words in sizes:
+                packed.append(buffer[offset:offset + words])
+                offset += words
+        device_module = _module(device, self.prognostic_viscosity_floor, self._warp_levels)
+
+        def launch(plan, scalar=0, *, batch_scalars=False):
             for phase in plan:
                 start, end = (_extent(bound, values) for bound in phase["bounds"])
                 if "repeat" in phase:
-                    for index in range(start, end + 1):
-                        launch(phase["body"], index)
+                    if self._warp_levels:
+                        if values["mix_scalars"] and int(values["dynamics_substep"]) == 1:
+                            launch(phase["body"], batch_scalars=True)
+                    else:
+                        for index in range(start, end + 1):
+                            launch(phase["body"], index)
                 elif end >= start:
-                    blocks = (end - start + 128) // 128
-                    _module(device, self.prognostic_viscosity_floor).get_function(phase["kernel"])(
-                        (blocks,), (128,), tuple(packed) + (np.int32(scalar),))
+                    kernel = phase["kernel"]
+                    entities = end - start + 1
+                    if batch_scalars:
+                        blocks = (entities * scalars_per_cell + 127) // 128
+                    else:
+                        entities_per_block = 4 if self._warp_levels and kernel != "les_models_setup" else 128
+                        blocks = (entities + entities_per_block - 1) // entities_per_block
+                    device_module.get_function(kernel)((blocks,), (128,), tuple(packed) + (np.int32(scalar),))
         launch(PHASES[routine])
         return arguments
 

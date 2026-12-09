@@ -108,3 +108,20 @@ def test_ready_checks_do_not_synchronize_at_plain_or_output_boundaries():
         checks.flush(2)
         checks.before_output()
     assert not checks._inflight
+
+
+def test_flush_waits_for_a_snapshot_from_another_stream_only(monkeypatch):
+    monkeypatch.setenv("WOOF_HEX_INLINE_SCRUB", "1")
+    checks = DeferredChecks(cp)
+    producer, consumer = cp.cuda.Stream(non_blocking=True), cp.cuda.Stream(non_blocking=True)
+    with collecting(checks):
+        with producer:
+            flag = cp.array([7], dtype=cp.int64)
+            defer(flag, "producer flag {value}")
+            flag[...] = 0
+        with consumer:
+            defer(cp.zeros(1, dtype=cp.int64), "consumer flag")
+            checks.flush(1)
+            with pytest.raises(RuntimeError, match=r"producer flag 7 .*step 1"):
+                checks.finish()
+    assert checks.stream_waits == 1

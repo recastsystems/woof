@@ -156,3 +156,4 @@ tests/test_mix_full_fields_hrrr.py # rw_netcdf built from the checkout; the file
 tests/test_wrfinput_resume_generation.py # netcdf_writer built from the checkout; the file refuses without it (3.0.8 sweep).
 tests/test_wrfinput_soil_units.py # rw_netcdf built from the checkout; the file refuses without it (3.0.8 sweep).
 tests/test_tslist_bridge.py # gpuwm_tslist (tools/tslist_bridge) built from the checkout; the file refuses without it (3.0.8 sweep).
+tests/test_wrfout_identity_overlap.py # netcdf-writer writes and completes every wrfout these identity tests bind.

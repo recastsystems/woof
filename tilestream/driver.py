@@ -407,7 +407,8 @@ def reflectivity_run_kwargs(kwargs: dict, store) -> dict:
             "reflectivity route needs its own (streaming.refl_handoff_hook, "
             "which clears each tile's one-frame REFL stash); compose them "
             "at the call site rather than losing one silently")
-    out["post_step_hook"] = refl_handoff_hook()
+    # Dry history T under use_theta_m, as streaming.attach and the ranked road.
+    out["post_step_hook"] = refl_handoff_hook(dry_history_temperature=True)
     return out
 
 
@@ -599,6 +600,12 @@ def geography_inventory(obj, names=None) -> dict:
                 value = getattr(scheme, field, None)
                 if isinstance(value, (cp.ndarray, np.ndarray)):
                     out[f"{prefix}/{field}"] = value
+        # WRF v4.8.0 kim_tofd's VAR plane (PhysicsDriver.sfclay_varf): a
+        # static (ny, nx) input the revised MM5 surface layer reads column
+        # by column, gathered like the drag statistics.
+        varf = getattr(phys, "sfclay_varf", None)
+        if isinstance(varf, (cp.ndarray, np.ndarray)):
+            out["sfclay/varf"] = varf
         terrain_drag = getattr(phys, "terrain_drag", None)
         # Both lanes' gathers name the same keys; an object without the
         # TerrainDrag accessor is covered by the attribute walk above.
@@ -1128,6 +1135,96 @@ def _copy_into(dst_arrays, src_arrays) -> None:
 # --------------------------------------------------------------------------
 # the loop
 # --------------------------------------------------------------------------
+
+class _RetainedOzone:
+    """Legacy RRTMG's retained ozone grid for a tiled domain, joined from its windows.
+
+    One card writes ``radiation/o33d_grid`` (``restart.RESTART_ONLY_DRIVER_SLOTS``)
+    into every checkpoint: the ozone field of the last radiation call, which the
+    resident reader reattaches to the radiation adapter.  No sweep carries it,
+    because every radiation call rebuilds it from the column pressure of that
+    call, and on the tiled road each buffer's adapter holds only the window it
+    served last.  So a tiled checkpoint had no such member and was not the
+    one-card file, and a tiled run refused every one-card checkpoint of a legacy
+    RRTMG run ("carries 1 members this store has no slot for").
+
+    Here each window's owned part of the field is copied into one page-locked
+    domain array on the buffer's compute stream, right after a step in which
+    that buffer's radiation ran (its ``call_counts["radiation"]`` moved), so the
+    array holds, window by window, what the resident run's adapter holds.  One
+    3-D field per radiation step, beside the whole store every sweep moves.  A
+    restore replaces the array, so a checkpoint written before the next
+    radiation call carries the field it resumed, as on one card.
+    """
+
+    KEY = "radiation/o33d_grid"
+
+    def __init__(self, shape, nwindows):
+        self.shape = tuple(int(n) for n in shape)
+        self.grid = None
+        self.held = [False] * int(nwindows)
+
+    @classmethod
+    def of(cls, tiles, store, shape, nwindows):
+        """The holder, or None when this domain keeps no such restart-only field:
+        the store already carries it (a tree whose ozone owner is a swept device
+        carrier), or the buffers' radiation keeps no legacy RRTMG ozone grid."""
+        if cls.KEY in store:
+            return None
+        from woof.core.radiation_composition import legacy_radiation_adapter
+        drivers = [getattr(tile, "physics", None) for tile in tiles]
+        if not drivers or any(
+                driver is None or getattr(driver, "o3rad", None) is not None
+                or legacy_radiation_adapter(getattr(driver, "radiation_callable", None)) is None
+                for driver in drivers):
+            return None
+        return cls(shape, nwindows)
+
+    @staticmethod
+    def before(tile):
+        return int(tile.physics.call_counts.get("radiation", 0))
+
+    def after(self, tile, tspec, itile, stream, mark, nz):
+        """Inside the buffer's stream, after its step: keep the window's field."""
+        if int(tile.physics.call_counts.get("radiation", 0)) == mark:
+            return
+        import cupy as cp
+        from woof.io.restart import radiation_o33d_carrier
+        field = radiation_o33d_carrier(tile.physics)
+        if field is None:          # o3input = 0 keeps no field, as on one card
+            return
+        if self.grid is None:
+            self.grid = _gather.pinned_empty(self.shape, np.float32)
+        src = {self.KEY: cp.asarray(field, dtype=cp.float32)}
+        dst = {self.KEY: self.grid}
+        _gather.make_plan(src, dst, tspec, "scatter", nz=nz).execute(src, dst, stream)
+        self.held[itile] = True
+
+    def members(self):
+        """The domain field for a checkpoint; the caller has drained the run.
+
+        Not copied: on this road the checkpoint is published before the next
+        sweep (``StreamedDomain.prepare_restart``)."""
+        if not any(self.held):
+            return {}               # no radiation call yet, as on one card
+        if not all(self.held):
+            raise TiledRunError(
+                f"only {sum(self.held)} of {len(self.held)} windows hold a legacy "
+                f"RRTMG ozone field; a checkpoint would write part of {self.KEY} "
+                "from nothing")
+        return {self.KEY: self.grid}
+
+    def install(self, stored):
+        if self.KEY not in stored:
+            return
+        if self.grid is None:
+            self.grid = _gather.pinned_empty(self.shape, np.float32)
+        np.copyto(self.grid, np.asarray(stored[self.KEY], dtype=np.float32))
+        self.held = [True] * len(self.held)
+
+    def slots(self):
+        return {self.KEY: (self.shape, np.dtype(np.float32))}
+
 
 class TiledRun:
     """A domain streamed tile-by-tile through the GPU, one SWEEP per call.
@@ -1703,6 +1800,11 @@ class TiledRun:
             b = itile % nbuffers
             physics = getattr(tiles[b], "physics", None)
             params = getattr(physics, "noahmp_params", None)
+            if params is not None and len(specs) > nbuffers:
+                # This buffer's identity fields are re-gathered for each tile
+                # it serves, so its device layout must not be compacted once
+                # (woof.core.noahmp_surface_device.compacts).
+                params.surface_footprints_rotate = True
             if params is None or not getattr(params, "static_surface_identity", False):
                 continue
             identity_names = ("xland", "xice", "ivgtyp", "isltyp")
@@ -2288,6 +2390,10 @@ class TiledRun:
                         _physics.set_carrier_scalars(tiles[b], clock)
                     if physics_control is not None:
                         physics_control.apply(tiles[b])
+                    # After the domain clock (and its call counts) reached the
+                    # buffer: did this window's step call radiation?
+                    ozone = self._retained_ozone
+                    ozone_mark = None if ozone is None else ozone.before(tiles[b])
                     with stream:
                         if sched is not None and chained:
                             # The step reads the window the copy-in stream
@@ -2392,6 +2498,8 @@ class TiledRun:
                                     "step that takes them.")
                             execution_graphs[b].run(tiles[b], stream)
                         finish_wrf_cfl_tile(cfg.grid_id)
+                        if ozone is not None:
+                            ozone.after(tiles[b], tspec, itile, stream, ozone_mark, nz)
                         fire = getattr(getattr(tiles[b], "physics", None), "fire", None)
                         if fire is not None:
                             from tilestream.sfire import GRID_DIAGNOSTICS
@@ -2755,6 +2863,10 @@ class TiledRun:
         #: the buffer build is followed by a full device synchronization so
         #: an asynchronous allocation cannot be billed to the first sweep.
         self.factory_seconds = _t_factory - _t_call
+        #: Legacy RRTMG's retained ozone grid, joined from the windows for a
+        #: checkpoint (:class:`_RetainedOzone`), or None.
+        self._retained_ozone = _RetainedOzone.of(
+            tiles, home, (self.nz, int(cfg.ny), int(cfg.nx)), len(specs))
         self.setup_seconds = _time.perf_counter() - _t_call
 
     @property
@@ -2802,9 +2914,31 @@ class TiledRun:
         self.drain()
         for name in ("_sweep", "_set_live_config", "_reseed_clock", "tiles",
                      "_home", "_streams", "_copy_in", "_copy_out",
-                     "graph_steppers", "health", "observer"):
+                     "graph_steppers", "health", "observer", "_retained_ozone"):
             setattr(self, name, None)
         self._closed = True
+
+    def restart_only_slots(self):
+        """``{key: (shape, dtype)}`` of the restart-only driver members this
+        run restores (:meth:`install_restart_only_members`)."""
+        ozone = getattr(self, "_retained_ozone", None)
+        return {} if ozone is None else ozone.slots()
+
+    def restart_only_members(self):
+        """The domain's restart-only driver members for a checkpoint: legacy
+        RRTMG's ozone grid, as the resident writer records it."""
+        ozone = getattr(self, "_retained_ozone", None)
+        if ozone is None:
+            return {}
+        self.drain()
+        return ozone.members()
+
+    def install_restart_only_members(self, stored):
+        """A checkpoint's restart-only members, validated against
+        :meth:`restart_only_slots` before anything was restored."""
+        ozone = getattr(self, "_retained_ozone", None)
+        if ozone is not None:
+            ozone.install(stored)
 
     def drain(self) -> None:
         """Wait until nothing this run issued is still in flight.

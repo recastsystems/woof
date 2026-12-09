@@ -466,6 +466,47 @@ def test_a_short_download_is_removed_and_refused(tmp_path):
     assert not dest.exists()
 
 
+class _DeclaredResponse(_Response):
+    """A response that states its length, as GitHub's asset store does."""
+
+    def __init__(self, payload: bytes, status: int, declared: int):
+        super().__init__(payload, status)
+        self.headers = {"Content-Length": str(declared)}
+
+
+def test_a_complete_file_of_another_size_is_not_called_incomplete(tmp_path):
+    """THE BREAKAGE: every first run of the 3.0.12 candidate fetched the
+    published v3.0.11 whole kernel pack (55,198,092 B, sent whole) against a
+    pin of 55,255,504 B, and was told "the incomplete file was removed --
+    re-run to fetch it again": a re-run fetches the same file."""
+    payload = os.urandom(4096)
+    other = os.urandom(3000)
+    dest = tmp_path / "bundle.zip"
+    with pytest.raises(bridge_assets.BridgeAssetError) as caught:
+        bridge_assets.download_bundle(
+            "https://example.invalid/bundle.zip", dest,
+            expected_bytes=len(payload), progress=lambda _l: None,
+            urlopen_fn=lambda request: _DeclaredResponse(other, 200, len(other)))
+    message = str(caught.value)
+    assert "holds a complete file of 3,000 B, not the pinned 4,096 B" in message
+    assert "not an incomplete download" in message
+    assert "incomplete file was removed" not in message
+    assert not dest.exists()
+
+
+def test_a_transfer_shorter_than_its_declared_length_is_incomplete(tmp_path):
+    payload = os.urandom(4096)
+    dest = tmp_path / "bundle.zip"
+    with pytest.raises(bridge_assets.BridgeAssetError) as caught:
+        bridge_assets.download_bundle(
+            "https://example.invalid/bundle.zip", dest,
+            expected_bytes=len(payload), progress=lambda _l: None,
+            urlopen_fn=lambda request: _DeclaredResponse(payload[:100], 200, len(payload)))
+    message = str(caught.value)
+    assert "downloaded 100 B" in message and "the incomplete file was removed" in message
+    assert not dest.exists()
+
+
 def test_a_bundle_file_this_computer_cannot_write_is_not_a_download_failure(
         tmp_path, monkeypatch):
     """The geography downloader's defect, in the bridge downloader too.

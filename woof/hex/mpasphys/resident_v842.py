@@ -342,24 +342,38 @@ def regional_physics_geometry(provider, *, local_cells=None):
     cp = provider.cp
     dimensions = provider.session.layout.dimensions
     n_cells = int(dimensions['nCellsSolve']) if local_cells is None else int(local_cells)
-    cells = provider.field('mesh', 'cellsOnEdge').T - cp.int32(1)
-    cells = cp.where((cells >= 0) & (cells < n_cells), cells, cp.int32(n_cells)).astype(cp.int32)
+    n_edges = int(dimensions['nEdgesSolve'])
+    storage = getattr(provider.session.native, 'field_storage', None)
+    direct = storage is not None and local_cells is None and all(
+        provider.resident_field('mesh', name) is None
+        for name in ('cellsOnEdge', 'east', 'north', 'edgeNormalVectors'))
+    # These fields already have initialized host words. Build the projection's
+    # final layouts there so the unused Registry images need no device upload.
+    xp = np if direct else cp
+
+    def mesh_vectors(name, size):
+        if direct:
+            return storage('mesh', name)[:, :size].T
+        return provider.field('mesh', name).T
+
+    cells = mesh_vectors('cellsOnEdge', n_edges) - xp.int32(1)
+    cells = xp.where((cells >= 0) & (cells < n_cells), cells, xp.int32(n_cells)).astype(xp.int32)
 
     def padded(name):
         if local_cells is None:
-            vectors = provider.field('mesh', name).T
+            vectors = mesh_vectors(name, n_cells)
         else:
             vectors = cp.asarray(provider.session.native.get_field('mesh', name)[:, :n_cells]).T
-        out = cp.zeros((n_cells + 1, vectors.shape[1]), dtype=vectors.dtype)
+        out = xp.zeros((n_cells + 1, vectors.shape[1]), dtype=vectors.dtype)
         out[:n_cells] = vectors[:n_cells]
         return out
 
+    arrays = tuple(cp.asarray(array, order='C') for array in (
+        cells, padded('east'), padded('north'), mesh_vectors('edgeNormalVectors', n_edges)))
     geometry = CudaPhysicsGeometryV841(
-        cells_on_edge=cp.ascontiguousarray(cells),
-        east_cell=padded('east'), north_cell=padded('north'),
-        edge_normal_vectors=cp.ascontiguousarray(provider.field('mesh', 'edgeNormalVectors').T),
-        n_cells=n_cells + 1, n_edges=dimensions['nEdgesSolve'],
-        h2d=TransferStats(0, 0.0), regional_garbage_cell=n_cells)
+        *arrays, n_cells=n_cells + 1, n_edges=n_edges,
+        h2d=TransferStats(sum(array.nbytes for array in arrays) if direct else 0, 0.0),
+        regional_garbage_cell=n_cells)
     geometry.validate()
     return geometry
 

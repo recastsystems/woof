@@ -171,6 +171,10 @@ def mynn_v61_source(frozen: str) -> str:
                 f"{found}x (need exactly 1); the variant would run without "
                 "the fix while claiming it.")
         text = text.replace(old, new, 1)
+    if "MYNN_FAST_MATH" in frozen:
+        # The fast-libm form of the unit (kernels/fast/mynn_pbl.cu.diff, 3.0.12) carries the
+        # v6.1 fixes in its own kernels under this define; the ordinary unit never holds it.
+        return MYNN_V61_NOTICE + "#define MYNN_V61_FIXES 1\n" + text
     return MYNN_V61_NOTICE + text
 
 

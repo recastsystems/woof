@@ -679,9 +679,9 @@ def _host_threads_check() -> Check:
     its own Python thread, and on a GIL build those threads take turns on
     one interpreter lock -- measured 2 cards at 0.78x of one card on 3.12,
     against 33/20/17 s per forecast hour on 1/2/4 cards on free-threaded
-    3.14t.  So every multi-card door refuses on such an interpreter
-    (:func:`woof.free_threading.refuse_multi_card_under_gil`), and this
-    row says so before a run does.  Never blocking: one-card forecasts do
+    3.14t.  So every multi-card door prints one line on such an interpreter
+    and runs (:func:`woof.free_threading.refuse_multi_card_under_gil`), and
+    this row says so before a run does.  Never blocking: one-card forecasts do
     not care, and a GIL build still runs every one-card forecast.
     """
     from woof.free_threading import (MULTI_CARD_GIL_REFUSAL, free_threaded_build,
@@ -730,12 +730,13 @@ def _host_threads_check() -> Check:
               "#   and export PYTHON_GIL=0 in the venv's activate")
     return Check(
         name, "info",
-        f"{interpreter}: {reason}, so woof go/preflight/sim/ensemble refuse "
-        "--devices N>1 here (multi-card slab threads would take turns on the "
-        "lock: 2 cards measured 0.78x of 1); one-card forecasts are unaffected",
+        f"{interpreter}: {reason}, so woof go/preflight/sim/ensemble run "
+        "--devices N>1 here slower than they could (multi-card slab threads take "
+        "turns on the lock: 2 cards measured 0.78x of 1; answers are unchanged); "
+        "one-card forecasts are unaffected",
         remedy,
         action="remake the environment on free-threaded python3.14t with PYTHON_GIL=0 for multi-card forecasts",
-        brief="GIL on: --devices N>1 refused", blocking=False)
+        brief="GIL on: --devices N>1 slow", blocking=False)
 
 
 def _cupy_check() -> Check:
@@ -1637,6 +1638,8 @@ _IMPORT_NAME = {
     # the startup subset, imported by the kernel loader when present.
     "gpuwm-kernels": "gpuwm_kernels",
     "gpuwm-kernels-startup": "gpuwm_kernels_startup",
+    # (WOOF 1.2.3) [rda]: WOOF-RDA, rapid data assimilation on GPUs (experimental), its own distribution
+    "recast-woof-rda": "woof_rda",
     "wrf-rust": "wrf",
     # (1.1.6) hex global's mesh decoder, which recast-woof declares (gpuwm-hex declares it for the same door)
     "rapidgzip": "rapidgzip",
@@ -1948,6 +1951,11 @@ _EXTRA_FACTS: dict[str, _ExtraFacts] = {
         blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
     # (WOOF 1.2.0) gpuwm-hex 0.7.0's NCCL extras.  Absent is the normal state: a forecast on one machine never loads
     # NCCL, and a run with ranks on several hosts is refused by name without it before any other host starts.
+    # (WOOF 1.2.3) WOOF-RDA, experimental and opt-in: absent is the normal state of an install
+    "rda": _ExtraFacts(
+        doors=("woof rda (WOOF-RDA, rapid data assimilation on GPUs, experimental)",),
+        still_works="every door of WOOF-ArWen and WOOF-HEX-A",
+        blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
     "nccl-cu12": _ExtraFacts(
         doors=("woof hex forecast --hosts ... (ranks on several machines, CUDA 12 driver)",),
         still_works="every forecast door of both engines on one machine",
@@ -2898,6 +2906,10 @@ _CHECKED_ARTIFACTS = {
     "rw_bathy": "the `surge bathymetry` line",
     "rw_ocean_verify": "the `ocean SST verification` line",
     "rw-wind-table": "the `wind turbine tables` line",
+    # 3.0.10: the opt-in NCEP suite doors (woof.ncep_suite.hiresw, rw_href).
+    "rw_rrfs_upp": "the `NOAA field-set GRIB2 writer` line",
+    "rw_ncep_products": "the `NCEP product-file writer` line",
+    "rw_href": "the `HREF and SREF ensemble products` line",
     "grib1_bridge": "the `bridge ...` lines",
     "gfs_grib2_bridge": "the `bridge ...` lines",
     "hrrr_grib2_bridge": "the `bridge ...` lines",
@@ -4230,6 +4242,11 @@ _CAPABILITY_TOOLS = {
     "rw_tc_vitals": ("TC vitals decoder", "the opt-in vortex initialization (woof.tc)"),
     "rw_tc_rmw_score": ("TC radius-of-maximum-wind score", "TC verification (woof.tc)"),
     "tc-verify": ("TC verification", "matched TC verification (woof.tc)"),
+    # 3.0.10: the opt-in NCEP suite doors bundled with no doctor line
+    # (test_every_bundled_artifact_is_covered_by_a_check failed on them).
+    "rw_rrfs_upp": ("NOAA field-set GRIB2 writer", "the opt-in HiresW products (woof.ncep_suite.hiresw)"),
+    "rw_ncep_products": ("NCEP product-file writer", "the opt-in HiresW products (woof.ncep_suite.hiresw)"),
+    "rw_href": ("HREF and SREF ensemble products", "the opt-in HREF and SREF products (rw_href)"),
 }
 
 
@@ -6074,6 +6091,20 @@ def _thompson_tables_check() -> Check:
             # mirror, never filled for them, and stays a blocking gap.
             from woof.table_assets import auto_stage_applies
             automatic = auto_stage_applies()
+            if automatic:
+                # Not a gap: the first run stages them (and stops by name if
+                # it cannot).  Breakage it closes (3.0.12 fresh install): a
+                # `MISSING` line for tables nobody needs to stage by hand.
+                return Check(
+                    "thompson tables", "info",
+                    f"{', '.join(a.filename for a in fetchable)} not staged "
+                    f"yet at {root}; the first mp_physics=8 or 28 run "
+                    f"downloads and checks them ({total_mib:.0f} MiB) itself",
+                    "woof fetch-tables\n"
+                    "  # optional: stages them ahead of the first run, or\n"
+                    "  # offline with --from DIR",
+                    brief=f"{len(fetchable)} table(s) staged by the first run "
+                          f"({total_mib:.0f} MiB)")
             return Check(
                 "thompson tables", "missing",
                 f"{', '.join(a.filename for a in fetchable)} not staged "
@@ -6423,16 +6454,22 @@ def _geog_tree_checks(geog: Path, *,
 
     checks: list[Check] = []
     if not geog.is_dir():
-        # A tree nobody has fetched yet is the documented state of a
-        # fresh install (the download is an explicit opt-in), so it
-        # reports but does not fail the exit code.  A *partial* tree
-        # below stays blocking -- that one is a corrupted download.
+        # Every default forecast builds its terrain, land use and soil from
+        # this tree and is refused at its start without it, so an absent
+        # tree blocks: a README step (`woof fetch-geog`) has not been run.
+        # It used to count as opt-in, and doctor said `0 of them blocking`
+        # over an install whose plain `woof go` could not start.  `woof
+        # setup` without --with-geog skips it on purpose and leaves it out of
+        # its own exit code (:func:`unfetched_geography`).  A *partial* tree
+        # below blocks too -- that one is a corrupted download.
         return [Check(
             "WPS_GEOG", "missing",
             f"{geog} does not exist (the default geog_root).  Nothing "
-            "that builds static fields can run without it",
+            "that builds static fields can run without it: a default "
+            "forecast is refused at its start",
             GEOG_HINT, action="woof fetch-geog",
-            brief=f"{geog} does not exist", blocking=False)]
+            brief=f"{geog} does not exist", blocking=True,
+            severity=SEVERITY_UNREACHABLE)]
     if GEOG_CONSUMER_WRF in wanted:
         absent = sorted(name for name in GEOG_DATASETS
                         if not (geog / name).is_dir())
@@ -6504,6 +6541,13 @@ def _geog_tree_checks(geog: Path, *,
             else f"{geog}: all {consumer} datasets indexed",
             action if missing else "", action=action if missing else None))
     return checks
+
+
+def unfetched_geography(check: Check) -> bool:
+    """True for the finding of a geography tree that was never fetched (not a partial one)."""
+
+    return (check.name == "WPS_GEOG" and check.status == "missing"
+            and (check.brief or "").endswith(" does not exist"))
 
 
 def _mesh_geog_checks(geog: Path) -> list[Check]:
@@ -7873,8 +7917,10 @@ def blocking_gaps(checks: list[Check]) -> list[Check]:
         beside the bundled Jacobi kernel.
 
     ``opt-in`` (does not block)
-        An explicit choice the operator has not made: the ~16 GB
-        WPS_GEOG download, the ``dev`` extra.
+        An explicit choice the operator has not made: the ``dev`` extra,
+        the MPAS static geography on a WRF-only tree.  The WPS_GEOG tree
+        itself is not one: a default forecast cannot start without it,
+        so a tree that was never fetched is ``unreachable``.
 
     Two boundary cases are worth stating because they were argued.  A
     door that is genuinely unreachable but lives only in the CLI
@@ -7892,8 +7938,9 @@ def blocking_gaps(checks: list[Check]) -> list[Check]:
     not run a forecast -- and ``woof run-plan --probe`` inherited it
     as ``"ready": true``.  An installer script that trusts an exit code
     shipped that box.  The 1.3.1 -> 1.4.0 ``woof setup`` regression
-    this function was originally written for is still handled, by the
-    ``opt-in`` severity: an unfetched WPS_GEOG tree still exits 0.
+    this function was originally written for is handled in ``woof
+    setup`` itself: without ``--with-geog`` it skips the tree on purpose,
+    says so, and leaves that one finding out of its exit code.
     """
 
     return [check for check in checks

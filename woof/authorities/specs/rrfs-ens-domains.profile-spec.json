@@ -1,0 +1,728 @@
+{
+  "schema": "gpuwm-source-profile-authoring-spec-v1",
+  "about": [
+    "NOAA RRFS ensemble members (REFS) on the three domains NOAA publishes beside",
+    "CONUS: Alaska 3 km polar-stereographic (GDT 3.20) and Hawaii and Puerto Rico",
+    "2.5 km Mercator (GDT 3.10).  Each domain's member and deterministic files carry",
+    "the CONUS files' records exactly (2026-12-07 00Z f003 indexes: member prslevnomads",
+    "112, 2dfldnomads 56, deterministic prslev 675, 2dfld 314 records, identical",
+    "record lists), so every document is its CONUS parent with the domain's grid",
+    "and names; a change to a CONUS parent is carried by re-running this spec."
+  ],
+  "documents": [
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json",
+      "format": {
+        "indent": 1
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "grid"
+          ],
+          "value": {
+            "family": "polar_stereographic",
+            "wind_basis": "grid_relative_with_rotation",
+            "parameters": {
+              "latin1": 60.0,
+              "latin2": 60.0,
+              "lov": 210.0,
+              "lat1": 40.53,
+              "lon1": 181.429,
+              "dx_m": 2976.0,
+              "dy_m": 2976.0,
+              "nx": 1649,
+              "ny": 1105,
+              "earth_radius_m": 6371229.0,
+              "shape_of_earth": 6
+            }
+          }
+        },
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "noaa-rrfs-ak-pressure-plus-surface-grib2-native"
+        },
+        {
+          "op": "set",
+          "path": [
+            "target",
+            "name"
+          ],
+          "value": "gpuwm/WRF-real NOAA RRFS Alaska 3 km polar-stereographic pressure-level plus surface source"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.provenance.json",
+      "format": {
+        "indent": 1
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "source"
+          ],
+          "value": "NOAA RRFS 3 km Alaska prslev+2dfld pressure-level GRIB2 product pair"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "grid"
+          ],
+          "value": {
+            "family": "polar_stereographic",
+            "wind_basis": "grid_relative_with_rotation",
+            "parameters": {
+              "latin1": 60.0,
+              "latin2": 60.0,
+              "lov": 210.0,
+              "lat1": 40.53,
+              "lon1": 181.429,
+              "dx_m": 2976.0,
+              "dy_m": 2976.0,
+              "nx": 1649,
+              "ny": 1105,
+              "earth_radius_m": 6371229.0,
+              "shape_of_earth": 6
+            }
+          }
+        },
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "noaa-rrfs-ensemble-member-pressure-subset-with-deterministic-companion-ak-grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "target",
+            "name"
+          ],
+          "value": "gpuwm/WRF-real NOAA RRFS ensemble member pressure subset with the same-cycle deterministic companion, Alaska 3 km polar-stereographic"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.composition.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "rrfs-ensemble-member-with-declared-deterministic-companion-ak"
+        },
+        {
+          "op": "set",
+          "path": [
+            "field_sources",
+            "deterministic_companion",
+            "source_id"
+          ],
+          "value": "noaa-rrfs-ak-pressure-plus-surface-grib2-native"
+        },
+        {
+          "op": "set",
+          "path": [
+            "field_sources",
+            "deterministic_companion",
+            "mapping_sha256"
+          ],
+          "value": {
+            "$sha256_of": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-ak-grib2.mapping.json"
+          }
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.provenance.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "source"
+          ],
+          "value": "NOAA RRFS ensemble member public subset (prslevnomads + 2dfldnomads, 3 km Alaska GRIB2)"
+        },
+        {
+          "op": "set",
+          "path": [
+            "companion",
+            "source"
+          ],
+          "value": "NOAA RRFS deterministic 3 km Alaska prslev + 2dfld GRIB2 product pair"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ops-subset-ak-grib2.members.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "rrfs-operational-layout-public-member-subset-ak"
+        },
+        {
+          "op": "set",
+          "path": [
+            "products",
+            "prslevnomads",
+            "relative_path"
+          ],
+          "value": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.prslevnomads.3km.f{fff}.ak.grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "products",
+            "2dfldnomads",
+            "relative_path"
+          ],
+          "value": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.2dfldnomads.3km.f{fff}.ak.grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "notes",
+            "scope"
+          ],
+          "value": "Verified member addressing and identity for the public 3 km Alaska subset. These files do not supply a complete full-column initial state: 250hPa top and no soil, skin temperature or land mask."
+        },
+        {
+          "op": "set",
+          "path": [
+            "notes",
+            "evidence"
+          ],
+          "value": "2026-12-07 00 UTC m001 f000 and f003 pressure and surface objects and indexes on noaa-rrfs-ops-pds: the same 112 and 56 records as CONUS, PDT 1, perturbation number 1, ensemble size 5; Section 3 of rrfs.t00z.prslev.3km.f000.ak.grib2 and of rrfs.t00z.m001.prslevnomads.3km.f000.ak.grib2, 2026-12-07 00Z: GDT 3.20, 1649 x 1105, LaD 60N, LoV 210E, Dx = Dy = 2976 m, first point 40.53N 181.429E, north pole on the plane, scan 0x40, grid-relative winds, shape 6"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json",
+      "format": {
+        "indent": 1
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "grid"
+          ],
+          "value": {
+            "family": "mercator",
+            "wind_basis": "grid_relative_with_rotation",
+            "parameters": {
+              "latin1": 20.0,
+              "latin2": 20.0,
+              "lov": 0.0,
+              "lat1": 18.072699,
+              "lon1": 198.474999,
+              "dx_m": 2500.0,
+              "dy_m": 2500.0,
+              "nx": 321,
+              "ny": 225,
+              "earth_radius_m": 6371229.0,
+              "shape_of_earth": 6
+            }
+          }
+        },
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "noaa-rrfs-hi-pressure-plus-surface-grib2-native"
+        },
+        {
+          "op": "set",
+          "path": [
+            "target",
+            "name"
+          ],
+          "value": "gpuwm/WRF-real NOAA RRFS Hawaii 2.5 km Mercator pressure-level plus surface source"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.provenance.json",
+      "format": {
+        "indent": 1
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "source"
+          ],
+          "value": "NOAA RRFS 2.5 km Hawaii prslev+2dfld pressure-level GRIB2 product pair"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "grid"
+          ],
+          "value": {
+            "family": "mercator",
+            "wind_basis": "grid_relative_with_rotation",
+            "parameters": {
+              "latin1": 20.0,
+              "latin2": 20.0,
+              "lov": 0.0,
+              "lat1": 18.072699,
+              "lon1": 198.474999,
+              "dx_m": 2500.0,
+              "dy_m": 2500.0,
+              "nx": 321,
+              "ny": 225,
+              "earth_radius_m": 6371229.0,
+              "shape_of_earth": 6
+            }
+          }
+        },
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "noaa-rrfs-ensemble-member-pressure-subset-with-deterministic-companion-hi-grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "target",
+            "name"
+          ],
+          "value": "gpuwm/WRF-real NOAA RRFS ensemble member pressure subset with the same-cycle deterministic companion, Hawaii 2.5 km Mercator"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.composition.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "rrfs-ensemble-member-with-declared-deterministic-companion-hi"
+        },
+        {
+          "op": "set",
+          "path": [
+            "field_sources",
+            "deterministic_companion",
+            "source_id"
+          ],
+          "value": "noaa-rrfs-hi-pressure-plus-surface-grib2-native"
+        },
+        {
+          "op": "set",
+          "path": [
+            "field_sources",
+            "deterministic_companion",
+            "mapping_sha256"
+          ],
+          "value": {
+            "$sha256_of": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-hi-grib2.mapping.json"
+          }
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.provenance.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "source"
+          ],
+          "value": "NOAA RRFS ensemble member public subset (prslevnomads + 2dfldnomads, 2.5 km Hawaii GRIB2)"
+        },
+        {
+          "op": "set",
+          "path": [
+            "companion",
+            "source"
+          ],
+          "value": "NOAA RRFS deterministic 2.5 km Hawaii prslev + 2dfld GRIB2 product pair"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ops-subset-hi-grib2.members.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "rrfs-operational-layout-public-member-subset-hi"
+        },
+        {
+          "op": "set",
+          "path": [
+            "products",
+            "prslevnomads",
+            "relative_path"
+          ],
+          "value": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.prslevnomads.2p5km.f{fff}.hi.grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "products",
+            "2dfldnomads",
+            "relative_path"
+          ],
+          "value": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.2dfldnomads.2p5km.f{fff}.hi.grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "notes",
+            "scope"
+          ],
+          "value": "Verified member addressing and identity for the public 2.5 km Hawaii subset. These files do not supply a complete full-column initial state: 250hPa top and no soil, skin temperature or land mask."
+        },
+        {
+          "op": "set",
+          "path": [
+            "notes",
+            "evidence"
+          ],
+          "value": "2026-12-07 00 UTC m001 f000 and f003 pressure and surface objects and indexes on noaa-rrfs-ops-pds: the same 112 and 56 records as CONUS, PDT 1, perturbation number 1, ensemble size 5; Section 3 of rrfs.t00z.prslev.2p5km.f000.hi.grib2 and of rrfs.t00z.m001.prslevnomads.2p5km.f000.hi.grib2, 2026-12-07 00Z: GDT 3.10, 321 x 225, LaD 20N, orientation 0, Di = Dj = 2500 m, first point 18.072699N 198.474999E, last point 23.087799N 206.130990E, scan 0x40, grid-relative (= earth-relative on Mercator) winds, shape 6"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
+      "format": {
+        "indent": 1
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.mapping.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "grid"
+          ],
+          "value": {
+            "family": "mercator",
+            "wind_basis": "grid_relative_with_rotation",
+            "parameters": {
+              "latin1": 20.0,
+              "latin2": 20.0,
+              "lov": 0.0,
+              "lat1": 15.0,
+              "lon1": 284.5,
+              "dx_m": 2500.0,
+              "dy_m": 2500.0,
+              "nx": 544,
+              "ny": 310,
+              "earth_radius_m": 6371229.0,
+              "shape_of_earth": 6
+            }
+          }
+        },
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "noaa-rrfs-pr-pressure-plus-surface-grib2-native"
+        },
+        {
+          "op": "set",
+          "path": [
+            "target",
+            "name"
+          ],
+          "value": "gpuwm/WRF-real NOAA RRFS Puerto Rico 2.5 km Mercator pressure-level plus surface source"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.provenance.json",
+      "format": {
+        "indent": 1
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-grib2.provenance.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "source"
+          ],
+          "value": "NOAA RRFS 2.5 km Puerto Rico prslev+2dfld pressure-level GRIB2 product pair"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.mapping.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "grid"
+          ],
+          "value": {
+            "family": "mercator",
+            "wind_basis": "grid_relative_with_rotation",
+            "parameters": {
+              "latin1": 20.0,
+              "latin2": 20.0,
+              "lov": 0.0,
+              "lat1": 15.0,
+              "lon1": 284.5,
+              "dx_m": 2500.0,
+              "dy_m": 2500.0,
+              "nx": 544,
+              "ny": 310,
+              "earth_radius_m": 6371229.0,
+              "shape_of_earth": 6
+            }
+          }
+        },
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "noaa-rrfs-ensemble-member-pressure-subset-with-deterministic-companion-pr-grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "target",
+            "name"
+          ],
+          "value": "gpuwm/WRF-real NOAA RRFS ensemble member pressure subset with the same-cycle deterministic companion, Puerto Rico 2.5 km Mercator"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.composition.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.composition.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "rrfs-ensemble-member-with-declared-deterministic-companion-pr"
+        },
+        {
+          "op": "set",
+          "path": [
+            "field_sources",
+            "deterministic_companion",
+            "source_id"
+          ],
+          "value": "noaa-rrfs-pr-pressure-plus-surface-grib2-native"
+        },
+        {
+          "op": "set",
+          "path": [
+            "field_sources",
+            "deterministic_companion",
+            "mapping_sha256"
+          ],
+          "value": {
+            "$sha256_of": "gpuwm/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json"
+          }
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.provenance.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ens-member-companion-grib2.provenance.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "source"
+          ],
+          "value": "NOAA RRFS ensemble member public subset (prslevnomads + 2dfldnomads, 2.5 km Puerto Rico GRIB2)"
+        },
+        {
+          "op": "set",
+          "path": [
+            "companion",
+            "source"
+          ],
+          "value": "NOAA RRFS deterministic 2.5 km Puerto Rico prslev + 2dfld GRIB2 product pair"
+        }
+      ]
+    },
+    {
+      "output": "gpuwm/authorities/rw-wps-rrfs-ops-subset-pr-grib2.members.json",
+      "format": {
+        "indent": 2
+      },
+      "base": {
+        "kind": "file",
+        "path": "gpuwm/authorities/rw-wps-rrfs-ops-subset-grib2.members.json"
+      },
+      "steps": [
+        {
+          "op": "set",
+          "path": [
+            "name"
+          ],
+          "value": "rrfs-operational-layout-public-member-subset-pr"
+        },
+        {
+          "op": "set",
+          "path": [
+            "products",
+            "prslevnomads",
+            "relative_path"
+          ],
+          "value": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.prslevnomads.2p5km.f{fff}.pr.grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "products",
+            "2dfldnomads",
+            "relative_path"
+          ],
+          "value": "rrfsens.{yyyymmdd}/{hh}/{token}/rrfs.t{hh}z.{token}.2dfldnomads.2p5km.f{fff}.pr.grib2"
+        },
+        {
+          "op": "set",
+          "path": [
+            "notes",
+            "scope"
+          ],
+          "value": "Verified member addressing and identity for the public 2.5 km Puerto Rico subset. These files do not supply a complete full-column initial state: 250hPa top and no soil, skin temperature or land mask."
+        },
+        {
+          "op": "set",
+          "path": [
+            "notes",
+            "evidence"
+          ],
+          "value": "2026-12-07 00 UTC m001 f000 and f003 pressure and surface objects and indexes on noaa-rrfs-ops-pds: the same 112 and 56 records as CONUS, PDT 1, perturbation number 1, ensemble size 5; Section 3 of rrfs.t00z.prslev.2p5km.f000.pr.grib2 and of rrfs.t00z.m001.prslevnomads.2p5km.f000.pr.grib2, 2026-12-07 00Z: GDT 3.10, 544 x 310, LaD 20N, orientation 0, Di = Dj = 2500 m, first point 15.0N 284.5E, last point 22.005N 297.491E, scan 0x40, grid-relative (= earth-relative on Mercator) winds, shape 6"
+        }
+      ]
+    }
+  ]
+}

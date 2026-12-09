@@ -22,6 +22,7 @@ import argparse
 import hashlib
 import importlib.metadata
 import inspect
+import io
 import os
 import re
 import shutil
@@ -102,6 +103,45 @@ def test_a_configuration_built_without_a_folder_reads_the_bound_forecasts_folder
     monkeypatch.setattr(grf, "ensure_radiation_data_dir", ensure)
     assert gr._data_dir() == str(clean_env / "resolved")
     assert calls == [None]
+
+
+@pytest.mark.parametrize("route", ["forward", "twin", "fast"])
+def test_explicit_table_folder_uses_the_verified_cache(clean_env, monkeypatch, route):
+    """A configuration given ``data_dir`` resolves it as the bound forecast does: a partial folder is checked and
+    completed from the verified cache, on the forward, its twin and the binary32 fast route alike."""
+    from woof.ad.gfs_v17.radiation.twin import GfsRadiationTwin
+    from woof.core.gfs_radiation_fast import GfsRadiationFast
+    # The override lacks one core table. It and the mirror together supply all pinned files.
+    override = clean_env / "partial"
+    rows = _noaa_named_folder(override, monkeypatch)["radiation_files"]
+    (override / rows[0]["runtime_name"]).unlink()
+    mirror = clean_env / "mirror"
+    mirror.mkdir()
+    for row in rows:
+        (mirror / row["runtime_name"]).write_bytes(_payload(row["runtime_name"]))
+    monkeypatch.setenv("WOOF_GFS_RADIATION_URL_BASE", str(mirror))
+    # Exercise both constructors up to the boundary between file resolution and NetCDF loading.
+    class TableOpened(Exception):
+        pass
+    def check_table(path, band):
+        assert Path(path) == grf.default_gfs_v17_cache_dir() / rows[0]["runtime_name"]
+        assert Path(path).read_bytes() == _payload(rows[0]["runtime_name"])
+        raise TableOpened
+    import sys
+    from types import ModuleType
+    monkeypatch.setitem(sys.modules, "cupy", ModuleType("cupy"))
+    monkeypatch.setattr(gr, "load_gas_table", check_table)
+    with pytest.raises(TableOpened):
+        if route == "fast":
+            from woof import numerics
+            monkeypatch.setattr(numerics, "mode", lambda: "fast")  # the battery runs strict; this route is fast-only
+            GfsRadiationFast(55, precision="single", data_dir=override)
+        else:
+            (GfsRadiationTwin if route == "twin" else gr.GfsRadiation)(55, data_dir=override)
+
+
+def test_radiation_module_names_the_reference_comparison():
+    assert "tests/test_gfs_radiation.py" in gr.__doc__
 
 
 def test_the_default_constructors_build_on_a_fresh_install():
@@ -226,6 +266,39 @@ def test_two_threads_staging_one_table_both_get_the_checked_table(clean_env, mon
     assert [p.name for p in dest.iterdir()] == [entry["runtime_name"]]
 
 
+def test_a_publish_refused_once_as_windows_refuses_it_still_publishes_the_table(clean_env, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: on Windows the second of two writers moving a checked table into place at
+    once was refused (PermissionError 13, public ci 48102746724, cpu windows-2025) by a bare os.replace, and its
+    staging failed.  The publish goes through woof.filesystem_paths.replace_file_with_retry; the refusal is
+    played here, once, on every platform."""
+    data = _solar_text().encode()
+    entry = {"runtime_name": "solarconstant_noaa_an.txt", "aliases": [], "bytes": len(data),
+             "sha256": hashlib.sha256(data).hexdigest(), "noaa_key": "fix/am/20220805/global_solarconstant_noaa_an.txt",
+             "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/global_solarconstant_noaa_an.txt"}
+    fake = {"schema": grf.GFS_RADIATION_MANIFEST_SCHEMA, "wheel_files": [], "radiation_files": [entry],
+            "photochem_files": [], "merra2_files": []}
+    monkeypatch.setattr(grf, "load_radiation_fix_manifest", lambda path=None: fake)
+    dest = clean_env / "stage"
+    real_replace = os.replace
+    refused = []
+
+    def replace(src, dst):
+        if not refused:
+            refused.append(dst)
+            raise PermissionError(13, "Access is denied")
+        return real_replace(src, dst)
+
+    class Body(io.BytesIO):
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(os, "replace", replace)
+    out = grf._stage_entry(entry, dest, urlopen_fn=lambda req, timeout=None: Body(data), allow_network=True)
+    assert refused and out == dest / entry["runtime_name"]
+    assert out.read_bytes() == data
+    assert [p.name for p in dest.iterdir()] == [entry["runtime_name"]]
+
+
 def test_the_override_copy_publishes_only_a_checked_whole_table(clean_env, monkeypatch):
     folder = clean_env / "partial"
     fake = _noaa_named_folder(folder, monkeypatch)
@@ -314,9 +387,16 @@ def _source_root() -> Path | None:
 def test_the_samf_guide_says_where_its_reference_harness_is():
     root = _source_root()
     guide = root / "docs" / "samf-ccpp.md" if root is not None else None
-    if guide is None or not guide.is_file():
-        pytest.skip("docs/samf-ccpp.md ships in the source tree and sdist only")
-    text = guide.read_text(encoding="utf-8")
+    if guide is not None and guide.is_file():
+        text = guide.read_text(encoding="utf-8")
+    elif sdist := os.environ.get("WOOF_TEST_SDIST"):
+        import tarfile
+        with tarfile.open(sdist, "r:gz") as archive:
+            prefix = f"gpuwm-{woof.__version__}/"
+            assert not any(name.startswith(prefix + "tools/samf_ccpp_reference") for name in archive.getnames())
+            text = archive.extractfile(prefix + "docs/samf-ccpp.md").read().decode()
+    else:
+        pytest.skip("set WOOF_TEST_SDIST to check the source guide beside an installed wheel")
     i = text.index("tools/samf_ccpp_reference")
     assert "source checkout" in text[i:i + 200] and "not in the wheel" in text[i:i + 200]
 
@@ -380,4 +460,4 @@ def test_notice_promises_fetching_and_checking_only_for_manifest_files():
                       for e in grf.load_radiation_fix_manifest()[g]).lower()
     if "soil" in fetched.lower():
         assert "soil" in listed, "NOTICE says soil colour is fetched and checked; the manifest lists no soil file"
-    assert "soil colour tiles are neither in this package nor fetched or checked" in text
+    assert "--soil-color-tile" in text and "SOIL_COLOR_PINS" in text

@@ -11,7 +11,12 @@ from woof.hex.ad import gfs_v17_door as D
 ON = {"WOOF_GFS_V17_ANALYTICAL_AD": "1"}
 
 
-@pytest.mark.parametrize("door", ["adjoint-test", "sensitivity", "param-grad"])
+def test_adjoint_test_runs_the_fast_reverse_it_checks():
+    # 0.7.4: adjoint-test hands out no gradient; it is the door that measures the fix (it was refused)
+    D.refuse_fast_reverse("adjoint-test", ON)
+
+
+@pytest.mark.parametrize("door", ["sensitivity", "param-grad"])
 def test_reverse_doors_are_refused_by_name_with_the_switch_on(door):
     with pytest.raises(D.GfsV17DoorError) as e:
         D.refuse_fast_reverse(door, ON)
@@ -39,4 +44,4 @@ def test_run_refuses_before_the_strict_restart(monkeypatch):
 
     monkeypatch.setattr(D, "strict_process", no_restart)
     with pytest.raises(D.GfsV17DoorError):
-        D.run("adjoint-test", object())
+        D.run("sensitivity", object())

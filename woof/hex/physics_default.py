@@ -128,19 +128,51 @@ def names_physics(flags: Sequence[Any] | None) -> bool:
     return False
 
 
+def _names_les_dynamics(flags: Sequence[Any] | None) -> bool:
+    """Whether the request selected MPAS's prognostic large-eddy dynamics."""
+    items = _unwrap(flags or ())
+    index = 0
+    while index < len(items):
+        item = str(items[index])
+        name, equals, value = item.partition("=")
+        if name == "--dynamics":
+            if not equals and index + 1 < len(items):
+                index += 1
+                value = str(items[index])
+            if str(value).split("=", 1)[0].strip().casefold() == "config_les_model":
+                return True
+        index += 1
+    return False
+
+
+def _add_les_column_defaults(items: list[str]) -> list[str]:
+    """Make the LES request explicit without replacing any caller-selected scheme."""
+    if not _names_les_dynamics(items):
+        return items
+    selected = set(physics_overrides(items))
+    defaults = (
+        "config_pbl_scheme=off",
+        "config_convection_scheme=off",
+        "config_gwdo_scheme=off",
+    )
+    return [*items, *(f"--physics={item}" for item in defaults if item not in selected)]
+
+
 def ensure(flags: Sequence[Any] | None, finest_dx_m: float | None = None, *,
            context: Mapping[str, Any] | None = None) -> list[str]:
     """Append the matching table recipe when no physics is named; preserve explicit requests."""
     items = [str(item) for item in flags or ()]
     if names_physics(items):
-        return items
+        return _add_les_column_defaults(items)
     from .global_door import forecast_arg_physics
     mode = forecast_arg_physics(_unwrap(items)).get("mode")
     # An explicit proof mode keeps the pre-promotion request, including its native suite.
     rule = default_rule(finest_dx_m, context=context if mode in (None, "correct") else None)
-    return [*items, f"--physics-suite={rule['suite']}",
-            *([f"--physics-mode={rule['mode']}"] if "mode" in rule and mode is None else []),
-            *([f"--physics-profile={rule['profile']}"] if "profile" in rule else [])]
+    return _add_les_column_defaults([
+        *items, f"--physics-suite={rule['suite']}",
+        *([f"--physics-mode={rule['mode']}"] if "mode" in rule and mode is None else []),
+        *([f"--physics-profile={rule['profile']}"] if "profile" in rule else []),
+    ])
 
 
 def physics_overrides(flags: Sequence[Any] | None) -> list[str]:
@@ -178,6 +210,8 @@ def init_flags(flags: Sequence[Any] | None) -> list[str]:
     if named.get("profile"):
         return ["--physics-profile", named["profile"]]
     suite = named.get("suite")
+    if suite is None and named.get("backend") == "mpasphys":
+        return []  # The forecast uses the native MPAS suite and its case-7 start.
     picks = [item for override in physics_overrides(flags) for item in ("--physics", override)]
     if suite is None and picks and not named.get("namelist"):
         suite = DEFAULT_SUITE

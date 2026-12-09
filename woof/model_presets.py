@@ -11,6 +11,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+import sys
 from urllib.parse import urlparse
 from urllib.request import urlopen
 
@@ -151,9 +152,11 @@ def paired_package(row: dict) -> dict | None:
 def install_blockers(row: dict) -> list[dict]:
     """What on this machine stops the row's runners, before any GPU is touched.
 
-    A runner that will not import, or a paired package outside the range the
-    row's runners were written for, blocks ``prepare`` and ``run`` exactly as
-    an unimplemented requirement does, so ``list`` and ``check`` say so.
+    A runner that will not import blocks ``prepare`` and ``run`` exactly as an
+    unimplemented requirement does, so ``list`` and ``check`` say so.  A paired
+    package outside the release range the row was written against is not a
+    blocker: the runners import (checked below) and a changed flag stops
+    argparse loudly, so it gets one log line and runs.
     """
     paired = paired_package(row)
     if paired is None:
@@ -164,13 +167,12 @@ def install_blockers(row: dict) -> list[dict]:
     if installed is not None and not _in_range(
             installed, runtime["paired_package"]["minimum"],
             runtime["paired_package"]["below"]):
-        blockers.append({
-            "id": "paired-package-release",
-            "implemented": False,
-            "site": f"{name} {installed}",
-            "breakage": (f"{name} {installed} is installed; this preset's preparation and "
-                         f"forecast runners are the ones {name}{paired['requires']} ships"),
-            "remedy": paired["install"]})
+        line = (f"woof preset: {name} {installed} is installed; this preset was "
+                f"measured with {name}{paired['requires']}, so this release is not "
+                "among the measured ones; its runners are used as installed")
+        if line not in _RANGE_NOTED:
+            _RANGE_NOTED.add(line)
+            print(line, file=sys.stderr, flush=True)
     for key, verb in (("prepare_module", "prepare"), ("runner_module", "run")):
         module = runtime.get(key)
         if not module:
@@ -187,6 +189,9 @@ def install_blockers(row: dict) -> list[dict]:
             "breakage": f"`woof preset {verb}` runs {module}, and {error} ({where})",
             "remedy": paired["install"]})
     return blockers
+
+
+_RANGE_NOTED: set[str] = set()
 
 
 def launch_blockers(row: dict) -> list[dict]:
@@ -357,6 +362,9 @@ def register_cli(subparsers) -> None:
     run.add_argument("--hours", type=float, required=True)
     run.add_argument("--history-every-minutes", type=int, default=60)
     run.add_argument("--card", required=True)
+    run.add_argument("--dt", type=float, default=None,
+                     help="model step in seconds; required for a mesh with no row in "
+                          "the preset, and overrides the row's step otherwise")
     run.add_argument("--fingerprint-every", type=int,
                      help="full-field hash cadence in steps; defaults to each history endpoint")
     run.set_defaults(func=main)
@@ -378,9 +386,9 @@ def launch_command(row: dict, args: argparse.Namespace) -> list[str]:
     import math
     import sys
     runtime = row.get("runtime")
-    if runtime is None or args.mesh not in runtime["meshes"]:
-        raise ValueError("model preset has no runtime row for the requested mesh")
-    settings = runtime["meshes"][args.mesh]
+    if runtime is None:
+        raise ValueError("model preset has no runtime row")
+    settings = mesh_settings(runtime, args.mesh, getattr(args, "dt", None))
     dt = settings["dt_seconds"]
     seconds = args.hours * 3600
     if (not math.isfinite(seconds) or seconds <= 0
@@ -413,13 +421,44 @@ def launch_command(row: dict, args: argparse.Namespace) -> list[str]:
     return command
 
 
+def mesh_settings(runtime: dict, mesh: str, dt: float | None) -> dict:
+    """The step and per-mesh options for ``mesh``.
+
+    A mesh with a row uses it (``--dt`` overrides its step).  Any other mesh
+    runs with the step given by ``--dt`` and the per-mesh options (acoustic
+    substeps, radiation interval, convection) of the row whose step is
+    nearest, with one log line; a step too long for the mesh shows as an
+    unstable run, not a wrong-looking one.
+    """
+    rows = runtime.get("meshes", {})
+    if mesh in rows:
+        settings = dict(rows[mesh])
+        if dt is not None:
+            settings["dt_seconds"] = dt
+        return settings
+    if dt is None:
+        raise ValueError(
+            f"mesh {mesh!r} has no row in this preset (rows: {', '.join(sorted(rows))}); "
+            "give its model step with --dt SECONDS")
+    nearest = min(rows, key=lambda name: abs(float(rows[name]["dt_seconds"]) - float(dt)))
+    print(f"woof preset: mesh {mesh!r} is not among the measured ones "
+          f"({', '.join(sorted(rows))}); running it at --dt {dt:g} s with the "
+          f"{nearest} row's options {rows[nearest]['forecast_options']}",
+          file=sys.stderr, flush=True)
+    return {"dt_seconds": dt, "forecast_options": dict(rows[nearest]["forecast_options"])}
+
+
 def prepare_command(row: dict, args: argparse.Namespace) -> list[str]:
     """Select only the packaged preparation entry and its metadata row."""
     import sys
     runtime = row.get("runtime", {})
     module = runtime.get("prepare_module")
-    if not module or args.mesh not in runtime.get("meshes", {}):
-        raise ValueError("model preset has no preparation row for this mesh")
+    if not module:
+        raise ValueError("model preset has no preparation row")
+    if args.mesh not in runtime.get("meshes", {}):
+        print(f"woof preset: mesh {args.mesh!r} is not among the measured ones "
+              f"({', '.join(sorted(runtime.get('meshes', {})))}); preparing it as given",
+              file=sys.stderr, flush=True)
     _refuse_on_install_blockers(row)
     return [sys.executable, "-m", module, "--source-profile", runtime["source_profile"],
             "--physics-suite", runtime["physics_suite"], "--cycle", args.cycle,

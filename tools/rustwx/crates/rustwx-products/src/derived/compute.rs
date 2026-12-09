@@ -1025,6 +1025,20 @@ where
             actual: surface.nx() * surface.ny(),
         });
     }
+    // A Cartesian model plane's coordinates are kilometres, not degrees: its
+    // spacing is the plane's own.  Measured as great-circle distance between
+    // "degrees", a 120 m LES grid came out 13 km apart and every gradient
+    // product on it a hundred times too weak.
+    if let Some(rustwx_core::GridProjection::Cartesian { dx_m, dy_m }) = surface.projection() {
+        if dx_m.is_finite() && dy_m.is_finite() && *dx_m > 0.0 && *dy_m > 0.0 {
+            return Ok((*dx_m, *dy_m));
+        }
+        return Err(CalcError::LengthMismatch {
+            field: "grid_spacing",
+            expected: 2,
+            actual: 0,
+        });
+    }
 
     let mut dx_sum = 0.0;
     let mut dx_count = 0usize;
@@ -1088,4 +1102,82 @@ pub(super) fn haversine_m(lat1_deg: f64, lon1_deg: f64, lat2_deg: f64, lon2_deg:
     let a = (dlat * 0.5).sin().powi(2) + lat1.cos() * lat2.cos() * (dlon * 0.5).sin().powi(2);
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
     6_371_000.0 * c
+}
+
+/// THE BREAKAGE THIS HOLDS (gpuwm 3.0.11 les-batch histories, 4 Dec 2026):
+/// a Cartesian model plane's coordinates are kilometres; measured as degrees
+/// a 120 m LES grid came out about 13 km apart.
+#[cfg(test)]
+mod plane_spacing_tests {
+    use super::*;
+
+    struct Plane {
+        lat: Vec<f64>,
+        lon: Vec<f64>,
+        projection: Option<rustwx_core::GridProjection>,
+        none: Vec<f64>,
+    }
+
+    impl SurfaceFieldSet for Plane {
+        fn lat(&self) -> &[f64] {
+            &self.lat
+        }
+        fn lon(&self) -> &[f64] {
+            &self.lon
+        }
+        fn nx(&self) -> usize {
+            3
+        }
+        fn ny(&self) -> usize {
+            3
+        }
+        fn projection(&self) -> Option<&rustwx_core::GridProjection> {
+            self.projection.as_ref()
+        }
+        fn orog_m(&self) -> &[f64] {
+            &self.none
+        }
+        fn psfc_pa(&self) -> &[f64] {
+            &self.none
+        }
+        fn t2_k(&self) -> &[f64] {
+            &self.none
+        }
+        fn q2_kgkg(&self) -> &[f64] {
+            &self.none
+        }
+        fn u10_ms(&self) -> &[f64] {
+            &self.none
+        }
+        fn v10_ms(&self) -> &[f64] {
+            &self.none
+        }
+    }
+
+    fn plane(projection: Option<rustwx_core::GridProjection>) -> Plane {
+        let km = [0.06, 0.18, 0.30];
+        Plane {
+            lat: km.iter().flat_map(|&y| [y; 3]).collect(),
+            lon: (0..3).flat_map(|_| km).collect(),
+            projection,
+            none: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_cartesian_plane_is_measured_on_its_own_spacing() {
+        let les = rustwx_core::GridProjection::Cartesian {
+            dx_m: 120.0,
+            dy_m: 120.0,
+        };
+        assert_eq!(estimate_grid_spacing_m(&plane(Some(les))).unwrap(), (120.0, 120.0));
+        // The same kilometres read as degrees: the error this prevents.
+        let (dx, dy) = estimate_grid_spacing_m(&plane(None)).unwrap();
+        assert!(dx > 10_000.0 && dy > 10_000.0, "{dx} {dy}");
+        let broken = rustwx_core::GridProjection::Cartesian {
+            dx_m: 0.0,
+            dy_m: 120.0,
+        };
+        assert!(estimate_grid_spacing_m(&plane(Some(broken))).is_err());
+    }
 }

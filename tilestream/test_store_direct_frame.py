@@ -797,6 +797,9 @@ def test_a_domain_with_neither_state_nor_template_refuses_a_frame():
 
 
 def test_the_domain_digests_its_store():
+    # canonical_digest_inputs reads the streamed store through CuPy (woof/core/streaming.py); the
+    # hosted Windows cpu job installs no CuPy.
+    pytest.importorskip("cupy")
     _state, store, scalars = _digest_pair()
     domain = _streamed_domain(store=store, cfg=_Cfg(), scalars=scalars)
     assert domain.canonical_digest(_Clock()) == canonical_store_digest(

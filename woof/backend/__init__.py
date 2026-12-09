@@ -187,7 +187,30 @@ def consume_backend_option(argv, *, local_backend_commands=()):
                 command=token
     if "WOOF_BACKEND" in os.environ:
         select(os.environ["WOOF_BACKEND"].strip().lower())
+    elif rocm_only_cupy():
+        # Refusal audit, 3 Dec 2026: an AMD machine whose only CuPy is the
+        # ROCm build was refused for not saying --backend amd, though the
+        # environment shows the only backend that can run.  The choice is
+        # made here, before CuPy loads, as the flag would make it.
+        import sys
+        print("woof: the only CuPy installed is a ROCm build; using the "
+              "experimental AMD backend (--backend cuda to refuse it)",
+              file=sys.stderr, flush=True)
+        select("amd")
     return remaining
+
+
+def rocm_only_cupy() -> bool:
+    """A ROCm CuPy distribution is installed and no CUDA one (CuPy not imported)."""
+    from importlib import metadata
+    try:
+        names = {(dist.metadata.get("Name") or "").strip().lower()
+                 for dist in metadata.distributions()}
+    except Exception:
+        return False
+    rocm = any(name.startswith("cupy-rocm") for name in names)
+    cuda = any(name.startswith("cupy-cuda") for name in names)
+    return rocm and not cuda
 
 
 class _ArrayModule(ModuleType):

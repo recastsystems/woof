@@ -2633,19 +2633,20 @@ def load_native_arguments(packet, device):
 
 
 def check_warm_rain(arguments, f_qi):
-    """Refuse the one case an install-built packet cannot cover; module_cu_kfeta.F:2277,2285.
+    """The warm_rain word KF reads; module_cu_kfeta.F:2277,2285.
 
-    Breakage it prevents: with no cloud-ice species (f_qi false, e.g. mp_kessler or microphysics
-    off) native KF reads a LOGICAL MPAS never sets, so a GPU run on an unmeasured word would
-    silently differ from native by whatever that memory held.
+    With cloud ice (f_qi true) the packet's word, which nothing reads.  With no cloud-ice species (f_qi false,
+    mp_kessler or microphysics off) and an install-built packet, native MPAS reads a driver-local LOGICAL it never
+    sets (mpas_atmphys_driver_convection.F:435,542), so no word matches native; the GPU then takes warm_rain =
+    .not. f_qi (.true.: warm rain only, the physical meaning, as WRF sets it for a scheme without ice) with one line.
+    Until 0.7.3 that case was refused; a measured packet word still wins (exact mode).
     """
+    word = int(arguments["warm_rain_word"])
     if arguments.get("warm_rain", "measured") == INSTALL_WARM_RAIN and not bool(f_qi):
-        raise RuntimeError(
-            "cu_kain_fritsch on hex-cuda with microphysics that carries no cloud ice (f_qi false): native "
-            "MPAS then reads its driver-local warm_rain, which it never sets (mpas_atmphys_driver_convection.F"
-            ":435,542), so no install-built word matches it; choose microphysics with ice (mp_wsm6, "
-            "mp_thompson), run convection on native-cpu (config_convection_backend='native-cpu'), or pass a "
-            "--physics-resources packet whose cu_kain_fritsch entry carries the measured word")
+        print("woof hex: cu_kain_fritsch with microphysics that carries no cloud ice: warm_rain = .true. (native "
+              "MPAS reads an unset local here, so this is not compared with native)", flush=True)
+        return 1
+    return word
 
 
 def bind_native_pools(provider, call):
@@ -2662,10 +2663,10 @@ def bind_native_pools(provider, call):
     cp = provider.cp
     scalars, constants = provider["scalar_state"], provider["constants"]
     arguments = provider.kain_fritsch_native_arguments
-    check_warm_rain(arguments, scalars["f_qi"])
+    warm_rain_word = check_warm_rain(arguments, scalars["f_qi"])
     params = cp.asarray(np.asarray([0, 0, 0, *(constants[name] for name in _NATIVE_CONSTANTS)],
                                    dtype=np.float32))
-    flags = cp.asarray(np.asarray([0, 0, 0, arguments["warm_rain_word"],
+    flags = cp.asarray(np.asarray([0, 0, 0, warm_rain_word,
                                   *(scalars[name] for name in FLAGS[4:])], dtype=np.int32))
     # LUTAB is saved native module state. Its four compiled constants are
     # immutable within this native session; retain the initialized device copy.

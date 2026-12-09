@@ -53,7 +53,9 @@ class ReverseError(RuntimeError):
 
 
 def _lib(path=None):
-    lib = C.CDLL(str(path or hexad.library()))
+    # RTLD_GLOBAL: the pinned CuPy Thrust/CUB extensions the runner loads bind cupy_malloc / cupy_free in the global scope;
+    # loaded locally, the extension takes its own Cython allocator and calls address 0 in step 1 (tb2-grad, 19 Nov).
+    lib = C.CDLL(str(path or hexad.library()), mode=C.RTLD_GLOBAL)
     sig = {
         "hexad_last_error": ([], C.c_char_p),
         "hexad_steps": ([C.c_void_p], C.c_int),

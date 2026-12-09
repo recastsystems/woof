@@ -86,3 +86,18 @@ def test_shipped_text_names_no_development_agent():
                     hits.append(f"{path.relative_to(ROOT)}:{number}")
                     break
     assert not hits, "a development tool named in shipped text at:\n" + "\n".join(hits[:40])
+
+
+def test_shipped_text_names_no_work_lane():
+    """THE BREAKAGE THIS PREVENTS (0.7.2 candidate, 3 Dec 2026): a folded package headed two CHANGELOG sections with
+    the internal work lane's label and package name, which would have shipped in the release notes."""
+    lane = re.compile(r"last[- ]mile", re.IGNORECASE)
+    hits = []
+    for path in _files():
+        text = _text(path)
+        if text is None:
+            continue
+        for number, line in enumerate(text.splitlines(), 1):
+            if lane.search(line):
+                hits.append(f"{path.relative_to(ROOT)}:{number}: {line.strip()[:120]}")
+    assert not hits, "work-lane labels in shipped text:\n" + "\n".join(hits[:40])

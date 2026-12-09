@@ -159,6 +159,16 @@ selects `"mixed"` for a run that names nothing.
 | RUC (9-level) | 3 | implemented-unverified | column family oracle-matched; full device residency measured at production width (0.47 s per call at 360,000 columns, snow-free) |
 | Noah-MP | 4 | implemented-unverified | `NOAHMP_SFLX` bitwise on all four whole-column fixtures; device slab path max ULP 0 vs the scalar authority at 360,000 columns; expert route pinned to the exact WRF Registry default option identity; cold start runs on the CUDA driver kernel by default, byte-identical across all 28 state carriers (host-vs-device timing in the commit receipt), `WOOF_NOAHMP_HOST_COLD_START` the named escape [commit f4889208f] |
 
+Noah-MP's land solve runs as one CUDA graph per domain (and per rank of a split run), captured
+on its second call and replayed after (since 3.0.12). History and checkpoint bytes are those of
+the eager solve in default and strict numerics, at a fixed or adaptive time step, so strict
+numerics keeps it on. The graph takes a grid of up to 262,144 columns in one chunk (the eager
+solve launches `WOOF_NOAHMP_SLAB_CHUNK` columns at a time, 65,536 by default) and keeps that
+chunk's working set on the card between calls, which the memory preflight prices at 8,192 bytes per
+column (the pool held 3,121 to 6,453 bytes per column over the grids measured). `WOOF_NOAHMP_CUDA_GRAPH=0` runs every call eagerly; any value other than
+`0`/`1` (or `false`/`true`, `off`/`on`, `no`/`yes`) is refused by name. Snow papers albedo
+(`opt_alb = 3`), crops, irrigation, wetlands, `opt_scf = 2` and urban runs keep the eager solve.
+
 Divergences stated on the page: Noah's land-ice columns run `SFLX_GLACIAL` as in WRF
 (since 2.9.0; word for word with WRF v4.6.1 on the land-ice oracle columns since 2.9.1);
 frozen-ground
@@ -301,7 +311,7 @@ transfer varies on cloud timescales, not grid scales, so nothing about halving d
 makes a shorter radiation interval more correct; WRF's own namelist guidance says to
 set `radt` once for the coarsest domain and use the same value for every nest. The
 wizard's `radt_ladder_minutes` returns the root's `radt` for every domain
-[woof/domain_wizard.py:2400-2437]. The rule it replaced, `radt = max(1.0, dx_km)`
+[woof/domain_wizard.py:2467-2499]. The rule it replaced, `radt = max(1.0, dx_km)`
 per nest (shipped in v2.4.1), was wrong in both directions: under the 12-minute
 suites a 12-3-1-0.5 ladder emitted 12/3/1/1, radiation once a simulated minute on
 both sub-km rungs, and the floor flattened the bottom of the ladder (1 km and 500 m

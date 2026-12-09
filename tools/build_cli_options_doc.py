@@ -60,7 +60,9 @@ NOTES: dict[str, str] = {
     "woof run": (
         "`--allow-shared-gpu`, `--gpu-uuid`, `--prep-timeout` and "
         "`--supervisor-max-restarts` are the command-line spellings of "
-        "settings STREAMING.md documents only as run-plan keys."),
+        "settings STREAMING.md documents only as run-plan keys. To split a "
+        "configuration-driven forecast across cards, set `[devices] count = 2` "
+        "in the TOML. See [MULTIGPU.md](MULTIGPU.md) for card selection."),
     "woof render": (
         "`--pair-labels`, `--pair-subtitle` and `--pair-title` title and "
         "label the paired CPU-vs-GPU figure `--pair` composes."),

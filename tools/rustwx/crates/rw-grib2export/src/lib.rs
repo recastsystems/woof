@@ -8,7 +8,7 @@
 // under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR
 // CONDITIONS OF ANY KIND, either express or implied.
 
-//! WOOF native GRIB2 exporter (engine 2.8.7, clean room).
+//! WOOF native GRIB2 exporter (engine 2.8.7).
 //!
 //! `gpuwm export-grib2`, `woof go --grib2`, `run_options.grib2` and
 //! `woof render --grib2-out` write a request ([`request::Request`], schema
@@ -34,11 +34,16 @@ pub mod grid;
 pub mod group_d;
 pub mod renderer;
 pub mod request;
-/// The RRFS v2 UPP field set (rrfs_mpas_postcntrl_L60) writer and its GPU extras.
+/// The RRFS v2 field-set writer (prslev, natlev, testbed; NAM's sets by profile) and its GPU extras.
 #[cfg(any(windows, target_os = "linux"))]
 pub mod rrfs_gpu;
 #[cfg(any(windows, target_os = "linux"))]
+pub mod nam_awphys_a;
 pub mod rrfs_upp;
+/// NAM's column records from one pass over each column.
+pub mod column_pass;
+/// The NMMB isobaric records of NAM's files, for profiles that ask for them.
+pub mod nmm_isobaric;
 
 /// The contract line `rw_grib2export --abi` prints and the literal
 /// `gpuwm.bridges.BRIDGE_ABI_MARKERS` looks for in the built binary.

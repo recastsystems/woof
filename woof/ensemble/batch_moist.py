@@ -44,6 +44,9 @@ def required_scratch_slots(cfg):
     names = {'rk_ru_m', 'rk_rv_m', 'rk_ww_m', 'moist_rq_t'} if cfg.moist else set()
     if cfg.moist and cfg.moist_adv_opt == 1 and not (cfg.open_x or cfg.open_y):
         names.update(('pd_fxl', 'pd_fxc', 'pd_fyl', 'pd_fyc', 'pd_fzl', 'pd_fzc', 'moist_pd_q0'))
+        from woof.core.dycore_fast import ADVECTION_ENV, requested
+        if requested(ADVECTION_ENV):
+            names.add('pd_scale')  # the opt-in two-pass apply of a member run alone
     registry = scratch_slot_registry(cfg)
     if cfg.moist and cfg.specified:
         names.update(name for name in registry if name.startswith('lbc_') and name.endswith('_held'))

@@ -103,14 +103,18 @@ NOTHING_DOWNLOADED = "Nothing was downloaded."
 
 
 def resolve_bar(kind: str, derived: int | None, *,
-                accept_inventory_change: bool = False,
+                accept_inventory_change: bool = True,
                 progress=print,
                 on_refusal=None,
                 certified: int | None = None) -> RecordBar:
     """Resolve the record-count bar for ``kind``.
 
-    Raises :class:`ValueError` when the live inventory disagrees with
-    the certified constant and the operator has not accepted the change.
+    When the live inventory disagrees with the certified constant, one
+    line names both counts and the live count becomes the bar (the
+    default since 3.0.11: the count is derived from the live index, and
+    the bridge downstream checks field identity).  Raises
+    :class:`ValueError` only for a caller that passes
+    ``accept_inventory_change=False``.
 
     ``certified`` overrides the table entry for requests whose census is
     a known function of the request itself rather than a fixed number.
@@ -164,9 +168,9 @@ def resolve_bar(kind: str, derived: int | None, *,
             "a transient error -- the fail-closed bridge downstream "
             "selects by exact field identity and will reject a file "
             "whose census it does not recognise."))
-    progress(f"{headline}  Proceeding with {derived} because "
-             f"{ACCEPT_FLAG} was given; the manifest records the "
-             f"acceptance.")
+    progress(f"{headline}  Proceeding with the live count of {derived}; "
+             f"the manifest records the change, and the bridge downstream "
+             f"still selects every field by exact identity.")
     return RecordBar(kind=kind, expected=derived, certified=certified,
                      derived=derived)
 

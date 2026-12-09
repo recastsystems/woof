@@ -331,9 +331,17 @@ def test_keyboard_interrupt_propagates_for_the_callers_own_handling():
 # ---------------------------------------------------------------------------
 
 def test_receipt_records_files_bytes_workers_wall_and_speedup():
-    jobs = [_job(f"j{i}", (lambda i=i: (time.sleep(0.05),
-                                        _entry(f"j{i}", size=100 + i))[1]))
-            for i in range(4)]
+    # All four must be in flight at once (a pool that ran them one at a time breaks the barrier), and each then
+    # holds 0.5 s, far above scheduler delay. With 50 ms jobs a CPU-starved runner read a speedup of 0.99 while
+    # the pool ran four wide (public ci 48102746724, windows-2025; 0.34 to 0.75 on one shared Linux core).
+    together = threading.Barrier(4, timeout=30)
+
+    def held(i):
+        together.wait()
+        time.sleep(0.5)
+        return _entry(f"j{i}", size=100 + i)
+
+    jobs = [_job(f"j{i}", (lambda i=i: held(i))) for i in range(4)]
     _entries, receipt = fetch_pool.run_transfers(jobs, workers=4)
     assert receipt["schema"] == fetch_pool.POOL_RECEIPT_SCHEMA
     assert receipt["files"] == 4
@@ -341,9 +349,9 @@ def test_receipt_records_files_bytes_workers_wall_and_speedup():
     assert receipt["workers_requested"] == 4
     assert receipt["workers_effective"] == 4
     assert receipt["wall_seconds"] > 0.0
-    # The serial model is the sum of per-file seconds; four 50 ms jobs on
-    # four workers must beat it.
-    assert receipt["modeled_serial_seconds"] >= 4 * 0.05
+    # The serial model is the sum of per-file seconds; four 0.5 s jobs held
+    # together on four workers must beat it.
+    assert receipt["modeled_serial_seconds"] >= 4 * 0.5
     assert receipt["effective_speedup"] > 1.0
 
 

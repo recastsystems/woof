@@ -30,6 +30,9 @@ CYCLE = "2026-11-25T18"
 MINNEAPOLIS = "46.25,-93.65"
 #: Inside ICON-EU and ICON-D2.
 EUROPE = "50.0,10.0"
+# The REFS member rows of NOAA's other maps plan at a region inside their own map (the regions measured there).
+OWN_MAP = {"rrfs-ens-ak": ("61.2,-149.9", "220"), "rrfs-ens-hi": ("21.05,-157.55", "90"),
+           "rrfs-ens-pr": ("18.3,-66.5", "180")}
 TABLE = load_table()
 ROWS = {row["id"]: row for row in TABLE["sources"]}
 #: Rows with a first guess of their own (the blend rows run their outside row).
@@ -84,12 +87,21 @@ def _plans(tmp_path):
     for ask in asks:
         rows = [ask[i + 1] for i, word in enumerate(ask) if word in ("--source", "--boundary-source")]
         where = EUROPE if any(ROWS[r].get("coverage") == "limited_area" and r.startswith("icon") for r in rows)             else MINNEAPOLIS
+        reach = ()
+        own = next((OWN_MAP[r] for r in rows if r in OWN_MAP), None)
+        if own is not None:
+            where, reach = own[0], ("--radius-km", own[1])
         member = ("--member", "1") if any(ROWS[r].get("members") is not None for r in rows) else ()
         try:
-            planned.append((ask, _plan(tmp_path, "--point", where, *ask, *member)))
+            planned.append((ask, _plan(tmp_path, "--point", where, *reach, *ask, *member)))
         except (door.RegionalRefusal, InitSourceRefusal) as refusal:  # a row refused for this point or cycle
             refused.append((ask, str(refusal)))
     return planned, refused
+
+
+def _engine_too_old(why: str) -> bool:
+    """A row whose compose needs a newer woof than this install is refused at plan by name; that is its road."""
+    return "or later for the member compose; this install has woof" in why
 
 
 def test_every_series_of_every_pairing_reads_a_moisture_field_its_road_writes(tmp_path):
@@ -97,7 +109,8 @@ def test_every_series_of_every_pairing_reads_a_moisture_field_its_road_writes(tm
     asked = {ask for ask, _ in planned}
     # Every hand-written row is planned; only the generated research rows (a licence opt-in, or declared refused)
     # stop at their own refusal here.
-    unplanned = [(ask, why) for ask, why in refused if not any(word.startswith("earth2-") for word in ask)]
+    unplanned = [(ask, why) for ask, why in refused if not any(word.startswith("earth2-") for word in ask)
+                 and not _engine_too_old(why)]
     assert not unplanned, unplanned
     # The pairings of the 29 Nov defect are among those planned here, so this test cannot pass by refusing them.
     assert {("--source", "rrfs"), ("--source", "hrrr", "--boundary-source", "gfs"),

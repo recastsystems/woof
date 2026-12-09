@@ -81,6 +81,65 @@ def thread_of_sequence(trace):
     return seq
 
 
+def tempo_blob_transfers(blocks, owner, mirror, op_rank, first_channel):
+    """Transfer the initialized bytes before a foreign rank's first read of this table.
+
+    Every rank inserts the pair at the same position in the unsplit command stream.
+    Reserved channels start above all existing halo channels, including the rank offsets.
+    """
+    # Argument 8 is the read-only TempoBlob, a single constant table in the owning rank's pool.
+    tables = set()
+    for ops in blocks.values():
+        for op in ops:
+            if op.get("function") == "tempo_warp_steps" and len(op["arguments"]) > 8:
+                arg = op["arguments"][8]
+                if arg.get("kind") == "device":
+                    target = arg["target"]
+                    if target["allocation"] in mirror and target["allocation"] in owner:
+                        tables.add((target["allocation"], target.get("offset", 0)))
+    received = {table: set() for table in tables}
+    sizes = {}
+    transfers = collections.defaultdict(list)
+    for bn in sorted(blocks):
+        for idx, op in enumerate(blocks[bn]):
+            dst = op.get("destination")
+            if isinstance(dst, dict) and dst.get("allocation") in mirror:
+                allocation, offset = dst["allocation"], dst.get("offset", 0)
+                table = allocation, offset
+                if op["kind"] == "clear" and table in tables:
+                    sizes[table] = op["bytes"]
+                for key, size in sizes.items():
+                    if key[0] != allocation:
+                        continue
+                    if offset < key[1] + size and key[1] < offset + op.get("bytes", 0):
+                        received[key].clear()
+            if op.get("function") != "tempo_warp_steps" or len(op["arguments"]) <= 8:
+                continue
+            arg = op["arguments"][8]
+            if arg.get("kind") != "device":
+                continue
+            target = arg["target"]
+            table = target["allocation"], target.get("offset", 0)
+            if table not in sizes:
+                continue  # no recorded construction; existing initial and upload payload rules apply
+            src_rank, dst_rank = owner[table[0]], op_rank(op)
+            if dst_rank == src_rank:
+                continue
+            if dst_rank not in mirror[table[0]]:
+                raise ValueError(f"cannot resolve TEMPO table consumer for {bn}/{idx} at {table}")
+            if dst_rank in received[table]:
+                continue
+            chunk = 4 * 1024 * 1024
+            for start in range(0, sizes[table], chunk):
+                view = {"allocation": table[0], "offset": table[1] + start}
+                common = {"stream": 0, "bytes": min(chunk, sizes[table] - start), "channel": first_channel}
+                transfers[bn, idx].append((src_rank, dict(common, kind="peer_send", peer=dst_rank, source=view)))
+                transfers[bn, idx].append((dst_rank, dict(common, kind="peer_recv", peer=src_rank, destination=view)))
+                first_channel += 1
+            received[table].add(dst_rank)
+    return transfers
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("plan_dir")
@@ -477,6 +536,8 @@ def main():
                 rr = op_rank(op)
                 if rr is not None and rr >= 0:
                     own_fns[rr].add(op["function"])
+    first_table_channel = len(copies) + 1000000 * nr
+    table_transfers = tempo_blob_transfers(plan["blocks"], owner, mirror, op_rank, first_table_channel) if nr > 1 else {}
     for r in range(nr):
         mirrored = {i for i, rs in mirror.items() if r in rs}
         mine = {i for i in owner if owner[i] == r} | shared | mirrored
@@ -501,6 +562,10 @@ def main():
         for bn, ops in plan["blocks"].items():
             keep = []
             for k, op in enumerate(ops):
+                for rank, transfer in table_transfers.get((bn, k), ()):
+                    if rank == r:
+                        keep.append(transfer)
+                        stats["mirror_table_" + transfer["kind"]] += 1
                 if op["kind"] == "device_copy":
                     s, d = op["source"]["allocation"], op["destination"]["allocation"]
                     rs, rd = owner.get(s), owner.get(d)
@@ -646,7 +711,9 @@ def main():
         if plan.get("boundaries"):
             out["boundaries"] = [{"live": [v for v in b["live"] if v["target"]["allocation"] in mine], "host_live": b["host_live"]} for b in plan["boundaries"]]
         out["recorded_bases"] = [x for x in plan.get("recorded_bases", []) if x[0] in mine]
-        out["excluded_residue"] = [x for x in plan.get("excluded_residue", []) if x["allocation"] in checked]
+        # Shared scratch is checked against each rank's own restored boundary. Retain exactly the
+        # byte ranges witnessed in the parent for every surviving allocation, including shared ones.
+        out["excluded_residue"] = [x for x in plan.get("excluded_residue", []) if x["allocation"] in mine]
         out["address_bearing"] = [x for x in plan.get("address_bearing", []) if x in mine]
         out["host_carried"] = [h for h in plan.get("host_carried", []) if writers.get(h, set()) <= {r}]
         # Host owners every rank's commands use (the RRFS copy-plan caches 900100-900116, the host frame 900001) stay

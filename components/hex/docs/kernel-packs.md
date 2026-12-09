@@ -3,8 +3,8 @@
 ### Kernel packs
 
 Kernel packs are pinned assets for NVRTC 12.9, 13.0, 13.2, 13.4 (13.4.59 and 13.4.92) and 13.5 (release
-`kernel-packs-v0.6.2`); the `GPUWM_FWD_SPEED=1` dynamics kernels, added since, are not in a
-pack and compile on first use.
+`kernel-packs-v0.7.6`); kernels outside a pack's inventory, among them the compiled reverse's
+(`--reverse compiled`, experimental), compile on first use.
 The `gpu-cu13` extra installs woof's own `gpu-cu13` toolchain with it, so the pair resolves one CUDA stack (NVRTC 13.4.92 today, the one this release was gated on), and a fresh install loads a prebuilt pack.
 `woof hex fetch-assets --list` lists them. Run
 `woof hex fetch-assets` to stage them in the cache, or

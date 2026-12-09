@@ -1381,3 +1381,50 @@ def _no_column_store(monkeypatch):
     naming the hours, when its column store lacks them (woof.hex.column_store), so the store is switched off by its
     own name here; tests/test_column_store.py tests the store and the doors' exit on it."""
     monkeypatch.setenv("WOOF_COLUMNS", "off")
+
+
+def test_renderer_passes_are_bounded_by_host_memory(tmp_path, monkeypatch):
+    """hex 0.7.6 walk (global-options-0): three views' rw_wrfbatch side by side on a 31 GB host, each planning on
+    three quarters of the available memory, were killed for memory; the renderers now run as many at once as half
+    the available memory carries at 12 GB each, the conversions untouched."""
+    history = tmp_path / "history.2026-12-08_00.00.00.nc"
+    history.write_bytes(b"x" * 1000)
+    histories = [history]
+    gib = 1024 ** 3
+    # a test host: 31 GB host, 25.6-28.5 GB available at the stage's start -> one renderer at a time.
+    assert products_door.auto_renderer_jobs(histories, 3, available=28_500 * 1024 ** 2) == 1
+    # A 2 TB host keeps the three views' renderers side by side; never more than the views drawn.
+    assert products_door.auto_renderer_jobs(histories, 3, available=2048 * gib) == 3
+    assert products_door.auto_renderer_jobs(histories, 1, available=2048 * gib) == 1
+    # Memory that cannot be read: one at a time.
+    monkeypatch.setattr(products_door, "available_memory_bytes", lambda: None)
+    assert products_door.auto_renderer_jobs(histories, 3) == 1
+
+
+def test_products_help_names_the_renderer_bound():
+    parser = argparse.ArgumentParser()
+    products_door.add_products_arguments(parser)
+    text = parser.format_help()
+    assert "one at a time" in text
+
+
+def test_an_mpas_suite_region_is_branded_with_its_init_source(tmp_path):
+    """THE BREAKAGE (0.7.6 walk, 8 Dec 2026): the MPAS suite route writes no forecast-receipt.json, so the brand of
+    every hrrrv5 and default region read 'WOOF-HEX-A · Region 3 km · Init 8 Dec 2026 17Z' with no HRRR, though
+    `regional --help` says it is composed from the init source.  The route's request now carries --init-source."""
+    forecast = tmp_path / "fc"
+    forecast.mkdir()
+    (forecast / products_door.NATIVE_REQUEST).write_text(json.dumps({
+        "schema": "mpas-native-door-v1", "start": "2026-12-08_17:00:00", "grid": str(tmp_path / "cull.grid.nc"),
+        "init": str(tmp_path / "init.nc"),
+        "init_source": "NCEP HRRR 3 km CONUS (native hybrid wrfnat + soil) 2026-12-08T17; regional row point-3000m "
+                       "at [46.5, -111.0]"}), encoding="utf-8")
+    receipt = products_door.forecast_receipt(forecast)
+    assert products_door.receipt_text(receipt, "init", "source").startswith("NCEP HRRR")
+    assert products_door.receipt_text(receipt, "init", "path") == str(tmp_path / "init.nc")
+    metadata = products_door.run_brand_metadata(
+        forecast_dir=forecast, receipt=receipt, mesh=None, limited_area=True, uniform=None,
+        start=products_door.receipt_text(receipt, "schedule", "start_time"))
+    assert metadata["source"] == "HRRR"
+    assert products_door.default_brand(**{**metadata, "spacing_km": 3.0}) == \
+        "WOOF-HEX-A · Region 3 km · Init HRRR 8 Dec 2026 17Z"

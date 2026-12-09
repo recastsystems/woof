@@ -49,8 +49,9 @@ from woof.hex import numerics as _hex_numerics
 
 #: Tile width: the (level, cell) work area holds 32 neighbouring cells per level contiguously.
 TILE = 32
-#: Tiles per phase chunk (65,536 cells): bounds the work area (about 3 GB at 59 levels) on any mesh.
-CHUNK_TILES = 2048
+#: Reuse the phase work area every 16,384 columns. Each phase and the tail use only
+#: the current column's work, so chunking leaves the order within a column intact.
+CHUNK_TILES = 512
 #: Phase kernels: tiles per block (blockDim.x = 32 * TILES_PER_BLOCK, grid.y = levels).
 TILES_PER_BLOCK = 2
 

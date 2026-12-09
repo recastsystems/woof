@@ -42,7 +42,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .partition_samehost_tables_v841 import active_peers
-from .partition_samehost_transport_v841 import (SameHostTransport, SameHostTransportError,
+from .partition_samehost_transport_v841 import (_ROUND_PENDING, SameHostTransport, SameHostTransportError,
                                                 exchange_timing_requested)
 
 __all__ = ["NcclHaloTransport"]
@@ -118,8 +118,16 @@ class NcclHaloTransport(SameHostTransport):
         with xp.cuda.Device(self.device):
             self._kernel = xp.RawKernel(_byte_copy_source(), "halo_copy_bytes")
             self._word_kernel = xp.RawKernel(_word_copy_source(), "halo_copy_words_2d")
+            self._ptr_byte_kernel = xp.RawKernel(_ptr_byte_copy_source(), "halo_copy_bytes_ptr")
+            self._ptr_word_kernel = xp.RawKernel(_ptr_word_copy_source(), "halo_copy_words_nd_ptr")
+            self._serial_peer_kernel = xp.RawKernel(_serial_peer_copy_source(), "halo_copy_bytes_serial_peer")
             self._kernel.compile()
             self._word_kernel.compile()
+            self._ptr_byte_kernel.compile()
+            self._ptr_word_kernel.compile()
+            self._serial_peer_kernel.compile()
+            from .partition_samehost_transport_v841 import _query_sm_count
+            self._sm_counts = {int(self.device): _query_sm_count(xp, int(self.device))}
             # Highest priority, so a round's NCCL and unpack kernels are scheduled ahead of the interior work they
             # overlap (CUDA priority: lower number is higher).
             try:
@@ -137,6 +145,8 @@ class NcclHaloTransport(SameHostTransport):
             "pack_launches": 0, "unpack_launches": 0, "descriptor_uploads": 0, "dimension_uploads": 0,
             "descriptor_cache_hits": 0, "descriptor_cache_misses": 0, "descriptor_cache_evictions": 0,
             "descriptor_cache_retired": 0,
+            "template_cache_hits": 0, "template_cache_misses": 0, "template_uploads": 0,
+            "word_kernel_launches": 0, "byte_kernel_launches": 0,
             "serial_unpack_batches": 0, "serial_unpack_launches": 0, "host_enqueue_seconds": 0.0,
         }
         self.peer_bytes = {peer: 0 for peer in self.neighbours}
@@ -207,6 +217,12 @@ class NcclHaloTransport(SameHostTransport):
             with xp.cuda.Device(self.device):
                 stream = xp.cuda.get_current_stream()
                 buffers = self._buffers(self.rank, schema, fields)
+                # Reserve this round's owners BEFORE the first enqueue (M7): a failure after the pack, a send or the
+                # unpack is queued keeps packets, descriptors and live fields referenced until close() has drained
+                # the comm stream.  The entry's event is filled in once the unpack is queued.
+                owners = [buffers, buffers.send_batch.descriptor, *buffers.send_batch.owners]
+                retained_entry = [_ROUND_PENDING, owners, fields, None, time.monotonic()]
+                self._retained.append(retained_entry)
                 previous = getattr(buffers, "nccl_sent", None)
                 if previous is not None:
                     # The next pack into these send packets waits for the previous round's sends out of them.
@@ -214,7 +230,6 @@ class NcclHaloTransport(SameHostTransport):
                 self._copy_packets(fields, buffers.send.values(), buffers.send_batch, scatter=False, stream=stream)
                 produced = xp.cuda.Event(disable_timing=True)
                 produced.record(stream)
-                owners = [buffers.send_batch.descriptor, *buffers.send_batch.owners]
                 comm = self._comm_stream
                 digest = None
                 with comm:
@@ -268,6 +283,9 @@ class NcclHaloTransport(SameHostTransport):
                     unpacked = xp.cuda.Event(disable_timing=not self.measure_gpu)
                     unpacked.record(comm)
                 enqueued = time.perf_counter() - started
+                # The reserved entry now waits on the unpack; owners and live fields stay referenced through
+                # interior_work, so a callback exception cannot free them before the drain (M7).
+                retained_entry[0] = unpacked
                 if interior_work is not None:
                     # Pack is ordered before the caller's work; send, receive and unpack run on the comm stream.
                     interior_work()
@@ -278,10 +296,9 @@ class NcclHaloTransport(SameHostTransport):
                 stream.wait_event(unpacked)
                 if timing is not None:
                     timing["wait_end"].record(stream)
-                # Packets and descriptors stay referenced until the unpack has run on the card; the fields only when
-                # the fence does not order their reuse (partition_process_transport_v841.fields_released_after_fence).
-                self._retained.append((unpacked, owners, () if self.release_fields_after_fence else fields, timing,
-                                       time.monotonic()))
+                if self.release_fields_after_fence:
+                    retained_entry[2] = ()
+                retained_entry[3] = timing
                 with self._stats_lock:
                     self.stats["rounds"] += 1
                     self.stats["nccl_groups"] += 1
@@ -352,6 +369,17 @@ class NcclHaloTransport(SameHostTransport):
         try:
             if self._error is None:
                 self.synchronize(timeout=timeout)
+            else:
+                # A failed transport still drains its comm stream before its rounds' owners are dropped (M7): the
+                # communicator was aborted, so its queued kernels return; a failed drain keeps them referenced
+                # (until context teardown) rather than free storage an unpack may still write.
+                try:
+                    with self.xp.cuda.Device(self.device):
+                        self._comm_stream.synchronize()
+                    self._retained.clear()
+                except Exception as drain_err:
+                    self.stats["close_drain_error"] = repr(drain_err)
+                    self.stats["undrained_rounds_kept"] = len(self._retained)
         finally:
             self._closed = True
             if self._error is None:
@@ -419,3 +447,19 @@ def _byte_copy_source() -> str:
 def _word_copy_source() -> str:
     from . import partition_samehost_transport_v841 as base
     return base._WORD_COPY_2D
+
+
+def _ptr_byte_copy_source() -> str:
+    from . import partition_samehost_transport_v841 as base
+    return base._BYTE_COPY_PTR
+
+
+def _ptr_word_copy_source() -> str:
+    from . import partition_samehost_transport_v841 as base
+    return base._WORD_COPY_ND_PTR
+
+
+
+def _serial_peer_copy_source() -> str:
+    from . import partition_samehost_transport_v841 as base
+    return base._BYTE_COPY_SERIAL_PEER

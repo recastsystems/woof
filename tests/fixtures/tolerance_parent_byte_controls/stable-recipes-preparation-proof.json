@@ -374,13 +374,13 @@
       "bytes": 56079,
       "git_blob": "6df0269cf92f61ca4046c1455b28b2027e6a5b8b",
       "path": "gpuwm/source_availability.py",
-      "sha256": "66321acbabab4c87bb1d3ec31b80fdc634078ee9f17e3d425cc7e8e14d916d0c"
+      "sha256": "4e16025d49b44ad194f7a0ac681ab8c3754974e2dfa9df28bdeac8fd4b4a285d"
     },
     "gpuwm.source_coverage": {
       "bytes": 19572,
       "git_blob": "dd9c8e9263ab0b43ed87d22b3bcf03382b1a8406",
       "path": "gpuwm/source_coverage.py",
-      "sha256": "32de85b5a8c1c1ae2dcaa1af4b16adebb7f97614f23ed9aaca52d8bf001da8c1"
+      "sha256": "3fb4d8c60cc6c3aad51e564e5e376f7bafc6e8daf286b8ebbbdfbe164ca265c8"
     },
     "gpuwm.source_credentials": {
       "bytes": 10310,
@@ -527,7 +527,7 @@
     "gpuwm/source_availability.py": {
       "bytes": 56079,
       "git_blob": "6df0269cf92f61ca4046c1455b28b2027e6a5b8b",
-      "sha256": "66321acbabab4c87bb1d3ec31b80fdc634078ee9f17e3d425cc7e8e14d916d0c"
+      "sha256": "4e16025d49b44ad194f7a0ac681ab8c3754974e2dfa9df28bdeac8fd4b4a285d"
     },
     "gpuwm/source_coverage.py": {
       "bytes": 18046,
@@ -545,7 +545,7 @@
       "sha256": "48c91805679278085d4ce9d87acbea6aa4accc82fccaf68f456093af56dc5629"
     }
   },
-  "original_pins_sha256": "01894b7bcb261459b7d8e23e8dde9f481cd4068d4a231a056b166674f3ad2c62",
+  "original_pins_sha256": "3dbdbc00062a81cf4626cd254681eee8ce56617cd01b83ca9d950ce778285bd4",
   "python": "3.14.4",
   "schema": "handover-tolerance-stable-recipe-comparison-v1",
   "source_manifest_sha256": "5280301bf74669ccdddebbb385f18a316449735829ad7e0c7091b86c81ae0683",

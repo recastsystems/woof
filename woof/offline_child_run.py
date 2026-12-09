@@ -575,7 +575,7 @@ class _ChildProgress:
                   wall_seconds=round(time.perf_counter() - started, 6),
                   phases=list(self._stage_phases), **fields)
 
-    def arm_render(self, *, outdir, render_products) -> dict | None:
+    def arm_render(self, *, outdir, render_products, parent_frame=None) -> dict | None:
         """Arm this child's pictures: the plan and the renders that use it.
 
         The plan is built ONCE, here, and every render reads it: the
@@ -624,6 +624,16 @@ class _ChildProgress:
         if trigger is None:
             self.render_plan = None
             return None
+        if parent_frame is not None:
+            # The parent run's shared small-grid colour scales, before the
+            # first frame is drawn, so the child's maps and its parent
+            # nest's compare colour for colour (woof.colour_scales).
+            from woof.colour_scales import seed_from_parent
+            try:
+                seed_from_parent(parent_frame, plan["render"])
+            except OSError as error:
+                self.warn("colour_scales_not_seeded",
+                          f"the parent run's colour scales were not copied: {error}")
         self.render_plan = plan
         self._first_products = trigger
         self._live_products = LiveProducts(
@@ -3155,6 +3165,17 @@ def _run(args: argparse.Namespace,
     # Read at ADMISSION as well, and for the same reason: an unknown
     # variable name or a history_vars/history_drop clash refuses HERE,
     # before a parent archive is opened, rather than at the first frame.
+    from woof.offline_child import resolve_child_device_options
+    devices = resolve_child_device_options(
+        args.child_config, getattr(args, "devices", None), tiles=tiles)
+    if devices.enabled:
+        from woof.core.devices import (DevicesRefused, validate_device_count,
+                                        validate_ranked_physics)
+        try:
+            validate_ranked_physics(cfg)
+            validate_device_count(devices, cp.cuda.runtime.getDeviceCount())
+        except DevicesRefused as error:
+            raise OfflineChildContractError(str(error)) from error
     history_selection = load_history_selection(args.child_config)
     history_selection.warn_lost_products(
         HISTORY_VOCABULARY, where=f"child d{cfg.grid_id:02d}")
@@ -3438,7 +3459,8 @@ def _run(args: argparse.Namespace,
     # Armed beside the manifest, so the analysis frame -- written before
     # a single step is integrated -- becomes a picture while the child
     # is still running, as it does on every other route.
-    progress.arm_render(outdir=outdir, render_products=render_products)
+    progress.arm_render(outdir=outdir, render_products=render_products,
+                        parent_frame=Path(contract.frames[0].path))
     progress.emit("stage_started", stage="initialize", phase="preprocess")
 
     # WHERE THE INTERPOLATION RUNS, PRICED BEFORE IT ALLOCATES.  The
@@ -3557,9 +3579,34 @@ def _run(args: argparse.Namespace,
     # every tile buffer with the domain's own physics selectors, so a
     # stepper made against a bare DomainState would carry a different
     # inventory than the domain it is meant to be.
-    stepper = streaming.make_stepper(
-        child, cfg, tiles, decision=streaming_decision,
-        build=streaming.standalone_domain_builder(grid_id=int(cfg.grid_id)))
+    if devices.enabled:
+        # THE RANKED ROAD (experimental, [devices] count > 1): the child was
+        # built whole on the first card exactly as above, its carriers and
+        # geography are copied once into a pinned host store, and the
+        # ranked builder every prepared forecast splits with steps it as
+        # slabs on the named cards, windowing the child's own tabulated
+        # forcing per slab on the same clock.  Frames, health and
+        # checkpoints read the child through refresh_streamed_state, as on
+        # the [tiles] road.
+        from woof.core.adaptive_clock import maximum_map_factor
+        bundle = streaming.resident_ranked_bundle(
+            child, cfg, boundaries=prepared.boundaries)
+        streaming_decision = streaming.ranked_decision(
+            cfg, devices, max_map_factor=maximum_map_factor(
+                geography=bundle.geography))
+        stepper = streaming.make_stepper(
+            child, cfg, decision=streaming_decision,
+            build=streaming.ranked_domain_builder(
+                bundle, clock=clock, options=devices))
+        gy, gx = devices.resolved_grid(cfg.nx, cfg.ny)
+        _log("child_devices", count=int(devices.count),
+             cards=list(devices.device_ids()), grid=[int(gy), int(gx)],
+             halo=int(streaming_decision.halo),
+             transport=str(devices.transport))
+    else:
+        stepper = streaming.make_stepper(
+            child, cfg, tiles, decision=streaming_decision,
+            build=streaming.standalone_domain_builder(grid_id=int(cfg.grid_id)))
     streaming_report = streaming.streaming_receipt(
         tiles, {int(cfg.grid_id): streaming_decision})
     if streaming_report:

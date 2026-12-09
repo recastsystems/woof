@@ -349,15 +349,11 @@ def plan_cycle(
             "maximum_cells_per_swath": policy.budget.maximum_cells_per_swath,
         }
         if cells > policy.budget.maximum_cells_per_swath:
-            candidate.declined = (
-                f"SWATH-CAPACITY: {cells:,.0f} predicted cells against "
-                f"maximum_cells_per_swath {policy.budget.maximum_cells_per_swath:,.0f}. "
-                "A swath above the ceiling does not fail at generation, it fails "
-                "during the forecast that consumes it, after the mesh, the statics "
-                "and the boundaries have all been paid for"
-            )
-            declined.append(candidate)
-            continue
+            # 0.7.3: planned with one line (it was declined); the forecast's device admission prices it on the card.
+            candidate.sizing["above_policy_ceiling"] = True
+            print(f"woof hex: SWATH-CAPACITY: {cells:,.0f} predicted cells, above maximum_cells_per_swath "
+                  f"{policy.budget.maximum_cells_per_swath:,.0f}; planned, priced at the forecast on the granted card",
+                  flush=True)
         admitted.append(candidate)
         held_by_class[candidate.track.threat_class] = (
             held_by_class.get(candidate.track.threat_class, 0) + 1

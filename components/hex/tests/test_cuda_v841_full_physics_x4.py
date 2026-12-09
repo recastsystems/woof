@@ -115,9 +115,9 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         "src/hexcore/snapshot_transfer.py": "cb79242d9dc9eaaee41f9b60e6f0880ec84092dd0a17b6de290b77d7afb39e76",
         "src/hexcore/history_ready.py": "287840b7ece3cb97185340f3e161c997bbfd9a11233ff5da4198cca42e1f9523",
         "src/hexcore/history_writer.py": "3ae3be6e97ad956c9f705423b24bb816dcce95c7f4c52c6627feb808f5663fbd",
-        "src/hexcore/cuda_arwen_helper_scope_v2.py": "03f122b7835a92536c52218713744bd1bfc0385cf88ac102a3295fe3f9ae9c4e",
+        "src/hexcore/cuda_arwen_helper_scope_v2.py": "0e04c7dcf67228e72a9ad95d3f5a29f69f973a4763f080e19941fd76670049b8",
         "src/hexcore/radiation_source_sets.json": "4fdb41a8102a0c4891771ed476d2eb7cf870e89a66c1a2dd4a92b8cd42dac802",
-        "src/hexcore/data/profiles/engine-helper-sets.v1.json": "2d2d1cce9784780b81970af2fd20c0746728accb2a4294886bcbfe0850f7ebfc",
+        "src/hexcore/data/profiles/engine-helper-sets.v1.json": "4c913df3f690c3de8e96402f0fe410b61f2a43be349e4a288710f59e50a8649d",
         "src/hexcore/step_anchors.py": (
             "8c91f50ea56df0eff70589e5423de42f41a371994647d641eff06aa9500807a0"
         ),
@@ -155,7 +155,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # preparation through this module; the rationale lives beside the
         # runner's pin.
         "src/hexcore/prep_cache.py": (
-            "38e6bbbfdeceb117468ad6d577dabfc281cbba137633bcdf59e99e04fe9a9092"
+            "9fdd9d60f8d64887e62e1c3226630f4cda83456422f8fe71d18cac62cda2fe55"
         ),
         "src/hexcore/cuda_backend/recovery.py": (
             "1a5a85585ebc72867904f852ee54c541ace5fc2ac26f0ef89dabd179096cc041"
@@ -169,7 +169,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # of the two digest gates is an admission-time refusal, not a test.
         # Measured inert by AST; the rationale lives beside the runner's pin.
         "src/hexcore/config_v841.py": (
-            "b3326042da36cea1b83d6a93908aafd1f49f86a2cda24ce4af2206e2de2d5b00"
+            "37a494443895e17fcfa5a5619151924e2bac626b8111d707d5fc2bfa29fa99a8"
         ),
         # New pin (the convection rule by spacing): the frozen config admits
         # config_convection_scheme from this module and the timestep registry
@@ -183,8 +183,10 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # Re-frozen 2026-10-11: variable-resolution meshes decided per cell;
         # the rationale lives beside the runner's pin.  Re-frozen 2026-11-17: the rule's text only.
         # Re-frozen 2026-11-26: one read-only accessor added (additive by AST); rationale beside the runner's pin.
+        # Re-frozen 2026-12-08: a suite's own cumulus records source "suite"; no scheme moved; rationale beside the
+        # runner's pin.
         "src/hexcore/convection_admission.py": (
-            "5a0f1b6571c8fbbe0ada2ffcf3328ab81c46f79b7892e611359327d9b0a067e6"
+            "60477f568086c4d2429f7161d0c5af163f6c4664cc953244057f3644e62b03b6"
         ),
         # New pin (the timestep-anchor campaign): the frozen config ADMITS config_dt from this
         # module, so the pinned config's meaning depends on these bytes.
@@ -207,7 +209,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # citations name the lab host neutrally; the rationale lives beside the
         # runner's pin.
         "src/hexcore/dt_admission.py": (
-            "f4be4df0d09b297f68ec68fd5a48e5532231fb43461ab4f82b3308fcf5d499e4"
+            "89fe8a0603858fd4a9935621c01e501bcfdee5789e095de91fa7721a85c58b0d"
         ),
         # New pin (surface/PBL cadence, 2026-08-26): this module decides
         # config_bldt_seconds, a knob the frozen registry keys on; the
@@ -226,10 +228,12 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         # the x4 proof refusing before CUDA.  Re-frozen again 2026-09-13
         # when the checkout guard learned to resolve an admitted engine's
         # identity.  Re-frozen again 2026-09-27 when the per-step boundary
-        # export became declinable (default armed).  The rationale lives
-        # beside the runner's pin.
+        # export became declinable (default armed), and 2026-12-08 for the
+        # gfs_v17 history psfc hook (inert here), and again 2026-12-08 for
+        # the gfs_v17 history qfx and GWDO placeholders (inert here).  The
+        # rationale lives beside the runner's pin.
         "src/hexcore/cuda_arwen_physics_v841.py": (
-            "3d348866de4c92d5ec4d369d95f139039a213e230d7c063855366d27e76e5554"
+            "1dd3d67d9c6f0a2b4bda1a301a904a18f55c1c6d892d4d5c9fd5beed99ec9009"
         ),
         # New pin 2026-10-05 (New Tiedtke row); the rationale lives beside the
         # runner's pin.
@@ -258,7 +262,7 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         ),
         # Current d15ea3482cc5 cache-key correction; archived proofs unchanged.
         "src/hexcore/cuda_transport_v841.py": (
-            "4f488fd1b0d6f2c2344f0e01e4a1f1a62470256d6dba3eb9c753717aa4741707"
+            "ce6ad0a5b3353ff563c724024fa9b238ad3c4fcf889339055f70f07cac521209"
         ),
         "src/hexcore/cuda_transport.py": (
             "ebcc1261cfed88c697b8eee5a743764eecb9aa7b14cc3cf0b060ea66f1019db5"
@@ -266,8 +270,10 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         "src/hexcore/cuda_fp32.py": (
             "ba6b962cac42454846b96d87bba73ef3ceedbf69cdf8ae6a7f880b31f25cc28e"
         ),
+        # Re-frozen 2026-12-03 (hex 0.7.4): the same-host rank layouts are built per partition over its own
+        # cells (03f8a6425); the npz and part files are the same bytes, peak 8.3-8.8 -> 6.0 GiB at 40 ranks.
         "src/hexcore/partition_assets_v841.py": (
-            "ddc7054ba296f5ae6d3e17a601276f698e37f622beb066e17a47f919ba79040b"
+            "cdb3d8e455d2211c68552318c6ea02c226a995d0c821c502cc9a5d720506ff39"
         ),
         "src/hexcore/partition_local_mesh_v841.py": (
             "3d860e5bc9695173bcf05efaaea40fdca8e545ae0f88a26a250befbacb3ee3fe"
@@ -278,10 +284,10 @@ def test_frozen_source_hashes_and_adapter_contract_are_exact() -> None:
         "src/hexcore/partition_device_scheduler_v841.py": (
             # re-frozen 2026-12-03: the worker carries a broken end barrier out of its finally block
             # with a flag (Python 3.14 warns on return in finally); same behaviour
-            "0715aeb5b2d9ee20b1d2d5a7231d1d41fda680bec4c36e5ec8ace55380133578"
+            "7f5c9414eeedfc1ed6921efc6f695ba69e96d908242b4c77fd6de8b4be3da7af"
         ),
         "src/hexcore/partition_executor_v841.py": (
-            "9821e7e3b7c7238d48e40edadbc2c99afbf7e157d08b078649b51cef2c445009"
+            "86e4a7cf59800ab6701ed7b78542009aef6416f87e0df4e34f5055c4f7312831"
         ),
         "src/hexcore/partition_net_v841.py": (
             "707a7c455641c45a7e6c42b72c40272cfb184258177feba7a6c8e70414d45134"

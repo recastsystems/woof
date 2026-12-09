@@ -244,20 +244,35 @@ LEVEL_GROUP_SHAPE: dict[str, tuple[int, int]] = {
 DEFAULT_BLOCK = 128
 
 
-def p3_source(*, kernel_dir: Path = _KDIR, native_gnu239: bool = False) -> str:
+#: The compile define that selects the fast-libm P3 build (WOOF_REGIONAL_FAST_LIBM, 3.0.12).
+FAST_F32_OPTION = "-DP3_FAST_F32=1"
+
+
+def p3_source(*, kernel_dir: Path = _KDIR, native_gnu239: bool = False,
+              fast: bool = False) -> str:
     """The exact translation unit nvrtc is handed.
 
     Assembled the way ``noahmp_driver_gpu.driver_source`` assembles its
     own: preamble, then the shared libm unit, then this scheme's source.
     ``kernel_dir`` composes it from another tree's kernel files (the A146
-    census gates the tree it scans, A193).
+    census gates the tree it scans, A193).  ``fast`` (the fast-libm build,
+    whose options carry :data:`FAST_F32_OPTION`) takes the shared libm in
+    CUDA's binary32 words and p3.cu's fast form (kernels/fast/p3.cu.diff).
     """
     kdir = Path(kernel_dir)
+    libm_txt = (kdir / _LIBM_SOURCE.name).read_text(encoding=_ENCODING)
+    unit_txt = (kdir / _P3_SOURCE.name).read_text(encoding=_ENCODING)
+    if fast:
+        if native_gnu239:
+            raise ValueError("the fast P3 build and the pinned native P3 math are exclusive")
+        from woof.core import regional_speed
+        libm_txt = regional_speed.rewrite_noahmp_fast_libm(libm_txt)
+        unit_txt = regional_speed.apply_fast_diff(_P3_SOURCE.name, unit_txt)
     return (_preamble(kdir)
-            + (kdir / _LIBM_SOURCE.name).read_text(encoding=_ENCODING)
+            + libm_txt
             + ((kdir / "p3_gnu239.cuh").read_text(encoding=_ENCODING)
                if native_gnu239 else "")
-            + (kdir / _P3_SOURCE.name).read_text(encoding=_ENCODING))
+            + unit_txt)
 
 
 class _Image:
@@ -299,8 +314,9 @@ def _p3_module(device: int, options: tuple[str, ...], source: str | None):
     # The direct NVRTC route, so --ftz=false survives (see CONTRACTION).
     from woof import nvrtc_ptx_cache as compiler
 
+    fast = FAST_F32_OPTION in options
     code = source if source is not None else p3_source(
-        native_gnu239="-DP3_NATIVE_GNU239=1" in options)
+        native_gnu239="-DP3_NATIVE_GNU239=1" in options, fast=fast)
     ptx, _mapping = compiler.compile_using_nvrtc(code, options, None, "p3.cu")
     module = _load_image(ptx)
     try:
@@ -309,6 +325,7 @@ def _p3_module(device: int, options: tuple[str, ...], source: str | None):
         pass
     else:
         record_module("woof.core.p3_device:p3"
+                      + (":fwd_speed_libm" if fast else "")
                       + ("" if source is None else "(substituted-source)"),
                       source=code, options=options, module=_Image(ptx))
     return module
@@ -586,7 +603,13 @@ def run_p3_device(fields: dict, diag: dict, surf: dict, *,
 
         # mp52's default fast path uses REAL32 transcendental leaves.
         # Keep the replay module and every other P3 variant unchanged.
-        if n_cat == 2 and not numerics.is_strict():
+        # WOOF_REGIONAL_FAST_LIBM (3.0.12): every arm takes the REAL32 leaves and p3.cu's
+        # binary32 fast form, compiled with contraction.
+        from woof.core import regional_speed
+        if regional_speed.fast_libm_enabled() and not numerics.is_strict():
+            options = tuple(o for o in options if o != "--fmad=false") + (
+                "-DP3_FAST_2CAT=1", FAST_F32_OPTION)
+        elif n_cat == 2 and not numerics.is_strict():
             options = (*options, "-DP3_FAST_2CAT=1")
         if numerics.is_strict() and (n_cat > 1 or log_3momentIce):
             options = (*options, "-DP3_NATIVE_GNU239=1")

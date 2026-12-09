@@ -353,7 +353,9 @@ ROUTES_AFTER_280 = ("ecmwf-ens", "hrrr-native", "rap-native", "rrfs-ens",
                     "ecmwf-open-data-0p1", "gem-hrdps", "gem-rdps",
                     "gfs-pressure", "hafs-a", "hafs-b", "gefs-v11",
                     "gefs-v11-flat", "gefs-reforecast", "gefs-reforecast-weekly",
-                    "gefs-reforecast-land", "ncep-r1-seaice")
+                    "gefs-reforecast-land", "ncep-r1-seaice",
+                    # REFS on the Alaska, Hawaii and Puerto Rico domains.
+                    "rrfs-ens-ak", "rrfs-ens-hi", "rrfs-ens-pr")
 
 #: The per-route cadences lists 2.8.0 shipped, kept only to show that a
 #: window which names no cadence resolves exactly as it did then.

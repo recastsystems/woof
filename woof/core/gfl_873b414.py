@@ -43773,15 +43773,47 @@ def launch_lane_columns(fields, *, ncol, nz, saved_fct_error=None, vertical=None
             'tables': table, 'blocks': blocks, 'share_bytes': capacity}
 
 
+def _stream_key(device):
+    """The (card, queue) a launch's mutable words belong to.
+
+    The column counter and the column scratch are rewritten by every launch.
+    Two launches on one card in different queues (concurrent slabs of a split
+    domain, concurrent ensemble members on their own streams) ran with ONE
+    counter and ONE scratch per card: the second queue's zeroing of the counter
+    and its columns' workspaces landed inside the first queue's running launch,
+    so columns were skipped or overwritten and rthcuten came back non-finite
+    (tests/test_multislab_hazards_gpu.py [False-gf-91], R6 on the RTX PRO 6000,
+    8 Dec 2026).  Each queue now owns its own, as the RUC, RRTMGP and MYNN
+    stream-local scratch do; woof.ensemble.member_stream retires a finished
+    member's entries through :func:`release_gfl_stream_scratch`.
+    """
+    import cupy as cp
+    return (int(device), int(cp.cuda.get_current_stream().ptr))
+
+
 def _next_column(device):
     """The launch's column counter (each warp takes the next 32 columns), zeroed on the stream before the launch."""
     import cupy as cp
-    held = _NEXT.get(device)
+    key = _stream_key(device)
+    held = _NEXT.get(key)
     if held is None:
         with cp.cuda.Device(device):
-            held = _NEXT[device] = cp.zeros(1, dtype=cp.uint64)
+            held = _NEXT[key] = cp.zeros(1, dtype=cp.uint64)
     held.fill(0)
     return held
+
+
+def release_gfl_stream_scratch(*, device_id, stream):
+    """Retire a completed queue's column counter and column scratch."""
+    import cupy as cp
+    device_id = int(device_id)
+    if int(cp.cuda.runtime.getDevice()) != device_id:
+        raise ValueError("GFL scratch release requires the owning CUDA device")
+    stream.synchronize()
+    key = (device_id, int(stream.ptr))
+    retired = {"column_scratch": int(_SCRATCH.pop(key, None) is not None),
+               "column_counter": int(_NEXT.pop(key, None) is not None)}
+    return retired
 
 
 _NEXT = {}
@@ -43828,19 +43860,20 @@ def _column_scratch(device, kernel, slabs, capacity):
     import cupy as cp
     per_slab = (capacity + CHARACTER_BYTES) * LANES
     slabs = max(int(slabs), 1)
-    held = _SCRATCH.get(device)
+    key = _stream_key(device)
+    held = _SCRATCH.get(key)
     if held is None or held[1] != capacity or (not held[3] and held[0] < slabs):
         resident = cp.cuda.driver.occupancyMaxActiveBlocksPerMultiprocessor(kernel.ptr, LANES, 0)
         sms = cp.cuda.runtime.getDeviceProperties(device)['multiProcessorCount']
         free, _ = cp.cuda.runtime.memGetInfo()
         if held is not None:
             free += held[2].nbytes  # the held block is given back before the new one is taken
-        _SCRATCH.pop(device, None)
+        _SCRATCH.pop(key, None)
         held = None
         blocks = _scratch_blocks(slabs, per_slab, resident_per_sm=resident, sms=sms, free=free)
         # full: the card's cap, not the domain, set the count, so a larger domain cannot grow it.
-        held = _SCRATCH[device] = (blocks, capacity, cp.empty(blocks * per_slab, dtype=cp.uint8),
-                                   blocks < slabs)
+        held = _SCRATCH[key] = (blocks, capacity, cp.empty(blocks * per_slab, dtype=cp.uint8),
+                                blocks < slabs)
     return min(held[0], slabs), held[2]
 
 

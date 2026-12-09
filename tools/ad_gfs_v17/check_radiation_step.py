@@ -73,8 +73,8 @@ def field_seed(name: str) -> int:
 
 def _start(pool):
     import cupy as cp
-    a = cp.asnumpy(pool["date_and_time_at_model_initialization_in_iso_order"]).astype(int)
-    return datetime(int(a[0]), int(a[1]), int(a[2]), int(a[4]) if a[3] == 0 else int(a[3]))
+    from woof.core.gfs_v17_bind import start_time_from_iso
+    return start_time_from_iso(cp.asnumpy(pool["date_and_time_at_model_initialization_in_iso_order"]))
 
 
 def prepare(path):

@@ -3716,6 +3716,7 @@ replay: replay.F90 native.o
 
 def test_framework_replays_legacy_derived_out_descriptors(transport,tmp_path):
     from dataclasses import asdict
+    sys.path.insert(0,str(ORACLE/'replay'))
     from prepare_framework import caller_storage
     (tmp_path/'native.F90').write_text('''module native
 implicit none

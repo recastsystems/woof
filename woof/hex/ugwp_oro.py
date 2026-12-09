@@ -66,8 +66,14 @@ for _scale, _what in (("ls", "meso-scale GWD"), ("ss", "small-scale GWD")):
 ORDER = tuple(VARIABLES)
 
 
-class UgwpOroError(RuntimeError):
-    """The statistics could not be built; the message names what is missing."""
+from .errors import MpasPortError
+
+
+class UgwpOroError(MpasPortError):
+    """The statistics could not be built; the message names what is missing.
+
+    A refusal like every door's (MpasPortError, itself a RuntimeError): the console prints its sentence and exits 2.
+    As a bare RuntimeError a plain global run's stop reached the user as a traceback."""
 
 
 def binary() -> Path:

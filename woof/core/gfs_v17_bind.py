@@ -38,6 +38,32 @@ _SMAP = None
 #: is the forward's; no forward scheme reads it.
 SURFACE_VEGTYPE = "__gfs_surface_vegtype_after_generic_pre__"
 
+
+def start_time_from_iso(iso_arr):
+    """The run's start time from GFS's ``date_and_time_at_model_initialization_in_iso_order``.
+
+    The host's clock (woof.core.gfs_v17_host.GfsV17Host._clock) writes that array as
+    ``[year, month, day, 0, hour, minute, second, 0]`` (GFS_typedefs idat order: the fourth word is the time zone),
+    so the hour and minute are words 4 and 5, not 3 and 4. This is the one decoder of that array: the binary64
+    binder, the binary32 pool (woof.core.gfs_v17_pool_f32) and the photochemistry derivative twin
+    (woof.ad.gfsv17_drag_photochem.slots) all call it.
+
+    THE BREAKAGE THIS PREVENTS (3.0.9): the binary64 binder and the twin built the start as ``datetime(*iso[:5])``,
+    i.e. (year, month, day, 0, hour): a 12Z start became 00:12 of the same day, so ozone and water-vapour
+    photochemistry interpolated their forcing 11 h 48 min early, while the binary32 pool decoded 12:00; and in the
+    twin two starts that differ only in their minute shared one cache key.
+    """
+    from datetime import datetime
+    if hasattr(iso_arr, "get") and not isinstance(iso_arr, (dict, list, tuple)):
+        vals = [int(x) for x in np.asarray(iso_arr.get()).reshape(-1)[:7]]
+    else:
+        vals = [int(x) for x in np.asarray(iso_arr).reshape(-1)[:7]]
+    if len(vals) < 6:
+        raise ValueError(f"date_and_time_at_model_initialization_in_iso_order has {len(vals)} words, needs at least 6 "
+                         "([year, month, day, 0, hour, minute, ...])")
+    sec = vals[6] if len(vals) > 6 else 0
+    return datetime(vals[0], vals[1], vals[2], vals[4], vals[5], sec)
+
 #: Slots whose work a fused launch at an earlier slot of the same run already did.
 FUSED = {"sfc_nst": "sfc_nst_pre", "sfc_nst_post": "sfc_nst_pre",
          "GFS_DCNV_generic_post": "samfdeepcnv", "samfshalcnv": "samfdeepcnv",
@@ -928,8 +954,7 @@ class GfsV17Bindings:
         if not (oz_on or h2o_on):
             return
         if getattr(self, "_photo", None) is None:
-            iso = [int(x) for x in cp.asnumpy(cp.asarray(f["date_and_time_at_model_initialization_in_iso_order"]))[:6]]
-            start = datetime(*iso[:5])
+            start = start_time_from_iso(cp.asnumpy(cp.asarray(f["date_and_time_at_model_initialization_in_iso_order"])))
             self._photo = G.GfsPhotochemistry(latitude_deg=need(f, "latitude_in_degree", s), start_time=start,
                                               ozone=oz_on, h2o=h2o_on, precision="double")
         pc = self._photo

@@ -177,3 +177,77 @@ def test_input_check_uses_the_prepared_authority_instead_of_decoding_again(tmp_p
     output = capsys.readouterr()
     assert output.out == ""
     assert "prepared forecast inputs verified" in output.err
+
+
+def _go_run_folder_around(fixture, tmp_path):
+    """The fixture's bundle as `woof go CONFIG --prepare-only` leaves it.
+
+    ``tmp_path`` is the run folder: ``prepared/`` is the sealed bundle and
+    ``authority/`` holds the generated experiment config and WPS namelist
+    the bundle binds, with the receipt naming the launched configuration
+    they were generated from (``dom.toml``, a different file).
+    """
+    import hashlib
+    import shutil
+
+    def sha(path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    launched = tmp_path / "dom.toml"
+    launched.write_text(fixture.experiment.read_text(encoding="utf-8")
+                        + "\n# as the user wrote it\n", encoding="utf-8")
+    (tmp_path / "dom.namelist.wps").write_text("&share\n/\n", encoding="utf-8")
+    authority = tmp_path / "authority"
+    authority.mkdir()
+    generated = authority / "experiment.toml"
+    generated_wps = authority / "namelist.wps"
+    shutil.copy2(fixture.experiment, generated)
+    shutil.copy2(fixture.wps, generated_wps)
+    (authority / "authority-receipt.json").write_text(json.dumps({
+        "base": {"experiment_config": {"path": str(launched), "sha256": sha(launched)}},
+        "generated": {
+            "experiment_config": {"path": str(generated), "sha256": sha(generated)},
+            "wps_namelist": {"path": str(generated_wps), "sha256": sha(generated_wps)}},
+    }), encoding="utf-8")
+    return launched, generated
+
+
+def test_prepared_check_binds_a_prepare_only_run_folder_as_go_does(tmp_path, monkeypatch):
+    # `woof check CONFIG --prepared-root <run>/prepared` on a bundle made by
+    # `woof go CONFIG --prepare-only` was refused "supplied
+    # experiment_config differs from the portable source manifest", while
+    # `woof go CONFIG --prepared-root <run>/prepared` ran the same bundle:
+    # the preparation bound its bundle to the authority stage's generated
+    # config, and check, unlike go, compared the launched one.
+    from test_prepared_single_domain_forecast import (
+        _bind_synthetic_preflight_geometry, _prepared_fixture)
+
+    fixture = _prepared_fixture(tmp_path, "gfs", physics_profile=None)
+    _bind_synthetic_preflight_geometry(monkeypatch, hierarchy=False)
+    launched, generated = _go_run_folder_around(fixture, tmp_path)
+    for config in (launched, generated):
+        args = argparse.Namespace(config=config, prepared_root=fixture.prepared,
+                                  wps_namelist=None)
+        inputs = pf._prepared_check_inputs(args)
+        assert inputs.source == "gfs"
+        assert inputs.experiment.root.run.nx > 0
+        # The namelist the bundle binds, as go fills it.
+        assert Path(args.wps_namelist) == tmp_path / "authority" / "namelist.wps"
+
+
+def test_prepared_check_still_refuses_another_configuration_for_a_run_folder(tmp_path, monkeypatch):
+    from woof.go_cli import GoRefusal
+    from test_prepared_single_domain_forecast import (
+        _bind_synthetic_preflight_geometry, _prepared_fixture)
+
+    fixture = _prepared_fixture(tmp_path, "gfs", physics_profile=None)
+    _bind_synthetic_preflight_geometry(monkeypatch, hierarchy=False)
+    launched, _generated = _go_run_folder_around(fixture, tmp_path)
+    edited = tmp_path / "edited.toml"
+    edited.write_text(launched.read_text(encoding="utf-8").replace(
+        "history_interval_s = 3600.0", "history_interval_s = 1800.0"), encoding="utf-8")
+    assert edited.read_bytes() != launched.read_bytes()
+    args = argparse.Namespace(config=edited, prepared_root=fixture.prepared,
+                              wps_namelist=None)
+    with pytest.raises(GoRefusal, match="is not that configuration"):
+        pf._prepared_check_inputs(args)

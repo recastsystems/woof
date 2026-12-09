@@ -215,8 +215,9 @@ def load_aerosol_device_tables(
     ``MissingAerosolTableAsset`` from the contract layer.
 
     ``require_classic_assets`` is forwarded to the contract loader.  Leave it
-    True everywhere except CPU/GPU gates on a tree whose externalized classic
-    assets have not been staged.
+    True everywhere except the ``wrf_39_noaa`` fork (which reads its own
+    process tables, never the v4.6.1 caches) and CPU/GPU gates on a tree
+    whose externalized classic assets have not been staged.
 
     The cache key carries the resolved CCN path as well as the root, so
     flipping ``WOOF_THOMPSON_CCN_ACTIVATE`` inside one process cannot be

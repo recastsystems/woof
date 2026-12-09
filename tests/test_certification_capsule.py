@@ -324,9 +324,12 @@ def test_all_four_sites_name_a_declared_emission_site():
                       and isinstance(node.func, ast.Name)
                       and node.func.id == "_emit_front_door_capsule"
                       for kw in node.keywords if kw.arg == "emission_site"]
+            # 3.0.11: the label follows the domain count, so a single
+            # domain split across cards (no prepared steppers) is still
+            # labelled single-domain.
             expected = ast.parse(
-                "'runtime.run_experiment:single-domain' if prepared_steppers "
-                "is not None else 'runtime.run_experiment:domain-tree'",
+                "'runtime.run_experiment:single-domain' if len(exp.domains) "
+                "== 1 else 'runtime.run_experiment:domain-tree'",
                 mode="eval").body
             assert len(labels) == 1
             assert ast.dump(labels[0]) == ast.dump(expected)

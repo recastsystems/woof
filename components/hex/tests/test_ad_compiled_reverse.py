@@ -27,20 +27,21 @@ def opened(monkeypatch):
     return cd
 
 
-def test_the_compiled_route_is_open_and_every_unchecked_architecture_is_refused_by_name(tmp_path, monkeypatch):
-    """--reverse compiled is offered on sm_120 only: sm_89 and every other compute capability (and a card whose
-    capability cannot be read) are refused by name, before any card; the window route is untouched."""
+def test_the_compiled_route_runs_on_every_architecture_with_one_line_off_the_measured_one(tmp_path, monkeypatch, capsys):
+    """0.7.3: --reverse compiled runs on every compute capability; off sm_120 (the measured one) it prints one line.
+    The rules compile with NVRTC for the card in hand, and adjoint-test's dot check is the proof on a new card."""
     from woof.hex.ad.compiled import door as cd
-    assert cd.COMPILED_REFUSED is None and cd.ARCHS_CHECKED == ("12.0",)
+    assert cd.COMPILED_REFUSED is None and cd.ARCHS_CHECKED == ("12.0", "8.9")
     grid, init = tmp_path / "g.nc", tmp_path / "i.nc"
     grid.write_bytes(b"")
     init.write_bytes(b"")
     covered = ["--reverse", "compiled", "--dycore-only", "--grid", str(grid), "--init", str(init)]
-    for cc, sm in (("8.9", "sm_89"), ("9.0", "sm_90"), ("10.0", "sm_100"), ("12.1", "sm_121"), (None, "could not be read")):
+    for cc, sm in (("8.6", "sm_86"), ("9.0", "sm_90"), ("10.0", "sm_100"), ("12.1", "sm_121"), (None, "could not be read")):
         monkeypatch.setattr(d, "compute_capability", lambda card, cc=cc: cc)
-        with pytest.raises(d.AdDoorError) as caught:
-            d.compiled_route(_parse("adjoint-test", "--out", "o", *covered), "adjoint-test")
-        assert "checked on sm_120 only in this release" in str(caught.value) and sm in str(caught.value)
+        monkeypatch.setattr(cd, "_grid_cells", lambda grid: 40962)
+        assert d.compiled_route(_parse("adjoint-test", "--out", "o", *covered), "adjoint-test") is True
+        said = capsys.readouterr().out
+        assert "not among the measured architectures (sm_120, sm_89)" in said and sm in said
     monkeypatch.setattr(d, "compute_capability", lambda card: "12.0")
     monkeypatch.setattr(cd, "_grid_cells", lambda grid: 40962)
     assert d.compiled_route(_parse("sensitivity", "--out", "o", *covered), "sensitivity") is True
@@ -164,9 +165,9 @@ REFUSED_WORDS = [
     ("sensitivity", ["--physics-mode", "exact"], "--physics-mode is refused"),
     ("adjoint-test", ["--boundary-layer", "taped"], "--boundary-layer is refused"),
     ("adjoint-test", ["--plant-error", "k:1.01"], "--plant-error is refused"),
-    ("adjoint-test", ["--record-ranks", "2"], "one rank on one card"),
-    ("sensitivity", ["--rank-plans", "p"], "one rank on one card"),
-    ("adjoint-test", ["--cards", "0,1"], "one rank on one card"),
+    ("adjoint-test", ["--record-ranks", "2"], "the compiled door's ranks are --cards A,B"),
+    ("sensitivity", ["--rank-plans", "p"], "the compiled door's ranks are --cards A,B"),
+    ("adjoint-test", ["--cards", "0,1", "--ad-grad-prec", "f32"], "--ad-grad-prec runs on one card only"),
     ("sensitivity", ["--session", "on"], "--session is refused"),
     ("sensitivity", ["--metric", "qv"], "--metric qv"),
     ("adjoint-test", ["--directions", "all"], "--directions is refused"),
@@ -203,8 +204,8 @@ def test_the_door_refuses_before_it_builds_anything(tmp_path, monkeypatch, opene
         raise AssertionError("the dycore was built")
     monkeypatch.setattr(cd, "_build", boom)
     monkeypatch.setattr(cd, "_use_card", boom)
-    with pytest.raises(d.AdDoorError, match="one rank on one card"):
-        d.run_adjoint_test(_covered(tmp_path, "adjoint-test", "--cards", "0,1"))
+    with pytest.raises(d.AdDoorError, match="runs on one card only"):
+        d.run_adjoint_test(_covered(tmp_path, "adjoint-test", "--cards", "0,1", "--ad-grad-prec", "auto"))
     with pytest.raises(d.AdDoorError, match="--cumulus is refused"):
         d.run_sensitivity(_covered(tmp_path, "sensitivity", "--cumulus", "cu_ntiedtke"))
 
@@ -221,8 +222,9 @@ def test_session_reverse_word(tmp_path, opened):
     words = ["--dycore-only", "--grid", str(grid), "--init", str(init)]
     with pytest.raises(d.AdDoorError, match="--cumulus is refused"):
         SensitivitySession(tmp_path / "s", reverse="compiled", words=words + ["--cumulus", "cu_ntiedtke"])
-    with pytest.raises(d.AdDoorError, match="one rank on one card"):
-        SensitivitySession(tmp_path / "s", reverse="compiled", words=words + ["--cards", "0,1"])
+    with pytest.raises(d.AdDoorError, match="runs on one card only"):
+        SensitivitySession(tmp_path / "s", reverse="compiled", words=words + ["--cards", "0,1", "--ad-grad-prec",
+                                                                              "f32"])
     s = SensitivitySession(tmp_path / "s", reverse="compiled", words=words)
     assert s.compiled and s.gradients == 0
     with pytest.raises(d.AdDoorError, match="metric 'qv'"):
@@ -259,14 +261,17 @@ def test_the_mode_is_chosen_where_it_fits_and_refused_by_name_with_the_need_wher
     assert choose_mode(40962, 55, 1, 31 * GIB, 64 * GIB, False)[0] is False          # 120 km on a 32 GB card: tape
     with pytest.raises(CompiledRefusal, match=r"needs about 86 GiB.*Nothing ran"):
         choose_mode(2621442, 55, 1, 50 * GIB, 1800 * GIB, False)                     # 15 km on a part card
-    with pytest.raises(CompiledRefusal, match=r"^15 km does not fit one card: measured 100.26 GB.*offload is refused"):
+    with pytest.raises(CompiledRefusal, match=r"^15 km does not fit one card: measured 100.26 GB.*host offload needs"):
         choose_mode(2621442, 55, 1, 96 * GIB, 1800 * GIB, False)                     # 15 km on a whole 97 GB card
     for spill in (False, True):                                                       # 60 km on a 32 GB card
-        with pytest.raises(CompiledRefusal, match=r"^163,842 cells at 55 levels.*about 55 GiB.*host offload is "
-                                                  r"refused above 60,000 cells.*32.42 GB"):
+        with pytest.raises(CompiledRefusal, match=r"^163,842 cells at 55 levels.*about 55 GiB.*host offload needs "
+                                                  r"about 33 GiB.*32.42 GB"):
             choose_mode(163842, 55, 1, 31 * GIB, 64 * GIB, spill)
-    with pytest.raises(CompiledRefusal, match=r"host offload is refused"):
+    with pytest.raises(CompiledRefusal, match=r"host offload needs"):
         choose_mode(163842, 45, 4, 20 * GIB, 40 * GIB, True)
+    # 0.7.3: on a 40-48 GB card the 60 km host offload is priced (about 33 GiB, a lower bound) and runs with a line
+    off, why = choose_mode(163842, 55, 1, 46 * GIB, 400 * GIB, True)
+    assert off is True and "offload priced at about 33 GiB" in why
     with pytest.raises(CompiledRefusal, match=r"neither route fits.*--spill-dir"):
         choose_mode(40962, 55, 400, 6 * GIB, 8 * GIB, False)
     assert choose_mode(40962, 55, 400, 6 * GIB, 8 * GIB, True)[0] is True            # spill: offload to disk
@@ -286,39 +291,45 @@ def test_the_60km_card_tape_is_priced_from_its_measured_card_peak_plus_the_one_m
     off, why = cd.choose_mode(163842, 55, 1, 56 * GIB, 1800 * GIB, False)            # 56 GiB free: was refused
     assert off is False
     for short in (int(need) - mib, 51_532 * mib):                                      # under the price, at the peak
-        with pytest.raises(cd.CompiledRefusal, match=r"about 55 GiB of card memory free .*51,532 MiB card peak"):
-            cd.choose_mode(163842, 55, 1, short, 1800 * GIB, False)
+        # 0.7.3: under the card tape's price the host offload is priced on this card (about 33 GiB) and taken
+        off, why = cd.choose_mode(163842, 55, 1, short, 1800 * GIB, False)
+        assert off is True and "card tape would need about 55 GiB" in why
     # a further step adds the measured growth, priced with the same margin
     two = (51_532 * mib + (72.9 - 65.272) * GIB) * 1.10
     assert cd.choose_mode(163842, 55, 2, int(two) + mib, 1800 * GIB, False)[0] is False
-    with pytest.raises(cd.CompiledRefusal):
-        cd.choose_mode(163842, 55, 2, int(two) - mib, 1800 * GIB, False)
+    assert cd.choose_mode(163842, 55, 2, int(two) - mib, 1800 * GIB, False)[0] is True
+    with pytest.raises(cd.CompiledRefusal, match=r"about 64 GiB of card memory free .*host offload needs about 33 GiB"):
+        cd.choose_mode(163842, 55, 2, 30 * GIB, 1800 * GIB, False)
 
 
 @pytest.mark.parametrize("door", ["tangent", "adjoint-test", "sensitivity", "param-grad"])
-def test_the_hrrrv5_switch_is_refused_for_whole_windows_by_name_before_any_card(door, monkeypatch):
-    """A whole 3 km window with --hrrrv5-rules experimental failed the dot test's drift bar (2026-11-26): every door
-    refuses the switch by name before the context, a card or a download; without it the doors run as before."""
-    assert d.HRRRV5_RULES_REFUSED and "drift bar" in d.HRRRV5_RULES_REFUSED
+def test_the_hrrrv5_switch_runs_on_whole_windows_with_its_measured_drift_said(door, monkeypatch, capsys):
+    """0.7.3: --hrrrv5-rules experimental goes past the check to the context, with one line naming the drift measured
+    on the one whole 3 km window (2026-11-26). Until 0.7.3 every door refused it for whole windows."""
+    assert d.HRRRV5_RULES_REFUSED is None and "drift bar" in d.HRRRV5_RULES_MEASURED
 
-    def boom(*a, **k):
-        raise AssertionError("the door went past the refusal")
-    monkeypatch.setattr(d, "Context", boom)
-    monkeypatch.setattr(d, "plant_request", boom)
+    class Reached(Exception):
+        pass
+
+    def reached(*a, **k):
+        raise Reached
+    monkeypatch.setattr(d, "Context", reached)
+    monkeypatch.setattr(d, "plant_request", reached)
     run = {"tangent": d.run_tangent, "adjoint-test": d.run_adjoint_test, "sensitivity": d.run_sensitivity,
            "param-grad": d.run_param_grad}[door]
-    with pytest.raises(d.AdDoorError) as caught:
+    with pytest.raises(Exception) as caught:
         run(_parse(door, "--out", "x", "--hrrrv5-rules", "experimental"))
-    assert "not offered for whole windows in this release" in str(caught.value) and "Nothing ran" in str(caught.value)
-    d.refuse_hrrrv5_rules(_parse(door, "--out", "x"), door)   # the default (shipped) is not refused
-    monkeypatch.setattr(d, "HRRRV5_RULES_REFUSED", None)
-    d.refuse_hrrrv5_rules(_parse(door, "--out", "x", "--hrrrv5-rules", "experimental"), door)   # opened: one line
+    assert "not offered for whole windows" not in str(caught.value)
+    assert "8 of 8 directions one-signed" in capsys.readouterr().out
 
 
-def test_the_session_refuses_the_hrrrv5_switch(tmp_path):
+def test_the_session_takes_the_hrrrv5_switch(tmp_path, capsys):
     from woof.hex.ad_session import SensitivitySession
-    with pytest.raises(d.AdDoorError, match="not offered for whole windows"):
+    try:
         SensitivitySession(tmp_path / "s", words=["--hrrrv5-rules", "experimental"])
+    except d.AdDoorError as error:          # a later step of a session on a CPU host may refuse; not this switch
+        assert "not offered for whole windows" not in str(error)
+    assert "8 of 8 directions one-signed" in capsys.readouterr().out
 
 
 def test_the_precision_word(tmp_path, opened):
@@ -330,33 +341,66 @@ def test_the_precision_word(tmp_path, opened):
     assert opened.DOT_BARS == {"f32": 1e-4, "f64": 1e-10}
 
 
-def test_the_route_is_open_only_up_to_the_largest_checked_mesh(tmp_path, monkeypatch):
-    """Sizes are one table (a cells limit): 120 km and 60 km are admitted, each by its whole-step run. THE BREAKAGE:
-    above 60 km only the halo transpose has run (30 km R=2/R=4, 15 km R=4/R=8); the 30 km whole step stopped and was
-    not rerun, so 30 km, the 210,178-cell variable mesh, 15 km at every rank count and every larger mesh are refused
-    by name."""
+def test_the_gradient_precision_word(tmp_path, opened):
+    """--ad-grad-prec is a word of the compiled route on both doors: parsed, admitted with --reverse compiled, handed
+    to the engine, refused by name without it. THE BREAKAGE THIS PREVENTS (hex 0.7.1): the route listed the word as
+    one it reads and the engine took it (woof.hex.ad.compiled.engine.resolve_grad_precision), but no parser registered
+    it, so `--ad-grad-prec auto` stopped at argparse and only the HEX_AD_GRAD_PREC variable could reach the engine."""
+    for door in ("adjoint-test", "sensitivity"):
+        for word in ("f64", "f32", "auto"):
+            args = _covered(tmp_path, door, "--ad-grad-prec", word)
+            assert d.compiled_route(args, door) is True and opened.grad_precision_of(args) == word
+        assert opened.grad_precision_of(_covered(tmp_path, door)) is None      # absent: the engine's f64 default
+        with pytest.raises(d.AdDoorError, match=re.escape("run only with --reverse compiled")):
+            d.compiled_route(_parse(door, "--out", "x", "--ad-grad-prec", "auto"), door)
+    with pytest.raises(SystemExit):
+        _parse("adjoint-test", "--out", "x", "--ad-grad-prec", "f16")
+    assert opened.GRAD_PRECISION_CHOICES == ("f64", "f32", "auto")
+
+
+def test_the_receipts_name_the_gradient_type():
+    """Both compiled doors write the word given (--ad-grad-prec) and the type the engine resolved into receipt.json.
+    THE BREAKAGE THIS PREVENTS: receipts of a run with auto and of one with f64 could not be told apart, while auto
+    on a compute capability 12.0 card makes the gradient differ from run to run (the repeat test reads FAIL)."""
+    src = (PKG / "door.py").read_text(encoding="utf-8")
+    assert src.count('"grad_precision_word": grad_precision_of(args)') == 2
+    assert '"grad_precision": info1.get("grad_precision")' in src and '"grad_precision": info.get("grad_precision")' in src
+
+
+def test_the_help_names_the_largest_checked_mesh():
+    """THE BREAKAGE: the --reverse compiled help was written by hand and still said sm_120 only and 60 km
+    after the 210,178-cell variable mesh was admitted; it is read from SIZES_CHECKED."""
     from woof.hex.ad.compiled import door as cd
-    assert max(cd.SIZES_CHECKED)[0] == 163842
+    parser = argparse.ArgumentParser(prog="woof hex")
+    sub = parser.add_subparsers(dest="command")
+    d.add_ad_parsers(sub)
+    text = " ".join(sub.choices["adjoint-test"].format_help().split())
+    assert f"measured meshes up to {max(cd.SIZES_CHECKED)[1]}" in text
+
+
+def test_meshes_above_the_largest_measured_run_with_one_line(tmp_path, monkeypatch, capsys):
+    """0.7.3: SIZES_CHECKED is the record of the measured whole-step runs (120 km, 60 km, the 210,178-cell variable mesh); a larger mesh runs, with
+    one line, and its memory is priced against the card by choose_mode (15 km on one card is refused there, by its
+    measured 100.26 GB)."""
+    from woof.hex.ad.compiled import door as cd
+    assert max(cd.SIZES_CHECKED)[0] == 210178
     monkeypatch.setattr(d, "compute_capability", lambda card: "12.0")
     grid, init = tmp_path / "g.nc", tmp_path / "i.nc"
     grid.write_bytes(b"")
     init.write_bytes(b"")
     covered = ["--reverse", "compiled", "--dycore-only", "--grid", str(grid), "--init", str(init)]
-    for cells in (40962, 163842):
+    for cells in (40962, 163842, 210178):
         monkeypatch.setattr(cd, "_grid_cells", lambda grid, c=cells: c)
         assert d.compiled_route(_parse("adjoint-test", "--out", "o", *covered), "adjoint-test") is True
-    for cells, said in ((2621442, "15 km does not fit one card: measured 100.26 GB"),
-                        (655362, "30 km is refused until its whole-step run has checked it"),
-                        (210178, "a mesh of 210,178 cells is refused until its whole-step run"),
-                        (3000000, "a mesh of 3,000,000 cells is refused until its whole-step run")):
+    for cells in (2621442, 655362, 3000000):
         monkeypatch.setattr(cd, "_grid_cells", lambda grid, c=cells: c)
-        with pytest.raises(d.AdDoorError, match=re.escape(said)):
-            d.compiled_route(_parse("adjoint-test", "--out", "o", *covered), "adjoint-test")
+        assert d.compiled_route(_parse("adjoint-test", "--out", "o", *covered), "adjoint-test") is True
+        assert f"a mesh of {cells:,} cells is above the largest measured" in capsys.readouterr().out
     for ranks in (1, 2, 4, 8):
-        with pytest.raises(cd.CompiledRefusal, match="refused at every rank count"):
-            cd.refuse_size(2621442, n_ranks=ranks)
-        with pytest.raises(cd.CompiledRefusal, match="30 km is refused"):
-            cd.refuse_size(655362, n_ranks=ranks)
+        cd.refuse_size(2621442, n_ranks=ranks)
+        cd.refuse_size(655362, n_ranks=ranks)
+    with pytest.raises(cd.CompiledRefusal, match="n_ranks must be"):
+        cd.refuse_size(655362, n_ranks=0)
     cd.refuse_size(163842, n_ranks=2)
 
 
@@ -372,6 +416,7 @@ def test_an_unreadable_grid_is_refused_by_name(tmp_path, monkeypatch):
 
 def test_param_tl_context_and_halo_ad_exports():
     """Verify halo_ad & param_ad public exports, ParamTLContext f64/f32 semantics, and zero global patching."""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
     import cupy as cp
     from woof.hex.ad.compiled import (
         PARAM_SPECS,
@@ -416,8 +461,7 @@ def test_parameter_evaluators_refuse_by_name_what_they_do_not_cover(monkeypatch)
     pytest.importorskip("cupy")
     from woof.hex import numerics
     from woof.hex.ad.compiled import param_ad as pa
-    with pytest.raises(pa.ParamADRefusal, match="sas_pgcon is refused"):
-        pa.GfsSasParamAD().run_tl(None, {}, None, 60.0, pa.ParamTLContext(tangents={"sas_pgcon": 1.0}))
+    pa.GfsSasParamAD.refuse_pgcon(pa.ParamTLContext(tangents={"sas_pgcon": 1.0}))   # 0.7.3: a line, its tangent is 0
     assert "no output depends on it" in pa.PARAM_SPECS["sas_pgcon"].site_note
     monkeypatch.setattr(numerics, "is_strict", lambda: True)
     for evaluator in (pa.MynnSurfaceParamAD(), pa.GfsSasParamAD()):
@@ -426,8 +470,7 @@ def test_parameter_evaluators_refuse_by_name_what_they_do_not_cover(monkeypatch)
     monkeypatch.setattr(numerics, "is_strict", lambda: False)
     assert pa.ORO_ARCHS_CHECKED == ("12.0",)
     pa.refuse_architecture("UgwpOroParamAD", pa.ORO_ARCHS_CHECKED, "12.0")
-    with pytest.raises(pa.ParamADRefusal, match="sm_89 is refused"):
-        pa.refuse_architecture("UgwpOroParamAD", pa.ORO_ARCHS_CHECKED, "8.9")
+    pa.refuse_architecture("UgwpOroParamAD", pa.ORO_ARCHS_CHECKED, "8.9")   # 0.7.3: one line naming the sm_89 bits
 
 
 def test_the_region_validation_kernel_is_a_no_op_of_the_reverse():
@@ -480,3 +523,267 @@ def test_a_limited_area_mesh_is_refused_by_name_before_any_card(tmp_path, monkey
         words = str(caught.value)
         assert f"--{word} " in words and "is a limited-area mesh" in words and said in words, words
         assert "refused on a limited-area mesh" in words and words.endswith("Nothing ran"), words
+
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# --cards A,B on the compiled doors: the multi-rank halo adjoint (EXPERIMENTAL)
+# ----------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("door", ["adjoint-test", "sensitivity"])
+def test_cards_run_the_multi_rank_halo_adjoint(tmp_path, monkeypatch, door, opened):
+    """--cards A,B with --reverse compiled is the multi-rank route: admitted, and the door hands the cards to it.
+    THE BREAKAGE (0.7.1): the multi-rank halo adjoint was a Python call only; --cards A,B was refused by name."""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    # the route is the subject, not the cards of the job running the test: under a one-card job the door rightly
+    # refuses --cards 0,1, so the job's CUDA_VISIBLE_DEVICES is cleared and each card reads as compute capability 12.0
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(d, "compute_capability", lambda card: "12.0")
+    args = _covered(tmp_path, door, "--cards", "0,1")
+    assert d.compiled_route(args, door) is True and opened.cards_of(args) == [0, 1]
+    assert opened.cards_of(_covered(tmp_path, door, "--cards", "0,0")) == [0, 0]   # two ranks sharing one card
+    seen = {}
+    monkeypatch.setattr(opened, "run_multi_rank_adjoint_test", lambda a, cards: seen.setdefault("at", cards) and 0)
+    monkeypatch.setattr(opened, "multi_rank_sensitivity",
+                        lambda a, cards: seen.setdefault("s", cards) and {"passed": True})
+    if door == "adjoint-test":
+        assert d.run_adjoint_test(args) == 0 and seen["at"] == [0, 1]
+    else:
+        assert d.run_sensitivity(args) == 0 and seen["s"] == [0, 1]
+
+
+def test_cards_name_what_the_multi_rank_route_has_not_measured(tmp_path, monkeypatch, opened, capsys):
+    """0.7.4: every card of --cards is named against the measured architectures (one line off them), and a mesh above
+    the measured sizes runs with one line at every rank count; malformed card indices are refused by name. The job's own CUDA_VISIBLE_DEVICES is cleared: under a two-card job
+    the door rightly refuses --cards 0,1,2,3, which is not what this test asks."""
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(d, "compute_capability", lambda card: "12.0" if str(card) == "0" else "8.6")
+    monkeypatch.setattr(opened, "_grid_cells", lambda grid: 40962)
+    assert d.compiled_route(_covered(tmp_path, "adjoint-test", "--cards", "0,1"), "adjoint-test") is True
+    assert "sm_86" in capsys.readouterr().out
+    monkeypatch.setattr(d, "compute_capability", lambda card: "12.0")
+    monkeypatch.setattr(opened, "_grid_cells", lambda grid: 655362)
+    assert d.compiled_route(_covered(tmp_path, "sensitivity", "--cards", "0,1,2,3"), "sensitivity") is True
+    assert "a mesh of 655,362 cells is above the largest measured" in capsys.readouterr().out
+    with pytest.raises(d.AdDoorError, match="card indices"):
+        d.compiled_route(_covered(tmp_path, "adjoint-test", "--cards", "0,x"), "adjoint-test")
+
+def test_the_multi_rank_mode_budgets_each_rank():
+    """With n_ranks the memory need is each rank's (a ceil(cells/R) share and 15 % for the halo rings)."""
+    from woof.hex.ad.compiled.door import choose_mode
+    one, _ = choose_mode(40962, 55, 1, 15 * GIB, 100 * GIB, False)
+    two, why = choose_mode(40962, 55, 1, 15 * GIB, 100 * GIB, False, n_ranks=2)
+    assert one is True and two is False and why.startswith("card tape")
+
+
+def test_a_loaded_gather_function_belongs_to_its_card(monkeypatch):
+    """The gather reverses' function caches are keyed by card. THE BREAKAGE (fold check fix 15): keyed by name only,
+    the second card of a two-card multi-rank reverse in one process would launch the first card's function. (The
+    taped rules' scatter function in mpas_dycore_ad.py is held once for the process; that file is pinned by woof
+    3.0.9's gfs_v17 twin and stays as 0.7.1 has it: its per-card fix is on lm/hex-compiled-reverse-doors-072-repin.)"""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    from woof.hex.ad.compiled.kernels import mpas_v841_fast_gather as fg
+    card = {"id": 0}
+
+    class _Dev:
+        def __init__(self, *a):
+            self.id = card["id"]
+
+    class _Mod:
+        def __init__(self, *a, **k):
+            pass
+
+        def get_function(self, name):
+            return (name, card["id"])
+
+    monkeypatch.setattr(fg.cp.cuda, "Device", _Dev)
+    for getter, fn in (("_get_mod", fg._fn1_for), ("_get_mod2", fg._fn2_for), ("_get_mod3", fg._fn3_for),
+                       ("_get_mod4", fg._fn4_for)):
+        monkeypatch.setattr(fg, getter, lambda *a, **k: _Mod())
+        card["id"] = 0
+        assert fn("k_test_card") == ("k_test_card", 0)
+        card["id"] = 1
+        assert fn("k_test_card") == ("k_test_card", 1), getter
+
+
+# ----------------------------------------------------------------------------------------------------------------
+# param-grad --reverse compiled: the parameter gradients of woof.hex.ad.compiled.param_ad (EXPERIMENTAL)
+# ----------------------------------------------------------------------------------------------------------------
+@pytest.fixture(autouse=True)
+def _fast_numerics(monkeypatch):
+    """Every test here starts in the default (fast) numerics, whatever an earlier test of the process chose."""
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, "_mode", "fast")
+
+
+def test_param_grad_compiled_refuses_mynn_and_sas_under_strict_numerics(tmp_path, monkeypatch, opened):
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    from woof.hex import numerics
+    monkeypatch.setattr(numerics, "_mode", "strict")
+    with pytest.raises(d.AdDoorError, match="mynn and sas are refused under strict numerics"):
+        d.compiled_route(_param(tmp_path), "param-grad")
+    assert d.compiled_route(_param(tmp_path, "--knobs", "oro,ngw"), "param-grad") is True
+
+
+def _param(tmp_path: Path, *extra: str) -> argparse.Namespace:
+    grid, init = tmp_path / "g.grid.nc", tmp_path / "init.nc"
+    grid.write_bytes(b"")
+    init.write_bytes(b"")
+    return _parse("param-grad", "--out", str(tmp_path / "o"), "--reverse", "compiled", "--grid", str(grid),
+                  "--init", str(init), *extra)
+
+
+def test_param_grad_compiled_is_a_door_over_the_ten_constants(tmp_path, opened, monkeypatch):
+    """param-grad --reverse compiled reaches the parameter evaluators: the ten constants of PARAM_SPECS but sas_pgcon.
+    THE BREAKAGE (0.7.1): param_ad was a Python call only; param-grad had no --reverse word and stopped in argparse."""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    from woof.hex.ad.compiled import param_door as pd
+    from woof.hex.ad.compiled.param_ad import PARAM_SPECS
+    assert set(pd.KNOBS) == set(PARAM_SPECS) - {"sas_pgcon"} and len(pd.KNOBS) == 10
+    args = _param(tmp_path)
+    assert pd.knobs_of(args) == pd.KNOBS
+    assert pd.knobs_of(_param(tmp_path, "--knobs", "sas,ngw_amp")) == ("sas_c0_autoconv", "sas_c1_downdraft",
+                                                                         "ngw_amp")
+    assert d.compiled_route(args, "param-grad") is True
+    assert pd.families_of(pd.knobs_of(_param(tmp_path, "--knobs", "oro"))) == ("oro",)
+    assert _parse("param-grad", "--out", "x").reverse == "window"
+    assert d.compiled_route(_parse("param-grad", "--out", "x"), "param-grad") is False
+    text = argparse.ArgumentParser  # the help names the route experimental
+    parser = text(prog="woof hex")
+    sub = parser.add_subparsers(dest="command")
+    d.add_ad_parsers(sub)
+    assert "EXPERIMENTAL" in sub.choices["param-grad"].format_help()
+
+
+PARAM_REFUSALS = [
+    (["--knobs", "sas_pgcon"], "no constant with a gradient to report is left"),
+    (["--knobs", "edmf_km_scale"], "not a constant of this route"),
+    (["--cards", "0,1"], "the parameter evaluators run one card"),
+    (["--plan", "p"], "--plan is refused"),
+    (["--metric", "qv"], "--metric is refused"),
+    (["--params", "t.json"], "--params is refused"),
+    (["--columns", "0"], "at least one column"),
+]
+
+
+@pytest.mark.parametrize("words,said", PARAM_REFUSALS)
+def test_param_grad_compiled_refuses_by_name_before_any_card(tmp_path, words, said, opened):
+    with pytest.raises(d.AdDoorError) as caught:
+        d.compiled_route(_param(tmp_path, *words), "param-grad")
+    assert said in str(caught.value) and "Nothing ran" in str(caught.value)
+
+
+def test_param_grad_compiled_words_need_the_route_and_a_start(tmp_path, opened):
+    with pytest.raises(d.AdDoorError, match="run only with --reverse compiled"):
+        d.compiled_route(_parse("param-grad", "--out", "x", "--knobs", "mynn"), "param-grad")
+    args = _param(tmp_path)
+    args.init = None
+    with pytest.raises(d.AdDoorError, match="needs --init"):
+        d.compiled_route(args, "param-grad")
+
+
+def test_param_grad_compiled_names_the_orographic_constants_off_their_checked_cards(tmp_path, monkeypatch, opened, capsys):
+    """0.7.4: the orographic evaluator's primal is checked equal to the released module on ORO_ARCHS_CHECKED; elsewhere
+    its four constants run with one line naming that (no refusal), and sas_pgcon asked for beside other constants is
+    one line and is left out (its gradient is 0)."""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    from woof.hex.ad.compiled import param_door as pd
+    from woof.hex.ad.compiled.param_ad import ORO_ARCHS_CHECKED
+    monkeypatch.setattr(d, "compute_capability", lambda card: "7.5")
+    assert "7.5" not in ORO_ARCHS_CHECKED
+    assert d.compiled_route(_param(tmp_path), "param-grad") is True
+    assert "sm_75 (card" in capsys.readouterr().out
+    assert pd.knobs_of(_param(tmp_path, "--knobs", "sas_pgcon,ngw")) == ("ngw_amp",)
+    assert "--knobs sas_pgcon: no output of the released SAS" in capsys.readouterr().out
+
+def test_param_grad_compiled_runs_before_the_window_route(tmp_path, monkeypatch, opened):
+    from woof.hex.ad.compiled import param_door as pd
+    monkeypatch.setattr(pd, "run", lambda args: 7)
+    assert d.run_param_grad(_param(tmp_path, "--knobs", "mynn")) == 7
+
+
+def test_the_orographic_evaluator_on_sm_89_names_its_measured_difference(tmp_path, monkeypatch, opened, capsys):
+    """sm_89: the evaluator's primal equals the released module under strict numerics (0 of 145,491,696 B on all 60 km
+    columns) and differs under the default numerics in the last bits (52,614 B; both compiled with contraction, which
+    differs by architecture): under the default it runs with one line naming that; under strict it runs silent."""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    from woof.hex import numerics
+    from woof.hex.ad.compiled import param_ad as pa
+    monkeypatch.setattr(d, "compute_capability", lambda card: "8.9")
+    assert d.compiled_route(_param(tmp_path, "--knobs", "oro"), "param-grad") is True
+    assert "52,614 of 145,491,696 B" in capsys.readouterr().out
+    assert pa.oro_archs_checked() == ("12.0",)
+    monkeypatch.setattr(numerics, "_mode", "strict")
+    assert pa.oro_archs_checked() == ("12.0", "8.9")
+    assert d.compiled_route(_param(tmp_path, "--knobs", "oro"), "param-grad") is True
+    assert "orographic" not in capsys.readouterr().out
+    pa.refuse_architecture("UgwpOroParamAD", pa.oro_archs_checked(), "8.9")
+    pa.refuse_architecture("UgwpOroParamAD", pa.oro_archs_checked(), "8.6")
+    assert "sm_86 is not among the architectures" in capsys.readouterr().out
+
+def test_a_host_offloaded_argument_is_read_on_the_card_in_use(monkeypatch):
+    """THE BREAKAGE: in host offload the reverse's arguments are engine tokens with no device attribute; the gather
+    reverses' gradient-destination check read arr.device of each, so the compiled reverse at 120 km on a 24 GB card
+    (host offload: the card tape needed about 19 GiB, 20 GiB free) stopped in its first gather reverse with
+    AttributeError: '_BufToken' object has no attribute 'device' (RTX 4090, 3 Dec 2026)."""
+    import types
+    pytest.importorskip("cupy")
+    from woof.hex.ad.compiled.kernels import mpas_v841_fast_gather as fg
+    monkeypatch.setattr(fg.cp.cuda, "Device", lambda *a: types.SimpleNamespace(id=3))
+    assert fg._device_of(types.SimpleNamespace(shape=(2,))) == 3
+    assert fg._device_of(types.SimpleNamespace(device=types.SimpleNamespace(id=1))) == 1
+    src = (PKG / "kernels" / "mpas_v841_fast_gather.py").read_text(encoding="utf-8")
+    assert "int(gv.device.id) == int(arr.device.id)" not in src and "int(gv.device.id) == _device_of(arr)" in src
+
+
+def test_every_parameter_evaluator_compiles_against_the_installed_engine():
+    """THE BREAKAGE: gpuwm 3.0.9's gfs_sas names its kind_phys type sas_real; the SAS evaluator takes sections of
+    that source but did not name the type, so it did not compile ('identifier "sas_real" is undefined', 57 errors)
+    and param-grad --knobs sas and GfsSasParamAD stopped before any gradient (RTX 4090, 3 Dec 2026). Each
+    evaluator's source is compiled here by NVRTC alone: no card is taken."""
+    pytest.importorskip("cupy")
+    nvrtc = pytest.importorskip("cupy_backends.cuda.libs.nvrtc")
+    from woof.hex.ad.compiled.param_ad import GfsSasParamAD, MynnSurfaceParamAD, UgwpNgwParamAD, UgwpOroParamAD
+    stub = ("typedef unsigned long long uint64_t; typedef long long int64_t; typedef unsigned int uint32_t; "
+            "typedef int int32_t; typedef unsigned short uint16_t; typedef unsigned char uint8_t;")
+    for evaluator in (MynnSurfaceParamAD(), UgwpOroParamAD(55), GfsSasParamAD(), UgwpNgwParamAD(55)):
+        for precision in ("f64", "f32"):
+            src = evaluator._build_source(precision).replace("#include <math.h>", "").replace("#include <stdint.h>", stub)
+            prog = nvrtc.createProgram(src, "evaluator.cu", (), ())
+            try:
+                try:
+                    nvrtc.compileProgram(prog, ["--std=c++17", "-arch=compute_89"])
+                except Exception:
+                    log = nvrtc.getProgramLog(prog)
+                    pytest.fail(f"{type(evaluator).__name__} {precision}: "
+                                + "; ".join([l for l in log.splitlines() if "error" in l][:3]))
+            finally:
+                nvrtc.destroyProgram(prog)
+
+
+def test_the_sas_constants_are_offered_on_gpuwm_309(tmp_path, opened, monkeypatch):
+    """THE BREAKAGE (0.7.2 before the slot fix): against gpuwm 3.0.9's SAS (the source that names its type sas_real) the
+    SAS constants were refused by name and left out of the default, because the evaluator's workspace was two slots
+    short and its reverse failed its checks. With the workspace at the installed slot count the door's --check passed
+    on all 40,962 columns of a 120 km start (sm_120, 4 Dec 2026: primal 0 B differ, joint dot rel 5.7e-14), so on
+    that source --knobs sas routes, the default offers all ten constants, and the Python evaluator compiles."""
+    pytest.importorskip("cupy")  # imports the compiled kernels, which load CuPy
+    from woof.core import kernels as gwk
+    from woof.hex.ad.compiled import param_ad as pa
+    from woof.hex.ad.compiled import param_door as pd
+    real = gwk.module_source
+    monkeypatch.setattr(gwk, "module_source", lambda name: "typedef double sas_real;" if name == "gfs_sas" else real(name))
+    assert d.compiled_route(_param(tmp_path, "--knobs", "sas"), "param-grad") is True
+    assert pd.knobs_of(_param(tmp_path)) == pd.KNOBS and len(pd.KNOBS) == 10
+    assert not hasattr(pa, "refuse_sas_on_this_engine")
+
+
+def test_the_sas_workspace_has_the_installed_schemes_slot_count():
+    """THE BREAKAGE: the SAS evaluator allocated its column workspace for 54 slots; gpuwm 3.0.8 added two (S_CNVW,
+    S_CNVC), so its kernels wrote past the workspace: at 120 km the reverse failed its checks (joint dot rel 1.45,
+    zero test 0.0022; RTX 4090, 3 Dec 2026). The count is read from the installed scheme's slot enum."""
+    pytest.importorskip("cupy")
+    from woof.core import sas as engine_sas
+    from woof.hex.ad.compiled.param_ad import GfsSasParamAD
+    assert GfsSasParamAD.workspace_slots() == engine_sas.SAS_SLOTS
+    assert "54 * kw" not in (PKG / "param_ad.py").read_text(encoding="utf-8")
+

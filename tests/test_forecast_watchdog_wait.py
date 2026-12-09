@@ -75,26 +75,21 @@ def _write_progress(outdir: Path, waited: float) -> None:
                     "waited_seconds": waited}}), encoding="utf-8")
 
 
-def test_a_seam_wait_said_only_in_progress_json_is_stopped_as_a_stall(tmp_path):
-    """The reproduction: what a seam wait did before the fix.
+def test_a_seam_wait_said_only_in_progress_json_is_no_longer_stopped(tmp_path):
+    """The old reproduction: a seam wait said only in progress.json.
 
     The worker integrates, then sits at a seam for 150 s refreshing only
-    progress.json.  The watchdog reads run-progress.json, sees an
-    integrating record that stopped moving, and stops the worker once the
-    step bound (120 s floor) passes, while the wait was legitimate.
+    progress.json.  The old step bound (120 s floor) stopped it while the
+    wait was legitimate; the hang bound (max(10 x p99, 900 s), after a few
+    timed steps) leaves it running.
     """
 
     watchdog, heartbeat, clock, outdir = _watchdog(tmp_path)
     _step_to(heartbeat, watchdog, clock, 5)
-    verdict = None
     for waited in range(0, 151, 5):
         _write_progress(outdir, float(waited))
-        verdict = watchdog.check(os.getpid())
-        if verdict is not None:
-            break
+        assert watchdog.check(os.getpid()) is None
         clock.now += 5.0
-    assert verdict is not None and "forecast stalled in integrating" in verdict
-    assert waited < 150
 
 
 def _seam_waits(heartbeat, outdir, *, clock, emitted=None, producer=None):

@@ -516,7 +516,8 @@ def test_the_hrrr_route_admission_is_derived_not_respelled():
     # R-003 -- so the ported set is the stale admission plus 50 and 9.
     # 16 and 28 were APPENDED next, with their own entry closures, so the
     # ported set is the stale admission plus 50, 9, 16 and 28.
-    assert set(mt.PORTED_MP_PHYSICS) == STALE_REFL_ADMISSION | {50, 9, 16, 28, 2, 24, 13}
+    # WSM5 (4) and WSM6R (106) were APPENDED in 3.0.10 as mass-only edges.
+    assert set(mt.PORTED_MP_PHYSICS) == STALE_REFL_ADMISSION | {50, 9, 16, 28, 2, 24, 13, 4, 106}
     # WSM3 (3, phase split), Ferrier-Aligo (5, rime factor) and FAST_SBM (30) are refused for a
     # genuine missing closure (no
     # bulk-to-spectrum entry closure is validated for a mixed edge), and the

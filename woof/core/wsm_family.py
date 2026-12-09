@@ -205,7 +205,7 @@ def module_key(unit: str, kmax_define: str, tier: int,
 
 @lru_cache(maxsize=None)
 def _module(unit: str, kmax_define: str, tier: int, device: int,
-            extra_define: str = ""):
+            extra_define: str = "", fast_f32: bool = False):
     import cupy as cp
     from cupy.cuda import compiler
     from woof.certify.kernel_manifest import record_module
@@ -215,30 +215,35 @@ def _module(unit: str, kmax_define: str, tier: int, device: int,
     key = module_key(unit, kmax_define, tier, extra_define)
     # extra_define: the row's correct-mode macro (finding WB5).  Empty
     # compiles exactly the source this function compiled before it existed.
+    # fast_f32: WOOF_REGIONAL_FAST_LIBM (3.0.12), the unit's binary32 form
+    # (WSM6_FAST_F32) compiled with contraction, under its own key.
+    if fast_f32:
+        key = key + ":fast_f32"
     defines = ((kmax_define, int(tier)),) + (
-        ((extra_define, 1),) if extra_define else ())
+        ((extra_define, 1),) if extra_define else ()) + (
+        (("WSM6_FAST_F32", 1),) if fast_f32 else ())
     source = module_source_int_defines(unit, defines)
+    opts = ("-std=c++17", "--ftz=false") if fast_f32 else ("-std=c++17", "--fmad=false", "--ftz=false")
     with cp.cuda.Device(device), observe_module_compile(key):
         ptx, _ = compiler.compile_using_nvrtc(
-            source, ("-std=c++17", "--fmad=false", "--ftz=false"), None,
-            f"{unit}.cu")
+            source, opts, None, f"{unit}.cu")
         module = cp.cuda.function.Module()
         module.load(ptx.encode() if isinstance(ptx, str) else ptx)
-    record_module(key, source=source,
-                  options=("-std=c++17", "--fmad=false", "--ftz=false"),
-                  module=None)
+    record_module(key, source=source, options=opts, module=None)
     return module
 
 
 def _function(r: FamilyRow, symbol: str, nz: int,
               conservative_surface: bool = False):
     import cupy as cp
+    from woof.core import regional_speed
     tier = level_tier(r.mp_physics, nz)
     if conservative_surface and not r.conservative_surface_define:
         raise ValueError(f"{r.label} has no conservative surface arm")
     extra = r.conservative_surface_define if conservative_surface else ""
+    fast_f32 = regional_speed.fast_libm_enabled()
     return _module(r.unit, r.kmax_define, tier,
-                   cp.cuda.runtime.getDevice(), extra).get_function(symbol)
+                   cp.cuda.runtime.getDevice(), extra, fast_f32).get_function(symbol)
 
 
 @lru_cache(maxsize=None)

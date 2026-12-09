@@ -43,6 +43,7 @@ PINS = {
     },
     "advection_periodic_regression": {
         "NVIDIA GeForce RTX 4090": "advection_periodic_regression.rtx4090.npz",
+        "NVIDIA GeForce RTX 5090": "advection_periodic_regression.rtx5090.npz",
     },
     "diff6_base_4d2ce99": {
         "NVIDIA GeForce RTX 4090": "diff6_base_4d2ce99.rtx4090.npz",

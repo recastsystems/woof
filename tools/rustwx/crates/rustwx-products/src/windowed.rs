@@ -1770,6 +1770,8 @@ fn run_hrrr_windowed_batch_from_prepared_with_total_start(
                         )
                         .map_err(thread_windowed_error)?;
                     }
+                    // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+                    crate::plot_design::apply_user_scale(product.slug(), &mut render_request);
                     let save_timing = save_png_profile_with_options(
                         &render_request,
                         &output_path,
@@ -2030,6 +2032,7 @@ fn build_windowed_render_request(
     });
     render_request.projected_lines = projected.lines.clone();
     render_request.projected_polygons = projected.polygons.clone();
+    render_request.projected_place_labels.extend(projected.labels.iter().cloned());
     // gpuwm divergence (VENDOR.md): a regular lat/lon grid draws through
     // the map's inverse raster, as the direct lane's panel beside it does.
     // Without it a global field's contour bands closed across the whole

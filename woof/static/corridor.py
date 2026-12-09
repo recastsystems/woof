@@ -195,6 +195,15 @@ def config_declares_follow_source(exp) -> bool:
                 or subjects["relocation_declares_follow"])
 
 
+def configured_statics_corridor(exp) -> str | None:
+    """Return the preparation option for a moving or dormant nest."""
+    from woof.experiment import dormant_domain_ids
+
+    if config_declares_follow_source(exp):
+        return "all"
+    return ",".join(map(str, dormant_domain_ids(exp))) or None
+
+
 def declared_follow_subjects(exp) -> dict[str, object]:
     """WHICH tables declare this experiment's moving nest, and on which grids.
 
@@ -466,8 +475,9 @@ def corridor_reach(exp, child_dc) -> dict[str, object]:
     the child's own cells, then clipped to the frame.  A mover that is
     the ``[relocation.containment]`` ancestor of the child's chain is
     skipped for the tracked mover's subtree: the slide carries that
-    subtree earth-fixed.  A dormant nest anywhere in the chain, or a
-    mover nothing bounds, reaches the whole frame and the record says so.
+    subtree earth-fixed. A spawn whose placement is selected at birth, or
+    a mover with unbounded reach, needs the whole frame. A time trigger
+    gives the nest its declared placement.
 
     Returns ``window_child_cells`` ``[x0, y0, nx, ny]``,
     ``frame_child_cells`` ``[nx, ny]``, ``whole_frame``, the per-mover
@@ -507,7 +517,8 @@ def corridor_reach(exp, child_dc) -> dict[str, object]:
     while int(dc.grid_id) != root_id:
         gid = int(dc.grid_id)
         scale *= int(dc.parent_grid_ratio)
-        if getattr(dc, "spawn", None) is not None:
+        spawn = getattr(dc, "spawn", None)
+        if spawn is not None and getattr(spawn, "trigger", None) != "time":
             return whole(
                 f"d{gid:02d} is dormant: its placement is chosen when it "
                 "fires, so no declared start bounds where this footprint "
@@ -1669,7 +1680,7 @@ __all__ = [
     "STATICS_CORRIDOR_DIRNAME", "STATICS_CORRIDOR_FLAG",
     "STATICS_CORRIDOR_RECEIPT", "STATICS_CORRIDOR_SCHEMA",
     "STATICS_CORRIDOR_SET_SCHEMA", "build_child_statics_corridor",
-    "config_declares_follow_source", "corridor_cost",
+    "config_declares_follow_source", "configured_statics_corridor", "corridor_cost",
     "declared_follow_subjects",
     "ancestor_chain", "corridor_frame_kwargs",
     "corridor_footprint_statics_builder", "corridor_geometry",

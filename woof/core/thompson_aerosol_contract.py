@@ -966,9 +966,13 @@ def load_validated_aerosol_tables(
     schemes must not be able to disagree about which build they are.
 
     ``require_classic_assets=False`` narrows the check to the aerosol asset
-    alone.  It exists for CPU gates on a development tree where the two
-    externalized classic assets have not been staged by ``woof
-    fetch-tables``; no production path may pass it.
+    alone.  Production passes it only under ``thompson_version =
+    "wrf_39_noaa"``, whose process tables are the fork's own set, verified at
+    the fork's root (``woof.thompson_fork_assets``), so no v4.6.1 cache is
+    read beside this blob; requiring them stopped a fresh install's first
+    REFS forecast at its first step.  Otherwise it exists for CPU gates on a
+    development tree where the externalized classic assets have not been
+    staged by ``woof fetch-tables``.
     """
     root = resolve_aerosol_table_root(path, env=env).resolve()
     if require_classic_assets:

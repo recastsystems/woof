@@ -318,3 +318,22 @@ def test_a_plain_go_run_owns_its_store_when_nobody_hosts_it(tmp_path, monkeypatc
     assert runner._route_owned_columns(outdir=tmp_path, observer=Host()) is None
     monkeypatch.setenv("WOOF_COLUMNS", "off")
     assert runner._route_owned_columns(outdir=tmp_path, observer=None) is None
+
+
+def test_the_no_renderer_warning_keeps_its_remedy_whole():
+    """3.0.11 user runs ahead of the release's assets: the reason ran past 400 characters and the warning stopped at
+    "sets G", so the variable that fixes it never reached the user."""
+    from woof.soundings import RendererUnavailable
+
+    remedy = "sets WOOF_BRIDGE_ASSET_URL_BASE to a folder holding gpuwm-bridges-v9.8.7-linux-x86_64.zip"
+    reason = "staging it from this release's bundle failed (" + "x" * 420 + "); an offline site " + remedy
+    messages = []
+
+    def writer(path, out, threads=None, **_):
+        raise RendererUnavailable(reason)
+
+    live = LiveColumns(Path("/run/columns"), writer=writer, minutes=0,
+                       warn=lambda code, message, **f: messages.append(message))
+    live.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_00_00"))
+    live.stop()
+    assert len(messages) == 1 and messages[0].endswith(remedy), messages

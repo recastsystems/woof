@@ -243,6 +243,14 @@ def work_folder(workdir=None) -> pathlib.Path:
     return work
 
 
+def reference_environment(environ=None) -> dict:
+    """The environment of the reference process: this one, with the fast numerics defaults off (``_reference``)."""
+    from woof.core import regional_speed
+    env = dict(os.environ if environ is None else environ)
+    env[regional_speed.FAST_DEFAULTS_ENV] = "0"
+    return env
+
+
 def _reference(python, args, log):
     """Run reference.py under ``python`` in a fresh process.
 
@@ -250,6 +258,16 @@ def _reference(python, args, log):
     with woof.ad never imported there).  With another interpreter (a released
     wheel's environment), PYTHONPATH is dropped so that environment's own woof
     is the one that runs.
+
+    The reference process runs the arithmetic the adjoint differentiates: the
+    fast numerics defaults of 3.0.13 (``regional_speed.FAST_DEFAULT_ENVS``) are
+    turned off in it with ``WOOF_FAST_DEFAULTS=0``.  The recording process
+    keeps the ordinary kernels without a word while the adjoint is attached
+    (``regional_speed.fast_default_holds``); a reference that took the fast
+    forms would differ from it in G1 by the fast forms' rounding (about 335,000
+    bytes on storm32-radstep) and its finite differences in G3 would be of
+    another forward than the gradient's.  A released wheel without the
+    defaults (3.0.12 and before) reads nothing of the variable.
     """
     try:   # the reference process needs the card memory this process's pool holds
         import gc
@@ -260,7 +278,7 @@ def _reference(python, args, log):
     except ImportError:  # pragma: no cover
         pass
     script = pathlib.Path(__file__).with_name("reference.py")
-    env = dict(os.environ)
+    env = reference_environment()
     if os.path.abspath(python) != os.path.abspath(sys.executable):
         env.pop("PYTHONPATH", None)
     cmd = [python, str(script), *args]
@@ -274,6 +292,103 @@ def _reference(python, args, log):
         raise RuntimeError(f"reference run failed ({' '.join(args[:3])}, exit {proc.returncode}):\n"
                            + "\n".join(lines[-40:]))
     return proc
+
+
+#: How many reference processes share one G3 stage's finite differences at once (unset: fd_processes chooses).
+FD_PROCESSES_ENV = "WOOF_AD_FD_PROCESSES"
+#: Card memory held aside for each concurrent fdmany process (its case, the base run, one job's perturbed states
+#: and the engine's work arrays: a 48 x 48 x 49 real case peaks well under this on the RTX PRO 6000 and 5090).
+FD_PROCESS_CARD_BYTES = 4 << 30
+FD_PROCESSES_MAX = 4
+
+
+def fd_processes(jobs: int, environ=None, *, free_card_bytes=None, cores=None) -> int:
+    """How many fdmany reference processes run one stage's ``jobs`` at once.
+
+    THE COST THIS REMOVES.  Each fdmany process is one launch-bound host thread
+    with the card mostly idle: storm48-real's five stages took 510 of its 788 s
+    warm on an RTX PRO 6000 (REL-BOX-F1, 8 Dec 2026), at 96 % of one core.
+    The jobs are independent (every direction's rows come from the same start
+    and base run, and the engine's forward is the same to the byte in any
+    process: G1), so k processes on the same card give the same files.
+
+    ``WOOF_AD_FD_PROCESSES`` sets k; otherwise k is the smallest of
+    ``FD_PROCESSES_MAX``, the cores this process may use and the free card
+    memory over ``FD_PROCESS_CARD_BYTES``, and never more than the jobs.
+    """
+    environ = os.environ if environ is None else environ
+    raw = str(environ.get(FD_PROCESSES_ENV, "")).strip()
+    if raw:
+        k = int(raw)
+        if k < 1:
+            raise ValueError(f"{FD_PROCESSES_ENV}={raw}: takes a whole number of processes, 1 or more")
+    else:
+        if cores is None:
+            cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+        if free_card_bytes is None:
+            try:
+                import cupy as cp
+                free_card_bytes = int(cp.cuda.runtime.memGetInfo()[0])
+            except Exception:  # noqa: BLE001 - no card answer: one process, as before
+                free_card_bytes = 0
+        k = min(FD_PROCESSES_MAX, int(cores), int(free_card_bytes) // FD_PROCESS_CARD_BYTES)
+    return max(1, min(int(k), int(jobs)))
+
+
+def _fd_shards(man: pathlib.Path, jobs: list, k: int) -> list:
+    """``man`` itself when one process runs the stage; else k manifests beside it (``*_part<i>.json``), the jobs
+    dealt in turn, each otherwise the same as ``man`` (case, steps, sizes, limiter_columns)."""
+    if k <= 1:
+        return [man]
+    whole = json.loads(man.read_text(encoding="utf-8"))
+    parts = []
+    for i in range(k):
+        part = man.with_name(f"{man.stem}_part{i}.json")
+        part.write_text(json.dumps({**whole, "jobs": jobs[i::k]}), encoding="utf-8")
+        parts.append(part)
+    return parts
+
+
+def _reference_many(python, manifests, log):
+    """``fdmany`` on each manifest, all at once, each in its own fresh process (as ``_reference`` runs one)."""
+    if len(manifests) == 1:
+        return [_reference(python, ["fdmany", str(manifests[0])], log)]
+    try:
+        import gc
+        gc.collect()
+        import cupy as cp
+        cp.get_default_memory_pool().free_all_blocks()
+        cp.get_default_pinned_memory_pool().free_all_blocks()
+    except ImportError:  # pragma: no cover
+        pass
+    script = pathlib.Path(__file__).with_name("reference.py")
+    env = reference_environment()
+    if os.path.abspath(python) != os.path.abspath(sys.executable):
+        env.pop("PYTHONPATH", None)
+    running = []
+    for man in manifests:
+        out, err = tempfile.TemporaryFile("w+"), tempfile.TemporaryFile("w+")
+        proc = subprocess.Popen([python, str(script), "fdmany", str(man)], stdout=out, stderr=err, text=True,
+                                env=env, cwd=tempfile.gettempdir())
+        running.append((man, proc, out, err))
+    failed = []
+    done = []
+    for man, proc, out, err in running:
+        code = proc.wait()
+        out.seek(0)
+        err.seek(0)
+        stdout, stderr = out.read(), err.read()
+        out.close()
+        err.close()
+        done.append(subprocess.CompletedProcess(proc.args, code, stdout, stderr))
+        if code != 0:
+            noise = ("Exception ignored", "cudaErrorContextIsDestroyed", "Event.__del__", "eventDestroy",
+                     "check_status", "stream.pyx", "runtime.pyx")
+            lines = [ln for ln in stderr.splitlines() if not any(n in ln for n in noise)]
+            failed.append(f"reference run failed (fdmany {man}, exit {code}):\n" + "\n".join(lines[-40:]))
+    if failed:
+        raise RuntimeError("\n".join(failed))
+    return done
 
 
 def _bytes_differing(a: dict, b: dict, fields=FIELDS) -> dict:
@@ -644,7 +759,7 @@ def _g3_clean(case, n, x0, start, cfg, dnames, sizes, work, py, log, grad_cache,
         man = work / f"fd_{stage}_{n}.json"
         man.write_text(json.dumps({"case": case, "steps": n, "sizes": [float(e) for e in stage_sizes],
                                    "jobs": jobs, "limiter_columns": limiter_columns}), encoding="utf-8")
-        _reference(py, ["fdmany", str(man)], log)
+        _reference_many(py, _fd_shards(man, jobs, fd_processes(len(jobs))), log)
         res = {}
         for d, j in zip(names, jobs):
             res[d] = (json.loads(pathlib.Path(j["out"]).read_text(encoding="utf-8")), dict(np.load(j["masks"])))
@@ -656,7 +771,7 @@ def _g3_clean(case, n, x0, start, cfg, dnames, sizes, work, py, log, grad_cache,
             lim_man = work / f"fd_{stage}_{n}_limiter.json"
             lim_man.write_text(json.dumps({"case": case, "steps": n, "sizes": [float(e) for e in stage_sizes],
                                            "jobs": lim_jobs, "limiter_columns": True}), encoding="utf-8")
-            _reference(sys.executable, ["fdmany", str(lim_man)], log)
+            _reference_many(sys.executable, _fd_shards(lim_man, lim_jobs, fd_processes(len(lim_jobs))), log)
             for d, j in zip(names, lim_jobs):
                 q = json.loads(pathlib.Path(j["out"]).read_text(encoding="utf-8"))
                 zl = np.load(j["masks"])

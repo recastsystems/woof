@@ -76,7 +76,10 @@ PARENT = textwrap.dedent('''
         request = SimpleNamespace(
             mesh="x1.163842", grid="grid.nc", static="static.nc", convection=convection, pbl_cadence="auto",
             time_integration_order=2, acoustic_substeps=4, radiation_seconds=1800.0, dt_seconds=300.0,
-            max_wind_m_s=None, dynamics_overrides=())
+            max_wind_m_s=None, dynamics_overrides=(),
+            # The door's request always names its column-physics row (ForecastRequest.physics_backend); the bind
+            # reads it to set the soil width before the mesh bind (forecast_door._bind).
+            physics_backend=physics.backend_row if how == "resolver" else "wsm6_column")
         argv = ["--init", "init.nc", "--init-source", "probe", "--hours", "1", "--history-every-minutes", "60",
                 "--output", "out", "--cache-root", "cache"]
         if how == "resolver":

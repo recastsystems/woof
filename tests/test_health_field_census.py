@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from woof.ingest.preparation_workers import cpu_budget, host_available_bytes
 from tools import health_field_census as census
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -144,31 +145,25 @@ CEILING_METADATA_BYTES_PER_DOMAIN = 61440
 #: full sweep read 3,785 s on a shared 24-core gate host at load about 19
 #: (2 Dec 2026), past its old one-hour bound. One worker reached 2.7 GB resident
 #: (the kernel's OOM record on a 30 GB gate host running 12 of them), so the pool
-#: is half the host's cores, at most 16, and at most one worker per 3 GB the host
-#: has available when the fixture starts; never fewer than 2.
+#: is half the cores this process may use, at most 16, and at most one worker per
+#: 3 GB it may use when the fixture starts; never fewer than 2. Both are read as
+#: the preparation workers read them: the CPU affinity and the smallest cgroup CPU
+#: quota, and the host's available memory under every cgroup memory limit. Read
+#: from the host's figures instead, a 4-CPU, 20 GB container on a 24-core host
+#: started 12 workers and its memory limit killed them (BrokenProcessPool, 4 Dec
+#: 2026); a hosted 4-CPU, 16 GB runner gets 2.
 CENSUS_WORKER_BYTES = 3 * 1024 ** 3
 
 
-def _available_bytes():
-    try:
-        with open("/proc/meminfo", encoding="ascii") as stream:
-            for line in stream:
-                if line.startswith("MemAvailable:"):
-                    return int(line.split()[1]) * 1024
-    except OSError:
-        pass
-    return None
-
-
 def census_workers(cores=None, available=None):
-    cores = os.cpu_count() if cores is None else cores
+    cores = cpu_budget()["available_cpus"] if cores is None else cores
     by_cores = min(16, max(2, (cores or 8) // 2))
     if available is None:
         return by_cores
     return max(2, min(by_cores, available // CENSUS_WORKER_BYTES))
 
 
-CENSUS_WORKERS = census_workers(available=_available_bytes())
+CENSUS_WORKERS = census_workers(available=host_available_bytes())
 #: The bound on a full sweep run inside the test session (opt-in, see below).
 #: The tests that wait on the fixture allow 100 s more. A machine sized for the
 #: sweep sets its own bound with WOOF_HEALTH_CENSUS_BOUND_S.

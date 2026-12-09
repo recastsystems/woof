@@ -529,6 +529,21 @@ BUNDLED_ARTIFACTS: tuple[BundledArtifact, ...] = (
         "rw_ice_verify", "executable", bridges.RUSTWX_CRATE_RELATIVE,
         "WOOF_ICE_VERIFY", "freezing-rain and ice observation binding",
         on_demand=True),
+    # The NCEP suite doors (experimental, opt-in; 3.0.10): woof.ncep_suite.hiresw drives the first two,
+    # rw_href writes the HREF v3-style and SREF grid 212 products. Not in the platform wheel; staged on first use.
+    BundledArtifact(
+        "rw_rrfs_upp", "executable", bridges.RUSTWX_CRATE_RELATIVE,
+        "WOOF_RW_RRFS_UPP",
+        "NOAA field-set GRIB2 (RRFS v2 prslev/natlev, NAM awphys and hiresf, HiresW extras)",
+        on_demand=True),
+    BundledArtifact(
+        "rw_ncep_products", "executable", bridges.RUSTWX_CRATE_RELATIVE,
+        "WOOF_RW_NCEP_PRODUCTS", "NOAA-shaped HiresW ARW product files (python -m woof.ncep_suite.hiresw)",
+        on_demand=True),
+    BundledArtifact(
+        "rw_href", "executable", bridges.RUSTWX_CRATE_RELATIVE,
+        "GPUWM_RW_HREF", "HREF v3-style and SREF grid 212 ensemble products",
+        on_demand=True),
     BundledArtifact(
         "rw_hail", "executable", bridges.RUSTWX_CRATE_RELATIVE,
         "WOOF_RW_HAIL", "MRMS MESH and SPC hail size verification",
@@ -1568,6 +1583,12 @@ NATIVE_BUILD_INPUTS: dict[str, tuple[str, ...]] = {
                      # intermediate writer.
                      "woof/authorities/rw-wps-hrrr-prs-grib2.mapping.json",
                      "woof/authorities/rw-wps-hrrr-native-grib2.mapping.json",
+                     # ...and the REFS/RRFS mappings mapped-engine embeds
+                     # (grib.rs include_str!, e292c7466f).
+                     "woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
                      "tools/grib1_bridge/src/wps_intermediate.rs",
                      "tools/preparation_resources.rs",
                      # static-fields' SFIRE debug controls include the
@@ -1582,10 +1603,11 @@ NATIVE_BUILD_INPUTS: dict[str, tuple[str, ...]] = {
                      # include_str! (golden/hex-rrfs, 2.9.0).
                      "woof/data/ruc/oracle/soil_ingest.csv",
                      "woof/data/thompson/oracle-aero/aero-init-profile-column.csv",
-                     # rw-wrfbatch's build.rs embeds the engine version it
-                     # reads from the root pyproject.toml (0c1fc01f9), so a
-                     # version bump must rebuild every crate that reaches it.
-                     "pyproject.toml",
+                     # rw-wrfbatch resolves GPUWM_ENGINE_VERSION from the
+                     # runtime environment (set by woof.rustwx.renderer_env),
+                     # never by reading pyproject.toml at compile time, so a
+                     # version-only bump (e.g. 3.0.13 -> 3.0.14) reuses all
+                     # 72 binaries in the rustwx closure cleanly.
                      # 2.9.4 capabilities campaign include_str! tables:
                      # development branch's hub-height products, observations,
                      # TKE sources and turbine power curves (rw-wrfbatch,
@@ -1618,6 +1640,10 @@ NATIVE_BUILD_INPUTS: dict[str, tuple[str, ...]] = {
                      # HRRR mappings (2ed5afdc7's HRRRv1 corner test).
                      "woof/authorities/rw-wps-hrrr-prs-grib2.mapping.json",
                      "woof/authorities/rw-wps-hrrr-native-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json",
+                     "woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
                      "woof/data/ruc/oracle/soil_ingest.csv",
                      "woof/data/thompson/oracle-aero/aero-init-profile-column.csv",
                      "woof/data/hubwind_observations.json",
@@ -1626,8 +1652,7 @@ NATIVE_BUILD_INPUTS: dict[str, tuple[str, ...]] = {
                      "woof/data/turbine_power_curves.json",
                      "woof/authorities/rw-wps-archive-layouts.v1.json",
                      "woof/authorities/sfire-albers-crs.v1.json",
-                     "woof/authorities/sfire-input-fields.v1.json",
-                     "pyproject.toml"),
+                     "woof/authorities/sfire-input-fields.v1.json"),
     "tools/region_global_dealias": ("tools/region_global_dealias",),
     "tools/zarr_bridge": (
         "tools/zarr_bridge", "tools/rustwx/vendor/crates-io",
@@ -1641,6 +1666,10 @@ NATIVE_BUILD_INPUTS: dict[str, tuple[str, ...]] = {
         "tools/region_global_dealias",
         "woof/authorities/rw-wps-hrrr-prs-grib2.mapping.json",
         "woof/authorities/rw-wps-hrrr-native-grib2.mapping.json",
+        "woof/authorities/rw-wps-rrfs-ens-member-companion-ak-grib2.mapping.json",
+        "woof/authorities/rw-wps-rrfs-ens-member-companion-hi-grib2.mapping.json",
+        "woof/authorities/rw-wps-rrfs-ens-member-companion-pr-grib2.mapping.json",
+        "woof/authorities/rw-wps-rrfs-prslev-2dfld-pr-grib2.mapping.json",
         "woof/data/ruc/oracle/soil_ingest.csv",
         "woof/data/thompson/oracle-aero/aero-init-profile-column.csv",
         "woof/data/hubwind_observations.json",
@@ -1649,8 +1678,7 @@ NATIVE_BUILD_INPUTS: dict[str, tuple[str, ...]] = {
         "woof/data/turbine_power_curves.json",
         "woof/authorities/rw-wps-archive-layouts.v1.json",
         "woof/authorities/sfire-albers-crs.v1.json",
-        "woof/authorities/sfire-input-fields.v1.json",
-        "pyproject.toml"),
+        "woof/authorities/sfire-input-fields.v1.json"),
 }
 
 # The forcing and gauge tools reach the shared reader, and optional forcing
@@ -2109,15 +2137,19 @@ def download_bundle(url: str, dest: Path, *, expected_bytes: int,
         progress(f"woof fetch-bridges: resuming at {offset:,} B of "
                  f"{expected_bytes:,} B")
     request = Request(url, headers=headers)
+    received = [0]
+    declared = None
     try:
         with urlopen_fn(request) as response:
             status = getattr(response, "status", None)
+            declared = _declared_length(response)
             mode = "ab" if (offset and status == 206) else "wb"
             if offset and status != 206:
                 progress("woof fetch-bridges: the server ignored the "
                          "resume range; restarting the download")
             fetch_guard.receive(response, dest, mode,
-                                block_bytes=_BLOCK_BYTES)
+                                block_bytes=_BLOCK_BYTES,
+                                on_bytes=lambda count: received.__setitem__(0, count))
     except fetch_guard.LocalWriteFailed as failure:
         # Before the network handlers: a file this computer would not
         # write used to read "download failed ...; a re-run resumes".
@@ -2133,10 +2165,30 @@ def download_bundle(url: str, dest: Path, *, expected_bytes: int,
     size = dest.stat().st_size
     if size != expected_bytes:
         dest.unlink(missing_ok=True)
+        if declared is not None and received[0] == declared:
+            # The server sent the whole object it holds: a complete file of
+            # another size (another release's asset under this name, or a
+            # mirror ahead of or behind this release), which a re-run fetches
+            # again.  Calling it incomplete sent users to re-run for nothing.
+            raise BridgeAssetError(
+                f"{url} holds a complete file of {size:,} B, not the "
+                f"pinned {expected_bytes:,} B: another build of this file, "
+                "not an incomplete download; it was removed, and a re-run "
+                "fetches the same file again")
         raise BridgeAssetError(
             f"downloaded {size:,} B from {url}, expected "
             f"{expected_bytes:,} B; the incomplete file was removed -- "
             "re-run to fetch it again")
+
+
+def _declared_length(response) -> int | None:
+    """The response's ``Content-Length``, or ``None`` when it declares none."""
+    headers = getattr(response, "headers", None)
+    value = None if headers is None else headers.get("Content-Length")
+    try:
+        return None if value is None else int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 # ---------------------------------------------------------------------------

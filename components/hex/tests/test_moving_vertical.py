@@ -332,6 +332,22 @@ def test_256_layer_source_conserves_columns(target_layers, absolute_height):
                                np.einsum('lc,l->c',water,weights.source_dzw),rtol=5e-8)
 
 
+@pytest.mark.parametrize('absolute_height', [False, True])
+def test_256_layer_interface_values_use_the_top_interface(absolute_height):
+    """A sample in source layer 255 interpolates toward interface 256, not interface 0.
+
+    THE BREAKAGE THIS PREVENTS: ``sample_layer`` is uint8, so on the CPU path ``k + 1`` wrapped 255 -> 0 and a
+    256-layer column's top samples carried the surface interface value (here 0 m instead of about 26,500 m).
+    """
+    n = 12
+    z = np.linspace(0, 26500, 257)[:, None]*np.ones((1, n))
+    weights = mapper(z, z, source_dzw=np.diff(z[:, 0]), target_dzw=np.diff(z[:, 0]),
+                     endpoint_alignment=not absolute_height, backend='cpu')
+    assert weights.sample_layer.dtype == np.uint8 and int(weights.sample_layer.max()) == 255
+    out = weights.interface_intensive(z)
+    np.testing.assert_allclose(out, z, rtol=0, atol=1e-6)
+
+
 def test_257_layer_source_is_refused():
     z=np.linspace(0,26500,258)[:,None]
     with pytest.raises(ValueError,match='more than 256 source layers'):

@@ -781,8 +781,14 @@ class FrameworkInitializationRRFS(FrameworkInitialization):
                  for row, path in zip(cls.TEMPO_LOOKUP_FILES, paths)
                  if row[0] in recorded and digests.get(row[0]) != recorded[row[0]]]
         if wrong:
-            raise ValueError('strict numerics refuses the TEMPO lookup tables: ' + '; '.join(wrong)
-                             + ' (name the directory holding the strict tables with --native-physics-tables)')
+            # The remedy names what the check accepts. THE BREAKAGE THIS PREVENTS (8 Dec
+            # 2026): the sentence said to name the strict tables' directory with --native-physics-tables, but tables
+            # other than the pinned fork files pass only when a resources packet records them, so following it
+            # refused again.
+            remedy = (' (--native-physics-tables DIR must hold the files the strict packet records)' if packet
+                      else f' (--native-physics-tables DIR must hold the pinned {pin_set} fork files; other tables pass '
+                           'only with --physics-resources PACKET whose mp_tempo.lookup_sha256 records them)')
+            raise ValueError('strict numerics refuses the TEMPO lookup tables: ' + '; '.join(wrong) + remedy)
         return digests
 
     def read_tempo_lookup_files(self):

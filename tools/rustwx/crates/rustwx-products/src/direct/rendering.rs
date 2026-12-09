@@ -173,6 +173,22 @@ pub(super) fn build_render_request(
         // this frame, and one hemisphere's sign convention for every view
         // (the whole globe's, as its own view draws it).
         let fixed = crate::plot_design::styles_fixed_for_the_run();
+        let grid_km = crate::plot_design::grid_longer_side_km(
+            &filled.grid.lat_deg,
+            &filled.grid.lon_deg,
+            filled.grid.shape.nx,
+            filled.grid.shape.ny,
+        );
+        // One scale per product and grid for the whole run
+        // (plot_design::ScaleHold): the first frame drawn sets it.
+        let hold_key = crate::plot_design::hold_key(
+            recipe.slug,
+            &filled.grid.lat_deg,
+            &filled.grid.lon_deg,
+            filled.grid.shape.nx,
+            filled.grid.shape.ny,
+            grid_km,
+        );
         MapRenderRequest::new(
             filled_field.clone().into(),
             scale_for_filled_selector_on_fitted(
@@ -180,13 +196,9 @@ pub(super) fn build_render_request(
                 filled.selector,
                 &filled_field.values,
                 if fixed { Hemisphere::Northern } else { Hemisphere::for_bounds(bounds) },
-                crate::plot_design::grid_longer_side_km(
-                    &filled.grid.lat_deg,
-                    &filled.grid.lon_deg,
-                    filled.grid.shape.nx,
-                    filled.grid.shape.ny,
-                ),
+                grid_km,
                 !fixed,
+                Some((crate::plot_design::ScaleHold::for_the_run(), hold_key.as_str())),
             ),
         )
     };
@@ -230,6 +242,7 @@ pub(super) fn build_render_request(
     });
     request.projected_lines = projected.lines;
     request.projected_polygons = projected.polygons;
+    request.projected_place_labels.extend(projected.labels);
     request.inverse_raster_projection = projected.inverse_raster_projection;
     let contour_prepare_start = Instant::now();
     if overlay_only {
@@ -769,7 +782,7 @@ pub(super) fn scale_for_filled_selector_on(
 ) -> ColorScale {
     scale_for_filled_selector_on_fitted(
         recipe, filled_selector, values, hemisphere, grid_km,
-        !crate::plot_design::styles_fixed_for_the_run())
+        !crate::plot_design::styles_fixed_for_the_run(), None)
 }
 
 /// The fill scale of a request; `fit_to_frame` false (the globe's tiles,
@@ -784,11 +797,20 @@ pub(super) fn scale_for_filled_selector_fitted(
     hemisphere: Hemisphere,
     fit_to_frame: bool,
 ) -> ColorScale {
-    scale_for_filled_selector_on_fitted(recipe, filled_selector, values, hemisphere, None, fit_to_frame)
+    scale_for_filled_selector_on_fitted(recipe, filled_selector, values, hemisphere, None, fit_to_frame, None)
 }
 
 /// The fill scale on a grid whose longer side is `grid_km`, fitted to the
 /// frame only when `fit_to_frame` (both rules above in one place).
+///
+/// `hold`: the run's held scales and this product's key on this grid
+/// (plot_design::hold_key).  With it a fitted scale is chosen once, by the
+/// first frame drawn, and held for every later frame of the run
+/// (plot_design::held_fill_scale, held_surface_wind_scale); without it the
+/// scale is fitted to this frame alone.  A product the user gave a scale
+/// (`--scale product=...`) is not fitted here: `standard` keeps the ladder
+/// as it is, and a range is applied where every door saves
+/// (plot_design::apply_user_scale).
 pub(super) fn scale_for_filled_selector_on_fitted(
     recipe: &PlotRecipe,
     filled_selector: FieldSelector,
@@ -796,6 +818,7 @@ pub(super) fn scale_for_filled_selector_on_fitted(
     hemisphere: Hemisphere,
     grid_km: Option<f64>,
     fit_to_frame: bool,
+    hold: Option<(&crate::plot_design::ScaleHold, &str)>,
 ) -> ColorScale {
     if selector_is_spread_product(filled_selector) {
         return ensemble_spread_scale(values);
@@ -803,6 +826,9 @@ pub(super) fn scale_for_filled_selector_on_fitted(
     let scale = scale_for_recipe_in(recipe, filled_selector, hemisphere);
     // A smooth-fill row's ladder is fixed for every frame and view (plot_design::SMOOTH_FILL_ROWS).
     if crate::plot_design::smooth_fill_row(recipe.slug).is_some() {
+        return scale;
+    }
+    if crate::plot_design::user_scale_for(recipe.slug).is_some() {
         return scale;
     }
     if !fit_to_frame {
@@ -822,8 +848,7 @@ pub(super) fn scale_for_filled_selector_on_fitted(
     // knots, while retaining pressure as the selector for contour overlays.
     if recipe.slug == "mslp_10m_winds" || recipe.slug == "gefs_avg_mslp_10m_winds" {
         return match scale {
-            ColorScale::Discrete(discrete) => ColorScale::Discrete(
-                crate::plot_design::fit_surface_wind_scale(discrete, values)),
+            ColorScale::Discrete(discrete) => ColorScale::Discrete(surface_wind(discrete, values, hold)),
             other => other,
         };
     }
@@ -832,21 +857,35 @@ pub(super) fn scale_for_filled_selector_on_fitted(
     // colour); unchanged where the field already fits.
     match (&recipe.style, filled_selector.field, filled_selector.vertical, scale) {
         (_, CanonicalField::WindSpeed, VerticalSelector::HeightAboveGroundMeters(10),
-         ColorScale::Discrete(discrete)) => ColorScale::Discrete(
-            crate::plot_design::fit_surface_wind_scale(discrete, values)),
+         ColorScale::Discrete(discrete)) => ColorScale::Discrete(surface_wind(discrete, values, hold)),
         // A temperature fill's fixed ladder is fitted to its field by the
         // fitted-scale table (data/fitted-scales.json): isobaric levels move
         // onto a field outside the ladder; 2 m temperature on a small grid
         // gets a narrow ladder cut for it at every frame, and on a larger grid
         // a narrow field's ladder widens smoothly to the fixed one.
         (RenderStyle::WeatherTemperature, _, _, ColorScale::Discrete(discrete)) => {
-            match crate::plot_design::fitted_scale_row(filled_selector) {
-                Some(row) => ColorScale::Discrete(
+            match (crate::plot_design::fitted_scale_row(filled_selector), hold) {
+                (Some(row), Some((hold, key))) => ColorScale::Discrete(crate::plot_design::held_fill_scale(
+                    hold, key, recipe.slug, discrete, values, row, grid_km)),
+                (Some(row), None) => ColorScale::Discrete(
                     crate::plot_design::fit_scale_to_field_on(discrete, values, row, grid_km)),
-                None => ColorScale::Discrete(discrete),
+                (None, _) => ColorScale::Discrete(discrete),
             }
         }
         (_, _, _, scale) => scale,
+    }
+}
+
+/// The surface wind's scale: held for the run when a hold is given, else
+/// fitted to this frame (plot_design::held_surface_wind_scale).
+fn surface_wind(
+    discrete: rustwx_render::DiscreteColorScale,
+    values: &[f32],
+    hold: Option<(&crate::plot_design::ScaleHold, &str)>,
+) -> rustwx_render::DiscreteColorScale {
+    match hold {
+        Some((hold, key)) => crate::plot_design::held_surface_wind_scale(hold, key, discrete, values),
+        None => crate::plot_design::fit_surface_wind_scale(discrete, values),
     }
 }
 

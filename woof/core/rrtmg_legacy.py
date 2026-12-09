@@ -124,8 +124,10 @@ from __future__ import annotations
 
 from woof.config import P3_MP_PHYSICS
 from woof.core.device_cache import cuda_cache
+from woof.wrf_exact import ENABLED as WRF_EXACT
 from woof.core.mp_column_schemes import SIX_MASS_TABLE_SCHEMES
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from pathlib import Path
@@ -200,6 +202,12 @@ _ADMITTED_AER_OPT = (0, 1, 2, 3)
 # wrf_461 run takes solar_geometry_device below (WOOF's own float32 trig,
 # kernels/rrtmg_legacy_solar.cu), which matches WRF bit for bit.
 # ---------------------------------------------------------------------------
+
+def _driver_rthraten_total(cfg, longwave, shortwave):
+    """RTHRATEN as the driver forms it, LW plus the wrapper's own SW, or
+    None where the caller re-forms it (default dry theta)."""
+    return longwave + shortwave if cfg.use_theta_m or WRF_EXACT else None
+
 
 def radconst(julian):
     """(declin, solcon) from WRF ``radconst`` at the FP32 julian."""
@@ -1801,6 +1809,31 @@ class RRTMGLegacyRadiation:
             return a.get()
         return np.asarray(a)
 
+    @contextmanager
+    def computing_columns(self, columns):
+        """Compute only ``columns`` (sorted flat indices into this call's
+        ny * nx grid) in the calls made inside this block.
+
+        The result keeps the grid's shapes.  The other columns hold the
+        filler a skipped column gets (zero tendencies and fluxes, the
+        driver's own boundary-flux and GLW words), and the caller fills them
+        before anything reads them: a split run's ranks exchange them from
+        the neighbours that own them (woof.core.radiation_columns).  Every
+        stage is per column (the class docstring and :data:`ADAPTER_SPAN_COLUMNS`),
+        so a computed column is the word the whole-grid call writes there.
+        """
+        previous = self.__dict__.get("_columns")
+        selected = np.ascontiguousarray(np.asarray(columns, dtype=np.int64))
+        if selected.ndim != 1 or (selected.size and (
+                np.any(np.diff(selected) <= 0) or selected[0] < 0)):
+            raise ValueError("radiation columns must be sorted, unique, "
+                             "non-negative flat indices")
+        self.__dict__["_columns"] = selected
+        try:
+            yield
+        finally:
+            self.__dict__["_columns"] = previous
+
     @classmethod
     def _vertical_weight_device(cls, value):
         """Keep canonical float32 weights on the device without conversion."""
@@ -2122,6 +2155,15 @@ class RRTMGLegacyRadiation:
         pressure = atmosphere["pressure"]
         nz, ny, nx = pressure.shape
         ncol = ny * nx
+        # computing_columns: the columns this call computes (None: all).
+        columns = self.__dict__.get("_columns")
+        inside = columns_d = None
+        if columns is not None:
+            if columns.size and int(columns[-1]) >= ncol:
+                raise ValueError("radiation columns exceed this call's grid")
+            inside = np.zeros(ncol, dtype=bool)
+            inside[columns] = True
+            columns_d = cp.asarray(columns)
         from woof.core.chem_radiation import prepare
         chem_aerosols = prepare(state, cfg)
         if self.latitude_deg.shape != (ny, nx):
@@ -2282,6 +2324,14 @@ class RRTMGLegacyRadiation:
         lon_flat = self.longitude_deg.reshape(-1)
         graph_time = (self._graph_times[float(state.elapsed_seconds)]
             if cp.cuda.get_current_stream().is_capturing() else None)
+        if graph_time is not None and columns is not None:
+            # BREAKAGE PREVENTED: under capture the day and night column
+            # lists come from graph_time (every column) while the loop bound
+            # is the subset's day count, so the shortwave would compute the
+            # wrong columns and leave owned ones at zero.
+            raise ValueError(
+                "a radiation column subset (computing_columns) cannot be "
+                "captured; the caller must make the whole-grid call")
         lat_d = self._graph_lat if graph_time is not None else cp.asarray(lat_flat)
         fnm_d = self._vertical_weight_device(state.fnm)
         fnp_d = self._vertical_weight_device(state.fnp)
@@ -2676,7 +2726,11 @@ class RRTMGLegacyRadiation:
         day_seconds = F(86400.0)
 
         # ---- LW: all columns, adapter chunk == engine chunk -----------
-        wide = self._wide_chunk(ncol, nz, p_top, int(np.count_nonzero(coszen > F(0.0))))
+        # Chunk width is workspace shape only (_wide_chunk), sized here to
+        # the columns this call computes.
+        lw_columns = ncol if columns is None else int(columns.size)
+        wide = self._wide_chunk(lw_columns, nz, p_top, int(np.count_nonzero(
+            (coszen > F(0.0)) if inside is None else ((coszen > F(0.0)) & inside))))
         chunk_lw = wide or _lw.LW_BATCH_COLUMN_CHUNK
         # Result grids live on the device for the whole call. Night SW
         # columns retain the driver's positive zero initialization.
@@ -2720,15 +2774,29 @@ class RRTMGLegacyRadiation:
         # covers only daylight ones, so it builds the cloud inputs for all
         # columns once more (cost only: chunk_inputs is per column and
         # touches nothing outside its own gathered blocks).
-        cldfra_cols = cp.empty((ncol, nz), dtype=cp.float32)
-        span_lw = adapter_span(chunk_lw, ncol)
-        for c0 in range(0, 0 if self.longwave else ncol, span_lw):
-            c1 = min(c0 + span_lw, ncol)
-            kw = chunk_inputs(slice(c0, c1))
-            cldfra_cols[c0:c1] = kw["cldfra3d"]
+        # Under computing_columns the skipped columns hold zero, not
+        # allocation words, until the caller fills them.
+        cldfra_cols = (cp.empty((ncol, nz), dtype=cp.float32) if columns is None
+                       else cp.zeros((ncol, nz), dtype=cp.float32))
+        span_lw = adapter_span(chunk_lw, lw_columns)
+        for c0 in range(0, 0 if self.longwave else lw_columns, span_lw):
+            c1 = min(c0 + span_lw, lw_columns)
+            part = slice(c0, c1) if columns_d is None else columns_d[c0:c1]
+            kw = chunk_inputs(part)
+            cldfra_cols[part] = kw["cldfra3d"]
             del kw
-        for c0 in range(0, ncol if self.longwave else 0, span_lw):
-            c1 = min(c0 + span_lw, ncol)
+        # The longwave output kernel maps a contiguous run of columns; under
+        # computing_columns it writes compact grids over the computed
+        # columns (Exner gathered to match), scattered after the loop.
+        if columns_d is None:
+            lw_pi3d, lw_rth, lw_glw, lw_olr = g_pi3d, rthratenlw, glw, olr
+        else:
+            lw_pi3d = cp.ascontiguousarray(g_pi3d[:, columns_d])
+            lw_rth = cp.zeros((nz, lw_columns), dtype=cp.float32)
+            lw_glw = cp.zeros(lw_columns, dtype=cp.float32)
+            lw_olr = cp.zeros(lw_columns, dtype=cp.float32)
+        for c0 in range(0, lw_columns if self.longwave else 0, span_lw):
+            c1 = min(c0 + span_lw, lw_columns)
             # ``sel`` is the span's column selector, and the ONE site
             # woof/ensemble/batch_physics_init.py's member adapter rewrites
             # (to the member-interleaved device indices of logical columns
@@ -2736,8 +2804,10 @@ class RRTMGLegacyRadiation:
             # and the windows below pass logical offsets c0 + w0 to the
             # output kernel, which the adapter's kernel source interleaves.
             sel = slice(c0, c1)
+            if columns_d is not None:
+                sel = columns_d[c0:c1]
             kw = chunk_inputs(sel)
-            cldfra_cols[c0:c1] = kw["cldfra3d"]
+            cldfra_cols[slice(c0, c1) if columns_d is None else sel] = kw["cldfra3d"]
             # The wrapper glue on the device: rrtmg_legacy_device holds
             # lwrad_prep_batch's statements bitwise
             # (tests/test_rrtmg_legacy_prep_device.py).  The McICA slabs
@@ -2790,9 +2860,9 @@ class RRTMGLegacyRadiation:
                 _adapter_kernel("rla_lw_out_grid")(
                     *blk(nc * nz),
                     (np.int32(nc), np.int32(nz), np.int32(nl), res["hr"],
-                     res["uflx"], res["dflx"], g_pi3d, day_seconds,
-                     np.int64(ncol), np.int64(c0 + w0), rthratenlw, glw,
-                     olr))
+                     res["uflx"], res["dflx"], lw_pi3d, day_seconds,
+                     np.int64(lw_columns), np.int64(c0 + w0), lw_rth, lw_glw,
+                     lw_olr))
                 for suffix, key, level in (
                         ("upt","uflx",-1),("uptc","uflxc",-1),
                         ("dnt","dflx",-1),("dntc","dflxc",-1),
@@ -2802,10 +2872,17 @@ class RRTMGLegacyRadiation:
                 del res
                 _transient.close_window(engine_window)
             del pl, window
+        if columns_d is not None:
+            rthratenlw[:, columns_d] = lw_rth
+            glw[columns_d] = lw_glw
+            olr[columns_d] = lw_olr
+            del lw_pi3d, lw_rth, lw_glw, lw_olr
 
         # ---- SW: driver-level zeroing (dossier section 3) + day gather
-        day_idx = np.nonzero(coszen > F(0.0))[0]
-        night_idx = np.nonzero(coszen <= F(0.0))[0]
+        day_idx = np.nonzero((coszen > F(0.0)) if inside is None
+                             else ((coszen > F(0.0)) & inside))[0]
+        night_idx = np.nonzero((coszen <= F(0.0)) if inside is None
+                               else ((coszen <= F(0.0)) & inside))[0]
         if self.shortwave and night_idx.size:
             # Wrapper-level night contract: COSZR + the SW_NIGHT_ZEROED
             # list.  None of these reach RadiationResult, but the write
@@ -2821,8 +2898,8 @@ class RRTMGLegacyRadiation:
                     or (_cuda_sw(self._sw_tables).batch_column_chunk(nz + 1)
                         if self.shortwave else _sw.SW_BATCH_COLUMN_CHUNK))
         stock_aer3 = self.aer_opt == 3 and cfg.rrtmg_aer3_source == "wrf_461"
-        aerosol_aod = cp.zeros((nz,ncol),cp.float32) if stock_aer3 else (cp.empty((nz,ncol),cp.float32) if self.aer_opt==2 else None)
-        aerosol_diag = cp.empty((ncol,4),cp.float32) if self.aer_opt==2 or stock_aer3 else None
+        aerosol_aod = cp.zeros((nz,ncol),cp.float32) if stock_aer3 or (columns is not None and self.aer_opt==2) else (cp.empty((nz,ncol),cp.float32) if self.aer_opt==2 else None)
+        aerosol_diag = (cp.empty((ncol,4),cp.float32) if columns is None else cp.zeros((ncol,4),cp.float32)) if self.aer_opt==2 or stock_aer3 else None
         user_inputs = _aer2.auxiliary_inputs(cfg,self.start_time,state.elapsed_seconds,(ny,nx)) if self.aer_opt==2 else {}
         def user_optics(kw,sel):
             if self.aer_opt != 2:
@@ -3014,9 +3091,13 @@ class RRTMGLegacyRadiation:
 
         # Preserve native RTHRATEN before the diagnostic subtraction. The
         # rounded LW + SW residual need not recover this same total.
-        # Dry theta keeps the established output and numerical contract.
-        rthraten_total = (rthratenlw + rthratensw
-                          if cfg.use_theta_m else None)
+        # Dry theta keeps the established output and numerical contract;
+        # strict mode keeps WRF's total there too.  The driver's RTHRATEN
+        # is LW plus the wrapper's SW (module_radiation_driver.F:2690-2696)
+        # and only the published RTHRATENSW is the residual; re-adding the
+        # residual to LW lost a word where the subtraction rounded
+        # (0x38000000 against 0x37ffffff at 19:36 on the 3 km case).
+        rthraten_total = _driver_rthraten_total(cfg, rthratenlw, rthratensw)
         # WRF v4.6.1 module_radiation_driver.F:2870 recovers SW from the
         # rounded total after the SW routine adds its heating to LW.
         # This diagnostic round trip is also part of the wrapper contract.

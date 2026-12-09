@@ -108,8 +108,7 @@ def read_json(path: Path) -> dict[str, Any]:
 
 def write_json(path: Path, value: dict[str, Any]) -> None:
     encoded = json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n"
-    if len(encoded.encode()) >= 10 * 1024 * 1024:
-        raise VerificationRefusal("receipt exceeds the 10 MB delivery limit; split the deck")
+    # 0.7.3: no size limit (a 10 MB "delivery limit" with no source threw away a finished deck's result).
     path.parent.mkdir(parents=True, exist_ok=True)
     staging = path.with_name(path.name + ".writing")
     staging.write_text(encoded, encoding="utf-8")
@@ -1097,8 +1096,6 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
     for name in ('native-physics-receipt.json', 'physics-alarm-trace.json'):
         source = out / name
         if source.is_file():
-            if source.stat().st_size > 10_000_000:
-                raise VerificationRefusal('driver evidence sidecar exceeds delivery limit')
             target = args.receipt.parent / 'driver-sidecars' / args.receipt.stem / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, target)

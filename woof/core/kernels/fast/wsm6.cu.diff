@@ -1,0 +1,438 @@
+--- a/wsm6.cu
++++ b/wsm6.cu
+@@ -43,10 +43,13 @@
+ // sedimentation writes.
+ //
+ // One CUDA thread owns a complete vertical column.  gpuwm stores arrays as
+ // (k,j,i), x fastest.
+ 
++#ifdef WSM6_FAST_F32
++#define __fdiv_rn(a, b) ((a) / (b))
++#endif
+ #ifndef WSM6_KMAX
+ #define WSM6_KMAX 64
+ #endif
+ 
+ // COLUMN WORKSPACE (memory census 2026-10-14, item 12).  The column arrays
+@@ -154,11 +157,15 @@
+                                            float e) {
+     return ((d * a) * a) / (((st_xka(c, d) * W_RV) * c) * c)
+          + 1.0f / (e * st_diffus(c, b));
+ }
+ __device__ __forceinline__ float st_venfac(float a, float b, float c) {
++    #if defined(WSM6_FAST_F32) || defined(gfk_exp)
++    return (cbrtf(st_viscos(b, c) / st_diffus(b, a))
++#else
+     return (gfk_exp(gfk_log(st_viscos(b, c) / st_diffus(b, a)) * 0.3333333f)
++#endif
+             / sqrtf(st_viscos(b, c))) * sqrtf(sqrtf(W_DEN0 / c));
+ }
+ __device__ __forceinline__ float st_conden(float a, float b, float c, float d,
+                                            float e) {
+     return (wmax(b, W_QMIN) - c)
+@@ -180,14 +187,21 @@
+ }
+ __device__ __forceinline__ float wsm6_qsat(const Wsm6Fpvs &f, float t, float p,
+                                            bool ice) {
+     const float tr = f.ttp / t;
+     float q;
++#ifdef WSM6_FAST_F32
++    if (ice && t < f.ttp)
++        q = W_PSAT * __expf(fmaf(__logf(tr), f.xai, f.xbi * (1.0f - tr)));
++    else
++        q = W_PSAT * __expf(fmaf(__logf(tr), f.xa, f.xb * (1.0f - tr)));
++#else
+     if (ice && t < f.ttp)
+         q = (W_PSAT * gfk_exp(gfk_log(tr) * f.xai)) * gfk_exp(f.xbi * (1.0f - tr));
+     else
+         q = (W_PSAT * gfk_exp(gfk_log(tr) * f.xa)) * gfk_exp(f.xb * (1.0f - tr));
++#endif
+     q = wmin(q, 0.99f * p);
+     q = (__fdiv_rn(287.0f, W_RV) * q) / (p - q);     // ep2 = r_d/r_v
+     return wmax(q, W_QMIN);
+ }
+ 
+@@ -686,11 +700,15 @@
+             // :866-902 warm rain.
+             {
+                 const float supsat = wmax(qk, W_QMIN) - qsat1;
+                 const float satdt = supsat / dtcld;
+                 if (qck > c[C_QC0]) {
++                    #if defined(WSM6_FAST_F32) || defined(gfk_exp)
++                    praut = c[C_QCK1] * (qck * qck * cbrtf(qck));
++#else
+                     praut = c[C_QCK1] * gfk_pow(qck, __fdiv_rn(7.0f, 3.0f));
++#endif
+                     praut = wmin(praut, qck / dtcld);
+                 }
+                 if (qrk > W_QCRMIN && qck > W_QMIN) {
+                     pracw = wmin((((c[C_PACRR] * sr_.r3) * sr_.rb) * qck) * denfac,
+                                  qck / dtcld);
+@@ -1077,11 +1095,15 @@
+         temp = sqrtf(sqrtf((temp * temp) * temp));
+         const float ni = wmin(wmax(5.38e7f * temp, 1.0e3f), 1.0e6f);
+         const float rni = wmax(1.0e-6f, ni * rho);
+         const float rqs = wmax(1.0e-12f, qsl[k] * rho);
+         if (rqc > 1.0e-12f) {
++            #if defined(WSM6_FAST_F32) || defined(gfk_exp)
++            const float lamdac = cbrtf((c[C_PIDNC] * 3.0e8f) / rqc);
++#else
+             const float lamdac = gfk_pow((c[C_PIDNC] * 3.0e8f) / rqc, __fdiv_rn(1.0f, 3.0f));
++#endif
+             re_qc = wmax(2.51e-6f, wmin(1.5f * (1.0f / lamdac), 50.0e-6f));
+         }
+         if (rqi > 1.0e-12f && rni > 1.0e-6f) {
+             const float diai = 11.9f * sqrtf(rqi / ni);
+             re_qi = wmax(10.01e-6f, wmin((0.75f * 0.163f) * diai, 125.0e-6f));
+@@ -1121,10 +1143,36 @@
+                      rainnc, rainncv, snownc, snowncv, graupelnc, graupelncv,
+                      sr, effc, effi, effs, coef, delt, nz, stride, col,
+                      wsb, (int)blockDim.x);
+ }
+ 
++#ifdef WSM6_FAST_F32
++#ifndef WSM6_MIN_BLOCKS
++#define WSM6_MIN_BLOCKS 5
++#endif
++extern "C" __global__ __launch_bounds__(128, WSM6_MIN_BLOCKS)
++void wsm6_column_fast_dtptr(
++    float *theta, float *qv, float *qc, float *qi, float *qr,
++    float *qs, float *qg, const float *den, const float *p,
++    const float *pii, const float *dz, float *rainnc, float *rainncv,
++    float *snownc, float *snowncv, float *graupelnc, float *graupelncv,
++    float *sr, float *effc, float *effi, float *effs,
++    const float *__restrict__ coef, const float *__restrict__ delt_ptr,
++    int nz, int ny, int nx, float *ws, int col0)
++{
++    int col = col0 + blockIdx.x * blockDim.x + threadIdx.x;
++    int stride = ny * nx;
++    if (col >= stride || nz > WSM6_KMAX) return;
++    float *wsb = ws + (long long)blockIdx.x * WSM6_WS_ROWS(nz) * blockDim.x
++               + threadIdx.x;
++    wsm6_column_impl(theta, qv, qc, qi, qr, qs, qg, den, p, pii, dz,
++                     rainnc, rainncv, snownc, snowncv, graupelnc, graupelncv,
++                     sr, effc, effi, effs, coef, delt_ptr[0], nz, stride, col,
++                     wsb, (int)blockDim.x);
++}
++#endif
++
+ // ===========================================================================
+ // REFL_10CM for WSM6: phys/physics_mmm/mp_wsm6.F90 refl10cm_wsm6 (:2275-2444)
+ // with mp_radar.F90's rayleigh_soak_wetgraupel / get_m_mix_nested /
+ // get_m_mix / m_complex_maxwellgarnett for the melting particles, and the
+ // wrapper's floor MAX(-35., dBZ) (module_mp_wsm6.F:246).
+@@ -1165,10 +1213,306 @@
+     RD_XXDS, RD_XDTS = RD_XXDS + WSM6_NRBINS, RD_XXDG = RD_XDTS + WSM6_NRBINS,
+     RD_XDTG = RD_XXDG + WSM6_NRBINS, RD_SIMPSON = RD_XDTG + WSM6_NRBINS,
+     WSM6_NRADAR_F64 = RD_SIMPSON + WSM6_NRBINS + 1
+ };
+ 
++#if defined(WSM6_FAST_F32) || defined(gfk_exp)
++struct WCplx { float re, im; };
++__device__ __forceinline__ WCplx wc(float re, float im) {
++    WCplx z; z.re = re; z.im = im; return z;
++}
++__device__ __forceinline__ WCplx wc_add(WCplx a, WCplx b) {
++    return wc(a.re + b.re, a.im + b.im);
++}
++__device__ __forceinline__ WCplx wc_sub(WCplx a, WCplx b) {
++    return wc(a.re - b.re, a.im - b.im);
++}
++__device__ __forceinline__ WCplx wc_mul(WCplx a, WCplx b) {
++    return wc(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
++}
++// Smith's division as GCC lowers it for Fortran (range reduced, no NaN
++// recovery).
++__device__ __forceinline__ WCplx wc_div(WCplx a, WCplx b) {
++    float tr, ti, div;
++    if (fabs(b.re) < fabs(b.im)) {
++        const float ratio = b.re / b.im;
++        div = (b.re * ratio) + b.im;
++        tr = (a.re * ratio) + a.im;
++        ti = (a.im * ratio) - a.re;
++    } else {
++        const float ratio = b.im / b.re;
++        div = (b.im * ratio) + b.re;
++        tr = (a.im * ratio) + a.re;
++        ti = a.im - (a.re * ratio);
++    }
++    return wc(tr / div, ti / div);
++}
++// real * complex: the real operand promoted to (x, 0), then the product.
++__device__ __forceinline__ WCplx wc_rmul(float x, WCplx b) {
++    return wc_mul(wc(x, 0.0f), b);
++}
++__device__ __forceinline__ float wc_abs(WCplx a) { return hypotf(a.re, a.im); }
++__device__ __forceinline__ WCplx wc_log(WCplx a) {
++    return wc(logf(hypotf(a.re, a.im)), atan2f(a.im, a.re));
++}
++// Principal square root, the textbook half-angle form: one part from the
++// larger of |z| + |Re z|, the other from 2 Re Im = Im z.
++__device__ __forceinline__ WCplx wc_sqrt(WCplx a) {
++    if (a.re == 0.0f && a.im == 0.0f) return wc(0.0f, a.im);
++    const float d = hypotf(a.re, a.im);
++    float r, s;
++    if (a.re > 0.0f) {
++        r = sqrtf(0.5f * (d + a.re));
++        s = 0.5f * (a.im / r);
++    } else {
++        s = sqrtf(0.5f * (d - a.re));
++        r = fabs(0.5f * (a.im / s));
++    }
++    return wc(r, copysign(s, a.im));
++}
++// x**n for n > 2 as gfortran -O0 evaluates it: square and multiply.
++__device__ __forceinline__ float w_powi(float x, int m) {
++    unsigned int n = (unsigned int)m;
++    float y = (n % 2) ? x : 1.0f;
++    while (n >>= 1) {
++        x = x * x;
++        if (n % 2) y = y * x;
++    }
++    return y;
++}
++__device__ __forceinline__ float wdmax(float a, float b) { return (b > a) ? b : a; }
++__device__ __forceinline__ float wdmin(float a, float b) { return (b < a) ? b : a; }
++
++// m_complex_maxwellgarnett with inclusion = 'spheroidal'.
++__device__ WCplx wsm6_maxwellgarnett(float vol1, float vol2, float vol3,
++                                     WCplx m1, WCplx m2, WCplx m3, int *error)
++{
++    *error = 0;
++    if (fabs(vol1 + vol2 + vol3 - 1.0f) > 1.0e-6f) {
++        *error = 1;
++        return wc(-999.99f, -999.99f);
++    }
++    const WCplx m1t = wc_mul(m1, m1);
++    const WCplx m2t = wc_mul(m2, m2);
++    const WCplx m3t = wc_mul(m3, m3);
++    const WCplx one = wc(1.0f, 0.0f);
++    const WCplx beta2 = wc_mul(
++        wc_div(wc_rmul(2.0f, m1t), wc_sub(m2t, m1t)),
++        wc_sub(wc_mul(wc_div(m2t, wc_sub(m2t, m1t)), wc_log(wc_div(m2t, m1t))), one));
++    const WCplx beta3 = wc_mul(
++        wc_div(wc_rmul(2.0f, m1t), wc_sub(m3t, m1t)),
++        wc_sub(wc_mul(wc_div(m3t, wc_sub(m3t, m1t)), wc_log(wc_div(m3t, m1t))), one));
++    const float v1 = 1.0f - vol2 - vol3;
++    const WCplx num = wc_add(wc_add(wc_rmul(v1, m1t),
++                                    wc_mul(wc_rmul(vol2, beta2), m2t)),
++                             wc_mul(wc_rmul(vol3, beta3), m3t));
++    const WCplx den = wc_add(wc_add(wc(v1, 0.0f), wc_rmul(vol2, beta2)),
++                             wc_rmul(vol3, beta3));
++    return wc_sqrt(wc_div(num, den));
++}
++
++// rayleigh_soak_wetgraupel with the strings WSM6's radar_init sets: mixing
++// rule maxwellgarnett, host air, matrix water, inclusion spheroidal, host
++// matrix icewater, host inclusion spheroidal.
++__device__ float wsm6_rayleigh_soak_wetgraupel(
++    float x_g, float a_geo, float b_geo, float fmelt,
++    float meltratio_outside, WCplx m_w, WCplx m_i, float pi5, float lamda4)
++{
++    const float pix = 3.1415926535897932384626434f;
++    const WCplx m_air = wc(1.0f, 0.0f);
++    const float fm = wdmax(wdmin(fmelt, 1.0f), 0.0f);
++    float mra = wdmax(wdmin(meltratio_outside, 1.0f), 0.0f);
++    mra = mra + (1.0f - mra) * fm;
++    const float x_w = x_g * fm;
++    const float d_g = a_geo * powf(x_g, b_geo);
++    if (!(d_g >= 1.0e-12f)) return 0.0f;
++    float vg = (pix / 6.0f) * w_powi(d_g, 3);
++    const float rhog = wdmax(wdmin(x_g / vg, 900.0f), 10.0f);
++    vg = x_g / rhog;
++    const float grenz = 1.0f - rhog / 1000.0f;
++    float volg;
++    if (mra <= grenz) {
++        volg = vg * (1.0f - mra * fm);
++    } else {
++        const float fmgrenz = (900.0f - rhog)
++                             / (mra * 900.0f - rhog + 900.0f * rhog / 1000.0f);
++        if (fm <= fmgrenz) volg = (1.0f - mra * fm) * vg;
++        else volg = (x_g - x_w) / 900.0f + x_w / 1000.0f;
++    }
++    const float d_large = powf((6.0f / pix) * volg,
++                                     (float)__fdiv_rn(1.0f, 3.0f));
++    const float volice = (x_g - x_w) / (volg * 900.0f);
++    const float volwater = x_w / (1000.0f * volg);
++    const float volair = 1.0f - volice - volwater;
++    // get_m_mix_nested: host air, matrix water, host matrix icewater.
++    int err1, err2;
++    const float vol1 = volice / wdmax(volice + volwater, 1.0e-10f);
++    const float vol2 = 1.0f - vol1;
++    const WCplx mtmp = wsm6_maxwellgarnett(vol2, 0.0f, vol1, m_w, m_air, m_i, &err1);
++    const WCplx m_core = wsm6_maxwellgarnett(1.0f - volair, volair, 0.0f, mtmp, m_air,
++                                             wc_rmul(2.0f, m_air), &err2);
++    if (err1 + err2 != 0) return 0.0f;
++    const WCplx mc2 = wc_mul(m_core, m_core);
++    const float a = wc_abs(wc_div(wc_sub(mc2, wc(1.0f, 0.0f)),
++                                   wc_add(mc2, wc(2.0f, 0.0f))));
++    return (((a * a) * pi5) * w_powi(d_large, 6)) / lamda4;
++}
++
++extern "C" __global__ void wsm6_refl10cm_column(
++    const float *qv, const float *qr, const float *qs, const float *qg,
++    const float *t, const float *p, const float *__restrict__ rf,
++    const float *__restrict__ rd, float *refl, int melting,
++    int nz, int ny, int nx, float *wsf, float *wsd, unsigned char *wsc,
++    int col0)
++{
++    // COLUMN WORKSPACE (top of file), in three typed buffers: per block
++    // WSM6_REFL_F_ROWS(nz) float, WSM6_REFL_D_ROWS(nz) float and nz byte
++    // rows of blockDim.x lanes; the launcher walks tiles from `col0`.
++    const int col = col0 + blockIdx.x * blockDim.x + threadIdx.x;
++    const int stride = ny * nx;
++    if (col >= stride || nz > WSM6_KMAX) return;
++    const int ws = (int)blockDim.x;
++    const long long lane = threadIdx.x;
++    float *bf = wsf + (long long)blockIdx.x * WSM6_REFL_F_ROWS(nz) * ws + lane;
++    float *bd = wsd + (long long)blockIdx.x * WSM6_REFL_D_ROWS(nz) * ws + lane;
++    unsigned char *bc = wsc + (long long)blockIdx.x * nz * ws + lane;
++    const WCol temp = wsm6_wcolt(bf, 0 * nz, ws), rs = wsm6_wcolt(bf, 1 * nz, ws);
++    const WCol rg = wsm6_wcolt(bf, 2 * nz, ws);
++    const WColT<float> ilamr = wsm6_wcolt(bd, 0 * nz, ws);
++    const WColT<float> ilams = wsm6_wcolt(bd, 1 * nz, ws);
++    const WColT<float> ilamg = wsm6_wcolt(bd, 2 * nz, ws);
++    const WColT<float> n0_s = wsm6_wcolt(bd, 3 * nz, ws);
++    const WCol ze_snow = wsm6_wcolt(bf, 3 * nz, ws);
++    const WCol ze_graupel = wsm6_wcolt(bf, 4 * nz, ws);
++    const WColT<unsigned char> lq = wsm6_wcolt(bc, 0, ws);   // bit 0 rain, 1 snow, 2 graupel
++    const float pi = rf[RF_PI];
++    const float n0_r = (float)W_N0R;
++    const float n0_g = (float)rf[RF_N0G];
++
++    for (int k = 0; k < nz; ++k) {
++        const int id = col + k * stride;
++        temp[k] = t[id];
++        const float temp_c = wmin(-0.001f, temp[k] - 273.15f);
++        const float qvk = wmax(1.0e-10f, qv[id]);
++        const float pres = p[id];
++        const float rho = (0.622f * pres) / ((287.0f * temp[k]) * (qvk + 0.622f));
++        lq[k] = 0;
++        if (qr[id] > 1.0e-9f) {
++            const float rr = qr[id] * rho;
++            const float lamr = powf(
++                (float)(rf[RF_XAM_R] * rf[RF_XCRG3]) * n0_r / (float)rr,
++                (float)(1.0f / rf[RF_XCRE1]));
++            ilamr[k] = 1.0f / lamr;
++            lq[k] |= 1;
++        }
++        if (qs[id] > 1.0e-9f) {
++            rs[k] = qs[id] * rho;
++            n0_s[k] = (float)wmin(1.0e11f, W_N0S * gfk_exp(-W_ALPHA * temp_c));
++            const float lams = powf(
++                (float)(rf[RF_XAM_S] * rf[RF_XCSG3]) * n0_s[k] / (float)rs[k],
++                (float)(1.0f / rf[RF_XCSE1]));
++            ilams[k] = 1.0f / lams;
++            lq[k] |= 2;
++        } else {
++            rs[k] = 1.0e-12f;
++        }
++        if (qg[id] > 1.0e-9f) {
++            rg[k] = qg[id] * rho;
++            const float lamg = powf(
++                (float)(rf[RF_XAM_G] * rf[RF_XCGG3]) * n0_g / (float)rg[k],
++                (float)(1.0f / rf[RF_XCGE1]));
++            ilamg[k] = 1.0f / lamg;
++            lq[k] |= 4;
++        } else {
++            rg[k] = 1.0e-12f;
++        }
++    }
++
++    bool melti = false;
++    int k_0 = 0;
++    for (int k = nz - 2; k >= 0; --k) {
++        if (temp[k] > 273.15f && (lq[k] & 1) && ((lq[k + 1] & 2) || (lq[k + 1] & 4))) {
++            k_0 = (k + 1 > k_0) ? k + 1 : k_0;
++            melti = true;
++            break;
++        }
++    }
++
++    // Rayleigh terms of dry snow and graupel (the prefactor float32 as WRF
++    // writes it, promoted where it meets the float64 intercept).
++    const float six_over_pi = 6.0f / pi;
++    const float pref_s = __fdiv_rn(0.176f, 0.93f) * six_over_pi * six_over_pi
++                       * __fdiv_rn(rf[RF_XAM_S], 900.0f) * __fdiv_rn(rf[RF_XAM_S], 900.0f);
++    const float pref_g = __fdiv_rn(0.176f, 0.93f) * six_over_pi * six_over_pi
++                       * __fdiv_rn(rf[RF_XAM_G], 900.0f) * __fdiv_rn(rf[RF_XAM_G], 900.0f);
++    for (int k = 0; k < nz; ++k) {
++        ze_snow[k] = 1.0e-22f;
++        ze_graupel[k] = 1.0e-22f;
++        if (lq[k] & 2)
++            ze_snow[k] = (float)((float)pref_s * n0_s[k] * (float)rf[RF_XCSG4]
++                                 * powf(ilams[k], (float)rf[RF_XCSE4]));
++        if (lq[k] & 4)
++            ze_graupel[k] = (float)((float)pref_g * n0_g * (float)rf[RF_XCGG4]
++                                    * powf(ilamg[k], (float)rf[RF_XCGE4]));
++    }
++
++    if (melting && melti && k_0 >= 1) {
++        const WCplx m_w = wc(rd[RD_MW_RE], rd[RD_MW_IM]);
++        const WCplx m_i = wc(rd[RD_MI_RE], rd[RD_MI_IM]);
++        const float pi5 = rd[RD_PI5], lamda4 = rd[RD_LAMDA4], k_w = rd[RD_K_W];
++        for (int k = k_0 - 1; k >= 0; --k) {
++            if ((lq[k] & 2) && (lq[k_0] & 2)) {
++                const float fmelt_s = wdmax(0.005f, wdmin(1.0f - (float)(rs[k] / rs[k_0]),
++                                                          0.99f));
++                float eta = 0.0f;
++                const float lams = 1.0f / ilams[k];
++                for (int n = 0; n < WSM6_NRBINS; ++n) {
++                    const float xx = rd[RD_XXDS + n];
++                    const float x = (float)rf[RF_XAM_S]
++                                   * powf(xx, (float)rf[RF_XBM_S]);
++                    const float cback = wsm6_rayleigh_soak_wetgraupel(
++                        x, (float)rf[RF_XOCMS], (float)rf[RF_XOBMS], fmelt_s, 0.9f,
++                        m_w, m_i, pi5, lamda4);
++                    const float f_d = n0_s[k] * powf(xx, (float)rf[RF_XMU_S])
++                                     * expf(-lams * xx);
++                    eta = eta + f_d * cback * rd[RD_SIMPSON + n] * rd[RD_XDTS + n];
++                }
++                ze_snow[k] = (float)(lamda4 / (pi5 * k_w) * eta);
++            }
++            if ((lq[k] & 4) && (lq[k_0] & 4)) {
++                const float fmelt_g = wdmax(0.005f, wdmin(1.0f - (float)(rg[k] / rg[k_0]),
++                                                          0.99f));
++                float eta = 0.0f;
++                const float lamg = 1.0f / ilamg[k];
++                for (int n = 0; n < WSM6_NRBINS; ++n) {
++                    const float xx = rd[RD_XXDG + n];
++                    const float x = (float)rf[RF_XAM_G]
++                                   * powf(xx, (float)rf[RF_XBM_G]);
++                    const float cback = wsm6_rayleigh_soak_wetgraupel(
++                        x, (float)rf[RF_XOCMG], (float)rf[RF_XOBMG], fmelt_g, 0.9f,
++                        m_w, m_i, pi5, lamda4);
++                    const float f_d = n0_g * powf(xx, (float)rf[RF_XMU_G])
++                                     * expf(-lamg * xx);
++                    eta = eta + f_d * cback * rd[RD_SIMPSON + n] * rd[RD_XDTG + n];
++                }
++                ze_graupel[k] = (float)(lamda4 / (pi5 * k_w) * eta);
++            }
++        }
++    }
++
++    for (int k = nz - 1; k >= 0; --k) {
++        float ze_rain = 1.0e-22f;
++        if (lq[k] & 1)
++            ze_rain = (float)(n0_r * (float)rf[RF_XCRG4]
++                              * powf(ilamr[k], (float)rf[RF_XCRE4]));
++        const float zsum = ze_rain + ze_snow[k] + ze_graupel[k];
++        const float dbz = (float)(10.0f * log10f((float)zsum * 1.0e18f));
++        refl[col + k * stride] = wmax(-35.0f, dbz);
++    }
++}
++
++#else
+ struct WCplx { double re, im; };
+ __device__ __forceinline__ WCplx wc(double re, double im) {
+     WCplx z; z.re = re; z.im = im; return z;
+ }
+ __device__ __forceinline__ WCplx wc_add(WCplx a, WCplx b) {
+@@ -1458,5 +1802,7 @@
+         const float zsum = ze_rain + ze_snow[k] + ze_graupel[k];
+         const float dbz = (float)(10.0 * log10((double)zsum * 1.0e18));
+         refl[col + k * stride] = wmax(-35.0f, dbz);
+     }
+ }
++
++#endif

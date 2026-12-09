@@ -229,12 +229,18 @@ def main():
             modules = extension.setdefault("module_sources", {})
             previous = modules.get(move["module"])
             before = move["module_source_sha256"]["before"]
+            via = []
             if previous is not None:
                 assert previous["after"] == before, "kernel replay chain is discontinuous"
+                # A receipt recorded at the previous seal's after-digest is covered too: each link of the
+                # chain was earned by its own zero-difference replay.
+                via = list(previous.get("via", [])) + [previous["after"]]
                 before = previous["before"]
             modules[move["module"]] = {
                 "before": before, "after": move["module_source_sha256"]["after"],
                 "source": name}
+            if via:
+                modules[move["module"]]["via"] = via
         if "woof/core/dycore.py" in moved:
             # This replay re-earns dycore.py's whole move from the base, so the per-row seals of earlier,
             # intermediate dycore.py bytes no longer describe the current file.

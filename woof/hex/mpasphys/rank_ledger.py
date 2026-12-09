@@ -41,6 +41,7 @@ Ranks here are one rank process per card.  Several ranks sharing one card keep t
 from __future__ import annotations
 
 import json
+import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -130,17 +131,46 @@ def _general(local: int, levels: int, owned: int | None, suite: str | None = Non
                key=lambda priced: (priced["required_bytes"], priced["comfortable_bytes"]))
 
 
+def _regional_row(card: Any, local_cells: int, levels: int, suite: str | None) -> Mapping[str, Any] | None:
+    """The two-rank limited-area row for this card and run's measured range."""
+    if card is None:
+        return None
+    row = next((row for row in table().get("regional_rows", ())
+                if suite in row["suites"] and int(levels) == row["levels"]
+                and row["card_name_contains"] in card.name and row["card_sm"] == card.multiprocessors
+                and row["card_threads_per_sm"] == card.max_threads_per_sm
+                and row["smallest_measured_local_columns"] <= local_cells <= row["largest_measured_local_columns"]),
+               None)
+    if row is None:
+        return None
+    from .. import numerics
+    from ..compact_memory import default_workspace_policy
+    from ..speed_words import LIMITER_BATCH
+    from ..turbo_controls import fast_dycore_enabled, fast_io_enabled
+
+    if (numerics.is_strict() or not default_workspace_policy() or os.environ.get(LIMITER_BATCH)
+            or fast_dycore_enabled() or fast_io_enabled()
+            or os.environ.get("WOOF_HEX_REGIONAL_RING_LBC", "1") != "1"):
+        return None
+    return row
+
+
 def rank_ledger(local_cells: int, levels: int, *, suite: str | None = None,
-                owned_cells: int | None = None) -> dict[str, Any]:
+                owned_cells: int | None = None, regional_card: Any = None) -> dict[str, Any]:
     """The ledger that prices one rank alone on its card.
 
     Every suite is priced on the general rows (the larger of them at this size).  A suite with measured splits of
     its own is also priced from its own row and the larger price is charged: at and above its smallest measured
     rank from the row itself; below it from the general price raised by the suite's excess over the general rows
     at that smallest measured size, so the price is continuous there and no intercept is extrapolated down to
-    small ranks nobody measured.  A suite's own row never lowers a price."""
+    small ranks nobody measured. When ``regional_card`` identifies a default limited-area two-process split,
+    select its measured row inside that row's range."""
 
     local = int(local_cells)
+    regional = _regional_row(regional_card, local, levels, suite)
+    if regional is not None:
+        return dict(price_row(regional, local, levels, owned_cells), suite=suite, suite_measured=True,
+                    configuration="limited-area")
     best = _general(local, int(levels), owned_cells, suite)
     for row in table()["rows"]:
         if row["general"] or suite is None or suite not in row["suites"] or row.get("route", "mpas") != "mpas":
@@ -274,6 +304,16 @@ def fit_points(points: Sequence[Sequence[float]], process_bytes: float) -> dict[
     return {"per local column": slope * MIB, "per card": (y0 - slope * x0) * MIB - float(process_bytes)}
 
 
+def fit_upper_points(points: Sequence[Sequence[float]], padding: int) -> dict[str, float]:
+    """Fit between the two outer measurements and raise the intercept over every observed peak."""
+    ordered = sorted(points)
+    fitted = fit_points((ordered[0], ordered[-1]), 0)
+    slope = fitted["per local column"]
+    return {"per local column": slope,
+            "per card": max(peak * MIB - slope * local for local, peak in ordered),
+            "peak padding": float(padding)}
+
+
 def refit(row: Mapping[str, Any]) -> dict[str, Any]:
     """``row`` with its terms' bytes recomputed from its measured runs or points (after a run is added to it)."""
 
@@ -285,6 +325,8 @@ def refit(row: Mapping[str, Any]) -> dict[str, Any]:
     if "measured_runs" in row:
         fitted = fit_measured(row)
         values = {"process": float(row["process_bytes"]), **fitted}
+    elif "peak_padding_bytes" in row:
+        values = fit_upper_points(row["measured_points"], row["peak_padding_bytes"])
     else:
         fitted = fit_points(row["measured_points"], row["process_bytes"])
         values = {"process": float(row["process_bytes"]), **fitted}
@@ -378,7 +420,7 @@ def override_fraction(required_bytes: int, free_bytes: int) -> float | None:
 
 def cards_needed(cells: int, levels: int, suite: str | None, card_free_bytes: int | Sequence[int], *,
                  max_cards: int = PLAN_MAX_CARDS, card: Any = None,
-                 run_margin: float | None = None) -> dict[str, Any]:
+                 run_margin: float | None = None, regional: bool = False) -> dict[str, Any]:
     """The fewest cards (one rank per card) on which the largest rank of a mesh of ``cells`` columns fits.
 
     ``card_free_bytes``: what every card has free, or the free bytes of each card a host has (the run takes the
@@ -406,7 +448,8 @@ def cards_needed(cells: int, levels: int, suite: str | None, card_free_bytes: in
             row = {"cards": 1, **shape, "required_bytes": required, "comfortable_bytes": required,
                    "priced_by": "one-card curve (device_admission.route_required_free_bytes, its margin included)"}
         else:
-            ledger = rank_ledger(shape["local_cells"], int(levels), suite=suite, owned_cells=shape["owned_cells"])
+            ledger = rank_ledger(shape["local_cells"], int(levels), suite=suite, owned_cells=shape["owned_cells"],
+                                 regional_card=card if regional and count == 2 else None)
             row = {"cards": count, **shape, "required_bytes": int(ledger["required_bytes"]),
                    "comfortable_bytes": int(ledger["comfortable_bytes"]), "priced_by": "rank ledger",
                    "ledger": ledger}

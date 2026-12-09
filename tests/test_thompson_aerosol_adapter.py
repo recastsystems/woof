@@ -283,7 +283,7 @@ def _record_adapter_call(monkeypatch, *, refl_due: bool = False,
             lambda _root, **_version: classic_owner))
     monkeypatch.setattr(
         aerosol_runtime, "load_aerosol_device_tables",
-        spy("load_aerosol_device_tables", lambda _root: aerosol_owner))
+        spy("load_aerosol_device_tables", lambda _root, **_kw: aerosol_owner))
     monkeypatch.setattr(
         aerosol_runtime, "device_drop_evaporation_number_table",
         spy("device_drop_evaporation_number_table",

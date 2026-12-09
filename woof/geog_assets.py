@@ -617,6 +617,15 @@ class GeogFetchError(RuntimeError):
     """An operational fetch failure with its remedy in the message."""
 
 
+class GeogResumeRefused(GeogFetchError):
+    """A resume the server answered at another offset.
+
+    The partial file is kept untouched for the user to move aside, so the
+    fallback to another source does not run: it would restart the same
+    file and overwrite the partial the message promises is kept.
+    """
+
+
 def geog_datasets() -> tuple[str, ...]:
     """Every dataset ``fetch-geog`` can stage, in canonical order."""
     return tuple(archive.dataset for archive in GEOG_ARCHIVES)
@@ -713,7 +722,8 @@ def parse_datasets(raw: str) -> tuple[str, ...]:
     explicit comma list.  They mix, and duplicates collapse.
 
     ``--datasets wrf`` is the subset spelling for an operator who knows
-    the mesh door is not theirs and does not want its ~13 GB.  It is a
+    the mesh door is not theirs and does not want the rest of the default
+    set (``fetch-geog --help`` states both sizes from the table).  It is a
     selector over the scoping column rather than a ``--skip`` flag,
     because a flag would have to be re-argued for every future door and
     this stays a row in the table.
@@ -1228,7 +1238,7 @@ def _download_archive_serial(url: str, dest: Path, *, expected_bytes: int,
                              else response_headers.get("Content-Range") or "")
                 start = _content_range_start(raw_range)
                 if start != offset:
-                    raise GeogFetchError(
+                    raise GeogResumeRefused(
                         f"{label}: resume asked for bytes {offset}- and the "
                         f"server answered 206 with Content-Range "
                         f"{raw_range!r}, which does not start there; the "
@@ -1737,11 +1747,17 @@ def _print_listing(datasets: tuple[str, ...], source: str,
         print(f"fetch-geog: all {len(datasets)} requested dataset(s) are "
               "staged; nothing to download")
         return
+    # Each total carries the decimal GB figure beside the GiB one: --help
+    # states sizes in GB (size_phrase), and the same bytes read as two
+    # different numbers on two surfaces of one command.
     print(f"fetch-geog: total {total_archive / (1024 ** 3):.2f} GiB "
-          f"download, ~{total_extracted / (1024 ** 3):.1f} GiB unpacked "
+          f"download ({total_archive / 1e9:.2f} GB), "
+          f"~{total_extracted / (1024 ** 3):.1f} GiB unpacked "
+          f"({total_extracted / 1e9:.1f} GB) "
           f"for the {needed} of {len(datasets)} dataset(s) still needed; "
           f"bundle alternative {MANDATORY_BUNDLE_BYTES / (1024 ** 3):.2f} "
-          "GiB download (--bundle, NCAR only)")
+          f"GiB download ({MANDATORY_BUNDLE_BYTES / 1e9:.2f} GB) "
+          "(--bundle, NCAR only)")
 
 
 def _human_size(n: int) -> str:
@@ -1986,12 +2002,45 @@ def _fetch_geog_locked(*, root: Path, datasets: tuple[str, ...], source: str,
                      "and pin-verified -- reusing")
             observed, pinned = expected_sha256, True
         else:
-            record = download_archive(url, dest, expected_bytes=expected_bytes,
-                             progress=progress, label=label,
-                             strict_size=not (allow_drift
-                                              and actual_source == "ncar"),
-                             urlopen_fn=urlopen_fn,
-                             expected_sha256=expected_sha256)
+            # Every source of one archive, in order: the mirror serves the
+            # NCAR archive's pinned bytes, so when it refuses or stops the
+            # same pin is asked of NCAR (and a stopped Rust download
+            # resumes there).  An explicit base URL is the only source.
+            tries = [actual_source]
+            served_by = next((item.available_sources for item in GEOG_ARCHIVES
+                              if item.filename == filename), ())
+            if (actual_source == "hf" and "ncar" in served_by
+                    and not (os.environ.get(GEOG_URL_BASE_ENV) or "").strip()):
+                tries.append("ncar")
+            failures = []
+            for index, try_source in enumerate(tries):
+                url = archive_url(filename, try_source)
+                try:
+                    record = download_archive(
+                        url, dest, expected_bytes=expected_bytes,
+                        progress=progress, label=label,
+                        strict_size=not (allow_drift and try_source == "ncar"),
+                        urlopen_fn=urlopen_fn,
+                        expected_sha256=expected_sha256)
+                except GeogResumeRefused:
+                    raise
+                except (GeogFetchError, OSError) as error:
+                    failures.append(f"[{index + 1}] {url} -> "
+                                    + " ".join(str(error).split())[:300])
+                    if index + 1 < len(tries):
+                        progress(f"fetch-geog {label}: {url} failed; asking "
+                                 f"{archive_url(filename, tries[index + 1])}")
+                    continue
+                actual_source = try_source
+                break
+            else:
+                raise GeogFetchError(
+                    f"{label}: no source served {filename} "
+                    f"({expected_bytes:,} bytes, SHA-256 {expected_sha256}): "
+                    + "; ".join(failures)
+                    + f".  To fix it by hand, put that archive at {dest} "
+                    "(copied from a machine that has it) and run the same "
+                    "command again: it is checked against the pin and used")
             if record is not None:
                 observed, pinned = record["sha256"], True
             else:
@@ -2395,18 +2444,18 @@ def fetch_geog_main(args) -> int:
 
 
 def register_cli(subparsers) -> None:
-    # Both totals are read off the table.  The unpacked figure used to be
-    # the literal "~16 GiB", which stopped being true the moment a pin was
-    # added and left the command understating its own download by most of
-    # its size.
-    defaults = tuple(a for a in GEOG_ARCHIVES if a.fetch_by_default)
-    total_gib = sum(a.archive_bytes for a in defaults) / (1024 ** 3)
-    unpacked_gib = sum(a.extracted_bytes for a in defaults) / (1024 ** 3)
+    # Every size this help states is size_phrase() over the selection
+    # parse_datasets() gives the fetch itself, in the decimal GB every
+    # other published size uses.  The unpacked figure used to be the
+    # literal "~16 GiB", which stopped being true the moment a pin was
+    # added; then the '--datasets wrf' sentence stated only what that
+    # selection leaves out ("about 5.4 GiB unpacked"), which read as the
+    # size of the selection, where the fetch stages ~28 GB.
+    defaults = parse_datasets("default")
     parser = subparsers.add_parser(
         "fetch-geog",
         help=f"download and stage the {len(defaults)} default WPS_GEOG static "
-             f"datasets (~{total_gib:.1f} GiB download, "
-             f"~{unpacked_gib:.0f} GiB unpacked), SHA-256-verified against "
+             f"datasets ({size_phrase(defaults)}), SHA-256-verified against "
              "the packaged pins, resumable, idempotent when everything is "
              "already staged")
     parser.add_argument(
@@ -2418,15 +2467,13 @@ def register_cli(subparsers) -> None:
         help="geog root to stage into (default: $GPUWM_WPS_GEOG when set, "
              "else $GPUWM_CASE_DATA_ROOT/WPS_GEOG, exactly what woof doctor "
              "checks and wizard configs reference)")
-    wrf_count = len(datasets_required_by(GEOG_CONSUMER_WRF))
-    # What '--datasets wrf' leaves out of the default set, unpacked: the
-    # same sums `fetch-geog --list` prints for the two selections.  It
-    # said "~1.7 GiB", the mesh-only land-use pins alone, while `--list`
-    # showed 5.3 GiB less unpacked (3.0.6 two-account walk, 23 Nov 2026).
-    skipped_gib = sum(archive.extracted_bytes for archive in GEOG_ARCHIVES
-                      if archive.fetch_by_default
-                      and GEOG_CONSUMER_WRF not in archive.required_by
-                      ) / (1024 ** 3)
+    wrf_set = parse_datasets(GEOG_CONSUMER_WRF)
+    wrf_count = len(wrf_set)
+    # What '--datasets wrf' stages, and what it leaves out of the default
+    # set: the same rows `fetch-geog --list` sums for the two selections.
+    # It once said "~1.7 GiB" for the part left out, the mesh-only
+    # land-use pins alone (3.0.6 two-account walk, 23 Nov 2026).
+    skipped = tuple(name for name in defaults if name not in wrf_set)
     parser.add_argument(
         "--datasets", default="default", metavar="default|all|CONSUMER|NAME,NAME",
         help="which datasets to stage (default keeps the WRF and mesh set; "
@@ -2435,8 +2482,10 @@ def register_cli(subparsers) -> None:
              f"the WRF static builder opens, '{GEOG_CONSUMER_MESH}' is what "
              "woof mesh needs for the static half of its pair.  Use "
              f"'--datasets {GEOG_CONSUMER_WRF}' to stage only those "
-             f"{wrf_count} and skip the rest of the default set, about "
-             f"{skipped_gib:.1f} GiB unpacked (--list prints both totals)")
+             f"{wrf_count} ({size_phrase(wrf_set)}) and leave out the "
+             f"other {len(skipped)} of the default set "
+             f"({size_phrase(skipped)}); --list prints the plan's own "
+             "total for any selection")
     parser.add_argument(
         "--source", default=None, choices=GEOG_SOURCES,
         help="download host: 'ncar' (default) is the upstream NCAR "
@@ -2446,7 +2495,7 @@ def register_cli(subparsers) -> None:
     parser.add_argument(
         "--bundle", action="store_true",
         help="fetch NCAR's single geog_high_res_mandatory.tar.gz "
-             f"({MANDATORY_BUNDLE_BYTES / (1024 ** 3):.1f} GiB) instead "
+             f"({MANDATORY_BUNDLE_BYTES / 1e9:.1f} GB) instead "
              "of the per-dataset tarballs and extract the requested "
              "datasets from it (fallback; NCAR only)")
     parser.add_argument(

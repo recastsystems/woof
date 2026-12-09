@@ -283,6 +283,21 @@ _REQUESTED_SCHEMES: dict[str, str] = {
 }
 
 
+#: The requests the hex rulings name; any other request is an engine scheme a named physics suite registered
+#: (:func:`register_engine_scheme`), and is that suite's own cumulus, not an A/B arm.
+_RULED_REQUESTS: tuple[str, ...] = ("off", "gf", "ntiedtke")
+
+
+def _suite_note(scheme: str, ruled: str, spacing: str) -> str:
+    """The note of a cumulus scheme that comes from the selected physics suite (``source: "suite"``)."""
+
+    return (
+        f"the selected physics suite's own cumulus scheme, {label(scheme)}; the "
+        f"resolution ruling ({label(ruled)} on this {spacing} m mesh) decides "
+        f"only the 'auto' request"
+    )
+
+
 def _positive_length(name: str, value: Any) -> float:
     result = float(value)
     if not math.isfinite(result) or result <= 0.0:
@@ -481,8 +496,9 @@ def convection_decision(
     Returns a JSON-ready mapping that rides into the run's own receipt: the
     spacing the decision was taken on, the threshold, the ruling, the
     measured breakage, and whether the decision came from the ruling
-    (``source: "resolution"``) or from an explicit A/B arm
-    (``source: "explicit"``).
+    (``source: "resolution"``), from an explicit A/B arm
+    (``source: "explicit"``), or from the selected physics suite's own
+    engine cumulus scheme (``source: "suite"``, e.g. gfs_v17's GFS SAS).
 
     ``cell_spacing_m`` is the mesh's per-cell scheme spacing
     (:func:`cell_spacing_m`); ``coarsest_dx_m`` is the row-only stand-in
@@ -575,8 +591,10 @@ def _variable_mesh_decision(
         )
     else:
         scheme = _REQUESTED_SCHEMES[requested]
-        source = "explicit"
-        if scheme == ruled:
+        source = "explicit" if requested in _RULED_REQUESTS else "suite"
+        if source == "suite":
+            note = _suite_note(scheme, ruled, f"{finest:g}-{coarsest:g}")
+        elif scheme == ruled:
             note = (
                 f"explicit A/B arm; it happens to agree with the per-cell "
                 f"ruling on this {finest:g}-{coarsest:g} m mesh, which would "
@@ -672,8 +690,10 @@ def _uniform_mesh_decision(
         )
     else:
         scheme = _REQUESTED_SCHEMES[requested]
-        source = "explicit"
-        if scheme == SCHEME_NTIEDTKE and scheme != ruled:
+        source = "explicit" if requested in _RULED_REQUESTS else "suite"
+        if source == "suite":
+            note = _suite_note(scheme, ruled, f"{spacing:g}")
+        elif scheme == SCHEME_NTIEDTKE and scheme != ruled:
             note = (
                 f"explicit profile selection of {label(scheme)} (the scheme "
                 f"RRFS v2 runs at 12 km); the resolution ruling, which "

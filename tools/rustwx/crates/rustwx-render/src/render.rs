@@ -4447,6 +4447,56 @@ fn point_inside_map(layout: &Layout, point: (f64, f64)) -> bool {
         && point.1 < layout.map_h as f64
 }
 
+/// The footprint of one barb layer's own data, in map-local pixels, or `None` when every point
+/// holds a finite u and v (then the projected coverage, if any, is the footprint as before).
+///
+/// THE BREAKAGE THIS PREVENTS (hex 0.7.6 walk, 8 Dec 2026): on a limited-area MPAS render the
+/// points off the mesh are NaN, so the shaded field stops at the domain's rim, but the glyph test
+/// only knew the projected grid's rectangle.  Barbs anchored just inside the rim drew their shafts
+/// and feathers over the unshaded ground past it (Montana 2 m T SW and W rim, Seattle 10 m wind
+/// west rim near 125 W).
+fn barb_data_mask(
+    layout: &Layout,
+    overlay: &BarbOverlay,
+    pixel_points: Option<&[Option<(f32, f32)>]>,
+) -> Option<RgbaImage> {
+    let points = overlay.nx.checked_mul(overlay.ny)?;
+    if points == 0 || overlay.u.len() != points || overlay.v.len() != points {
+        return None;
+    }
+    let valid: Vec<bool> = overlay
+        .u
+        .iter()
+        .zip(overlay.v.iter())
+        .map(|(u, v)| u.is_finite() && v.is_finite())
+        .collect();
+    if valid.iter().all(|&ok| ok) {
+        return None;
+    }
+    let grid_points;
+    let pixel_points = match pixel_points {
+        Some(projected) if projected.len() == points => projected,
+        _ => {
+            grid_points = (0..overlay.ny)
+                .flat_map(|j| (0..overlay.nx).map(move |i| (i, j)))
+                .map(|(i, j)| {
+                    let (x, y) = grid_to_pixel(i as f64, j as f64, overlay.nx, overlay.ny, layout);
+                    Some(((x - layout.map_x as f64) as f32, (y - layout.map_y as f64) as f32))
+                })
+                .collect::<Vec<_>>();
+            &grid_points[..]
+        }
+    };
+    Some(rasterize::rasterize_projected_valid_mask(
+        overlay.ny,
+        overlay.nx,
+        pixel_points,
+        Some(&valid),
+        layout.map_w,
+        layout.map_h,
+    ))
+}
+
 fn draw_barbs(
     img: &mut RgbaImage,
     layout: &Layout,
@@ -4882,7 +4932,7 @@ fn draw_variable_layers(
     }
 
     let rasterize_start = Instant::now();
-    let map_img = match (
+    let mut map_img = match (
         opts.rgba_grid.as_deref(),
         projected_pixels,
         opts.inverse_projected_grid.as_ref(),
@@ -4933,6 +4983,11 @@ fn draw_variable_layers(
             layout.map_h,
         ),
     };
+    // A value raster (not a colour grid, not the inverse-projected path, which has no point positions) keeps a
+    // pixel for a lone point that takes a colour on a grid denser than the map. See keep_lone_subpixel_values.
+    if opts.rgba_grid.is_none() && !(opts.inverse_projected_grid.is_some() && opts.map_extent.is_some()) {
+        rasterize::keep_lone_subpixel_values(&mut map_img, data, ny, nx, projected_pixels, &opts.cmap);
+    }
     let rasterize_ms = rasterize_start.elapsed().as_millis();
     let projection_clip_mask =
         if opts.inverse_projected_grid.is_some() && opts.cmap.mask_below.is_none()
@@ -5100,7 +5155,11 @@ fn draw_variable_layers(
         }
     };
     for barb in &opts.barbs {
-        draw_barbs(img, layout, barb, projected_pixels, draw_clip_mask, barb_footprint_mask.as_ref());
+        // A layer with points that hold no wind (off a limited-area mesh) keeps its glyphs inside
+        // its own data; a layer valid everywhere draws exactly as before.
+        let data_mask = barb_data_mask(layout, barb, projected_pixels);
+        let footprint = data_mask.as_ref().or(barb_footprint_mask.as_ref());
+        draw_barbs(img, layout, barb, projected_pixels, draw_clip_mask, footprint);
     }
     let barb_ms = streamline_ms.saturating_add(barb_start.elapsed().as_millis());
 
@@ -5933,14 +5992,26 @@ pub const EMPTY_MAP_NOTE: &str = "No values to plot";
 /// values on the cells and hands the raster a 2x2 NaN placeholder, so a
 /// check of `data` alone stamped "No values to plot" over every mesh panel
 /// whose cells were plainly coloured (autodiff U9 sheets, 2026-11-03).
+///
+/// An overlay counts only when it has a value to draw. A 500 mb chart of a
+/// les-batch plane whose model top is near 620 hPa holds no value in its
+/// fill, its height contours or its barbs, and with the overlays counted by
+/// presence alone it came out as a bare frame with no note (fx3012, every
+/// 200-500 mb chart of the plain render).
 pub fn empty_map_note(data: &[f64], opts: &RenderOpts) -> Option<String> {
-    if !opts.colorbar
-        || opts.rgba_grid.is_some()
-        || !opts.contours.is_empty()
-        || !opts.barbs.is_empty()
-        || !opts.streamlines.is_empty()
-        || data.is_empty()
-    {
+    let finite_pair = |u: f64, v: f64| u.is_finite() && v.is_finite();
+    let overlay_draws = opts
+        .contours
+        .iter()
+        .any(|layer| layer.data.iter().any(|value| value.is_finite()))
+        || opts.barbs.iter().any(|layer| {
+            layer.u.iter().zip(&layer.v).any(|(u, v)| finite_pair(f64::from(*u), f64::from(*v)))
+        })
+        || opts
+            .streamlines
+            .iter()
+            .any(|layer| layer.u.iter().zip(&layer.v).any(|(u, v)| finite_pair(*u, *v)));
+    if !opts.colorbar || opts.rgba_grid.is_some() || overlay_draws || data.is_empty() {
         return None;
     }
     if data.iter().any(|value| opts.cmap.map(*value).a > 0) {

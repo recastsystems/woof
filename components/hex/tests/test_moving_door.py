@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import shutil
 import signal
 import subprocess
@@ -142,6 +143,9 @@ def test_segments_are_this_interpreter_running_the_forecast_door(tmp_path):
 
 
 def test_segment_environment_sets_run_state_and_keeps_knobs(tmp_path, monkeypatch):
+    # G0's card leg runs inside a lease that sets CUDA_VISIBLE_DEVICES to one card; this test names card indexes
+    # of its own, so it starts from a process that sees every card (it failed under the lease, 3 Dec 2026).
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     from woof.hex.moving_run import Controller
 
     monkeypatch.setenv("WOOF_HEX_MOVING_OPERATOR", "stale-operator.npz")
@@ -205,14 +209,25 @@ def test_stopping_a_child_stops_its_whole_tree(tmp_path):
     stop_process_tree(proc, grace_seconds=10)
     assert proc.poll() is not None
     for _ in range(100):
-        try:
-            os.kill(grandchild, 0)
-        except ProcessLookupError:
+        if not _running(grandchild):
             break
         time.sleep(0.05)
     else:
         os.kill(grandchild, signal.SIGKILL)
         pytest.fail("the grandchild outlived its stopped parent")
+
+
+def _running(pid: int) -> bool:
+    """True while the process runs. A stopped grandchild whose parent died is reaped by the nearest child subreaper,
+    and under one that reaps late (G0's card lease runner, 3 Dec 2026) it stays a zombie for a while: dead, not running."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    try:
+        return pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return not pathlib.Path("/proc/self").exists()
 
 
 def test_no_moving_file_is_bound_to_a_host_queue_or_work_root():
@@ -245,7 +260,9 @@ def test_check_verdict_grades_the_balanced_arm_only():
         for step in MOVE_STEPS:
             rows[step] = dict(w=scale, dpdt=scale)
         budget = dict(before=1.0, after=1.0 + error, absolute_error=error)
-        return dict(rows=rows, budgets=[dict(mass=budget, theta_mass=budget, tracers={"passive": budget})])
+        # One budget per move, each stamped with its move time, as _run_arm records them.
+        return dict(rows=rows, budgets=[dict(time=s * 30.0, mass=budget, theta_mass=budget,
+                                             tracers={"passive": budget}) for s in MOVE_STEPS])
 
     good = evaluate(dict(fixed=arm(1.0), baseline=arm(16.0), balanced=arm(1.01, 3e-10)), limit=1.5, budget=1e-9)
     assert good["verdict"]["passed"] and good["verdict"]["baseline_worst_jolt"] == 16.0

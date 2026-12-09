@@ -257,7 +257,18 @@ def mixed_edge_entry_note(contract) -> str | None:
 #: target's moments are diagnosed from target mass by the arms already in
 #: the kernel and the departing scheme's reservoir/aerosol fields are
 #: dropped, which is what ``species_actions`` has always receipted.
-PORTED_MP_PHYSICS = (1, 6, 8, 10, 18, 50, 9, 16, 28, 2, 24, 13)
+#: mp_physics=4 (WSM5) and mp_physics=106 (WSM6R) were APPENDED last.
+#: Neither carries a number moment and every mass either holds already has
+#: a code (qv..qs = 0..4 for WSM5, qv..qg = 0..5 for WSM6R), so the append
+#: allocated no code and moved none.  Their edges are the mass-only edges
+#: WSM7 (24), Lin (2) and SBU-YLin (13) already take: shared species map
+#: one to one, a species the target lacks is dropped on a receipt row
+#: (exactly as a six-class parent's graupel is dropped entering mp=13's
+#: five classes), and a target species the parent lacks enters at zero.
+#: WSM6R's single rimed category is graupel (WRF's hail_opt does not reach
+#: module_mp_wsm6r.F), so graupel maps straight across to every other
+#: graupel-category scheme.
+PORTED_MP_PHYSICS = (1, 6, 8, 10, 18, 50, 9, 16, 28, 2, 24, 13, 4, 106)
 
 #: Selectors that carry graupel and hail as SEPARATE prognostic categories,
 #: so ``qg`` means graupel unambiguously and ``qh`` is its own species.
@@ -316,6 +327,12 @@ _MASS_FIELDS = {
     # WSM7 (Registry.EM_COMMON:3034): WSM6's six masses plus a separate
     # hail category, no moments.
     24: ("qv", "qc", "qr", "qi", "qs", "qg", "qh"),
+    # WSM5 (Registry.EM_COMMON wsm5scheme, moist:qv,qc,qr,qi,qs): five
+    # classes, no graupel, no moments.
+    4: ("qv", "qc", "qr", "qi", "qs"),
+    # WSM6R (Registry.EM_COMMON:3022, wsm6rscheme, moist:qv,qc,qr,qi,qs,qg):
+    # WSM6's six masses, no moments.
+    106: ("qv", "qc", "qr", "qi", "qs", "qg"),
 }
 _MOMENT_FIELDS = {
     2: (),
@@ -329,6 +346,8 @@ _MOMENT_FIELDS = {
     9: ("nc", "nr", "ni", "ns", "ng", "nh"),
     6: (),
     24: (),
+    4: (),
+    106: (),
     8: ("nr", "ni"),
     10: ("nr", "ni", "ns", "ng"),
     18: (
@@ -599,6 +618,10 @@ def _rimed_category(cfg) -> str | None:
         return "graupel"
     if mp == 6:
         return "hail" if int(getattr(cfg, "wsm6_hail_opt", 0)) else "graupel"
+    if mp == 106:
+        # WSM6R reads no hail_opt (module_mp_wsm6r.F sets the graupel
+        # constants only), so its one rimed category is always graupel.
+        return "graupel"
     if mp == 16:
         # WDM6 carries WSM6's rimed category and WSM6's hail_opt arm
         # (module_mp_wdm6.F:2096-2108 sets the same five constants), under
@@ -1183,6 +1206,11 @@ def resolve_microphysics_transition(
             f"Configure both domains with "
             f"mp_physics={mp}, or keep MP{mp} on a single domain.")
 
+    if 0 in (source, target):
+        raise ValueError(
+            f"mixed nest microphysics edge MP{source}->MP{target} is REFUSED: "
+            + MIXED_EDGE_ABSENCES[0]
+            + " Configure both domains with the same mp_physics.")
     if source not in PORTED_MP_PHYSICS or target not in PORTED_MP_PHYSICS:
         raise ValueError(
             f"unsupported mixed nest microphysics edge MP{source}->MP{target}; "
@@ -1665,9 +1693,47 @@ def _nssl2_edge_kernel(name, nssl_cccn, nssl_shapes=(0.0, 1.0), *, extra_defines
     if _nssl2_concentration(nssl_cccn) != np.float32(0.5e9):
         defines += (("NSSL2_VARIABLE_CCCN", 1),)
         coefficient_args = (_nssl2_background_ccn(nssl_cccn),)
+    from woof.core import regional_speed
+    if regional_speed.fast_libm_enabled():
+        # WOOF_REGIONAL_FAST_LIBM (experimental, opt-in): the edge's number
+        # diagnosis in binary32, a module of its own (_fast_edge_module).
+        return (_fast_edge_module(tuple(sorted(defines))).get_function(name),
+                coefficient_args)
     kernel = (get_kernel_int_defines("nest_microphysics", name, tuple(sorted(defines)))
               if defines else get_kernel("nest_microphysics", name))
     return kernel, coefficient_args
+
+
+#: Compile options of the fast edge module: the ordinary unit's RawModule-route
+#: options (as woof.core.dycore_fast's composed units take them), plus its defines.
+FAST_EDGE_OPTIONS = ("-std=c++17", "-ftz=true")
+_FAST_EDGE_MODULES = {}
+
+
+def fast_edge_source() -> str:
+    """The nest edge unit under WOOF_REGIONAL_FAST_LIBM (regional_speed.rewrite_nest_microphysics_fast_libm)."""
+    from woof.core.kernels import module_source
+    from woof.core.regional_speed import rewrite_nest_microphysics_fast_libm
+    return rewrite_nest_microphysics_fast_libm(module_source("nest_microphysics"))
+
+
+def _fast_edge_module(defines):
+    """The binary32 edge module for ``defines``, compiled once per card.
+
+    Composed and compiled here, not in the shared loader or the unit's own
+    text, which the frozen-module pins seal.
+    """
+    import cupy as cp
+    from woof import numerics
+    key = (defines, int(cp.cuda.Device().id), numerics.mode())
+    module = _FAST_EDGE_MODULES.get(key)
+    if module is None:
+        from woof.core.kernels import _load_module_preserving_subnormals
+        options = FAST_EDGE_OPTIONS + tuple(f"-D{k}={int(v)}" for k, v in defines)
+        module = _load_module_preserving_subnormals(
+            "nest_microphysics_fast", fast_edge_source(), options)
+        _FAST_EDGE_MODULES[key] = module
+    return module
 
 
 def launch_mp8_to_mp18_parent_field(
@@ -1764,21 +1830,14 @@ __all__ = [
 # publishes each option's ``consumers.nest_transition`` row from it
 # (tools/build_registry.py), and this holds the two to each other so a
 # scheme appended here without a rebuilt registry -- or a registry edited
-# without this tuple -- fails this import instead of a tree load.  The two
-# selectors in neither tuple are cited by defect id; a mixed edge touching
-# them falls through to the generic refusal today.
+# without this tuple -- fails this import instead of a tree load.  The
+# selectors in neither tuple are cited below: MAD-WRF (96) falls through to
+# the generic refusal, and mp=0 is refused by name in the resolver.
 MIXED_EDGE_ABSENCES = {
     96: "MAD-WRF has no qualified mixed-scheme cloud/tracer nest edge.",
-    4: "WSM5 has no validated mixed-edge closure for parent graupel entering its five-class package; same-scheme edges do not convert species.",
-    0: ("mp_physics=0 carries no hydrometeors to close a mixed edge "
-        "over; a 0->X or X->0 edge falls through to the generic "
-        "refusal"),
-    106: ("mp_physics=106 (WSM6R) has no ratified mixed-edge "
-          "receipt: its masses are WSM6's, but no per-species "
-          "ratification of a 106<->X edge has been run, so a mixed "
-          "edge touching it falls through to the generic refusal; "
-          "a same-scheme WSM6R edge resolves before either tuple "
-          "is consulted"),
+    0: ("mp_physics=0 (microphysics off) carries no hydrometeor "
+        "inventory, so a 0->X or X->0 edge has no species to map and no "
+        "closure to run."),
 }
 
 

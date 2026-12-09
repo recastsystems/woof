@@ -1,7 +1,8 @@
 # woof hex User Manual
 
-woof hex runs a global, variable-resolution atmospheric model on one consumer
-CUDA GPU. It is a port of MPAS-Atmosphere v8.4.2: the dynamical core, the MPAS
+woof hex runs global, variable-resolution and limited-area forecasts on CUDA
+GPUs. A forecast can run on one card or split its domain over several. It is
+a port of MPAS-Atmosphere v8.4.2: the dynamical core, the MPAS
 physics suites, initialization, IAU, limited-area runs, streams, restart and
 diagnostics, each checked against native MPAS. The default physics is MPAS's
 own (WOOF-ArWen's physics is one flag away). This manual is for users at every
@@ -57,8 +58,8 @@ independent port and is not affiliated with or endorsed by them.)*
     on several cards and several hosts, hail size, the opt-in surface and
     boundary-layer closures on hrrrv5, the learned column correction, the
     `ifs-gfs-top` start row, Grell-Freitas with hrrrv5 on the GPU. Each with its switch, its default and what was run.
-12. [Several cards on one host](12-same-host-ranks.md): `--samehost-devices`,
-    layouts, checkpoints, and what is still unqualified.
+12. [Several cards on one host](12-same-host-ranks.md): device selection,
+    layouts, memory admission, strict checks and checkpoints.
 
 MPAS physics: [the MPAS physics seam](mpas-physics-seam.md) (suites, slots,
 backends, correct mode) and [physics suites](../physics-suites.md).
@@ -66,6 +67,7 @@ backends, correct mode) and [physics suites](../physics-suites.md).
 Door guides outside the chapters: [hex global](../global-door.md),
 [products](../products-door.md),
 [init sources](../init-sources.md), [country rows](../country-door.md),
+[regional forecasts](../hex-point-hrrr.md),
 [observation scorecard](../forecast-observation-scorecard.md),
 [hourly ensemble](../hourly-ensemble.md),
 [local time stepping](../fullstep-local-timestep.md).
@@ -106,7 +108,7 @@ in [`docs/declared-divergences.md`](../declared-divergences.md), and never
 hidden behind an option. The dycore identity result and its scope are in
 [MPAS compatibility](../mpas-compatibility.md). Read both before trusting a number.
 
-**Version.** This manual describes woof hex 0.7.1 with the gpuwm 3.0.9
+**Version.** This manual describes woof hex 0.7.6 with the gpuwm 3.0.14
 engine. Chapters 1 to 9 were walked against the earlier wheels named in
 *Conventions*; chapter 10 says where each 0.4 result was measured. Where a
 measurement was taken on specific hardware, the card is named beside the

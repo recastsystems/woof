@@ -176,7 +176,7 @@ def weights_for_waves(route, weights):
 
 def prepare_moving(route, inputs, config, layout, payload, arguments, *, partitions=None):
     """The global restore before the ranks start.  ``partitions``: the ranks' partitions (same-host ranks), so a
-    direct carrier (checkpoint_shards_v842, GPUWM_HEX_DIRECT_SHARD_RESTORE) can hand each rank its own shard."""
+    direct carrier (checkpoint_shards_v842, WOOF_HEX_DIRECT_SHARD_RESTORE) can hand each rank its own shard."""
     mesh, grid, profiles, state, reference, saved, names = inputs
     direct = None if route.carrier is None else route.carrier.get('direct_shards')
     if direct is not None:
@@ -188,7 +188,7 @@ def prepare_moving(route, inputs, config, layout, payload, arguments, *, partiti
             raise ValueError(shards._joined_refusal(direct['path'], direct['directory'], direct['manifest'], why))
         began = time.perf_counter()
         route.carrier = shards.assemble_direct(direct)
-        print(f'woof hex: GPUWM_HEX_DIRECT_SHARD_RESTORE: assembled on rank 0 instead ({why}); '
+        print(f'woof hex: WOOF_HEX_DIRECT_SHARD_RESTORE: assembled on rank 0 instead ({why}); '
               f'{time.perf_counter() - began:.1f} s', file=sys.stderr, flush=True)
     bind_inputs = getattr(route, 'bind_inputs', None)
     if bind_inputs is not None:
@@ -273,7 +273,7 @@ def _prepare_direct(route, inputs, config, layout, direct):
     worker_route.control = None
     worker_route.carrier = rank_carrier(route.carrier)
     shards = dict(directory=direct['directory'], ranks=direct['ranks'], shards=direct['shards'])
-    print(f"woof hex: GPUWM_HEX_DIRECT_SHARD_RESTORE: each of {direct['ranks']} ranks restores its own shard "
+    print(f"woof hex: WOOF_HEX_DIRECT_SHARD_RESTORE: each of {direct['ranks']} ranks restores its own shard "
           f"from {direct['directory']}; no assembly on rank 0 (=0 assembles as before)", file=sys.stderr, flush=True)
     return inputs, dict(route=worker_route, control=control, layout=layout, mesh=inputs[0],
         vertical=inputs[1].vertical_grid, wave_state=RankZeroOnly(None), restored={},
@@ -331,7 +331,7 @@ def project_restored_words(moving, layout, partitions, *, workers=None, gpu=Fals
 
 def project_restored_pools(moving, layout, partition, local_layout, payload):
     if moving.get('direct_shards') is not None:
-        return   # the rank reads its own shard (GPUWM_HEX_DIRECT_SHARD_RESTORE)
+        return   # the rank reads its own shard (WOOF_HEX_DIRECT_SHARD_RESTORE)
     restored = project_restored_words(moving, layout, [partition])[0]
     with (Path(payload) / 'moving-restore.pickle').open('wb') as handle:
         pickle.dump(restored, handle, protocol=5)
@@ -483,9 +483,11 @@ def rank_words(route, layout, session, dycore, columns=None, *, continuation=Fal
     service = session.surface_service
     if continuation:
         from .checkpoint_v842 import rank_continuation
+    # The pools as the step's publication leaves them, without writing the host pools (moving_v842.SealedPools).
+    native = mv.SealedPools(session)
     return dict(
         keys=[(row['pool'], row['name'], level) for row, level in keys],
-        pools=[session.native.get_field(row['pool'], row['pool_name'], level=level) for row, level in keys],
+        pools=[native.get_field(row['pool'], row['pool_name'], level=level) for row, level in keys],
         state={name: dycore.cp.asnumpy(getattr(dycore.atmosphere.state, name)) for name in mv.STATE_FIELDS},
         saved={name: dycore.cp.asnumpy(getattr(dycore.atmosphere.saved, name)) for name in mv.SAVED_FIELDS},
         window=None if window is None else window.snapshot(),
@@ -594,7 +596,7 @@ class DistributedMoving:
         self.route.begin(start)
 
     def _direct_piece(self):
-        """This rank's own sealed words (GPUWM_HEX_DIRECT_SHARD_RESTORE), read once against the manifest's hash."""
+        """This rank's own sealed words (WOOF_HEX_DIRECT_SHARD_RESTORE), read once against the manifest's hash."""
         piece = getattr(self, '_piece', None)
         if piece is None:
             direct = self.prepared.get('direct_shards')
@@ -746,20 +748,19 @@ class DistributedMoving:
             # (moving_v842.publish_after_output; the tracker frame's words are not among the output resets).
             mv.publish_after_output(values['session'])
         if due:
-            # As CheckpointRoute.after_step on one card: the step's publication ran before its output event, whose
-            # resets (refl10cm_1km_max, the hail maxima) changed the device words since.  Every rank seals what its
-            # next step reads.
-            published = time.perf_counter()
-            publish = getattr(values['session'], 'publish', None)
-            if callable(publish):
-                publish()
-            published = time.perf_counter() - published
+            # The step's publication ran before its output event, whose resets (refl10cm_1km_max, the hail maxima)
+            # changed the device words since.  Every rank seals what its next step reads: rank_words takes the card's
+            # words straight from the device (moving_v842.SealedPools), so a sharded seal publishes nothing into the
+            # host pools.  The gathered seal still publishes, for the route's frame and shock readers.
             if not frame and not self.route.shock and hasattr(self.route, 'checkpoint_target'):
                 from .checkpoint_shards_v842 import enabled
                 if enabled():
-                    self._seal_shards(step, values, publish_seconds=published)
+                    self._seal_shards(step, values, publish_seconds=0.0)
                     result, self._receipt = self.comm.bcast((False, self.route.receipt()), root=0)
                     return result
+            publish = getattr(values['session'], 'publish', None)
+            if callable(publish):
+                publish()
         # The prepared columns (psfc_p) only where the route reads them: a frame or the shock series, the steps
         # runtime_v842 prepares them on (moving_columns_due).  THE BREAKAGE THIS FIXES: at a checkpoint-only step
         # the columns are the resident wind reconstruction, which has no psfc_p, so every same-host rank seal on the

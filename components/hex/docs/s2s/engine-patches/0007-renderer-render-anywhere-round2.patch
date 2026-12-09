@@ -1,5 +1,3 @@
-diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
-index 23eb52a..5b6a496 100644
 --- a/tools/rustwx/crates/rustwx-products/src/direct.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
 @@ -1,6 +1,5 @@
@@ -10,7 +8,7 @@ index 23eb52a..5b6a496 100644
  use rustwx_core::{FieldSelector, ModelId, SelectedField2D, SourceId};
  use rustwx_models::{LatestRun, PlotRecipe, plot_recipe};
  #[cfg(test)]
-@@ -399,6 +398,19 @@ pub fn render_direct_recipes_chunked_from_loader(
+@@ -407,6 +406,19 @@
                  }
              }
          }
@@ -30,7 +28,7 @@ index 23eb52a..5b6a496 100644
          let domain_extracted = crop_direct_fields_for_domain(&extracted, crop_bounds)?;
          // The full-grid inputs leave RAM before any rendering starts; the
          // render workers only ever see the domain-cropped fields.
-@@ -425,6 +437,23 @@ pub fn render_direct_recipes_chunked_from_loader(
+@@ -433,6 +445,23 @@
      Ok(completed)
  }
  
@@ -54,7 +52,7 @@ index 23eb52a..5b6a496 100644
  /// Fetch-provenance truth per canonical product family, shared verbatim by
  /// the whole-pass and chunked direct render entries (report metadata only,
  /// never pixels).
-@@ -966,6 +995,7 @@ fn render_direct_recipe(
+@@ -985,6 +1014,7 @@
                  .clone()
                  .unwrap_or_else(|| source_subtitle(latest.source)),
          );
@@ -62,10 +60,10 @@ index 23eb52a..5b6a496 100644
          if let Some(overlay) = request.place_label_overlay.as_ref() {
              crate::apply_place_label_overlay_with_density_styling(
                  &mut render_request,
-@@ -995,6 +1025,11 @@ fn render_direct_recipe(
-         if let Some(annotations) = titles::recipe_annotations(request, item.recipe.slug, item.recipe.title) {
-             annotations.apply(&mut render_request);
+@@ -1016,6 +1046,11 @@
          }
+         // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+         crate::plot_design::apply_user_scale(item.recipe.slug, &mut render_request);
 +        // Towns named anywhere on Earth (render-anywhere round 2); a caller
 +        // that names its own place set keeps it.
 +        if request.place_label_overlay.is_none() {
@@ -74,12 +72,10 @@ index 23eb52a..5b6a496 100644
          let save_timing = save_png_profile_with_options(
              &render_request,
              &output_path,
-diff --git a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
-index afe455d..78c8e9f 100644
 --- a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
-@@ -49,16 +49,22 @@ pub(crate) fn direct_recipe_render_controls(
-         (Some(LegendMode::Thresholds), Some(200.0))
+@@ -59,16 +59,22 @@
+         (Some(LegendMode::Thresholds), None)
      } else if matches!(recipe.style, RenderStyle::AirQualityPm25 | RenderStyle::AirQualityOzone | RenderStyle::WeatherSnowfall | RenderStyle::WeatherSnowDepthChange) || filled_selector.field == CanonicalField::SnowfallLiquidEquivalent {
          (Some(LegendMode::Thresholds), None)
 +    } else if matches!(recipe.style, RenderStyle::WeatherPrecipitableWater) {
@@ -102,7 +98,7 @@ index afe455d..78c8e9f 100644
          (Some(LegendMode::Stepped), tick)
      } else if matches!(recipe.style, RenderStyle::WeatherRh)
          && matches!(
-@@ -138,6 +144,11 @@ pub(super) fn build_render_request(
+@@ -148,6 +154,11 @@
      native_fill_level_multiplier: usize,
  ) -> Result<(MapRenderRequest, DirectRequestBuildTiming), Box<dyn std::error::Error>> {
      let mut timing = DirectRequestBuildTiming::default();
@@ -114,7 +110,7 @@ index afe455d..78c8e9f 100644
      let field_prepare_start = Instant::now();
      let filled_field = render_filled_field(recipe, filled, extracted)?;
      timing.field_prepare_ms = field_prepare_start.elapsed().as_millis();
-@@ -211,6 +222,19 @@ pub(super) fn build_render_request(
+@@ -251,6 +262,19 @@
              .extend(build_contour_layers(recipe, extracted, contour_layer_cache));
      } else {
          request.contours = build_contour_layers(recipe, extracted, contour_layer_cache);
@@ -132,9 +128,9 @@ index afe455d..78c8e9f 100644
 +            add_map_note(&mut request, &format!("{interval} {unit} isotherms dashed"));
 +        }
      }
+     request.contour_fills = build_contour_fill_layers(recipe, extracted);
      timing.contour_prepare_ms += contour_prepare_start.elapsed().as_millis();
-     let barb_prepare_start = Instant::now();
-@@ -260,6 +284,11 @@ fn apply_planned_wind_layers(
+@@ -301,6 +325,11 @@
      output_height: u32,
      shape: rustwx_core::GridShape,
  ) {
@@ -146,7 +142,7 @@ index afe455d..78c8e9f 100644
      let Some(plan) = rustwx_render::canvas_plan_for(output_width, output_height) else {
          return;
      };
-@@ -278,6 +307,9 @@ fn apply_planned_wind_layers(
+@@ -319,6 +348,9 @@
          layer.width = ((layer.width.max(1) as f64) * glyph_scale).round() as u32;
          layer.halo_width = ((layer.halo_width as f64) * glyph_scale).round() as u32;
      }
@@ -156,7 +152,7 @@ index afe455d..78c8e9f 100644
      if !request.wind_barbs.is_empty()
          && matches!(static_streamline_setting(), StreamlineSetting::Auto)
      {
-@@ -301,116 +333,364 @@ pub(super) fn apply_source_raster_policy(source: SourceId, request: &mut MapRend
+@@ -342,116 +374,364 @@
      }
  }
  
@@ -271,8 +267,28 @@ index afe455d..78c8e9f 100644
 -        apply_below_ground_nan_mask(&render_mask, &mut barb.v);
 +        apply_below_ground_nan_mask(&below, &mut barb.u);
 +        apply_below_ground_nan_mask(&below, &mut barb.v);
-+    }
-+
+     }
+ 
+-    let idx = |j: usize, i: usize| j * nx + i;
+-    let cell_masked = |j: usize, i: usize| {
+-        render_mask[idx(j, i)]
+-            && render_mask[idx(j, i + 1)]
+-            && render_mask[idx(j + 1, i)]
+-            && render_mask[idx(j + 1, i + 1)]
+-    };
+-
+-    for j in 0..(ny - 1) {
+-        let mut i = 0usize;
+-        while i < nx - 1 {
+-            if !cell_masked(j, i) {
+-                i += 1;
+-                continue;
+-            }
+-            let start = i;
+-            let mut end = i;
+-            while end + 1 < nx - 1 && cell_masked(j, end + 1) {
+-                end += 1;
+-            }
 +    let lowest = clearance.iter().copied().fold(f32::INFINITY, f32::min);
 +    let mut mask_field = request.field.clone();
 +    mask_field.values = clearance;
@@ -299,7 +315,34 @@ index afe455d..78c8e9f 100644
 +    add_map_note(request, &legend_note);
 +    Ok(())
 +}
-+
+ 
+-            let mut ring = Vec::with_capacity(((end - start + 2) * 2) + 1);
+-            for col in start..=end + 1 {
+-                ring.push((
+-                    projected_domain.x[idx(j, col)],
+-                    projected_domain.y[idx(j, col)],
+-                ));
+-            }
+-            for col in (start..=end + 1).rev() {
+-                ring.push((
+-                    projected_domain.x[idx(j + 1, col)],
+-                    projected_domain.y[idx(j + 1, col)],
+-                ));
+-            }
+-            if let Some(first) = ring.first().copied() {
+-                ring.push(first);
+-            }
+-            if ring.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
+-                request
+-                    .projected_data_polygons
+-                    .push(rustwx_render::ProjectedPolygonFill {
+-                        rings: vec![ring],
+-                        color: Color::rgba(210, 200, 181, 255),
+-                        role: rustwx_render::PolygonRole::Generic,
+-                    });
+-            }
+-            i = end + 1;
+-        }
 +/// A short note on what a map leaves out or adds (a mask, isobars not drawn,
 +/// isotherms), carried in the request's centre subtitle until the caller
 +/// appends it to the left subtitle ([`take_map_note_into_subtitle`]).
@@ -318,7 +361,7 @@ index afe455d..78c8e9f 100644
 +            Some(left) if !left.is_empty() => format!("{left} | {note}"),
 +            _ => note,
 +        });
-     }
++    }
 +}
 +
 +/// Whether this map's isobars lose any stretch over high ground (the store held
@@ -333,13 +376,7 @@ index afe455d..78c8e9f 100644
 +            .get(&FieldSelector::surface(CanonicalField::GeopotentialHeight))
 +            .is_some_and(|terrain| terrain.values.iter().any(|height| *height > threshold))
 +}
- 
--    let idx = |j: usize, i: usize| j * nx + i;
--    let cell_masked = |j: usize, i: usize| {
--        render_mask[idx(j, i)]
--            && render_mask[idx(j, i + 1)]
--            && render_mask[idx(j + 1, i)]
--            && render_mask[idx(j + 1, i + 1)]
++
 +/// A line colour that stands out on the fill where most of the map is: light on
 +/// a dark fill (the tropics' maroon), dark on a light one.
 +fn line_color_against(scale: &ColorScale, values: &[f32]) -> Color {
@@ -358,27 +395,18 @@ index afe455d..78c8e9f 100644
 +        .min(discrete.colors.len().saturating_sub(1));
 +    let Some(fill) = discrete.colors.get(band) else {
 +        return Color::rgba(40, 40, 40, 210);
-     };
++    };
 +    let luminance = 0.299 * f64::from(fill.r) + 0.587 * f64::from(fill.g) + 0.114 * f64::from(fill.b);
 +    if luminance < 120.0 {
 +        Color::rgba(245, 240, 235, 230)
 +    } else {
 +        Color::rgba(40, 40, 40, 210)
-+    }
-+}
+     }
+-    Ok(())
+ }
  
--    for j in 0..(ny - 1) {
--        let mut i = 0usize;
--        while i < nx - 1 {
--            if !cell_masked(j, i) {
--                i += 1;
--                continue;
--            }
--            let start = i;
--            let mut end = i;
--            while end + 1 < nx - 1 && cell_masked(j, end + 1) {
--                end += 1;
--            }
+-fn dilate_mask(mask: &[bool], nx: usize, ny: usize) -> Vec<bool> {
+-    let mut dilated = vec![false; mask.len()];
 +/// Thin dashed isotherms on a 2 m temperature map whose air spans too few
 +/// degrees for the fixed colour ladder to show (render-anywhere item 11,
 +/// 22 Nov 2026).
@@ -443,34 +471,7 @@ index afe455d..78c8e9f 100644
 +        step,
 +    ))
 +}
- 
--            let mut ring = Vec::with_capacity(((end - start + 2) * 2) + 1);
--            for col in start..=end + 1 {
--                ring.push((
--                    projected_domain.x[idx(j, col)],
--                    projected_domain.y[idx(j, col)],
--                ));
--            }
--            for col in (start..=end + 1).rev() {
--                ring.push((
--                    projected_domain.x[idx(j + 1, col)],
--                    projected_domain.y[idx(j + 1, col)],
--                ));
--            }
--            if let Some(first) = ring.first().copied() {
--                ring.push(first);
--            }
--            if ring.iter().all(|(x, y)| x.is_finite() && y.is_finite()) {
--                request
--                    .projected_data_polygons
--                    .push(rustwx_render::ProjectedPolygonFill {
--                        rings: vec![ring],
--                        color: Color::rgba(210, 200, 181, 255),
--                        role: rustwx_render::PolygonRole::Generic,
--                    });
--            }
--            i = end + 1;
--        }
++
 +/// The ground under a level that is below it.
 +const BELOW_GROUND_MASK_COLOR: Color = Color::rgba(214, 204, 184, 255);
 +/// Where an isotherm has no level above the ground.
@@ -506,12 +507,9 @@ index afe455d..78c8e9f 100644
 +            })
 +            .collect(),
 +        _ => smoothed,
-     }
--    Ok(())
- }
- 
--fn dilate_mask(mask: &[bool], nx: usize, ny: usize) -> Vec<bool> {
--    let mut dilated = vec![false; mask.len()];
++    }
++}
++
 +fn box_smooth_once(values: &[f32], nx: usize, ny: usize) -> Vec<f32> {
 +    let mut out = vec![0.0_f32; values.len()];
      for j in 0..ny {
@@ -599,7 +597,7 @@ index afe455d..78c8e9f 100644
  }
  
  fn apply_below_ground_nan_mask(mask: &[bool], values: &mut [f32]) {
-@@ -584,6 +864,39 @@ pub(crate) fn direct_fill_unit_conversion(
+@@ -647,6 +927,39 @@
      recipe: &PlotRecipe,
      selector: FieldSelector,
  ) -> (UnitConvert, Option<&'static str>) {
@@ -639,9 +637,9 @@ index afe455d..78c8e9f 100644
      if selector.field == CanonicalField::SmokeMassDensity {
          (UnitConvert::KgM3ToUgM3, Some("ug/m^3"))
      } else if selector.field == CanonicalField::ColumnIntegratedSmoke {
-@@ -825,15 +1138,75 @@ fn build_contour_layers(
-         return Vec::new();
-     };
+@@ -1002,15 +1315,75 @@
+             .collect();
+     }
  
 -    cached_contour_layer(
 +    let mut layer = cached_contour_layer(
@@ -718,8 +716,8 @@ index afe455d..78c8e9f 100644
 +    }
  }
  
- fn cached_contour_layer(
-@@ -1209,3 +1582,224 @@ fn static_streamline_density_scale() -> f64 {
+ /// The translucent fill under the recipe's contour overlay, where the
+@@ -1403,3 +1776,224 @@
          .unwrap_or(1.0)
          .clamp(0.25, 4.0)
  }
@@ -944,11 +942,9 @@ index afe455d..78c8e9f 100644
 +        assert_eq!(mode, Some(LegendMode::Thresholds));
 +    }
 +}
-diff --git a/tools/rustwx/crates/rustwx-products/src/lib.rs b/tools/rustwx/crates/rustwx-products/src/lib.rs
-index 4519914..c7f18f8 100644
 --- a/tools/rustwx/crates/rustwx-products/src/lib.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/lib.rs
-@@ -16,7 +16,8 @@ pub mod heavy;
+@@ -16,7 +16,8 @@
  pub mod hrrr;
  pub mod named_geometry;
  pub mod non_ecape;
@@ -958,11 +954,9 @@ index 4519914..c7f18f8 100644
  pub mod planner;
  pub mod plot_design;
  pub mod point_timeseries;
-diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-index 710178d..61c5d44 100644
 --- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-@@ -180,6 +180,164 @@ impl Hemisphere {
+@@ -182,6 +182,164 @@
      }
  }
  
@@ -1127,7 +1121,7 @@ index 710178d..61c5d44 100644
  /// Absolute-vorticity fill, in the sign convention of the hemisphere the
  /// domain is in.
  ///
-@@ -276,7 +434,23 @@ pub fn operational_fill_scale_for_recipe_in(
+@@ -683,7 +841,23 @@
      };
      if let Some(scale) = chem_scale { return ColorScale::Discrete(scale); }
  
@@ -1151,7 +1145,7 @@ index 710178d..61c5d44 100644
          RenderStyle::WeatherTemperature => {
              let (lo, hi, step, crop_f) = match filled_selector.vertical {
                  VerticalSelector::HeightAboveGroundMeters(2) => {
-@@ -849,6 +1023,26 @@ fn surface_dewpoint_colors() -> Vec<Color> {
+@@ -1398,6 +1572,26 @@
      if let Some(last) = colors.last().copied() {
          colors.push(last);
      }
@@ -1178,7 +1172,7 @@ index 710178d..61c5d44 100644
      colors
  }
  
-@@ -892,7 +1086,124 @@ fn cloud_cover_scale() -> DiscreteColorScale {
+@@ -1441,7 +1635,124 @@
      }
  }
  
@@ -1303,7 +1297,7 @@ index 710178d..61c5d44 100644
      DiscreteColorScale {
          levels: vec![
              0.25, 0.50, 0.75, 1.00, 1.25, 1.50, 1.75, 2.00, 2.25, 2.50, 2.75, 3.00,
-@@ -1083,7 +1394,24 @@ fn resampled_palette(anchors: &[Color], n: usize) -> Vec<Color> {
+@@ -2334,7 +2645,24 @@
  /// operational scale in this module: two domains stay comparable.
  fn terrain_elevation_scale() -> DiscreteColorScale {
      let levels = terrain_elevation_levels_m();
@@ -1329,7 +1323,7 @@ index 710178d..61c5d44 100644
      DiscreteColorScale {
          levels,
          colors,
-@@ -1096,7 +1424,9 @@ fn terrain_elevation_levels_m() -> Vec<f64> {
+@@ -2347,7 +2675,9 @@
      vec![
          0.0, 25.0, 50.0, 75.0, 100.0, 150.0, 200.0, 250.0, 300.0, 400.0, 500.0, 600.0, 700.0,
          800.0, 900.0, 1000.0, 1200.0, 1400.0, 1600.0, 1800.0, 2000.0, 2250.0, 2500.0, 2750.0,
@@ -1340,8 +1334,8 @@ index 710178d..61c5d44 100644
      ]
  }
  
-@@ -1712,3 +2042,140 @@ mod tests {
-         }
+@@ -3817,3 +4147,140 @@
+         assert_eq!(stepped.levels[1], 35.5);
      }
  }
 +
@@ -1481,11 +1475,9 @@ index 710178d..61c5d44 100644
 +        assert_eq!(qpf.levels.len(), crate::qpf::qpf_inches_levels().len());
 +    }
 +}
-diff --git a/tools/rustwx/crates/rustwx-products/src/tests.rs b/tools/rustwx/crates/rustwx-products/src/tests.rs
-index 04ca43d..e565c66 100644
 --- a/tools/rustwx/crates/rustwx-products/src/tests.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/tests.rs
-@@ -30,7 +30,8 @@ const PRODUCT_MODULE_SURFACE: &[(&str, ProductModuleSurfaceKind)] = &[
+@@ -30,7 +30,8 @@
      ("hrrr", LegacyPublic),
      ("named_geometry", StablePublic),
      ("non_ecape", OperationalPublic),
@@ -1495,10 +1487,7 @@ index 04ca43d..e565c66 100644
      ("planner", CompatibilityPublic),
      ("plot_design", InternalCandidatePublic),
      ("point_timeseries", OperationalPublic),
-diff --git a/tools/rustwx/crates/rustwx-products/src/world_places.csv b/tools/rustwx/crates/rustwx-products/src/world_places.csv
-new file mode 100644
-index 0000000..b71fb0f
---- /dev/null
+--- a/tools/rustwx/crates/rustwx-products/src/world_places.csv
 +++ b/tools/rustwx/crates/rustwx-products/src/world_places.csv
 @@ -0,0 +1,7344 @@
 +# Natural Earth 10 m populated places (public domain, naturalearthdata.com; ne_10m_populated_places_simple from github.com/nvkelso/natural-earth-vector, fetched 22 Nov 2026)
@@ -8845,10 +8834,7 @@ index 0000000..b71fb0f
 +69.6510,162.3336,0,4,0,Ambarchik
 +-23.0503,-59.8499,-99,8,0,Fortin Falcon
 +70.7333,136.2166,-99,6,0,Kavache
-diff --git a/tools/rustwx/crates/rustwx-products/src/world_places.rs b/tools/rustwx/crates/rustwx-products/src/world_places.rs
-new file mode 100644
-index 0000000..158104d
---- /dev/null
+--- a/tools/rustwx/crates/rustwx-products/src/world_places.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/world_places.rs
 @@ -0,0 +1,192 @@
 +//! Place names on every regional map, anywhere on Earth (render-anywhere
@@ -9043,11 +9029,9 @@ index 0000000..158104d
 +        }
 +    }
 +}
-diff --git a/tools/rustwx/crates/rustwx-render/src/features.rs b/tools/rustwx/crates/rustwx-render/src/features.rs
-index ed1c669..87f8b65 100644
 --- a/tools/rustwx/crates/rustwx-render/src/features.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/features.rs
-@@ -591,8 +591,22 @@ fn build_broad_features(style: BasemapStyle) -> Vec<StyledLonLatLayer> {
+@@ -591,8 +591,22 @@
          &root.join(format!("ne_{tag}_admin_1_states_provinces_lines.shp")),
      )
      .unwrap_or_default();
@@ -9071,11 +9055,9 @@ index ed1c669..87f8b65 100644
      if !lakes.is_empty() {
          layers.push(StyledLonLatLayer {
              lines: lakes,
-diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
-index 28e91d3..54569e1 100644
 --- a/tools/rustwx/crates/rustwx-render/src/lib.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
-@@ -505,6 +505,12 @@ impl RenderScratch {
+@@ -556,6 +556,12 @@
              }
          }
  
@@ -9088,7 +9070,7 @@ index 28e91d3..54569e1 100644
          for contour in opts.contours.drain(..) {
              self.reclaim_f64_buffer(contour.data);
              self.reclaim_f64_buffer(contour.levels);
-@@ -1148,6 +1154,20 @@ fn with_render_state_profile_with_style<T>(
+@@ -1219,6 +1225,20 @@
              });
          }
  
@@ -9109,7 +9091,7 @@ index 28e91d3..54569e1 100644
          // A size class past standard draws its labels at the class's
          // scale, the way it draws the header and the bar: a large frame
          // kept standard-size place labels, a quarter of the type around them.
-@@ -1321,6 +1341,7 @@ fn with_render_state_profile_with_style<T>(
+@@ -1399,6 +1419,7 @@
              rgba_grid,
              projected_polygons,
              projected_data_polygons,
@@ -9117,11 +9099,9 @@ index 28e91d3..54569e1 100644
              mesh_cells: request.mesh_cells.as_ref().map(|layer| {
                  crate::render::MeshCellsOverlay {
                      cells: layer.cells.clone(),
-diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
-index 2e07710..11b0d29 100644
 --- a/tools/rustwx/crates/rustwx-render/src/render.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/render.rs
-@@ -64,6 +64,11 @@ pub struct RenderOpts {
+@@ -64,6 +64,11 @@
      /// Typical stack: ocean → land → lakes.
      pub projected_polygons: Vec<ProjectedPolygon>,
      pub projected_data_polygons: Vec<ProjectedPolygon>,
@@ -9133,7 +9113,7 @@ index 2e07710..11b0d29 100644
      /// An unstructured mesh drawn cell by cell in the variable-data pass.
      pub mesh_cells: Option<MeshCellsOverlay>,
      pub projected_place_labels: Vec<ProjectedPlaceLabelOverlay>,
-@@ -263,6 +268,7 @@ impl Default for RenderOpts {
+@@ -266,6 +271,7 @@
              rgba_grid: None,
              projected_polygons: vec![],
              projected_data_polygons: vec![],
@@ -9141,7 +9121,7 @@ index 2e07710..11b0d29 100644
              mesh_cells: None,
              projected_place_labels: vec![],
              projected_points: vec![],
-@@ -4748,6 +4754,19 @@ fn draw_variable_layers(
+@@ -5047,6 +5053,19 @@
      }
      let raster_blit_ms = raster_blit_start.elapsed().as_millis();
  
@@ -9161,11 +9141,9 @@ index 2e07710..11b0d29 100644
      let linework_start = Instant::now();
      if let Some(ref extent) = opts.map_extent {
          draw_projected_lines(
-diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-index ffeb5d4..eb0f86f 100644
 --- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-@@ -59,6 +59,7 @@ fn sample_projected_opts() -> RenderOpts {
+@@ -59,6 +59,7 @@
          rgba_grid: None,
          projected_polygons: Vec::new(),
          projected_data_polygons: Vec::new(),
@@ -9173,11 +9151,9 @@ index ffeb5d4..eb0f86f 100644
          mesh_cells: None,
          projected_place_labels: Vec::new(),
          projected_points: Vec::new(),
-diff --git a/tools/rustwx/crates/rustwx-render/src/request.rs b/tools/rustwx/crates/rustwx-render/src/request.rs
-index 3f183fc..0fe4be7 100644
 --- a/tools/rustwx/crates/rustwx-render/src/request.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/request.rs
-@@ -838,6 +838,11 @@ pub struct MapRenderRequest {
+@@ -894,6 +894,11 @@
      /// Dynamic projected fill polygons drawn during the variable-data pass.
      #[serde(default)]
      pub projected_data_polygons: Vec<ProjectedPolygonFill>,
@@ -9189,7 +9165,7 @@ index 3f183fc..0fe4be7 100644
      /// An unstructured mesh drawn cell by cell, in the same projected space
      /// as `projected_domain`, during the variable-data pass.  `None` -- every
      /// structured product -- draws none.  A caller that sets this hands a
-@@ -921,6 +926,7 @@ impl MapRenderRequest {
+@@ -981,6 +986,7 @@
              projected_domain: None,
              projected_polygons: Vec::new(),
              projected_data_polygons: Vec::new(),
@@ -9197,11 +9173,9 @@ index 3f183fc..0fe4be7 100644
              mesh_cells: None,
              inverse_raster_projection: None,
              resolved_projection: None,
-diff --git a/tools/rustwx/crates/rustwx-render/src/tests.rs b/tools/rustwx/crates/rustwx-render/src/tests.rs
-index 66e4497..e8fcff2 100644
 --- a/tools/rustwx/crates/rustwx-render/src/tests.rs
 +++ b/tools/rustwx/crates/rustwx-render/src/tests.rs
-@@ -121,6 +121,7 @@ fn sample_canvas_request(product: &str, title: &str, colorbar: bool) -> MapRende
+@@ -121,6 +121,7 @@
          projected_domain: None,
          projected_polygons: Vec::new(),
          projected_data_polygons: Vec::new(),
@@ -9209,11 +9183,9 @@ index 66e4497..e8fcff2 100644
          mesh_cells: None,
          inverse_raster_projection: None,
          resolved_projection: None,
-diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
-index cb40044..3cfce81 100644
 --- a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
 +++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
-@@ -13,7 +13,7 @@ use std::process::ExitCode;
+@@ -13,7 +13,7 @@
  use chrono::{Datelike, NaiveDate};
  use rustwx_render::{
      Rgba, RgbaImage, draw_circle_fill_aa, draw_circle_stroke_aa, draw_line_aa_width,
@@ -9222,7 +9194,7 @@ index cb40044..3cfce81 100644
      text_width_bold,
  };
  use rayon::prelude::*;
-@@ -633,6 +633,12 @@ fn draw_hodograph(img: &mut RgbaImage, rect: (f64, f64, f64, f64), w: &WindProfi
+@@ -635,6 +635,12 @@
  }
  
  #[allow(clippy::too_many_arguments)]
@@ -9235,7 +9207,7 @@ index cb40044..3cfce81 100644
  fn draw_sounding(
      path: &Path,
      c: &Column,
-@@ -821,7 +827,9 @@ fn draw_sounding(
+@@ -823,7 +829,9 @@
              continue;
          }
          last_y = y;
@@ -9246,7 +9218,7 @@ index cb40044..3cfce81 100644
      }
      draw_text(&mut img, "Wind (kt)", bx as i32 - 30, rect.3 as i32 + 8, SUBTLE, 2);
  
-@@ -1044,7 +1052,7 @@ fn draw_meteogram(
+@@ -1053,7 +1061,7 @@
      let every = (s.leads_h.len() / 24).max(1);
      for (i, x) in xs.iter().enumerate() {
          if i % every == 0 {
@@ -9255,7 +9227,7 @@ index cb40044..3cfce81 100644
          }
      }
  
-@@ -1397,6 +1405,15 @@ fn main() -> ExitCode {
+@@ -1610,6 +1618,15 @@
  mod tests {
      use super::*;
  
@@ -9271,3 +9243,19 @@ index cb40044..3cfce81 100644
      #[test]
      fn a_column_frame_is_in_the_sounding_windows_units_and_shape() {
          let init = Timestamp::parse("2026-10-23_18:00:00").unwrap();
+--- a/tools/rustwx/crates/rustwx-products/src/direct/tests.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/tests.rs
+@@ -2064,9 +2064,12 @@
+     let old = super::rendering::build_contour_layers(plot_recipe("mslp_10m_winds").unwrap(), &extracted, &cache);
+     assert_eq!(old[0].levels.first().copied(), Some(960.0));
+     assert_eq!(old[0].levels.last().copied(), Some(1044.0));
++    // Renderer patch 0007: no isobars over ground above RUSTWX_MSLP_TERRAIN_MASK_M (default 1,500 m) on these rows
++    // too; elsewhere the raw field in hPa.
+     for (k, v) in old[0].data.iter().enumerate() {
+-        assert_eq!(*v, pa[k] * 0.01);
++        assert!(v.is_nan() || *v == pa[k] * 0.01, "{k}: {v}");
+     }
++    assert!(old[0].data.iter().any(|v| v.is_nan()) && old[0].data.iter().any(|v| v.is_finite()));
+     // The isobars over 2 m temperature are the same isobars.
+     let t2 = super::rendering::build_contour_layers(plot_recipe("2m_temperature_mslp_isobars").unwrap(), &extracted, &cache);
+     assert_eq!(t2[0].levels, layer.levels);

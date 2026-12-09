@@ -1676,9 +1676,55 @@ def add_intermediate_parser(commands: Any) -> None:
     parser.add_argument("--workers", type=int, default=4, metavar="N",
                         help="decoder workers, 1..13 (default 4)")
     parser.add_argument("--source-parameters", help="table-declared KEY=VALUE selectors")
+    parser.add_argument("--member", type=int, default=None, metavar="N",
+                        help="the member of an ensemble row (rrfs-ens: 1-5, NOAA's m001..m005), fetched by its tag "
+                             "and sealed into the compose")
+    parser.add_argument("--lead-hours", type=int, default=0, metavar="L",
+                        help="the series starts at lead L of --cycle (a time-lagged start); --hours must then run "
+                             "from L (default 0)")
+    parser.add_argument("--start-condensate", choices=("source", "companion"), default="source",
+                        help="source: the row's own condensate as published (a REFS member has none: it starts dry); "
+                             "companion: the row's declared companion lends its cloud and precipitation "
+                             "(experimental; rrfs-ens only)")
+    parser.add_argument("--source-cache", type=Path, default=None, metavar="DIR",
+                        help="a fetch cache for companion objects shared between members of one cycle and lead")
     from woof.storm_merge import add_arguments
     add_arguments(parser)
     parser.set_defaults(handler=run_intermediate)
+
+
+def _packaged_extras(arguments: argparse.Namespace) -> dict[str, Any]:
+    """The member, start lead, condensate and cache words, as build_packaged_intermediates takes them; only those given,
+    so a call without them is the call it was."""
+    extras: dict[str, Any] = {}
+    if getattr(arguments, "member", None) is not None:
+        extras["member"] = int(arguments.member)
+    if int(getattr(arguments, "lead_hours", 0) or 0):
+        extras["lead_hours"] = int(arguments.lead_hours)
+    if (getattr(arguments, "start_condensate", None) or "source") != "source":
+        extras["condensate"] = arguments.start_condensate
+    if getattr(arguments, "source_cache", None) is not None:
+        extras["source_cache"] = Path(arguments.source_cache)
+    return extras
+
+
+def _refuse_member_words_off_their_road(arguments: argparse.Namespace, row: dict[str, Any]) -> None:
+    """The native and composition roads read no member and no companion; a start lead must be where the series starts.
+
+    THE BREAKAGE THIS PREVENTS: a word the road cannot carry would be dropped and the receipt would describe a start
+    that was not built (member 3 written as the control, a dry start called wet, a lagged start from lead 0)."""
+    if getattr(arguments, "member", None) is not None and row.get("members") is None:
+        raise IntermediateRefusal(f"--member {arguments.member}: {row['id']} declares no members, so the member "
+                                  "would be ignored")
+    if (getattr(arguments, "start_condensate", None) or "source") == "companion":
+        raise IntermediateRefusal(f"--start-condensate companion: {row['id']} has no companion that carries cloud "
+                                  "and precipitation")
+    lead = int(getattr(arguments, "lead_hours", 0) or 0)
+    if lead:
+        first = parse_hours(arguments.hours)[0]
+        if first != lead:
+            raise IntermediateRefusal(f"--lead-hours {lead}: the series must start at lead {lead}, but --hours "
+                                      f"{arguments.hours!r} starts at {first}; write --hours {lead}-N")
 
 
 def request_from_arguments(arguments: argparse.Namespace) -> IntermediateRequest:
@@ -1762,12 +1808,14 @@ def run_intermediate(arguments: argparse.Namespace) -> int:
             source=str(arguments.source), grib_dir=arguments.grib_dir, cycle=parse_cycle(arguments.cycle),
             hours=parse_hours(arguments.hours), target=target, out_dir=arguments.out_dir,
             workers=int(arguments.workers), prefix=str(arguments.prefix), target_basis=basis,
-            physics_suite=getattr(arguments, "physics_suite", None))
+            physics_suite=getattr(arguments, "physics_suite", None),
+            **_packaged_extras(arguments))
         print(json.dumps({"files": [item["path"] for item in receipt["files"]], "target": receipt["target"],
                           "levels": receipt["levels"]}, indent=2))
         return 0
     from .init_sources import load_table, resolve_source
     row = resolve_source(load_table(), arguments.source, coverage="limited_area")
+    _refuse_member_words_off_their_road(arguments, row)
     if row.get("intermediate", {}).get("backend") == "mapped-composition":
         from .mapped_intermediate import run
         return run(arguments, row)
@@ -1930,6 +1978,14 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
         "physics_suite": arguments.physics_suite, "grid": str(grid), **record,
         **_boundary_digests(times, files),
     }
+    # A streaming producer returns after the first two hours and writes the rest in the background: the receipt names
+    # the whole schedule and says the series is not complete yet (regional_door.finish_boundary_series completes it).
+    from .lbc_stream import file_name as _lbc_file_name, series_document
+    schedule = series_document(out_dir)
+    if schedule is not None:
+        scheduled = [str(out_dir / _lbc_file_name(when)) for when in schedule["valid_times"]]
+        door_receipt["series"] = {"path": str(out_dir / "lbc-series.json"), "scheduled": scheduled,
+                                  "ready_at_return": len(files), "complete": len(files) >= len(scheduled)}
     (out_dir / "lbc-door-receipt.json").write_text(
         json.dumps(door_receipt, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps({"files": [str(p) for p in files], "seconds": record["seconds"],

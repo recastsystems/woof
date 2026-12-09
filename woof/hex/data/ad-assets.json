@@ -156,6 +156,16 @@
    "sha256": "990b57c31077073724d7a6ce25686b495972131dd170fe5c55c6a371f254965f",
    "what": "the 6 km companion of the 3 km storm box for sensitivity --gradient-mesh 6km: the companion's mesh files q6.96.10014.n40.60w91.30.grid.nc and .ugwp_oro_data.nc (the GSL drag orography), the map pc.csr (HXCSR1, 38,278 x 10,014, 114,834 weights) and the thinned 6 km plan plan-hrrr-20240521T15-s30 (30 steps of 30 s from the HRRR 2024-05-21 15Z start, strict numerics; 807 files); plan.json and its companions cleaned of machine and run folders, every sha256 record moved with them; three recorded kernel sources carry two reworded comment lines and are named by their new sha256 (no record names them); from v2 the plan folder carries the UGWP notice and LICENSE (NOTICE-UGWP.txt, LICENSE-UGWP-Apache-2.0.txt) for the recorded source and image of the mountain-drag forward kernel; every other member is byte for byte v1's"
   },
+  "ad-kset-storm-bs5-lean2-astra2-dyn6-gf-v1.tar.gz": {
+   "bytes": 26882704,
+   "holds": [
+    "latest/kset/storm-bs5-lean2-astra2-dyn6-gf/"
+   ],
+   "kind": "ad-kset",
+   "release_tag": "ad-assets-v0.7.4",
+   "sha256": "4bd524e0412efbfecdc4bee9a5c1ef82e9d205d21a350dadf92811f9591bfb4b",
+   "what": "optional, experimental: the 3 km storm kernel set storm-bs5-lean2-astra2-dyn6 with the five Grell-Freitas rows added (gf_mpas_columns, gf_mpas_add_radiation, gf_mpas_pack_surface, gf_mpas_pack_inputs, gf_mpas_scatter_outputs; tangent and taped reverse) by tree/ad/phys/grell_freitas/gen/add_rows_gf.py over the pinned dyn6 file (5ab15cc4...): kernels.json b805f460... (204 rows), the image gf_ad.fatbin eeab843b... (sm_120, sm_89 and compute_80 PTX) from tree/ad/phys/grell_freitas/build.sh with the forward source 3a216a48... and NVCC 13.4.92; packed with sorted names, epoch times and owner 0, so packing again gives the same bytes. Fetched by a door with --cumulus cu_grell_freitas on the 3 km storm box or its 12 km cut"
+  },
   "ad-kset-storm-bs5-lean2-astra2-dyn6-v1.tar.gz": {
    "bytes": 21498637,
    "holds": [

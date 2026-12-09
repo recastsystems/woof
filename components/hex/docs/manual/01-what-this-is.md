@@ -16,9 +16,9 @@ have to be the same size. You can make them 100 km wide over the oceans and
 25 km wide over the region you care about, in one seamless mesh with no nest
 boundaries. That is what "global variable-resolution" means.
 
-The unusual part is where it runs: **one consumer graphics card**. The entire
-model state lives in GPU memory and every step of the integration is CUDA.
-There is no cluster, no MPI job, no supercomputer allocation. A 12 GiB gaming
+The model state lives in GPU memory and every step of the integration uses
+CUDA. A forecast can run on a single consumer card or split the domain
+across cards on one host. A 12 GiB gaming
 card integrates the published 40,962-cell global mesh; a 32 GiB card
 integrates the 163,842-cell mesh whose fine band is about 25 km; a 10 GiB
 card runs a six-hour full-physics limited-area forecast cut out of a
@@ -86,9 +86,9 @@ Measured, not promised (the README states each measurement):
   qualify one. Beyond the expected chaos-shaped divergence there are **three
   measured, one-signed differences**, the declared divergences of chapter 3.
   Read them before trusting a number from that route.
-- **No multi-node.** Two-node execution is built and proven bitwise
-  partition-invariant, but it is not part of this release. Several cards on
-  one host is a door (chapter 12) whose qualification is not complete.
+- **Card and host selection.** The same-host regional door partitions one
+  grid over the cards you select. For several hosts, the forecast door
+  accepts a host and card list. See [rank setup and scope](12-same-host-ranks.md).
 - **Forecasting runs from the wheel.** Since 0.3.2 `woof hex forecast`
   needs no checkout of either project: its drivers ship in the package and
   the physics seam is the installed `woof`, named in every receipt by

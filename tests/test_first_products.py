@@ -735,7 +735,8 @@ def test_a_dispatch_failure_never_escapes_the_observer(
             return None
 
     observer._first_products = _Exploding()
-    observer.output_committed(domain=1, valid_time=_VALID, path="frame")
+    # A history frame by name (progress_log.is_history_frame): auxiliary streams reach no consumer.
+    observer.output_committed(domain=1, valid_time=_VALID, path="wrfout_d01_frame")
     events.close()
 
     tags = [record["event"] for record in

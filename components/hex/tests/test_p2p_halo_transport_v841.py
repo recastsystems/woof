@@ -41,6 +41,15 @@ from woof.hex.partition_samehost_transport_v841 import SameHostTransportError
 # Helpers: Real Linux memfd, socketpair meshes, and async GPU IPC simulator
 # ---------------------------------------------------------------------------
 
+
+@pytest.fixture(autouse=True)
+def _legacy_descriptor_tables(monkeypatch):
+    """This file's fake RawKernel reads the descriptor-table launch (table, scatter) only.  The Track 17 static
+    templates (woof hex 0.7.4, on with the halo table cache in fast mode) launch the pointer kernels instead; the
+    P2P lifetimes checked here do not depend on which pack kernel runs, so these tests keep the table launch."""
+    monkeypatch.setenv("WOOF_HEX_HALO_STATIC_TEMPLATE", "0")
+
+
 def _memfd(name: str, size: int) -> int:
     fd = os.memfd_create(name, 0)
     os.ftruncate(fd, int(size))

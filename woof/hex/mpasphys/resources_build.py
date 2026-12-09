@@ -246,11 +246,8 @@ def sha256_file(path: Path) -> str:
 
 def default_cache() -> Path:
     """``$WOOF_HEX_CACHE_ROOT/physics-resources``, else the XDG cache."""
-    root = os.environ.get("WOOF_HEX_CACHE_ROOT")
-    if root:
-        return Path(root) / "physics-resources"
-    base = os.environ.get("XDG_CACHE_HOME")
-    return (Path(base) if base else Path.home() / ".cache") / "woof hex" / "physics-resources"
+    from ..assets import hex_cache_root
+    return hex_cache_root() / "physics-resources"
 
 
 def _link_relative(link: Path, source: Path) -> None:
@@ -1768,7 +1765,7 @@ def add_physics_resources_parser(commands: Any) -> None:
                                     "--build-native-library also compiles the native referee (C and Fortran compilers)")
     build_parser.add_argument("--cache", type=Path, default=None,
                               help="cache directory (default $WOOF_HEX_CACHE_ROOT/physics-resources, "
-                                   "else ~/.cache/gpuwm-hex/physics-resources)")
+                                   "else $XDG_CACHE_HOME/gpuwm-hex/physics-resources, else ~/.cache/gpuwm-hex/physics-resources)")
     build_parser.add_argument("--mpas-source", type=Path, default=None,
                               help="a local MPAS-Model v8.4.2 tree (with MPAS-Data tables in physics_wrf/files) "
                                    "to read pinned files from instead of fetching them")

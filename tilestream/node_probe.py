@@ -230,6 +230,88 @@ def gpu_affinity() -> list[dict]:
     return rows
 
 
+# nvml.h: nvmlGPUP2PCapsIndex_t NVML_P2P_CAPS_INDEX_NVLINK = 2;
+# nvmlGpuP2PStatus_t NVML_P2P_STATUS_OK = 0 ... NVML_P2P_STATUS_UNKNOWN = 6.
+NVML_P2P_CAPS_INDEX_NVLINK = 2
+NVML_P2P_STATUS_OK = 0
+NVML_P2P_STATUS_UNKNOWN = 6
+
+
+def _nvml_library():
+    for name in ("libnvidia-ml.so.1", "nvml.dll"):
+        try:
+            return ctypes.CDLL(name)
+        except OSError:
+            continue
+    return None
+
+
+def nvlink_links(devices, pci: dict | None = None, lib=None) -> dict | None:
+    """Per ordered pair of CUDA cards: does NVLink join them, directly or via NVSwitch?
+
+    Asks NVML, through ctypes so nothing imports at module load, for
+    ``nvmlDeviceGetP2PStatus(a, b, NVML_P2P_CAPS_INDEX_NVLINK)`` on every
+    ordered pair; ``NVML_P2P_STATUS_OK`` is NVLink (the same query behind
+    ``nvidia-smi topo -p2p n``).  Each CUDA ordinal is matched to its NVML
+    handle by PCI bus id (:func:`gpu_pci_addresses`, which follows
+    CUDA_VISIBLE_DEVICES), never by index: NVML's index order is PCI order,
+    CUDA's need not be.
+
+    Returns rows ``{(a, b): {"type": "nvlink" | "none" | "unknown", ...}}``
+    for :func:`tilestream.ranks.choose_transports`, or None when there is no
+    NVLink fact to act on: fewer than two cards, no NVML, a card with no PCI
+    address or NVML handle, any NVML failure, or no pair joined by NVLink.
+    None keeps the 3.0.11 paths, so an unreadable link state can only ever
+    stage a pair, never make an unproven pair peer.
+    """
+    cards = sorted({int(d) for d in devices})
+    if len(cards) < 2:
+        return None
+    try:
+        pci = dict(gpu_pci_addresses()) if pci is None else pci
+        lib = _nvml_library() if lib is None else lib
+    except Exception:
+        return None
+    if lib is None or any(not pci.get(card) for card in cards):
+        return None
+    try:
+        if lib.nvmlInit_v2() != 0:
+            return None
+    except Exception:
+        return None
+    try:
+        handles = {}
+        for card in cards:
+            handle = ctypes.c_void_p()
+            if lib.nvmlDeviceGetHandleByPciBusId_v2(
+                    str(pci[card]).encode(), ctypes.byref(handle)) != 0:
+                return None
+            handles[card] = handle
+        rows = {}
+        for a in cards:
+            for b in cards:
+                if a == b:
+                    continue
+                status = ctypes.c_uint(NVML_P2P_STATUS_UNKNOWN)
+                rc = lib.nvmlDeviceGetP2PStatus(handles[a], handles[b],
+                                                NVML_P2P_CAPS_INDEX_NVLINK,
+                                                ctypes.byref(status))
+                if rc != 0:
+                    rows[a, b] = dict(type="unknown", nvml_return=int(rc))
+                else:
+                    rows[a, b] = dict(
+                        type="nvlink" if status.value == NVML_P2P_STATUS_OK else "none",
+                        nvml_p2p_nvlink=int(status.value))
+        return rows if any(row["type"] == "nvlink" for row in rows.values()) else None
+    except Exception:
+        return None
+    finally:
+        try:
+            lib.nvmlShutdown()
+        except Exception:
+            pass
+
+
 def core_plan(rows: list[dict], per_rank: int | None = None) -> dict[int, list[int]]:
     """rank -> cores, derived from measured affinity, never hardcoded.
 

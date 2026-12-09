@@ -964,7 +964,15 @@ def _option_identity_scope(option, excluded):
     extension = option.get("extensions", {}).get("supplied_moisture_species")
     if not isinstance(extension, Mapping):
         return option
+    # An extension's selector is scoped out of the table only when the
+    # option's row says its entry arrived with it. A scheme whose entry was
+    # already in the table (WSM5 and WSM6R: in 3.0.9's table before their
+    # rows became extensions in 3.0.10) declares
+    # "supplied_moisture_species": false, and its entry keeps binding every
+    # preparation; dropping it would move the MYNN part of every earlier one.
     ids = {value for row in excluded.get("microphysics", {}).values()
+           if row.get("physics_identity_extension", {}).get(
+               "supplied_moisture_species", True) is not False
            for key, value in row.get("selectors", {}).items() if key == "mp_physics"}
     if not ids:
         return option

@@ -219,6 +219,17 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
             from woof.hex.uh_layers import attach_rank
             stack["uh_layers_receipt"] = attach_rank(stack, local["prepared"].mesh, cp,
                                                      initial=restart_entry is None)
+            # The GFS-format stream (WOOF_HEX_GFS_HISTORY, or a suite row that arms it) on this rank's owned cells;
+            # the coordinator gathers every rank's rows at each frame and writes one gfs-sfcf file (gfs_history).
+            # A resume continues the stream this rank's checkpoint entry carries.
+            from woof.hex import gfs_history as _gfs_history
+            from woof.hex.physics_suites import suite_gfs_history as _suite_gfs_history
+            stack["gfs_history_receipt"] = _gfs_history.attach_rank(
+                stack, cp, mesh=local["prepared"].mesh, n_owned=int(layout.n_owned_cells),
+                suite_enabled=_suite_gfs_history(getattr(ctx.host.get("physics"), "suite", None)),
+                initial=restart_entry is None,
+                t_seconds=float(stack["driver"].atmosphere.state.time_seconds),
+                dt_seconds=float(forecast.DT_SECONDS), restart=restart_entry)
         finally:
             # Construction also enqueues device-table uploads. Finish
             # them before a failed constructor releases scoped owners.
@@ -248,7 +259,15 @@ def op_describe(ctx):
             "has_forcing": ctx.forcing is not None}
 
 
-def op_setup_exchange(ctx, *, physics_rounds, regional):
+def op_setup_exchange(
+    ctx,
+    *,
+    physics_rounds,
+    regional,
+    skip_d1: bool = False,
+    skip_final_d: bool = False,
+    trim_round_b: bool = False,
+):
     """The rank's halo exchanger on its transport, bound to its driver.
 
     A limited-area rank exchanges its stage scalars before every scalar boundary adjust on EVERY rank
@@ -259,7 +278,14 @@ def op_setup_exchange(ctx, *, physics_rounds, regional):
     from woof.hex.partition_samehost_v841 import SameHostHaloExchanger
     from woof.hex.drivers.samehost_forecast_v841 import _exchange_before_scalar_boundary_adjust
 
-    exchanger = SameHostHaloExchanger(ctx.table, ctx.transport, expected_sequence=tuple(physics_rounds))
+    exchanger = SameHostHaloExchanger(
+        ctx.table,
+        ctx.transport,
+        expected_sequence=tuple(physics_rounds),
+        skip_d1=bool(skip_d1),
+        skip_final_d=bool(skip_final_d),
+        trim_round_b=bool(trim_round_b),
+    )
     driver = ctx.stack["driver"]
     driver.halo_exchanger_v841 = exchanger
     exchanger.interior_edge_mask = ctx.stack["interior_edge_mask"]
@@ -336,6 +362,10 @@ def op_advance(ctx, *, step, refl_due, first, card_selection, last=False, expect
     # After the boundary round: the halo edges around every owned cell's vertices hold this step's words.
     from woof.hex.uh_layers import rank_update
     rank_update(stack)
+    if stack.get("gfs_history") is not None:
+        from woof.hex import gfs_history as _gfs_history
+        _gfs_history.rank_update(stack, t_seconds=float(step) * float(ctx.forecast.DT_SECONDS),
+                                 dt_seconds=float(ctx.forecast.DT_SECONDS))
     ctx.previous = result.committed.surface_updates
     ctx.forcing = result.dynamics_tendencies
     return {"driver": asdict(result.committed.receipt),
@@ -387,6 +417,12 @@ def op_final(ctx):
         out["stochastic"] = driver.stochastic.receipt()
     if ctx.iau_forcing is not None:
         out["iau"] = ctx.iau_forcing.receipt()
+    if ctx.rank == 0 and ctx.stack is not None:
+        svc = getattr(ctx.stack.get("backend"), "_surface_updates", None)
+        ocn = getattr(svc, "ocean", None) if svc is not None else None
+        if ocn is not None and hasattr(ocn, "log_final_books"):
+            ocn.log_final_books()
+            out["coupled_ocean"] = ocn.receipt()
     return out
 
 
@@ -427,6 +463,60 @@ def couple_waves(group, *, initial=False):
         group.call("wave_roughness", per_rank=[{"values": None}] + [{"values": value} for value in values])
 
 
+def op_ocean_take(ctx):
+    """A rank other than 0: its owned coupled-ocean flux accumulators for the coupling window just ended."""
+    from woof.hex.ocean_coupled import CoupledOceanRankPeer
+    svc = getattr(ctx.stack["backend"], "_surface_updates", None)
+    ocn = getattr(svc, "ocean", None) if svc is not None else None
+    return ocn.take_pending() if isinstance(ocn, CoupledOceanRankPeer) else None
+
+
+def op_ocean_publish(ctx, *, payload=None, initial=False):
+    """A rank other than 0: receive sliced ownership/SST/currents/ice from rank 0 and publish locally."""
+    from woof.hex.ocean_coupled import CoupledOceanRankPeer
+    if payload is None:
+        return None
+    svc = getattr(ctx.stack["backend"], "_surface_updates", None)
+    ocn = getattr(svc, "ocean", None) if svc is not None else None
+    if isinstance(ocn, CoupledOceanRankPeer):
+        if initial:
+            ocn.receive_initial(payload)
+        else:
+            ocn.receive_update(payload)
+    return None
+
+
+def couple_ocean(group, *, initial=False, restoring=False):
+    """Coordinator's multi-rank coupled-ocean exchange: mirrors ``couple_waves``.
+
+    On ``initial=True`` (once before capture(0) and step 1), rank 0 sends each peer rank its
+    owned-cell ocean mask and initial ocean SST/currents/ice. After each step, if the coupling
+    window has completed (``ocean._couple_due``), rank 0 gathers every peer's 2D owned flux
+    accumulators, steps the single ocean once, and scatters updated sea-surface fields back.
+    No-op with coupled ocean off or one rank.
+    """
+    from woof.hex.ocean_coupled import CoupledOcean
+    ctx0 = group.contexts[0]
+    svc = getattr(ctx0.stack["backend"], "_surface_updates", None)
+    ocn = getattr(svc, "ocean", None) if svc is not None else None
+    if not isinstance(ocn, CoupledOcean) or not getattr(ocn, "_multi_rank", False):
+        return
+    if initial:
+        payloads = ocn.peer_initial_payloads(restoring=restoring)
+        group.call("ocean_publish", initial=True,
+                   per_rank=[{"payload": None}] + [{"payload": p} for p in payloads])
+        return
+    if not getattr(ocn, "_couple_due", False):
+        return
+    pending = group.call("ocean_take")[1:]
+    device, stream = ctx0.device_scope()
+    with device, stream:
+        updates = ocn.couple_rank_group(pending)
+        ctx0.cp.cuda.get_current_stream().synchronize()
+    group.call("ocean_publish", initial=False,
+               per_rank=[{"payload": None}] + [{"payload": u} for u in updates])
+
+
 def wave_output(group, endpoint):
     """Rank 0 writes the run's wave frame at an output boundary (the one-card route's capture does the same)."""
     ctx0 = group.contexts[0]
@@ -460,8 +550,23 @@ def op_gfs_v17_whole_mesh(ctx, *, interface_pressure, cell_area):
     return None
 
 
+def op_gfs_geometry(ctx):
+    """This rank's owned latCell / lonCell / interface heights for the gfs-sfcf files (None: the stream is off)."""
+    return ctx.stack.get("gfs_geometry") if ctx.stack.get("gfs_history") is not None else None
+
+
+def op_gfs_take(ctx, *, step):
+    """This rank's GFS-format rows at a history frame (gfs_history.rank_take; None: the stream is off)."""
+    if ctx.stack.get("gfs_history") is None:
+        return None
+    from woof.hex import gfs_history as _gfs_history
+    with ctx.cp.cuda.Device(ctx.device), (ctx.stream if ctx.stream is not None else nullcontext()):
+        return _gfs_history.rank_take(ctx.stack, float(step) * float(ctx.forecast.DT_SECONDS))
+
+
 OPS = {
     "wave_take": op_wave_take, "wave_roughness": op_wave_roughness,
+    "ocean_take": op_ocean_take, "ocean_publish": op_ocean_publish,
     "release_preparation": op_release_preparation,
     "construct": op_construct, "initial_surface": op_initial_surface, "describe": op_describe,
     "setup_exchange": op_setup_exchange, "iau": op_iau, "collect_owned": op_collect_owned,
@@ -469,6 +574,7 @@ OPS = {
     "health": op_health, "compile_manifest": op_compile_manifest, "checkpoint": op_checkpoint,
     "collect_forcing": op_collect_forcing, "final": op_final,
     "gfs_v17_interface_pressure": op_gfs_v17_interface_pressure, "gfs_v17_whole_mesh": op_gfs_v17_whole_mesh,
+    "gfs_geometry": op_gfs_geometry, "gfs_take": op_gfs_take,
 }
 
 

@@ -613,6 +613,25 @@
       "hours": 3,
       "peak_process_vram_mib": 23254.0,
       "evidence": "render-anywhere verify, Svalbard: a 125,890-cell 3 km variable-resolution globe, 3 h, RRFS-MPAS hrrrv5 (TEMPO, MYNN-EDMF, MYNN surface layer, RUC, UGWP, RRTMG), 59 levels, GFS 2026-11-22 06Z, one RTX 5090; pool lease verify-ra-polar peak 23,254 MiB over 252 s held, rc 0, 22 Nov 2026 (the doors rerun of the same mesh peaked within 120 MiB of it)"
+    },
+    {
+      "id": "regional-936844-59l-b200-hrrrv5-startup",
+      "status": "startup_only",
+      "card": "b200",
+      "route": "mpas",
+      "suite": "hrrrv5",
+      "cards": 1,
+      "levels": 59,
+      "cells": 936844,
+      "dt_seconds": 1,
+      "numerics": "fast",
+      "engine_version": "3.0.8",
+      "door_version": "0.7.0",
+      "peak_process_vram_mib": 112286.0,
+      "required_mib_zero_margin": 120555.95,
+      "receipt_sha256": "9ee6b7fb6b3b7de3063324d1c3d18435d46ebdaf66b065a73c850f20546f0dbc",
+      "instrument": "nvidia-smi samples for the forecast PID on a shared B200",
+      "evidence": "r89-hrrrv5-startup.log (180 m regional mesh, 2026-12-03). The first step refused in the land surface scheme. The sample is a lower bound on the whole-run peak."
     }
   ]
 }

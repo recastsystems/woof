@@ -264,7 +264,7 @@ def build_bundle(plan_path, *, workspace, outdir, geog_root=None, prepared_root=
                 raise ValueError(f"Selected raw inputs collide at '{name}'")
             blobs.append(record)
             if len(blobs) > MAX_BLOBS or sum(item["size"] for item in blobs) > MAX_BUNDLE_BLOB_BYTES:
-                raise ValueError("Selected raw inputs exceed the sixty-four-file / 64 GiB staging limit")
+                raise ValueError("Selected raw inputs exceed the staging limit")
             destination = str(PurePosixPath(remote_data if placement == "data" else remote_inputs) / name)
             rewrites.append({"field": role, "before": identity["source_path"], "after": destination,
                              "basis": "exact selected raw bytes through verified SHA-256 object transfer"})
@@ -299,8 +299,8 @@ def build_bundle(plan_path, *, workspace, outdir, geog_root=None, prepared_root=
         data["geog_root"] = geog
         entries = data.get("forcing", [])
         entries = entries if isinstance(entries, list) else [entries]
-        if not entries or len(entries) > 64:
-            raise ValueError("Remote staging requires one to sixty-four selected forcing entries")
+        if not entries:
+            raise ValueError("Remote staging requires at least one selected forcing entry")
         if any(forcing_has_glob(path) for path in entries):
             import glob
             expanded = []
@@ -309,16 +309,12 @@ def build_bundle(plan_path, *, workspace, outdir, geog_root=None, prepared_root=
                     matches = []
                     for match in glob.iglob(pattern):
                         matches.append(match)
-                        if len(matches) > 64:
-                            raise ValueError("The selected forcing pattern exceeds sixty-four files")
                     matches.sort()
                     if not matches:
                         raise ValueError(f"Declared forcing pattern '{Path(pattern).name}' has no selected local files or registered acquisition binding")
                     expanded.extend(matches)
                 else:
                     expanded.append(pattern)
-                if len(expanded) > 64:
-                    raise ValueError("The selected forcing pattern exceeds sixty-four files")
             entries = list(dict.fromkeys(expanded))
         # Whether the node can reproduce this forcing is a registry fact, not a
         # model name: any row whose declared runner is the combined-GRIB1 case

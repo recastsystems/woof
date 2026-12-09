@@ -144,9 +144,11 @@ def test_pinned_module_text_is_untouched():
         '98df75d230195487a65c9f944be38aae0ac5b6c064b7a2e83f3f7248e7bf22f4')
     assert mod.cuda_source(corrections=('MY1', 'TP4')) == mod.cuda_source() != mod.cuda_source(corrections=('SF1',))
     # The file around that text: re-pinned once for correct mode's SF1 text pair and its keyword
-    # (fork_corrections); any later edit to this file still fails here.
+    # (fork_corrections), and again in 0.7.6 for the experimental WOOF_HEX_FAST_NATIVE_MATH keyword of cuda_source
+    # and module (the default composition is unchanged: tests/test_fast_parts_switches.py holds it byte for byte);
+    # any later edit to this file still fails here.
     assert hashlib.sha256(_pinned_module_body(mod.__file__, 'mynnsfc')).hexdigest() == (
-        'b752b99a945f3605ecf6b6554af016abd09f463c8f390c8778f801f7a2833f6c')
+        'cd17d3ed02cbd4f8604543a9efcfa45d8468fd67eb22e25d08a477db91e73f47')
 
 
 def test_v61_selects_edmf_v611_with_its_own_image():
@@ -185,9 +187,10 @@ def test_pinned_edmf_module_text_is_untouched():
         'd9410165f9d1be5ed13fbc3bd315698474ae8484387b37866dd1dc54a24d2ebe')
     assert mod.module_cuda() is mod.MODULE_CUDA and mod.module_cuda(('SF1', 'TP4')) is mod.MODULE_CUDA
     # The file around that text: re-pinned for correct mode's MY1 and MY2 text pairs, then MY3 to MY5 (fork_corrections);
-    # any later edit to this file still fails here.
+    # any later edit to this file still fails here. Re-pinned for 0.7.4's training hooks (physics_training_smooth:
+    # a separate image and two kernel arguments only while a training trajectory is open; MODULE_CUDA unchanged).
     assert hashlib.sha256(_pinned_module_body(mod.__file__, 'mynnedmf')).hexdigest() == (
-        'd5f3b5d3ac397b0788c6da9990525de095222d3787819240530116f6e3739d3a')
+        '9c2a1c611cd22d93b6aa81a6c4fcb489b6b5891fad6a6fd7cbbf7f7118f04ed1')
 
 
 def test_v611_is_its_own_unit_on_the_44c0849_host():

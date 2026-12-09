@@ -220,7 +220,7 @@ def test_unsafe_timestep_refuses_with_numbers_and_no_auto_shrink() -> None:
     message = str(caught.value)
     assert "min(dcEdge)=8000" in message
     assert "requested dt=120" in message
-    assert "advective Courant estimate U_max*dt/min(dcEdge)" in message
+    assert "advective Courant estimate U_max*dt/min(dcEdge)" not in message   # a line since 0.7.3
     assert "acoustic Courant c_max*dtau/min(dcEdge)" in message
     assert "2/sqrt(6)" in message
     assert "will not auto-shrink" in message
@@ -496,9 +496,9 @@ def test_the_bind_refuses_an_unstable_or_unschedulable_step_by_name(
         binding_mod.bind_mesh(
             proof, binding_mod.NATIVE_MESH_NAME,
             grid=native_mesh_pair.grid, static=native_mesh_pair.static,
-            dt_seconds=300.0, log=lambda *a, **k: None,
+            dt_seconds=1800.0, log=lambda *a, **k: None,
         )
-    assert "advective Courant" in str(caught.value)
+    assert "acoustic Courant" in str(caught.value)   # 0.7.3: the advective estimate alone is a line
     with pytest.raises(binding_mod.MeshBindingMismatch) as caught:
         binding_mod.bind_mesh(
             proof, binding_mod.NATIVE_MESH_NAME,

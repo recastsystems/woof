@@ -4,9 +4,12 @@
 #   usage: build_v611.sh <out_dir> <libnvrtc.so.13> [arch=sm_120] [extra gen_whole.py flags...]
 # Default extra flags: --freeze none --l2-quot exact --frame inline1
 # (pass --freeze closure for the closure-frozen build).
+# Host memory: the compile (p3-mynn build, three NVRTC modules one after another) peaked at 29,807,940 KiB
+# resident and took 8 min wall on 3 Dec 2026 (NVRTC 13.4.92, sm_120, default flags, generated source sha256
+# 3d285f13...); it was killed on a 30 GB host. Run it on a host with about 32 GiB free.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
-REPO="$(cd "$HERE/../../.." && pwd)"
+REPO="$(cd "$HERE/../../../.." && pwd)"   # the repository root: HERE is tree/ad/phys/mynn
 OUT="${1:?out_dir}"
 NVRTC="${2:?libnvrtc.so.13}"
 ARCH="${3:-sm_120}"

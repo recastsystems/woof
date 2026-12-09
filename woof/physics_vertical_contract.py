@@ -86,11 +86,12 @@ FAST_SBM_VERTICAL_LEVEL_BOUNDS = (2, None)
 
 ETANEW_VERTICAL_LEVEL_BOUNDS = (1, None)
 MYNN_VERTICAL_LEVEL_BOUNDS = (5, None)
-#: YSU.  The ceiling is ``YSU_KMAX`` in ``kernels/ysu.cu``: one CUDA thread
-#: owns a whole column and holds it in per-thread local memory at that fixed
-#: depth.  The floor is the launcher's own ``nz >= 4`` -- the counter-gradient
-#: and entrainment layers the scheme indexes need four levels to exist.
-YSU_VERTICAL_LEVEL_BOUNDS = (4, 128)
+#: YSU.  No ceiling: the column arrays live in a runtime workspace and a
+#: column deeper than the shipped ``YSU_KMAX`` (128) compiles its own
+#: (woof.core.ysu.ysu_level_defines).  The floor is the launcher's own
+#: ``nz >= 4`` -- the counter-gradient and entrainment layers the scheme
+#: indexes need four levels to exist.
+YSU_VERTICAL_LEVEL_BOUNDS = (4, None)
 #: Shin-Hong, the same pair for the same two reasons (``SHINHONG_KMAX``, and
 #: the scheme shares YSU's column indexing).  Held as its own name rather
 #: than aliased to YSU's: the two kernels are separate translation units a
@@ -152,8 +153,8 @@ BOULAC_VERTICAL_LEVEL_BOUNDS = (3, 128)
 #: exist: AI(2) and DZFI(KTE-1) are read on every column and the
 #: free-convection test compares THETAV(1) with THETAV(2) under KLPBL > 3.
 ACM2_VERTICAL_LEVEL_BOUNDS = (4, None)
-KF_VERTICAL_LEVEL_BOUNDS = (8, 128)
-MSKF_VERTICAL_LEVEL_BOUNDS = (8, 160)
+KF_VERTICAL_LEVEL_BOUNDS = (8, None)  # deeper columns compile their own KF_KMAX (woof.core.kf)
+MSKF_VERTICAL_LEVEL_BOUNDS = (8, None)  # deeper columns compile their own MSKF_KMAX (woof.core.mskf)
 # Grell-Freitas: the inversion-layer search clamps kend to ktf-8 and its
 # second-derivative stencil then reaches ktf-1, so a column shorter than 12
 # levels leaves no search window at all; the certified fixture ran nz=40 and
@@ -168,7 +169,7 @@ LIN_VERTICAL_LEVEL_BOUNDS = (2, 512)
 #: level below it need.
 FERRIER_VERTICAL_LEVEL_BOUNDS = (2, None)
 from woof.core.wsm6_constants import WSM5_VERTICAL_LEVEL_BOUNDS
-WSM6_VERTICAL_LEVEL_BOUNDS = (2, 80)
+from woof.core.wsm6_constants import WSM6_VERTICAL_LEVEL_BOUNDS
 # Sedimentation uses adjacent level geometry; workspace is sized from nz.
 GSFCGCE4ICE_VERTICAL_LEVEL_BOUNDS = (2, None)
 THOMPSON_VERTICAL_LEVEL_BOUNDS = (2, 256)

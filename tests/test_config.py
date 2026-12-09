@@ -200,10 +200,16 @@ def test_km_opt4_admits_pbl_off_vertical_diffusion(tmp_path):
     assert cfg.km_opt == 4 and cfg.bl_pbl_physics == 1 and not cfg.moist
 
 
-def test_rejects_nonmonotonic_diff6_with_moist(tmp_path):
-    with pytest.raises(ValueError, match="diff_6th_opt"):
-        load_config(_write_toml(tmp_path,
-                                dynamics="moist = true\ndiff_6th_opt = 1"))
+def test_nonmonotonic_diff6_with_moist_runs_as_in_wrf(tmp_path, capsys):
+    import woof.config as C
+    C._UNMEASURED_NOTED.clear()
+    cfg = load_config(_write_toml(tmp_path, dynamics="moist = true\ndiff_6th_opt = 1"))
+    assert cfg.diff_6th_opt == 1 and cfg.moist
+    assert "diff_6th_opt=1 (non-monotonic)" in capsys.readouterr().err
+    # with moist_mix6_off no moist row is filtered: no line at all
+    C._UNMEASURED_NOTED.clear()
+    load_config(_write_toml(tmp_path, dynamics="moist = true\ndiff_6th_opt = 1\nmoist_mix6_off = true"))
+    assert "non-monotonic" not in capsys.readouterr().err
     # the monotonic option + moist is the WK82 production combination
     cfg = load_config(_write_toml(tmp_path,
                                   dynamics="moist = true\ndiff_6th_opt = 2"))
@@ -232,9 +238,8 @@ def test_step_guards_unsupported_combinations_cpu():
     # Constant K on open or specified boundaries is no longer refused here:
     # km_opt=1 runs WRF's isotropic_km package (3641a45f7), so the step's
     # khdif/kvdif guard retired with the periodic Laplacian it protected.
-    with pytest.raises(ValueError, match="diff_6th_opt"):
-        step(_Stub(moist=True), RunConfig(**base, moist=True,
-                                          diff_6th_opt=1))
+    # diff_6th_opt=1 with moisture is admitted as in WRF (refusal audit, 3 Dec 2026).
+    step  # noqa: B018
 
 
 def test_rejects_unknown_table(tmp_path):

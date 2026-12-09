@@ -91,12 +91,12 @@ from .cuda_physics_v841 import (
 #: the engine where v2 named the engine's earlier name; no field, check or
 #: arithmetic moved.  v2 is read back as WOOF_1_0_0_CONTRACT_IDS below.
 CUDA_ARWEN_PHYSICS_V841_SCHEMA = "mpas-port.cuda-woof-physics-v841/v3"
-ARWEN_BUILD_COMMIT = "4726b689c6db142577eca3968a1f74256e3c057f"
+ARWEN_BUILD_COMMIT = "724766dafff50777128d79bc2004f4654ec474ff"
 MPAS_SEAM_CONTRACT_SHA256 = (
     "5c629e23be2af20c0b1660d262443c415256126b812493f6681590bf07aff92a"
 )
 MPAS_SEAM_CONTRACT_SURFACE_SHA256 = (
-    "649e5483357fa2748ab9b111dd3ecc974015a4bcbf4b5c0126f093798877108a"
+    "232fb8265c0cd3532e298e03035f3e6c37e3f39fa7df69f5769a50469be2075e"
 )
 ARWEN_GLACIER_COMPOSED_TU_SHA256 = (
     "8b0589436845fbec04711b14b8f2a865062f018ad3108df969fe38749e4c78f1"
@@ -108,37 +108,37 @@ ARWEN_GLACIER_COMPOSED_TU_SHA256 = (
 ARWEN_SOURCE_MANIFEST: Mapping[str, str] = MappingProxyType(
     {
         "woof/core/mpas_column_batch.py": (
-            "f17c08bde1023fea39c3452fa88e7a19ada3ee9a56b47028c2103e3adab86125"
+            "5c0f765534421ef98dbbe22b14271d35df62e5111de78795de2e612a3ed936d9"
         ),
         "woof/core/physics.py": (
-            "1550a56a13b31172e43874586b84194e994359bbb3ea72fe034d94cd0b03b9fe"
+            "a80ff1e744aec04944524b3a0b3ed8fe4ec9dcc59800a017f7707381288ffe1a"
         ),
         "woof/core/microphysics.py": (
-            "388f2018fa52e3b0d00523d55264221d239ad1251185fcb1f0d03f27cc2abb29"
+            "082144b1a614f97553636872237af991c2fb87cbddb77a9c681b992192449c65"
         ),
         "woof/core/gf.py": (
-            "f4dd01070dfb8cf60760bc6190d3382e7bb47e721f00f12db60aa7192de014c4"
+            "37e2943505821aae4df340c9ce173480c2a5ae9ea9ed79820cf01a2c43673449"
         ),
         "woof/core/kernels/gf.cu": (
-            "120dc7e606dae18cece64e1d1af899ec8930de339e82943dcab3457c9115532d"
+            "175afaface8b72a55f4267e0dd7a4d4268eb8a520f283433979142538f6066d4"
         ),
         "woof/core/rrtmg_legacy.py": (
-            "8026dfe218e405c36f9ada1bc4713d97d0c19ee4966e87a9d7d7b1b9d9a4b1d3"
+            "59917da2e320239f7d5cdc7fd447bfbc410d0b28175686628e4854cea8bf0c8b"
         ),
         "woof/core/noahmp_runtime.py": (
-            "a25f24c8acc070908a83c1fbc75b4e61727b676962b86c90ed8816af6365cc97"
+            "a55f8d576ba60a0dc1e198a2341e59c86e3b009c28089ed05fae1e07aafb8162"
         ),
         "woof/core/noahmp_glacier.py": (
             "5b94145bc7122a2f6dd59ada85260cde9ae5fe2c038b16d65fe75328b795ae88"
         ),
         "woof/core/noahmp_glacier_gpu.py": (
-            "81fe20b1fda560bc220c4a880639ee7fa1d5129a2fef1869cbb7c65e6a4057d0"
+            "3ccd7c2152cf2999f5c572322a01af68627468004078f4cef79348ce10f89537"
         ),
         "woof/core/noahmp_kernel_sources.py": (
-            "6aff082a02f4ed5883e6c7086c712e30324d79fe8b2dbe9a16665051a564b708"
+            "d56ec1ee92d44721920d06b489f7c76a8a90f33e3735b2f636bbb82661f92035"
         ),
         "woof/core/kernels/__init__.py": (
-            "cd5533e48c6b7c898aa49da76f480561c0983b1e616e5709d4f036de4a734d50"
+            "4ec90c7f4b3f57770b1b1366b109d4814e0961258780db2bade89be6ca016ca2"
         ),
         "woof/core/kernels/noahmp_leaves.cu": (
             "4a3b6ce94993ab1c7055de39880e1209b54527751dcda07f26aa4b4a612f3497"
@@ -147,10 +147,10 @@ ARWEN_SOURCE_MANIFEST: Mapping[str, str] = MappingProxyType(
             "14c6e57f2a2df7926a05101c89f2a6778b150ce68af58c78996e288bda8cd954"
         ),
         "woof/config.py": (
-            "66bd34317bb62c0a9336a148a3d5819f666d779b291288ddccbb65e7b061fccc"
+            "893b7fa57cd754e0190fdb734425d6c8efdaba3c7a4a1ed3ae66f85c8f4704c6"
         ),
         "woof/io/restart.py": (
-            "90c820a8cde4450d88371b50cc05791f265b3a6028c4de90f790b13283024ef4"
+            "4df63c8e0201953c8daa3b71ffa589c45872cde97961029b7f781f2a2c81a84d"
         ),
         "docs/mpas-seam.md": (
             "4b734d8ebdf0686fe6bb40dd699c56dce6ae3460d32969c9056a1846b48f739e"
@@ -175,6 +175,15 @@ _GLACIER_CUDA_PROVENANCES = frozenset({
     "noahmp-glacier/resident-cuda",
 })
 _ISICE_TABLE = 15
+
+
+def _glacier_is_cuda(label) -> bool:
+    """Whether an engine's glacier execution label names a CUDA path (0.7.3: any noahmp-glacier label that is not a
+    host or CPU path; until 0.7.3 only the two listed labels were, and a renamed label stopped every run)."""
+    if label in _GLACIER_CUDA_PROVENANCES:
+        return True
+    text = str(label or "").lower()
+    return text.startswith("noahmp-glacier") and not any(word in text for word in ("host", "cpu", "fortran"))
 
 _LIMITATIONS = (
     "fa35 exposes one phase-one pressure family: MPAS supplies moist-hydrostatic "
@@ -205,6 +214,9 @@ _OPTIONAL_ARWEN_EXPORT_FIELDS = (
     "xice", "snow", "snowh",
 )
 _SOIL_DIAGNOSTIC_FIELDS = frozenset(("smois", "tslb"))
+#: GFS's latent heat of vaporization (physcons con_hvap, J kg-1): the GFS v17 host's latent heat flux is
+#: con_hvap times its surface moisture flux (woof.core.gfs_v17_ocean_coupler uses the same constant).
+_GFS_V17_HVAP = 2.5e6
 _GWDO_SURFACE_FIELDS = ("dusfcg", "dvsfcg")
 _GWDO_LEVEL_FIELDS = (
     "dtaux3d",
@@ -213,6 +225,38 @@ _GWDO_LEVEL_FIELDS = (
     "rvbldiff",
 )
 _GWDO_DIAGNOSTIC_FIELDS = (*_GWDO_SURFACE_FIELDS, *_GWDO_LEVEL_FIELDS)
+
+
+def gfs_v17_history_frame(seam: Any) -> bool:
+    """True when ``seam`` runs the GFS v17 physics group, whose history frames take ``apply_gfs_v17_history_frame``."""
+
+    return bool(getattr(seam, "gfs_physics_group", False))
+
+
+def apply_gfs_v17_history_frame(seam: Any, selected: dict[str, Any], gwdo: dict[str, Any], cp: Any, *,
+                                mpas_gwdo_ran: bool = False) -> bool:
+    """The gfs_v17 history-frame rule, the one place every backend's diagnostic_snapshot takes it from.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 user walk, 60 and 120 km global gfs_v17 from GFS, binary64 and
+    binary32 GFS state alike): the GFS v17 host publishes hfx and lh into the seam but no moisture flux, so every
+    gfs_v17 cuda-history frame wrote qfx = 0 in every cell while lh averaged 80-99 W/m2; and with no MPAS GWDO under
+    gfs_v17 (its drag is the GFS host's own UGWP) the frame wrote dusfcg, dvsfcg, dtaux3d, dtauy3d, rubldiff and
+    rvbldiff as zeros named for a drag the suite does apply.  The rule first sat only in the frozen backend's
+    snapshot, which the column-suite backend (every gfs_v17 row) overrides, so no gfs_v17 frame took it.
+
+    On a gfs_v17 seam the frame's qfx is the host's own relation, lh / con_hvap (kg m-2 s-1), formed from the lh
+    the frame writes, and the six MPAS drag diagnostics are left out.  Only these frame fields change; no model
+    state is read back.  Any other seam is returned untouched.  Returns whether the rule applied.
+    """
+
+    if not gfs_v17_history_frame(seam):
+        return False
+    if "lh" in selected:
+        selected["qfx"] = (selected["lh"] * np.float32(1.0 / _GFS_V17_HVAP)).astype(cp.float32)
+    if not mpas_gwdo_ran:
+        for name in _GWDO_DIAGNOSTIC_FIELDS:
+            gwdo.pop(name, None)
+    return True
 
 _CONSTRUCTOR_ARRAY_FIELDS = (
     "latitude_deg",
@@ -1502,7 +1546,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
         # 2026-11-10T10:21Z): accepting the 3.0 label here but publishing it raw
         # stopped every ArWen-route forecast at step 1 with "NoahMP
         # census/provenance changed: glacier_path".
-        if normalized.get("glacier_path") in _GLACIER_CUDA_PROVENANCES:
+        if _glacier_is_cuda(normalized.get("glacier_path")):
             normalized["glacier_path"] = _GLACIER_CUDA_PROVENANCE
             # gpuwm 3.0 names its glacier path even when no column is glacier;
             # 2.9.x named it only for glacier columns, and so does every check
@@ -1995,6 +2039,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                 wave_rho_air = __import__("cupy").ascontiguousarray(
                     prepared.rho_dry[0] * (np.float32(1) + prepared.species_p["qv"][0]))
             self._les_columns = SimpleNamespace(u_p=prepared.u_p, v_p=prepared.v_p, wave_rho_air=wave_rho_air)
+            self._publish_gfs_v17_surface_pressure(prepared.pres2_hyd_p)
             self._validate_phase1_output(output, time_seconds=start)
             surface_classification = self._validate_surface_classification()
             noahmp_census = self._validate_noahmp_census(require=True)
@@ -2205,6 +2250,17 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             return None, f"engine refuses a between-steps reflectivity for this scheme: {refusal}"
         nz, ncol = (int(n) for n in prepared.th_p.shape)
         result = cp.array(refl.reshape(nz, ncol), dtype=cp.float32, copy=True, order="C")
+        # A start whose two-moment numbers begin at zero under carried mass (the morrison rows from GFS: GFS carries
+        # snow and graupel mass but no ns or ng, so the start sets them to zero) has no defined size distribution
+        # until the scheme's first step diagnoses one, and the between-steps operator returns non-finite values
+        # there (747,027 of 2,252,910 on the 120 km L55 globe, which the snapshot gate refused at the first
+        # history write).  The hour-0 frame then carries the allocated default, as native MPAS-A writes at the
+        # initial time; the reason travels in the frame's provenance.  Diagnostic only: nothing in the state moves.
+        bad = int(result.size) - int(cp.count_nonzero(cp.isfinite(result)))
+        if bad:
+            return None, (f"hour 0: the scheme's between-steps reflectivity is non-finite in {bad} of "
+                          f"{int(result.size)} values (two-moment numbers that start at zero under carried mass); "
+                          "the allocated default, as native MPAS-A writes at the initial time")
         return result, ("hour 0: the scheme's own 10 cm reflectivity of the initial hydrometeors "
                         "(woof.da.obsop.simulated_reflectivity, mp_physics="
                         f"{int(seam._cfg.mp_physics)}, temperature from initial theta and pressure)")
@@ -2239,6 +2295,43 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
             )
             result[name] = cp.array(value, copy=True, order="C")
         return result
+
+    def _publish_gfs_v17_surface_pressure(self, pressure_interface: Any) -> None:
+        """Give the seam's ``psfc`` the surface pressure this step's gfs_v17 phase one read, as the WRF surface
+        driver refreshes PSFC from P8W(kts) on every other suite (woof.core.physics, surface call).
+
+        THE BREAKAGE THIS PREVENTS (published woof hex 0.7.0 to 0.7.5): the GFS v17 group never writes the
+        seam's ``psfc`` (the engine publishes t2, q2, u10, v10 and the rest from its pool, but no surface
+        pressure), so every gfs_v17 history frame after the start frame wrote ``psfc`` as the seam's
+        construction value, 100,000 Pa in every cell (120 km, GFS 6 Dec 2026 18Z, hour 1: minimum = maximum =
+        100000.0 while ``surface_pressure`` ran from 51,616 to 104,215 Pa), and the ArWen-route wave forcing
+        read the same constant. Every other suite is untouched: its surface driver writes ``psfc`` itself."""
+        if not getattr(self._seam, "gfs_physics_group", False):
+            return
+        fields = getattr(getattr(self._seam, "_driver", None), "fields", None) or {}
+        target = fields.get("psfc")
+        if target is None:
+            return
+        target[...] = pressure_interface[0].reshape(target.shape).astype(target.dtype, copy=False)
+
+    def _step_coupled_ocean_gfs_v17(self, surface: Mapping[str, Any], dt: float) -> None:
+        """The coupled ocean's window sums for a gfs_v17 step (woof.hex.ocean_coupled.CoupledOcean.step_gfs_v17), once
+        both phases are done (phase one's surface fluxes, phase two's precipitation) and before the step commits.
+        On every other suite the Noah-MP sea-ice hook steps it, as before; with no coupled ocean nothing runs."""
+        service = getattr(self, "_surface_updates", None)
+        ocean = getattr(service, "ocean", None) if service is not None else None
+        if ocean is None or not hasattr(ocean, "step_gfs_v17") or not getattr(self._seam, "gfs_physics_group", False):
+            return
+        import cupy as cp
+        n = self._constructor.n_columns
+        rain = surface.get("rainncv")
+        total = cp.zeros(n, dtype=cp.float64) if rain is None else rain.reshape(-1).astype(cp.float64)
+        gfs_host = getattr(self._seam, "_gfs_host", None)
+        convective = None if gfs_host is None else gfs_host.f.get(
+            "lwe_thickness_of_convective_precipitation_amount_on_dynamics_timestep")
+        if convective is not None:      # metres of water over the step -> kg m-2
+            total = total + cp.maximum(cp.nan_to_num(convective.reshape(-1).astype(cp.float64)), 0.0) * 1000.0
+        ocean.step_gfs_v17(self._seam, float(dt), total)
 
     def finish_step(
         self,
@@ -2412,6 +2505,7 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                 n_vert_levels=self._constructor.n_levels,
                 n_cells=self._constructor.n_columns,
             )
+            self._step_coupled_ocean_gfs_v17(surface, dt)
             # Include endpoint analyses in committed history, while record I/O
             # and conversion can still roll back with the unfinished step.
             if getattr(self, "_surface_updates", None) is not None:
@@ -2645,7 +2739,9 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                     **self._last_receipt,
                     "surface_update": self._surface_updates.receipt(),
                 }
-            if ocean is not None:
+            if ocean is not None and hasattr(ocean, "history"):
+                surface.update(ocean.history())
+            elif ocean is not None:
                 surface.update({"ocean_"+key: ocean.array(key).copy() for key in
                     ("depth", "volume", "area", "ice_temp", "snow_water", "melt", "basal",
                      "net_flux", "energy", "entrainment", "residual", "initial_sst", "initial_ice")})
@@ -2795,6 +2891,8 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
                     copy=True,
                     order="C",
                 )
+        apply_gfs_v17_history_frame(self._seam, selected, gwdo, cp,
+                                    mpas_gwdo_ran=self._last_gwdo_result is not None)
 
         surface = {
             name: selected[name]
@@ -3017,6 +3115,8 @@ class PersistentTwoPhaseCudaPhysicsBackendV841:
 
 
 __all__ = [
+    "apply_gfs_v17_history_frame",
+    "gfs_v17_history_frame",
     "ARWEN_BUILD_COMMIT",
     "ARWEN_GLACIER_COMPOSED_TU_SHA256",
     "ARWEN_SOURCE_MANIFEST",

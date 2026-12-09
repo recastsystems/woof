@@ -208,7 +208,32 @@ class _Hdf5:
         lib.H5Iget_name.argtypes = [_hid, ctypes.c_char_p, ctypes.c_size_t]
         lib.H5Fget_name.restype = ctypes.c_ssize_t
         lib.H5Fget_name.argtypes = [_hid, ctypes.c_char_p, ctypes.c_size_t]
+        lib.H5Dget_space.restype = _hid
+        lib.H5Dget_space.argtypes = [_hid]
+        lib.H5Sget_simple_extent_dims.restype = ctypes.c_int
+        lib.H5Sget_simple_extent_dims.argtypes = [_hid, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64)]
+        lib.H5Sclose.restype = ctypes.c_int
+        lib.H5Sclose.argtypes = [_hid]
+        lib.H5Dset_extent.restype = ctypes.c_int
+        lib.H5Dset_extent.argtypes = [_hid, ctypes.POINTER(ctypes.c_uint64)]
         self.lib = lib
+
+    def hold_first_record(self, dataset: int, ndim: int, name: str) -> None:
+        """Extend a dataset whose leading (unlimited) dimension holds no record yet to one record."""
+        lib = self.lib
+        space = lib.H5Dget_space(dataset)
+        if space < 0:
+            raise RuntimeError(f"history encoder, {name}: H5Dget_space failed")
+        try:
+            dims = (ctypes.c_uint64 * ndim)()
+            if lib.H5Sget_simple_extent_dims(space, dims, None) != ndim:
+                raise RuntimeError(f"history encoder, {name}: its dataspace is not {ndim}-D")
+        finally:
+            lib.H5Sclose(space)
+        if dims[0] == 0:
+            dims[0] = 1
+            if lib.H5Dset_extent(dataset, dims) < 0:
+                raise RuntimeError(f"history encoder, {name}: H5Dset_extent failed")
 
     def datasets(self, file_path: str) -> dict[str, int]:
         """Every open dataset of the file at ``file_path``, by its HDF5 name ("/x" -> x)."""
@@ -466,8 +491,24 @@ class Session:
             except OSError:
                 self._writeback_path = path
         if name not in self._datasets:
+            # netCDF-4 creates a variable's HDF5 dataset when the file leaves define mode. A writer whose first
+            # data in the frame goes straight in (the gfs-sfcf file at 60 km L127: its fields' first chunks leave
+            # HDF5's cache at once) reaches here still in define mode: end it, as netCDF's own first write would.
+            enddef = getattr(variable.group(), "_enddef", None)
+            if callable(enddef):
+                enddef()
+                self._datasets = self.hdf5.datasets(path)
+                self._dataset_file = path
+        if name not in self._datasets:
             raise RuntimeError(f"history encoder: HDF5 has no open dataset /{name} in {path}")
-        return self._datasets[name]
+        dataset = self._datasets[name]
+        dims = variable.dimensions
+        if dims and variable.group().dimensions[dims[0]].isunlimited():
+            # A field on an unlimited Time holds no record in its own dataspace until something writes one; a
+            # straight chunk write past that extent fails. Give it the one record the frame writes, as netCDF's
+            # own write of record 0 does.
+            self.hdf5.hold_first_record(dataset, len(dims), name)
+        return dataset
 
     @staticmethod
     def _source(payload: np.ndarray) -> tuple[np.ndarray, bool] | None:

@@ -4062,6 +4062,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rw-href"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "cudarc",
+ "grib-core",
+ "rayon",
+ "rustwx-core",
+ "rustwx-models",
+ "rustwx-products",
+ "rustwx-render",
+ "rw-wrfbatch",
+ "serde",
+ "serde_json",
+ "wx-core 0.3.10",
+]
+
+[[package]]
 name = "rw-http"
 version = "0.1.0"
 dependencies = [
@@ -4136,6 +4154,18 @@ dependencies = [
  "static-fields",
  "thiserror 2.0.19",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rw-ncep-products"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "netcrust",
+ "rayon",
+ "serde",
+ "serde_json",
+ "wx-core 0.3.10",
 ]
 
 [[package]]

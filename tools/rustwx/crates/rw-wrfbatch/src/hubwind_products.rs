@@ -3,13 +3,13 @@
 use crate::{
     local_import::wrf_source_times,
     panel::{render_panel, PanelRequest},
-    wrf_process::wrf_projection,
+    wrf_process::wrf_horizontal_grid,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use netcdf_writer::{AttrValue, NcFormat, NcType, NcWriter, Schema, VarData};
 use rayon::prelude::*;
 use rustwx_calc::hubwind::{self as calc, Columns, Options, Plane, Stats, Turbine};
-use rustwx_core::GridProjection;
+use rustwx_core::{GridProjection, GridShape};
 use rustwx_render::{
     Color, ColorScale, DiscreteColorScale, ExtendMode, LegendControls, RenderDensity,
 };
@@ -109,6 +109,33 @@ struct Grid {
     nx: usize,
     ny: usize,
     projection: Option<GridProjection>,
+}
+impl Grid {
+    /// A Cartesian model plane (an idealized history, MAP_PROJ = 0): `lat`
+    /// and `lon` then hold kilometres north and east, never degrees.
+    fn is_plane(&self) -> bool {
+        rustwx_core::is_cartesian_projection(self.projection.as_ref())
+    }
+    /// The written coordinate variables: `(y name, x name, y units, x units,
+    /// y standard name, x standard name)`.  A plane's are its x/y kilometres
+    /// (with their CF standard names); written as latitude/longitude they
+    /// would place an idealized box on the earth.  An earth grid's are
+    /// written as they always were.
+    fn coordinate_variables(&self) -> [&'static str; 6] {
+        if self.is_plane() {
+            ["y_km", "x_km", "km", "km", "projection_y_coordinate", "projection_x_coordinate"]
+        } else {
+            ["latitude", "longitude", "degrees_north", "degrees_east", "latitude", "longitude"]
+        }
+    }
+    /// One cell's place in a receipt: latitude/longitude, or a plane's km.
+    fn place(&self, i: usize) -> Value {
+        if self.is_plane() {
+            json!({"x_km": self.lon[i], "y_km": self.lat[i]})
+        } else {
+            json!({"lat": self.lat[i], "lon": self.lon[i]})
+        }
+    }
 }
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -745,18 +772,23 @@ fn write_frame(
     schema
         .put_var_attr(tv, "standard_name", AttrValue::Text("time".into()))
         .map_err(err)?;
+    let [y_name, x_name, y_units, x_units, y_standard, x_standard] = g.coordinate_variables();
     let lat = schema
-        .def_var("latitude", NcType::Float, &[y, x])
+        .def_var(y_name, NcType::Float, &[y, x])
         .map_err(err)?;
     let lon = schema
-        .def_var("longitude", NcType::Float, &[y, x])
+        .def_var(x_name, NcType::Float, &[y, x])
         .map_err(err)?;
-    schema
-        .put_var_attr(lat, "units", AttrValue::Text("degrees_north".into()))
-        .map_err(err)?;
-    schema
-        .put_var_attr(lon, "units", AttrValue::Text("degrees_east".into()))
-        .map_err(err)?;
+    for (id, units, standard) in [(lat, y_units, y_standard), (lon, x_units, x_standard)] {
+        schema
+            .put_var_attr(id, "units", AttrValue::Text(units.into()))
+            .map_err(err)?;
+        if g.is_plane() {
+            schema
+                .put_var_attr(id, "standard_name", AttrValue::Text(standard.into()))
+                .map_err(err)?;
+        }
+    }
     let mut ids = vec![];
     for (name, units) in [
         ("hub_speed", "m s-1"),
@@ -774,7 +806,7 @@ fn write_frame(
             .put_var_attr(
                 v,
                 "coordinates",
-                AttrValue::Text("height latitude longitude time".into()),
+                AttrValue::Text(format!("height {y_name} {x_name} time")),
             )
             .map_err(err)?;
         schema
@@ -852,18 +884,23 @@ fn write_stats(
             AttrValue::Text("height above ground".into()),
         )
         .map_err(err)?;
+    let [y_name, x_name, y_units, x_units, y_standard, x_standard] = g.coordinate_variables();
     let lat = schema
-        .def_var("latitude", NcType::Float, &[y, x])
+        .def_var(y_name, NcType::Float, &[y, x])
         .map_err(err)?;
     let lon = schema
-        .def_var("longitude", NcType::Float, &[y, x])
+        .def_var(x_name, NcType::Float, &[y, x])
         .map_err(err)?;
-    schema
-        .put_var_attr(lat, "units", AttrValue::Text("degrees_north".into()))
-        .map_err(err)?;
-    schema
-        .put_var_attr(lon, "units", AttrValue::Text("degrees_east".into()))
-        .map_err(err)?;
+    for (id, units, standard) in [(lat, y_units, y_standard), (lon, x_units, x_standard)] {
+        schema
+            .put_var_attr(id, "units", AttrValue::Text(units.into()))
+            .map_err(err)?;
+        if g.is_plane() {
+            schema
+                .put_var_attr(id, "standard_name", AttrValue::Text(standard.into()))
+                .map_err(err)?;
+        }
+    }
     let mut ids = vec![];
     for p in products.iter().filter(|p| p.kind == "stat") {
         let v = schema
@@ -879,7 +916,7 @@ fn write_stats(
             .put_var_attr(
                 v,
                 "coordinates",
-                AttrValue::Text("height latitude longitude".into()),
+                AttrValue::Text(format!("height {y_name} {x_name}")),
             )
             .map_err(err)?;
         ids.push((v, &p.name));
@@ -971,10 +1008,13 @@ fn run(r: Request) -> Result<(), String> {
     for (time, path, t, origin) in &records {
         let stage = Instant::now();
         let file = WrfFile::open(path).map_err(err)?;
-        let (lat, lon) = rayon::join(|| file.xlat(*t), || file.xlong(*t));
-        let (lat, lon) = (lat.map_err(err)?.to_vec(), lon.map_err(err)?.to_vec());
-        let lat: Vec<f32> = lat.into_par_iter().map(|x| x as f32).collect();
-        let lon: Vec<f32> = lon.into_par_iter().map(|x| x as f32).collect();
+        // The render's own grid reader: XLAT/XLONG on the file's map, or a
+        // Cartesian model plane's kilometres (an idealized history has no
+        // XLAT: every `woof render` of a les-batch history failed here
+        // with "variable not found in WRF file: XLAT", 3.0.11).
+        let shape = GridShape::new(file.nx, file.ny).map_err(err)?;
+        let (horizontal, projection) = wrf_horizontal_grid(&file, path, *t, shape)?;
+        let (lat, lon) = (horizontal.lat_deg, horizontal.lon_deg);
         if let Some(g) = &grid {
             if g.nx != file.nx
                 || g.ny != file.ny
@@ -989,7 +1029,7 @@ fn run(r: Request) -> Result<(), String> {
                 lon,
                 nx: file.nx,
                 ny: file.ny,
-                projection: wrf_projection(&file),
+                projection,
             });
         }
         let (planes, tke, compute) =
@@ -1107,7 +1147,7 @@ fn run(r: Request) -> Result<(), String> {
                 .enumerate()
                 .filter(|(_, s)| s.max_abs_ramp_ms.is_finite())
                 .max_by(|a, b| a.1.max_abs_ramp_ms.total_cmp(&b.1.max_abs_ramp_ms));
-            let event=strongest.map(|(i,s)|json!({"index":i,"lat":g.lat[i],"lon":g.lon[i],"statistics":s,"trace":frames.iter().map(|f|json!({"valid":utc(f.time),"speed_ms":f.planes[h].speed[i],"direction_deg":f.planes[h].direction[i]})).collect::<Vec<_>>()}));
+            let event=strongest.map(|(i,s)|{let mut event=json!({"index":i,"statistics":s,"trace":frames.iter().map(|f|json!({"valid":utc(f.time),"speed_ms":f.planes[h].speed[i],"direction_deg":f.planes[h].direction[i]})).collect::<Vec<_>>()}); if let (Some(fields), Value::Object(place)) = (event.as_object_mut(), g.place(i)) { fields.extend(place); } event});
             summaries.push(json!({"height_m":height,"products":all,"strongest_ramp":event}));
             statistics.push(s);
         }
@@ -1277,6 +1317,12 @@ fn model_vector(
     Some((a.0 + (b.0 - a.0) * fraction, a.1 + (b.1 - a.1) * fraction))
 }
 fn verify(r: &Request, g: &Grid, frames: &[Frame]) -> Result<Vec<Value>, String> {
+    if g.is_plane() && !r.observations.is_empty() {
+        return Err("tower observations are matched to the model by latitude/longitude, and this \
+                    history is a Cartesian model plane (an idealized case, MAP_PROJ = 0) with no \
+                    place on the earth; request its maps and statistics without observations"
+            .into());
+    }
     let rows: Vec<ObsRow> = serde_json::from_str(OBS).map_err(err)?;
     let mut results = vec![];
     for input in &r.observations {

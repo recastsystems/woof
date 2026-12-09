@@ -4,6 +4,7 @@ Numerical text is generated from c6d08709, including the complete MPAS wrapper.
 Shared device maths is supplied by the caller. Forecast acceptance is separate.
 """
 from __future__ import annotations
+from woof.hex import physics_training_smooth as _smooth
 
 from woof.backend import compilation_target as _compilation_target, image_target as _image_target
 from woof.hex import numerics as _hex_numerics
@@ -11480,6 +11481,16 @@ class MynnEdmfCuda:
         from cupy_backends.cuda.libs import nvrtc
         from woof.hex.cuda_fp32 import CUDA_FTZ_HELPERS
         source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + module_cuda(self.corrections)
+        smooth = _smooth.current()
+        self._training_image = smooth is not None
+        self._lane_widths.clear()
+        if smooth is not None:
+            architecture = cp.cuda.Device().compute_capability
+            self._module = cp.cuda.function.Module()
+            _smooth.load_module(self._module, _smooth.mynn_source(source), _hex_numerics.options(CUDA_OPTIONS),
+                                architecture, "rrfs_mynnedmf.cu")
+            self._load_kernels()
+            return
         from woof.hex.mynn_glibc_math import mynn_glibc_source
         if self.corrections and self.compiled_image is None and self.shared_math_source == mynn_glibc_source():
             # Correct mode: the corrected image, compiled once per source, options and device into the
@@ -11555,7 +11566,8 @@ class MynnEdmfCuda:
                 actuals.append(np.float32(0 if value is None else value) if meta['kind'] == 'float' else np.int32(0 if value is None else value))
                 if meta['optional']:
                     actuals.append(np.int32(value is not None))
-        if self._kernel is None:
+        smooth = _smooth.current()
+        if self._kernel is None or getattr(self, "_training_image", False) != (smooth is not None):
             self._compile()
         ncols = (int(values['ite'])-int(values['its'])+1)*(int(values['jte'])-int(values['jts'])+1)
         stride = workspace_bytes(values)
@@ -11592,6 +11604,10 @@ class MynnEdmfCuda:
                     raise RuntimeError('Captured entry is not whole four-byte words')
                 entries.append((offset, size, value.reshape(-1).view(cp.int32)))
         errors = cp.empty(ncols, dtype=cp.int32)
+        training_args = ()
+        if smooth is not None:
+            token = smooth.physics_input(cp, "mynn", (ncols, values["kte"] - values["kts"] + 1), self._module)
+            training_args = (token[2], np.int32(smooth.mode == "replay"))
         for first in range(0, ncols, batch_columns):
             count = min(batch_columns, ncols-first)
             words = workspace.view(cp.int32).reshape(-1, stride//4, tile_columns)
@@ -11601,7 +11617,9 @@ class MynnEdmfCuda:
                 words[column//tile_columns, offset//4:(offset+size)//4, column % tile_columns] = entry[None, :]
             self._kernels[lane_width](((count*lane_width+31)//32,), (32,),
                                       (np.int32(first), np.int32(count), workspace,
-                                       np.uint64(stride), errors, *actuals))
+                                       np.uint64(stride), errors, *training_args, *actuals))
+        if smooth is not None:
+            smooth.physics_output(token)
         for original, packed in copies:
             original[...] = packed
         return {**{n: values[n] for n, m in ARGUMENTS.items()

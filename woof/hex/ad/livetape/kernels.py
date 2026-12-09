@@ -26,6 +26,8 @@ HERE = Path(__file__).resolve().parent
 KERNELS = HERE / "kernels"
 MANIFEST = HERE / "MANIFEST.json"
 OPTIONS = ("-std=c++17", "--fmad=false")
+#: the largest column tape the live-tape adjoint has been run with; above it the tape keeps doubling where the card
+#: holds the smallest tile (0.7.3: it was a cap)
 MAX_NODES_CEILING = 2_000_000
 
 
@@ -317,8 +319,17 @@ def column_adjoint(packed, gy_out, km, ntrac, dt, table, tile=None, max_nodes=No
                 tape_nodes, tape_adj, np.uint64(tnc), np.uint32(nodes), overflow, np.int32(0), np.uint64(0), peak))
         if int(overflow.get()[0]) == 0:
             return g, {"peak_nodes": int(peak.get()[0]), "max_nodes": nodes, "tile": tile}
+        # 0.7.3: the tape doubles until it fits or the card cannot hold the smallest tile (16 columns) of the doubled
+        # tape (32 B a node: the node and its adjoint).  Until 0.7.3 it stopped at MAX_NODES_CEILING, an unpriced cap.
         if nodes >= MAX_NODES_CEILING:
-            raise LivetapeRefusal(f"satmedmf_column adjoint: a column's tape passes {MAX_NODES_CEILING} nodes")
+            free, _ = cp.cuda.runtime.memGetInfo()
+            need = 16 * nodes * 2 * 32
+            if need > free or nodes * 2 >= 2**32:
+                raise LivetapeRefusal(f"satmedmf_column adjoint: a column's tape passes {nodes:,} nodes, and the "
+                                      f"next doubling needs {need / 2**30:.1f} GiB for 16 columns with "
+                                      f"{free / 2**30:.1f} GiB free on the card")
+            print(f"woof hex: satmedmf_column adjoint: a column's tape passes {nodes:,} nodes (above the "
+                  f"{MAX_NODES_CEILING:,} measured); doubling it", flush=True)
         nodes *= 2
         tile = max(16, min(tile, int(1_500_000_000 // (nodes * 32))))
 

@@ -1744,6 +1744,8 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
                                  "door's companion file (<physics-init>.gfs_v17.nc); none was given (gfs_v17_start)")
             _gfs_cells = registered_start_cells()
             _gfs_nmesh = registered_start_nmesh()
+            _seed_gfs_surface_from_start(str(gfs_v17_start), self._driver.fields, ncol, cells=_gfs_cells,
+                                         nmesh=_gfs_nmesh)
             self._gfs_args = dict(start_time=start_time, latitude_deg=np.asarray(latitude_deg, np.float64),
                                   longitude_deg=np.asarray(longitude_deg, np.float64),
                                   cell_area_m2=np.asarray(cell_area_m2, np.float64),
@@ -2331,6 +2333,23 @@ _GFS_SURFACE_PUBLISH = (
     ("glw", "surface_downwelling_longwave_flux", 1.0), ("swdown", "surface_downwelling_shortwave_flux", 1.0),
     ("gsw", "surface_net_downwelling_shortwave_flux", 1.0), ("znt", "surface_roughness_length", 0.01),
     ("snow", "lwe_thickness_of_surface_snow_amount", 1.0),
+    ("snowh", "lwe_surface_snow", 0.001),
+    # THE BREAKAGE THIS PREVENTS (hex 0.7.5 known issue k-icec, 60 km, 3 Dec 2026 00Z ifs and aifs starts): the
+    # history's xice (gfs-sfcf icec, slmsk) was the init's sea ice, which no gfs_v17 scheme reads, while the GFS
+    # host stepped on its own concentration: the maps showed ice the model did not run with.
+    ("xice", "sea_ice_area_fraction_of_sea_area_fraction", 1.0),
+)
+
+#: Soil layers a history frame reads (smois, tslb, sh2o; gfs-sfcf soilw/soilt), from the GFS host's Noah-MP
+#: state, written at land columns only (the driver's own water and ice convention is kept elsewhere).
+#: THE BREAKAGE THIS PREVENTS (4 Dec 2026, 60 km L55 6 h runs from GFS and from two GEFS members):
+#: smois and tslb in every gfs_v17 history frame, and soilw1-4 / soilt1-4 in gfs-sfcf, were the start's values
+#: at every cell at every hour (max change 0.0), because the soil lives in the host's pool and was never
+#: copied out. The soil maps showed the start, and no soil spin-down could be seen.
+_GFS_SOIL_PUBLISH = (
+    ("tslb", "soil_temperature"),
+    ("smois", "volume_fraction_of_condensed_water_in_soil"),
+    ("sh2o", "volume_fraction_of_unfrozen_water_in_soil"),
 )
 
 
@@ -2339,6 +2358,70 @@ def _publish_gfs_surface(pool, fields, ncol) -> None:
         if name in fields and std in pool and hasattr(pool[std], "shape"):
             target = fields[name]
             target[...] = (pool[std] * scale).astype(target.dtype).reshape(target.shape)
+    mask = pool.get("sea_land_ice_mask")
+    if mask is None or not hasattr(mask, "shape"):
+        return
+    land = mask.reshape(-1) == 1
+    for name, std in _GFS_SOIL_PUBLISH:
+        src = pool.get(std)
+        if name not in fields or src is None or not hasattr(src, "shape"):
+            continue
+        target = fields[name]
+        if target.shape[0] != src.shape[0] or target.size != src.size:
+            continue
+        flat = target.reshape(src.shape[0], ncol)
+        flat[...] = _xp(flat).where(land[None, :], src.astype(target.dtype), flat)
+
+
+def _xp(a):
+    return np if isinstance(a, np.ndarray) else __import__("cupy")
+
+
+def _seed_gfs_surface_from_start(path, fields, ncol, *, cells=None, nmesh=None) -> None:
+    """The 0 h history frame's land state and sea ice from the gfs_v17 start (the state the GFS host starts from).
+
+    THE BREAKAGE THIS PREVENTS (4 Dec 2026): the 0 h frame of every gfs_v17 run showed the init's
+    decoded snow (the ncep-gfs decode writes twice the snow water: median ratio 2.000 against the analysis) and
+    the init's soil, and from 1 h on the host's own; land-mean snow on the maps jumped 36.0 -> 73.3 kg m-2 between
+    0 h and 1 h while the model's snow never jumped."""
+    from netCDF4 import Dataset
+    idx = None if cells is None else np.asarray(cells, dtype=np.int64).reshape(-1)
+    with Dataset(path) as d:
+        d.set_auto_mask(False)
+        names = d.variables
+
+        def col(name):
+            arr = np.asarray(names[name][...], np.float64).reshape(-1)
+            return arr[:ncol] if idx is None else arr[idx]
+
+        if "gfs_slmsk" not in names:
+            return
+        land = np.rint(col("gfs_slmsk")) == 1
+        put = {}
+        if "gfs_weasd" in names:
+            put["snow"] = col("gfs_weasd")
+        if "gfs_snowd" in names:
+            put["snowh"] = col("gfs_snowd") * 0.001
+        if "gfs_fice" in names:
+            put["xice"] = col("gfs_fice")       # the host's ice concentration (k-icec), as _GFS_SURFACE_PUBLISH
+        for name, (target, stem) in {"tslb": ("tslb", "gfs_stc"), "smois": ("smois", "gfs_smc"),
+                                     "sh2o": ("sh2o", "gfs_slc")}.items():
+            if all(f"{stem}{k + 1}" in names for k in range(4)):
+                put[name] = np.stack([col(f"{stem}{k + 1}") for k in range(4)])
+    for name, val in put.items():
+        target = fields.get(name) if hasattr(fields, "get") else None
+        if target is None:
+            continue
+        xp = _xp(target)
+        if val.ndim == 1:
+            if target.size != ncol:
+                continue
+            target[...] = xp.asarray(val).astype(target.dtype).reshape(target.shape)
+        else:
+            if target.shape[0] != val.shape[0] or target.size != val.size:
+                continue
+            flat = target.reshape(val.shape[0], ncol)
+            flat[...] = xp.where(xp.asarray(land)[None, :], xp.asarray(val).astype(target.dtype), flat)
 
 
 def _publish_gfs_olr(host, driver) -> None:

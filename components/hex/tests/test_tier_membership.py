@@ -148,6 +148,12 @@ def test_every_test_file_on_disk_is_named_by_a_tier(test_file: str) -> None:
 #: purpose -- an entry silently gaining a second tier doubles a leg's cost and
 #: makes "which tier owns this file" unanswerable.
 DUAL_TIER_ALLOWED: dict[str, str] = {
+    "tests/test_coupled_ocean_flux_contracts.py":
+        "tier 1 takes the flux signs, units, ownership, gate and door checks; tier 3 takes the gfs_v17 publish on a card",
+    "tests/test_ocean_coupled_lake_coast_mask.py":
+        "tier 1 takes the open-sea mask and ocean fraction; tier 3 takes the gfs_v17 publish over lakes and sea ice",
+    "tests/test_ocean_coupled_multirank.py":
+        "tier 1 takes the rank metadata and mesh topology; tier 3 takes gather, scatter and cross-rank runoff on a card",
     "tests/test_moving_ocean_gpu.py":
         "tier 1 takes the moving ocean host contract; tier 3 steps its CUDA ocean carrier on a device",
     "tests/test_ocean_pwp.py":
@@ -219,11 +225,23 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
     "tests/test_ad_compiled_reverse.py":
         "tier 1 takes the compiled reverse's refusals, sizes, modes and doors; tier 3 takes its members that import "
         "CuPy (parameter evaluator sources, the engine's no-op kernels) and its card member",
+    "tests/test_ad_compiled_hoisted.py":
+        "tier 1 takes --compiled-dycore-kernels hoisted: its word, refusals, default and help; tier 3 takes its "
+        "members that import CuPy (the engine refusal, the shipped kernels, the primal-read table rows)",
     "tests/test_moving_upload_cache.py":
         "tier 1 takes the upload cache's host bookkeeping; tier 3 takes the exact incremental device uploads",
     "tests/test_livetape_gfsv17_tempo.py":
         "tier 1 takes the gfs_v17 SA-TKE-EDMF twin's generation, option and refusal pins; tier 3 takes its "
         "interface TKE transpose pair on the device",
+    "tests/test_scalar_substep.py":
+        "tier 1 takes the sub-step plan, window and switch; tier 3 takes the Courant count against the formula and "
+        "the one-launch maximum against the per-cell kernel's words on the device",
+    "tests/test_fast_parts_switches.py":
+        "tier 1 takes the experimental fast parts' switches, strict refusal and carrier binding; tier 3 holds the "
+        "binary32 gfs-sfcf fold to the default fold on the device",
+    "tests/test_ocean_coupled_gfs_v17.py":
+        "tier 1 takes the gfs_v17 coupled-ocean hook's routing; tier 3 takes the step rain and the NSST reference "
+        "write on the device",
     "tests/test_arwen_ngw.py":
         "tier 1 takes the non-orographic drag's switch, refusals, hook places and admission term; tier 3 takes its "
         "tendencies word for word against the native UGWP oracle on the device",

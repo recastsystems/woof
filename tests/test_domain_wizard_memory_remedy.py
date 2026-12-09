@@ -124,7 +124,12 @@ def test_a_named_shallower_ladder_is_the_deepest_one_that_fits(
     # (fix/308-memory-leftovers): the 0.5 km nest's backing store shrank, so
     # the deep ladder fits from 5.2 GiB; read at 0.1 GiB steps from 4.6 to
     # 5.5, these three reach the minimum layout and name 12, 12-3-1, 12-3-1.
-    for vram in ("4.6", "5", "5.1"):
+    # 4.5, 4.6 and 5 since the nest residue (3.0.10): the deep
+    # tree's 0.5 km nest holds most of it, so its nest term fell and the
+    # deep ladder fits from 5.1 GiB; read at 0.1 GiB steps from 4.0 to 5.3,
+    # these three reach the minimum layout and name 12, 12-3 and 12-3-1
+    # (3.0.8's price: 4.6 named 12, 5 and 5.1 named 12-3-1).
+    for vram in ("4.5", "4.6", "5"):
         rc, message = _run("12-3-1-0.5", vram, tmp_path / f"deep-{vram}.toml")
         # Watched firing: the minimum-layout memory refusal on every card.
         assert rc == 2, message

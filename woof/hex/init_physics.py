@@ -371,6 +371,30 @@ def prepare_forecast_init(init, destination, physics, start_time, mesh=None):
     return _prepare_ordinary_init(init, destination, physics, start_time)
 
 
+def _replay_keeps_its_source_clock(replayed, source_init, start_time) -> None:
+    """Give a soil replay the start time of the init it replays.
+
+    rw_mpas_init copies the capsule's global attributes and stamps no clock of its own, and the constructed route's
+    capsule is the vertical artifact shared by every init on the mesh (``~/.cache/gpuwm-hex/vertical``), whose
+    ``config_start_time`` is restamped by each init.  THE BREAKAGE THIS PREVENTS (60 km, rrfs_v2_tempo_candidate,
+    1 Dec 2026): a 22 May init staged on the mesh after the 21 May one moved the capsule's clock to 22 May; the
+    21 May forecast's RUC soil replay copied it, and the forecast refused "--start-time '2024-05-21_00:00:00'
+    disagrees with the init's config_start_time '2024-05-22_00:00:00'".  The replay now carries its source init's
+    clock (``start_time`` when the source names none); the text is the same 19 characters, so the classic header is
+    rewritten in place at constant size."""
+    from netCDF4 import Dataset
+    with Dataset(source_init) as source:
+        clock = (str(source.getncattr("config_start_time")).strip()
+                 if "config_start_time" in source.ncattrs() else (str(start_time).strip() if start_time else None))
+    if not clock:
+        return
+    with Dataset(replayed, "r+") as dataset:
+        held = (str(dataset.getncattr("config_start_time")).strip()
+                if "config_start_time" in dataset.ncattrs() else None)
+        if held != clock:
+            dataset.setncattr("config_start_time", clock)
+
+
 def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=False, source_init=None):
     """prepare_forecast_init's body for every suite (gfs_v17 calls it after its own start).
 
@@ -527,6 +551,7 @@ def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=F
             completed = subprocess.run(replay, capture_output=True, text=True)
             if completed.returncode:
                 raise ValueError("source-analysis soil replay failed: " + completed.stderr)
+            _replay_keeps_its_source_clock(target, provenance_source, start_time)
             if in_place and init != provenance_source:
                 with Dataset(init) as src_o3, Dataset(target, "a") as dst_o3:
                     if "o3mr" in src_o3.variables:

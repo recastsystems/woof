@@ -100,7 +100,9 @@ def test_diagnostic_route(monkeypatch, capsys):
     rust_bridge._REPORTED_FALLBACKS.discard('terrain_smooth')
     setting=TerrainSmoothing('1-2-1',3)
     bits(smooth_terrain(plane(),setting),fortran_loop(plane(),setting))
-    assert 'WORKAROUND' in capsys.readouterr().out
+    captured = capsys.readouterr()
+    # stderr, so a door whose stdout is a JSON receipt stays parseable on the fallback
+    assert 'WORKAROUND' in captured.err and 'WORKAROUND' not in captured.out
 
 def test_old_library_missing_symbol_refuses_only_new_option(monkeypatch):
     monkeypatch.setattr(rust_bridge,'load',lambda:SimpleNamespace())

@@ -13,8 +13,11 @@
 //   GIMPLE of the oracle's own -O2 -fno-tree-vectorize build is the
 //   reference for each expression's operation sequence;
 // * Fortran x**r with a real exponent is the libm call gfortran makes
-//   (powf/pow, glibc's: gfk_pow, glibc_pow), x**2.0 is x*x, an integer
-//   exponent is the multiplication chain __builtin_powi expands to;
+//   (powf/pow, glibc's: gfk_pow_fma, glibc_pow), x**2.0 is x*x, an integer
+//   exponent is the multiplication chain __builtin_powi expands to.  The
+//   powf is the build glibc's ifunc selects on an x86-64 CPU with FMA
+//   (glibc_flt32_fma.cuh): gfk_pow, the separately rounded build, is 1 ULP
+//   off it at smoc on the 21 May 2024 3 km case (step 11, snow fall speed);
 //   EXP/LOG/LOG10 are glibc's (gfk_exp, gfk_log, gfk_log10, glibc_exp,
 //   glibc_log);
 // * the unit compiles with --fmad=false (gpuwm/core/kernels/__init__.py
@@ -170,7 +173,7 @@ __device__ __forceinline__ float tc_theta_e(float pp, float tt, float w,
 {
     const float rr = w + 1.e-8f;
     const float power = 0.2854f * (1.0f - (0.28f * rr));
-    const float xx = tt * gfk_pow(100000.0f / pp, power);
+    const float xx = tt * gfk_pow_fma(100000.0f / pp, power);
     const float p1 = (3.376f / tlc) - 0.00254f;
     const float p2 = (rr * 1000.0f) * (1.0f + 0.81f * rr);
     return xx * gfk_exp(p1 * p2);
@@ -220,9 +223,9 @@ __device__ __forceinline__ float tc_theta_wetb(float thetae)
 // :6155-6187 compT_fr_The.
 __device__ __forceinline__ float tc_compt_fr_the(float thelcl, float pres)
 {
-    float guess = (thelcl - 0.5f * gfk_pow(fmaxf(thelcl - 270.f, 0.f),
+    float guess = (thelcl - 0.5f * gfk_pow_fma(fmaxf(thelcl - 270.f, 0.f),
                                           1.05f))
-        * gfk_pow(FDIV(pres, 100000.0f), .2f);
+        * gfk_pow_fma(FDIV(pres, 100000.0f), .2f);
     const float epsilon = 0.01f;
     for (int iter = 1; iter <= 100; ++iter) {
         const float w1 = tc_rslf(pres, guess);
@@ -234,7 +237,7 @@ __device__ __forceinline__ float tc_compt_fr_the(float thelcl, float pres)
         if ((cor < epsilon) && (-cor < epsilon)) return guess;
     }
     const float thwlcl = tc_theta_wetb(thelcl);
-    return thwlcl * (gfk_pow(FDIV(pres, 100000.0f), 0.286f));
+    return thwlcl * (gfk_pow_fma(FDIV(pres, 100000.0f), 0.286f));
 }
 
 // The ten-term Field et al. (2005) polynomial in Fortran order
@@ -337,7 +340,7 @@ extern "C" __global__ void tc_entry(
 #else
     const float theta = thermal;
 #endif
-    const float pi_phy = gfk_pow(p[idx] / p0, rcp);
+    const float pi_phy = gfk_pow_fma(p[idx] / p0, rcp);
     const float temp = theta * pi_phy;
     th_save[idx] = theta;
     pii[idx] = pi_phy;
@@ -356,12 +359,12 @@ extern "C" __global__ void tc_entry(
         const float ygra1 = gfk_log10(fmaxf(1.E-9f, q_g * rho_drv));
         float zans1 = 3.0f + 2.f / 7.f * (ygra1 + 8.f);
         zans1 = fmaxf(2.f, fminf(zans1, 6.f));
-        const double n0_exp = (double)gfk_pow(10.f, zans1);
+        const double n0_exp = (double)gfk_pow_fma(10.f, zans1);
         const double lam_exp = glibc_pow(
             n0_exp * (double)TC_AM_G5 * (double)TC_CGG(1, 1)
                 / (double)(rho_drv * q_g),
             (double)TC_oge1);
-        const double lamg = lam_exp * (double)gfk_pow(
+        const double lamg = lam_exp * (double)gfk_pow_fma(
             TC_CGG(3, 1) * TC_ogg2 * TC_ogg1, TC_obmg);
         float ng = (float)(DDIV((double)(TC_CGG(2, 1) * TC_ogg3 * rho_drv * q_g)
                            * glibc_pow(lamg, 3.0), (double)TC_AM_G5));
@@ -534,7 +537,7 @@ extern "C" __global__ void tc_sources(
                  TC_AM_I) * glibc_pow(lami, 3.0));
         }
         L_qi = true;
-        lami = (double)gfk_pow(TC_AM_I * TC_CIG(2) * TC_oig1 * ni / ri,
+        lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2) * TC_oig1 * ni / ri,
                                TC_obmi);
         ilami = 1. / lami;
         xDi = (float)((double)(3.0f + 0.0f + 1.f) * ilami);
@@ -565,7 +568,7 @@ extern "C" __global__ void tc_sources(
                  * glibc_pow(lamr, 3.0), (double)TC_AM_R));
         }
         L_qr = true;
-        lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr,
+        lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr,
                                TC_obmr);
         mvd_r = (float)((double)(3.0f + 0.0f + 0.672f) / lamr);
         if (mvd_r > 2.5E-3f) {
@@ -605,7 +608,7 @@ extern "C" __global__ void tc_sources(
             ng = (float)(DDIV((double)(TC_CGG(2, 1) * TC_ogg3 * rg)
                  * glibc_pow(lamg, 3.0), (double)TC_AM_G5));
         }
-        lamg = (double)gfk_pow(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * ng / rg,
+        lamg = (double)gfk_pow_fma(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * ng / rg,
                                TC_obmg);
         mvd_g = (float)((double)(3.0f + 0.0f + 0.672f) / lamg);
         if (mvd_g > 25.4E-3f) {
@@ -661,7 +664,7 @@ extern "C" __global__ void tc_sources(
     float ssati = sati - 1.f;
     if (fabsf(ssatw) < TC_EPS) ssatw = 0.0f;
     if (fabsf(ssati) < TC_EPS) ssati = 0.0f;
-    float diffu = 2.11E-5f * gfk_pow(FDIV(temp, 273.15f), 1.94f)
+    float diffu = 2.11E-5f * gfk_pow_fma(FDIV(temp, 273.15f), 1.94f)
         * (101325.f / pres);
     float visco;
     if (tempc >= 0.0f) {
@@ -691,41 +694,41 @@ extern "C" __global__ void tc_sources(
         smo2 = smob;   // bm_s == 2 (:2033)
         float loga_ = SA(1) + SA(2) * tc0 + SA(5) * tc0 * tc0
             + SA(9) * tc0 * tc0 * tc0;
-        float a_ = gfk_pow(10.0f, loga_);
+        float a_ = gfk_pow_fma(10.0f, loga_);
         float b_ = SB(1) + SB(2) * tc0 + SB(5) * tc0 * tc0
             + SB(9) * tc0 * tc0 * tc0;
-        smo0 = a_ * gfk_pow(smo2, b_);
+        smo0 = a_ * gfk_pow_fma(smo2, b_);
         loga_ = SA(1) + SA(2) * tc0 + SA(3)
             + SA(4) * tc0 + SA(5) * tc0 * tc0
             + SA(6) + SA(7) * tc0 * tc0
             + SA(8) * tc0 + SA(9) * tc0 * tc0 * tc0
             + SA(10);
-        a_ = gfk_pow(10.0f, loga_);
+        a_ = gfk_pow_fma(10.0f, loga_);
         b_ = SB(1) + SB(2) * tc0 + SB(3) + SB(4) * tc0
             + SB(5) * tc0 * tc0 + SB(6)
             + SB(7) * tc0 * tc0 + SB(8) * tc0
             + SB(9) * tc0 * tc0 * tc0 + SB(10);
-        smo1 = a_ * gfk_pow(smo2, b_);
-        a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
+        smo1 = a_ * gfk_pow_fma(smo2, b_);
+        a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
         b_ = tc_poly(tc_sb, tc0, TC_CSE(1));
-        smoc = a_ * gfk_pow(smo2, b_);
+        smoc = a_ * gfk_pow_fma(smo2, b_);
         // ns(k) (:2083-2088) feeds only the aerosol-aware Koop branch.
-        a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(13)));
+        a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(13)));
         b_ = tc_poly(tc_sb, tc0, TC_CSE(13));
-        smoe = a_ * gfk_pow(smo2, b_);
-        a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(16)));
+        smoe = a_ * gfk_pow_fma(smo2, b_);
+        a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(16)));
         b_ = tc_poly(tc_sb, tc0, TC_CSE(16));
-        smof = a_ * gfk_pow(smo2, b_);
+        smof = a_ * gfk_pow_fma(smo2, b_);
         // smog (:2117-2127) feeds no classic output.
     }
 
     // :2135-2139 graupel, :2146-2151 rain intercepts and slopes.
     double ilamg, N0_g, ilamr, N0_r;
-    lamg = (double)gfk_pow(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * ng / rg,
+    lamg = (double)gfk_pow_fma(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * ng / rg,
                            TC_obmg);
     ilamg = 1. / lamg;
     N0_g = (double)(ng * TC_ogg2) * glibc_pow(lamg, (double)TC_CGE(2, 1));
-    lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr, TC_obmr);
+    lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr, TC_obmr);
     ilamr = 1. / lamr;
     mvd_r = (float)((double)(3.0f + 0.0f + 0.672f) / lamr);
     N0_r = (double)(nr * TC_org2) * glibc_pow(lamr, (double)TC_CRE(2));
@@ -756,16 +759,16 @@ extern "C" __global__ void tc_sources(
     if (L_qc) {
         nu_c = min(15, tc_nint(1000.E6f / nc) + 2);
         xDc = fmaxf(TC_D0C * 1.E6f,
-                    (gfk_pow(FDIV(rc, (TC_AM_R * nc)), TC_obmr)) * 1.E6f);
-        lamc = (double)gfk_pow(nc * TC_AM_R * TC_CCG(2, nu_c)
+                    (gfk_pow_fma(FDIV(rc, (TC_AM_R * nc)), TC_obmr)) * 1.E6f);
+        lamc = (double)gfk_pow_fma(nc * TC_AM_R * TC_CCG(2, nu_c)
                                * TC_OCG1(nu_c) / rc, TC_obmr);
         mvd_c = (float)((double)(3.0f + (float)nu_c + 0.672f) / lamc);
         mvd_c = fmaxf(TC_D0C, fminf(mvd_c, TC_D0R));
     }
     if (rc > 0.01e-3f) {
-        const float Dc_g = (float)((double)gfk_pow(
+        const float Dc_g = (float)((double)gfk_pow_fma(
             TC_CCG(3, nu_c) * TC_OCG2(nu_c), TC_obmr) / lamc * 1.E6);
-        const float Dc_b = gfk_pow(xDc * xDc * xDc * Dc_g * Dc_g * Dc_g
+        const float Dc_b = gfk_pow_fma(xDc * xDc * xDc * Dc_g * Dc_g * Dc_g
             - xDc * xDc * xDc * xDc * xDc * xDc, 1.f / 6.f);
         const float zeta1 = 0.5f * ((6.25E-6f * xDc * Dc_b * Dc_b * Dc_b
             - 0.4f) + fabsf(6.25E-6f * xDc * Dc_b * Dc_b * Dc_b - 0.4f));
@@ -833,7 +836,7 @@ extern "C" __global__ void tc_sources(
             idx_r = tc_decade(rr, TC_nir2);
             idx_r = max(1, min(idx_r, TC_NTB_R));
             lamr = 1. / ilamr;
-            const double lam_exp = lamr * (double)gfk_pow(
+            const double lam_exp = lamr * (double)gfk_pow_fma(
                 TC_CRG(3) * TC_org2 * TC_org1, 3.0f);
             const double N0_exp = (double)FDIV(TC_org1 * rr, TC_AM_R)
                 * glibc_pow(lam_exp, (double)TC_CRE(1));
@@ -853,7 +856,7 @@ extern "C" __global__ void tc_sources(
             idx_g = tc_decade(rg, TC_nig2);
             idx_g = max(1, min(idx_g, TC_NTB_G));
             lamg = 1. / ilamg;
-            const double lam_exp = lamg * (double)gfk_pow(
+            const double lam_exp = lamg * (double)gfk_pow_fma(
                 TC_CGG(3, 1) * TC_ogg2 * TC_ogg1, 3.0f);
             const double N0_exp = (double)FDIV(TC_ogg1 * rg, TC_AM_G5)
                 * glibc_pow(lam_exp, (double)TC_CGE(1, 1));
@@ -1035,12 +1038,12 @@ extern "C" __global__ void tc_sources(
             // :2634-2641 Koop freezing: aerosol-aware only.
 
             if (L_qi) {
-                lami = (double)gfk_pow(TC_AM_I * TC_CIG(2) * TC_oig1 * ni
+                lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2) * TC_oig1 * ni
                                        / ri, TC_obmi);
                 ilami = 1. / lami;
                 xDi = (float)fmax((double)TC_D0i,
                                   (double)(3.0f + 0.0f + 1.f) * ilami);
-                const float xmi = TC_AM_I * gfk_pow(xDi, 3.0f);
+                const float xmi = TC_AM_I * gfk_pow_fma(xDi, 3.0f);
                 const float oxmi = 1.f / xmi;
                 pri_ide = (double)(TC_C_CUBE * t1_subl * diffu * ssati * rvs
                     * TC_oig1 * TC_CIG(5) * ni) * ilami;
@@ -1103,12 +1106,12 @@ extern "C" __global__ void tc_sources(
             }
 
             if (L_qi) {
-                lami = (double)gfk_pow(TC_AM_I * TC_CIG(2) * TC_oig1 * ni
+                lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2) * TC_oig1 * ni
                                        / ri, TC_obmi);
                 ilami = 1. / lami;
                 xDi = (float)fmax((double)TC_D0i,
                                   (double)(3.0f + 0.0f + 1.f) * ilami);
-                const float xmi = TC_AM_I * gfk_pow(xDi, 3.0f);
+                const float xmi = TC_AM_I * gfk_pow_fma(xDi, 3.0f);
                 const float oxmi = 1.f / xmi;
                 if (rs >= 1.e-6f) {
                     prs_sci = (double)(TC_t1_qs_qi * rhof * TC_EF_SI * ri
@@ -1152,7 +1155,7 @@ extern "C" __global__ void tc_sources(
                 vts_boost = fminf(1.5f, 1.1f + (r_frac - 2.f) * .014f);
                 prg_scw = (double)g_frac * prs_scw;
                 png_scw = prg_scw * (double)smo0 / (double)rs;
-                const float vts = TC_AV_S * gfk_pow(xDs, TC_BV_S)
+                const float vts = TC_AV_S * gfk_pow_fma(xDs, TC_BV_S)
                     * gfk_exp(-TC_FV_S * xDs);
                 float const_Ri = -1.f * (mvd_c * 0.5E6f) * vts
                     / fminf(-0.1f, tempc);
@@ -1180,7 +1183,7 @@ extern "C" __global__ void tc_sources(
                 prr_sml = fmin((double)(rs * odts), fmax(0., prr_sml));
                 if (prr_sml > 0.0) {
                     pnr_sml = (double)(smo0 / rs) * prr_sml
-                        * (double)gfk_pow(10.0f, -0.25f * (twet - TC_T0));
+                        * (double)gfk_pow_fma(10.0f, -0.25f * (twet - TC_T0));
                 } else if (ssati < 0.f) {
                     prs_sde = (double)(TC_C_SQRD * t1_subl * diffu * ssati
                         * rvs * (TC_t1_qs_sd * smo1
@@ -1206,7 +1209,7 @@ extern "C" __global__ void tc_sources(
                 prr_gml = fmin((double)(rg * odts), fmax(0., prr_gml));
                 if (prr_gml > 0.0) {
                     pnr_gml = prr_gml * (double)ng / (double)rg
-                        * (double)gfk_pow(10.0f, -0.33f * (twet - TC_T0));
+                        * (double)gfk_pow_fma(10.0f, -0.33f * (twet - TC_T0));
                 } else if (ssati < 0.f) {
                     const float t2_qg_sd = 0.28f * TC_Sc3
                         * sqrtf(TC_AV_G(TC_IDX_BG1)) * TC_CGG(11, TC_IDX_BG1);
@@ -1329,7 +1332,7 @@ extern "C" __global__ void tc_sources(
         float xnc = fmaxf(2.f, (nc1d + t_ncten * dtsave) * rho);
         if (xrc > TC_R1) {
             nu_c = min(15, tc_nint(1000.E6f / xnc) + 2);
-            lamc = (double)gfk_pow(xnc * TC_AM_R * TC_CCG(2, nu_c)
+            lamc = (double)gfk_pow_fma(xnc * TC_AM_R * TC_CCG(2, nu_c)
                                    * TC_OCG1(nu_c) / rc, TC_obmr);
             xDc = (float)((double)(3.0f + (float)nu_c + 1.f) / lamc);
             if (xDc < TC_D0C) {
@@ -1360,7 +1363,7 @@ extern "C" __global__ void tc_sources(
         const float xri = fmaxf(TC_R1, (qi_e + t_qiten * dtsave) * rho);
         float xni = fmaxf(TC_R2, (ni_e + t_niten * dtsave) * rho);
         if (xri > TC_R1) {
-            lami = (double)gfk_pow(TC_AM_I * TC_CIG(2) * TC_oig1 * xni / xri,
+            lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2) * TC_oig1 * xni / xri,
                                    TC_obmi);
             ilami = 1. / lami;
             xDi = (float)((double)(3.0f + 0.0f + 1.f) * ilami);
@@ -1392,7 +1395,7 @@ extern "C" __global__ void tc_sources(
         const float xrr = fmaxf(TC_R1, (qr_e + t_qrten * dtsave) * rho);
         float xnr = fmaxf(TC_R2, (nr_e + t_nrten * dtsave) * rho);
         if (xrr > TC_R1) {
-            lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2 * xnr / xrr,
+            lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2 * xnr / xrr,
                                    TC_obmr);
             float mvd = (float)((double)(3.0f + 0.0f + 0.672f) / lamr);
             if (mvd > 2.5E-3f) {
@@ -1424,7 +1427,7 @@ extern "C" __global__ void tc_sources(
         const float xrg = fmaxf(TC_R1, (qg_e + t_qgten * dtsave) * rho);
         float xng = fmaxf(TC_R2, (ng_e + t_ngten * dtsave) * rho);
         if (xrg > TC_R1) {
-            lamg = (double)gfk_pow(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * xng
+            lamg = (double)gfk_pow_fma(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * xng
                                    / xrg, TC_obmg);
             float mvd = (float)((double)(3.0f + 0.0f + 0.672f) / lamg);
             if (mvd > 25.4E-3f) {
@@ -1470,7 +1473,7 @@ extern "C" __global__ void tc_sources(
     qvs = tc_rslf(pres, temp);
     ssatw = qv / qvs - 1.f;
     if (fabsf(ssatw) < TC_EPS) ssatw = 0.0f;
-    diffu = 2.11E-5f * gfk_pow(FDIV(temp, 273.15f), 1.94f) * (101325.f / pres);
+    diffu = 2.11E-5f * gfk_pow_fma(FDIV(temp, 273.15f), 1.94f) * (101325.f / pres);
     if (tempc >= 0.0f) {
         visco = (1.718f + 0.0049f * tempc) * 1.0E-5f;
     } else {
@@ -1505,7 +1508,7 @@ extern "C" __global__ void tc_sources(
         rr = (qr_e + t_qrten * DT) * rho;
         nr = fmaxf(TC_R2, (nr_e + t_nrten * DT) * rho);
         L_qr = true;
-        lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr,
+        lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr,
                                TC_obmr);
         mvd_r = (float)((double)(3.0f + 0.0f + 0.672f) / lamr);
         if (mvd_r > 2.5E-3f) {
@@ -1536,10 +1539,10 @@ extern "C" __global__ void tc_sources(
         const float ygra1 = gfk_log10(fmaxf(1.E-9f, rg));
         float zans1 = 3.0f + 2.f / 7.f * (ygra1 + 8.f);
         zans1 = fmaxf(2.f, fminf(zans1, 6.f));
-        const double N0_exp = (double)gfk_pow(10.f, zans1);
+        const double N0_exp = (double)gfk_pow_fma(10.f, zans1);
         const double lam_exp = glibc_pow(N0_exp * (double)TC_AM_G5
             * (double)TC_CGG(1, 1) / (double)rg, (double)TC_oge1);
-        lamg = lam_exp * (double)gfk_pow(TC_CGG(3, 1) * TC_ogg2 * TC_ogg1,
+        lamg = lam_exp * (double)gfk_pow_fma(TC_CGG(3, 1) * TC_ogg2 * TC_ogg1,
                                          TC_obmg);
         ng = (float)(DDIV((double)(TC_CGG(2, 1) * TC_ogg3 * rg)
              * glibc_pow(lamg, 3.0), (double)TC_AM_G5));
@@ -1565,15 +1568,15 @@ extern "C" __global__ void tc_sources(
         const float tc0 = fminf(-0.1f, temp - 273.15f);
         smob = rs * TC_oams;
         smo2 = smob;
-        const float a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
+        const float a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
         const float b_ = tc_poly(tc_sb, tc0, TC_CSE(1));
-        smoc = a_ * gfk_pow(smo2, b_);
+        smoc = a_ * gfk_pow_fma(smo2, b_);
         // smod (:3356-3366) feeds no classic output.
     }
-    lamg = (double)gfk_pow(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * ng / rg,
+    lamg = (double)gfk_pow_fma(TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * ng / rg,
                            TC_obmg);
     ilamg = 1. / lamg;
-    lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr, TC_obmr);
+    lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr, TC_obmr);
     ilamr = 1. / lamr;
     mvd_r = (float)((double)(3.0f + 0.0f + 0.672f) / lamr);
     N0_r = (double)(nr * TC_org2) * glibc_pow(lamr, (double)TC_CRE(2));
@@ -1624,7 +1627,7 @@ extern "C" __global__ void tc_sources(
         const float orho = 1.f / rho;
         rhof = sqrtf(TC_RHO_NOT * orho);
         rhof2 = sqrtf(rhof);
-        diffu = 2.11E-5f * gfk_pow(FDIV(temp, 273.15f), 1.94f) * (101325.f / pres);
+        diffu = 2.11E-5f * gfk_pow_fma(FDIV(temp, 273.15f), 1.94f) * (101325.f / pres);
         if (tempc >= 0.0f) {
             visco = (1.718f + 0.0049f * tempc) * 1.0E-5f;
         } else {
@@ -1805,7 +1808,7 @@ extern "C" __global__ void tc_column(
                 const float rr = WORK(TC_W_RR, k);
                 if (rr > TC_R1) {
                     const float nr = WORK(TC_W_NR, k);
-                    const double lamr = (double)gfk_pow(
+                    const double lamr = (double)gfk_pow_fma(
                         TC_AM_R * TC_CRG(3) * TC_org2 * nr / rr, TC_obmr);
                     vtr = (float)((double)(rhof * TC_AV_R * TC_CRG(6)
                                            * TC_org3)
@@ -1847,7 +1850,7 @@ extern "C" __global__ void tc_column(
                     const float nc = WORK(TC_W_NC, k);
                     const float rhof = WORK(TC_W_RHOF, k);
                     const int nu_c = min(15, tc_nint(1000.E6f / nc) + 2);
-                    const double lamc = (double)gfk_pow(nc * TC_AM_R
+                    const double lamc = (double)gfk_pow_fma(nc * TC_AM_R
                         * TC_CCG(2, nu_c) * TC_OCG1(nu_c) / rc, TC_obmr);
                     const double ilamc = 1. / lamc;
                     CB(TC_V_TC, k) = (float)((double)(rhof * TC_AV_C
@@ -1865,7 +1868,7 @@ extern "C" __global__ void tc_column(
                 if (ri > TC_R1) {
                     const float ni = WORK(TC_W_NI, k);
                     const float rhof = WORK(TC_W_RHOF, k);
-                    const double lami = (double)gfk_pow(TC_AM_I * TC_CIG(2)
+                    const double lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2)
                         * TC_oig1 * ni / ri, TC_obmi);
                     const double ilami = 1. / lami;
                     CB(TC_V_TI, k) = (float)((double)(rhof * TC_AV_I
@@ -1897,15 +1900,15 @@ extern "C" __global__ void tc_column(
                     float ils1 = 1.f / (Mrat * TC_LAM0 + TC_FV_S);
                     float ils2 = 1.f / (Mrat * TC_LAM1 + TC_FV_S);
                     const float t1_vts = TC_KAP0 * TC_CSG(4)
-                        * gfk_pow(ils1, TC_CSE(4));
-                    const float t2_vts = TC_KAP1 * gfk_pow(Mrat, TC_MU_S)
-                        * TC_CSG(10) * gfk_pow(ils2, TC_CSE(10));
+                        * gfk_pow_fma(ils1, TC_CSE(4));
+                    const float t2_vts = TC_KAP1 * gfk_pow_fma(Mrat, TC_MU_S)
+                        * TC_CSG(10) * gfk_pow_fma(ils2, TC_CSE(10));
                     ils1 = 1.f / (Mrat * TC_LAM0);
                     ils2 = 1.f / (Mrat * TC_LAM1);
                     const float t3_vts = TC_KAP0 * TC_CSG(1)
-                        * gfk_pow(ils1, TC_CSE(1));
-                    const float t4_vts = TC_KAP1 * gfk_pow(Mrat, TC_MU_S)
-                        * TC_CSG(7) * gfk_pow(ils2, TC_CSE(7));
+                        * gfk_pow_fma(ils1, TC_CSE(1));
+                    const float t4_vts = TC_KAP1 * gfk_pow_fma(Mrat, TC_MU_S)
+                        * TC_CSG(7) * gfk_pow_fma(ils2, TC_CSE(7));
                     const float vts = rhof * TC_AV_S * (t1_vts + t2_vts)
                         / (t3_vts + t4_vts);
                     if ((flags[AT(k)] & TC_SML) != 0) {
@@ -1937,7 +1940,7 @@ extern "C" __global__ void tc_column(
                     const float rhof = WORK(TC_W_RHOF, k);
                     // :3373-3375 on the TAU+1 graupel, which nothing
                     // after it changes before the fall speeds.
-                    const double ilamg = 1. / (double)gfk_pow(
+                    const double ilamg = 1. / (double)gfk_pow_fma(
                         TC_AM_G5 * TC_CGG(3, 1) * TC_ogg2 * WORK(TC_W_NG, k)
                         / rg, TC_obmg);
                     CB(TC_V_TG, k) = (float)((double)(rhof * afall
@@ -2183,7 +2186,7 @@ extern "C" __global__ void tc_column(
                 qi = 0.0f;
                 ni = 0.0f;
             } else {
-                double lami = (double)gfk_pow(TC_AM_I * TC_CIG(2) * TC_oig1
+                double lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2) * TC_oig1
                                               * ni / qi, TC_obmi);
                 const double ilami = 1. / lami;
                 const float xDi = (float)((double)(3.0f + 0.0f + 1.f) * ilami);
@@ -2204,7 +2207,7 @@ extern "C" __global__ void tc_column(
                 qr = 0.0f;
                 nr = 0.0f;
             } else {
-                double lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2
+                double lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2
                                               * nr / qr, TC_obmr);
                 float mvd = (float)((double)(3.0f + 0.0f + 0.672f) / lamr);
                 if (mvd > 2.5E-3f) {
@@ -2229,7 +2232,7 @@ extern "C" __global__ void tc_column(
                 qg = 0.0f;
                 ng = 0.0f;
             } else {
-                double lamg = (double)gfk_pow(TC_AM_G5 * TC_CGG(3, 1)
+                double lamg = (double)gfk_pow_fma(TC_AM_G5 * TC_CGG(3, 1)
                                               * TC_ogg2 * ng / qg, TC_obmg);
                 float mvd = (float)((double)(3.0f + 0.0f + 0.672f) / lamg);
                 if (mvd > 25.4E-3f) {
@@ -2319,7 +2322,7 @@ extern "C" __global__ void tc_effective_radius(
         const float g_ratio[15] = {24.f, 60.f, 120.f, 210.f, 336.f, 504.f,
             720.f, 990.f, 1320.f, 1716.f, 2184.f, 2730.f, 3360.f, 4080.f,
             4896.f};
-        const double lamc = (double)gfk_pow(nc * TC_AM_R * g_ratio[inu_c - 1]
+        const double lamc = (double)gfk_pow_fma(nc * TC_AM_R * g_ratio[inu_c - 1]
                                             / rc, TC_obmr);
         re_qc = fmaxf(2.51E-6f, fminf((float)(0.5 * (double)(3.f
             + (float)inu_c) / lamc), 50.E-6f));
@@ -2327,7 +2330,7 @@ extern "C" __global__ void tc_effective_radius(
     const float ri = fmaxf(TC_R1, qi1d[idx] * rho);
     const float ni = fmaxf(TC_R2, ni1d[idx] * rho);
     if (!(ri <= TC_R1 || ni <= TC_R2)) {
-        const double lami = (double)gfk_pow(TC_AM_I * TC_CIG(2) * TC_oig1
+        const double lami = (double)gfk_pow_fma(TC_AM_I * TC_CIG(2) * TC_oig1
                                             * ni / ri, TC_obmi);
         re_qi = fmaxf(2.51E-6f, fminf((float)(0.5 * (double)(3.f + 0.0f)
             / lami), 125.E-6f));
@@ -2337,9 +2340,9 @@ extern "C" __global__ void tc_effective_radius(
         const float tc0 = fminf(-0.1f, t1d[idx] - 273.15f);
         const float smob = rs * TC_oams;
         const float smo2 = smob;
-        const float a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
+        const float a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
         const float b_ = tc_poly(tc_sb, tc0, TC_CSE(1));
-        const float smoc = a_ * gfk_pow(smo2, b_);
+        const float smoc = a_ * gfk_pow_fma(smo2, b_);
         re_qs = fmaxf(5.01E-6f, fminf(0.5f * (smoc / smob), 999.E-6f));
     }
     effc[idx] = fmaxf(RE_QC_BG, fminf(re_qc, 50.E-6f)) * 1.0e6f;
@@ -2562,7 +2565,7 @@ extern "C" __global__ void tc_refl10cm(
         if (qr1d[AT(k)] > TC_R1) {
             const float rr = qr1d[AT(k)] * rho;
             const float nr = fmaxf(TC_R2, nr1d[AT(k)] * rho);
-            const double lamr = (double)gfk_pow(TC_AM_R * TC_CRG(3) * TC_org2
+            const double lamr = (double)gfk_pow_fma(TC_AM_R * TC_CRG(3) * TC_org2
                                                 * nr / rr, TC_obmr);
             const double ilamr = 1. / lamr;
             const double N0_r = (double)(nr * TC_org2)
@@ -2578,12 +2581,12 @@ extern "C" __global__ void tc_refl10cm(
             const float tc0 = fminf(-0.1f, temp - 273.15f);
             smob = rs * TC_oams;
             const float smo2 = smob;
-            float a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
+            float a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(1)));
             float b_ = tc_poly(tc_sb, tc0, TC_CSE(1));
-            smoc = a_ * gfk_pow(smo2, b_);
-            a_ = gfk_pow(10.0f, tc_poly(tc_sa, tc0, TC_CSE(3)));
+            smoc = a_ * gfk_pow_fma(smo2, b_);
+            a_ = gfk_pow_fma(10.0f, tc_poly(tc_sa, tc0, TC_CSE(3)));
             b_ = tc_poly(tc_sb, tc0, TC_CSE(3));
-            smoz = a_ * gfk_pow(smo2, b_);
+            smoz = a_ * gfk_pow_fma(smo2, b_);
         }
         if (lqs) {
             ze_snow = (0.176f / 0.93f) * (6.0f / TC_PI) * (6.0f / TC_PI)
@@ -2592,7 +2595,7 @@ extern "C" __global__ void tc_refl10cm(
         if (qg1d[AT(k)] > TC_R2) {
             const float rg = qg1d[AT(k)] * rho;
             const float ng = fmaxf(TC_R2, ng1d[AT(k)] * rho);
-            const double lamg = (double)gfk_pow(TC_AM_G5 * TC_CGG(3, 1)
+            const double lamg = (double)gfk_pow_fma(TC_AM_G5 * TC_CGG(3, 1)
                                                 * TC_ogg2 * ng / rg, TC_obmg);
             const double ilamg = 1. / lamg;
             const double N0_g = (double)(ng * TC_ogg2)

@@ -60,6 +60,13 @@ def test_every_route_door_runs_the_route_and_param_grad_and_checked_forward_do_n
     assert not d.routes_on(table["rows"][STORM], SimpleNamespace(checked_forward=True), "sensitivity")
     assert not d.routes_on(table["rows"][STORM], SimpleNamespace(), "param-grad")
     assert not d.routes_on(table["rows"]["hrrrv5-x1.40962"], SimpleNamespace(), door)   # a row without routes
+    # a made row's default route (guarded: a scheme bundle and a window environment, no kernel set or images of its
+    # own) runs on a split too, so the split answers the linear model one card answers
+    made = {"boundary_layer": table["rows"]["hrrrv5-any"]["boundary_layer"], "generated": {"from_row": "hrrrv5-any"}}
+    if door in d.ROUTE_DOORS:
+        assert d.routes_on(made, _parse([door, "--row", Q12]), door, split={"ranks": 2})
+        taped = _parse([door, "--row", Q12, "--boundary-layer", "taped"]) if door != "param-grad" else None
+        assert taped is None or d.routes_on(made, taped, door, split={"ranks": 2})
 
 
 def test_a_route_the_row_does_not_offer_is_refused_before_any_download():
@@ -121,12 +128,13 @@ def test_the_route_words_every_window_takes_and_the_line_that_says_which_linear_
     env, block = d.route_window_words(_ctx(tmp_path, "taped"), "adjoint-test")
     assert env == {} and block["route"] == "taped" and not block["is_default"]
     assert "boundary layer taped (--boundary-layer taped): none: the exact route" in capsys.readouterr().out
-    # an image that is not the pinned build is refused by name, never left out
+    # 0.7.3: an image rebuilt for this card (not the release's bytes) runs, never left out, its digest recorded
     bad = _ctx(tmp_path, None)
     var, item = sorted(d.row_boundary_layer(bad.row)["routes"]["tape-free"]["images"].items())[0]
     (bad.root / item["path"]).write_bytes(b"other")
-    with pytest.raises(d.AdDoorError, match="is not the build the table pins"):
-        d.route_window_words(bad, "adjoint-test")
+    env, _ = d.route_window_words(bad, "adjoint-test")
+    assert env[var] == str(bad.root / item["path"])
+    assert "not the release's own build" in capsys.readouterr().out
 
 
 def test_the_route_words_reach_every_window_and_name_the_answer_checks_key(tmp_path):

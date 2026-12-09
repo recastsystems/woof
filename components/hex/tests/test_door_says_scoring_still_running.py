@@ -88,3 +88,11 @@ def test_both_composed_doors_end_with_that_line():
         source = (ROOT / "../../woof/hex" / name).read_text(encoding="utf-8")
         done = [line for line in source.splitlines() if "status.done(" in line and "members" not in line]
         assert done and all("stages_done_text(" in line for line in done), (name, done)
+
+
+def test_a_scorer_that_waits_for_future_observations_says_until_when_and_how_to_run_without_it():
+    """A fresh install of 0.7.5: a plain run left its CPU scorer waiting about 6.5 h for the last frame's observations
+    after the command returned, said only in the run's log file."""
+    text = scorecard.stages_done_text(STAGES, {"joined": "automatic", "status": "QUEUED", "pid": 77,
+                                               "path": "card.json", "until": "2026-12-05T01:00:00Z"})
+    assert "pid 77" in text and "until 2026-12-05T01:00:00Z" in text and "--skip score" in text

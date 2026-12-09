@@ -409,8 +409,12 @@ def is_checkpointed(key: str) -> bool:
         return True
     from woof.io import restart
 
+    # The held reflectivity volume rides in every checkpoint the store holds
+    # it in (restart.HELD_OUTPUT_SCRATCH_SLOTS): the native NWP REFD_MAX
+    # window reads it on the first step after a frame.
     return (restart.classify_scratch_slot(rest) == "serialize"
-            or rest in restart.CHECKPOINTED_CARRIED_SCRATCH_SLOTS)
+            or rest in restart.CHECKPOINTED_CARRIED_SCRATCH_SLOTS
+            or rest in restart.HELD_OUTPUT_SCRATCH_SLOTS)
 
 
 def is_absent_tolerant(key: str) -> bool:
@@ -422,6 +426,13 @@ def is_absent_tolerant(key: str) -> bool:
     value, and a member the store has no slot for is not restored.
     """
     head, _, rest = key.partition("/")
+    if head == "scratch":
+        # A checkpoint written before the held reflectivity was carried has
+        # none; it resumes as it always did (restart.
+        # held_reflectivity_absence_note says when that changes a frame).
+        from woof.io import restart
+
+        return rest in restart.HELD_OUTPUT_SCRATCH_SLOTS
     if head != "diag":
         return False
     from woof.io import restart
@@ -534,6 +545,79 @@ def streaming_inventory(obj, names=None) -> dict[str, object]:
     source = streaming_manifest(obj)
     keys = sorted(source) if names is None else list(names)
     return {key: source[key] for key in keys if source.get(key) is not None}
+
+
+def _scratch_slot(state, slot):
+    return getattr(state, "_scratch", {}).get(slot)
+
+
+def _carrier_reads(key):
+    """The reads restart's manifest builders make for one key, as callables.
+
+    The four homes in the module docstring, each read with the expression
+    ``woof/io/restart.py`` uses for that member family: ``state/<attr>``
+    and ``acoustic/<attr>`` (state_manifest), ``scratch/<slot>`` (the
+    scratch manifests), ``fields/<name>`` and ``driver/<tendencies>/<comp>``
+    (_driver_manifest), ``driver/<attr>``, ``diag/<attr>`` and
+    ``held/<attr>`` on the driver (``driver/pending_rainbl`` is the
+    underscored ``_pending_rainbl``), and ``cumulus/<attr>`` on the cumulus
+    callable.  Any other family yields nothing, so it is never located.
+    """
+    head, _, rest = key.partition("/")
+    if not rest:
+        return ()
+    parts = rest.split("/")
+    if len(parts) == 1:
+        name = parts[0]
+        if head in ("state", "acoustic"):
+            return (lambda s: getattr(s, name, None),)
+        if head == "scratch":
+            return (lambda s: _scratch_slot(s, name),)
+        if head == "fields":
+            return (lambda s: s.physics.fields.get(name),)
+        if head in ("driver", "diag", "held"):
+            hidden = "_" + name
+            return (lambda s: getattr(s.physics, name, None),
+                    lambda s: getattr(s.physics, hidden, None))
+        if head == "cumulus":
+            return (lambda s: getattr(s.physics.cumulus_callable, name, None),)
+    elif len(parts) == 2 and head == "driver":
+        group, component = parts
+        return (lambda s: getattr(getattr(s.physics, group, None), component, None),)
+    return ()
+
+
+def carrier_locators(state, inventory) -> tuple[dict, list]:
+    """``({key: read}, unlocated)`` for an inventory taken from ``state``.
+
+    ``read(state)`` returns the array that key names NOW, without the walk.
+    WHY: a split run refreshes every rank's inventory after each step,
+    because the driver re-binds some carriers every step (the six
+    ``driver/pbl_tendencies/*`` among them; see ``MultiGPUDomain.
+    refresh_arrays``).  The walk that does it, :func:`streaming_inventory`,
+    classifies every attribute and scratch slot again, which cost 1.5 to
+    4.0 ms per rank per step on the 3 km cases, on the stepping thread, while
+    a re-bind only ever replaces the array at the same place.
+
+    A key is located only when one of :func:`_carrier_reads` returns the
+    very object ``inventory`` holds for it.  A key no read reaches -- chem
+    transport fields, output-only diagnostics, anything from a manifest
+    family not listed there -- is returned in ``unlocated``, and the caller
+    keeps the walk for that state.
+    """
+    located, unlocated = {}, []
+    for key, value in inventory.items():
+        for read in _carrier_reads(key):
+            try:
+                found = read(state)
+            except (AttributeError, KeyError, TypeError):
+                continue
+            if found is value:
+                located[key] = read
+                break
+        else:
+            unlocated.append(key)
+    return located, unlocated
 
 
 def carrier_scalars(state) -> dict[str, object]:

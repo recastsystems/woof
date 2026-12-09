@@ -1,0 +1,157 @@
+--- a/rrtmgp_mcica.cu
++++ b/rrtmgp_mcica.cu
+@@ -128,6 +128,17 @@
+   // by every thread that reaches the block at all.
+   if (col >= ncol) return;
+ 
++#if defined(RRTMGP_FAST_MATH)
++  extern __shared__ float s_omc[];
++  __shared__ unsigned int seed[4];
++  bool cloudy = false;
++  for (int k = (int)threadIdx.x; k < nlay; k += (int)blockDim.x) {
++    float cf = AD_PASSIVE_VAL(cldfra[col * nlay + k]);
++    if (cf < 1.0e-20f) cf = 0.0f;
++    s_omc[k] = 1.0f - cf;
++    cloudy |= s_omc[k] != 1.0f;
++  }
++#else
+   extern __shared__ double s_omc[];
+   __shared__ unsigned int seed[4];
+   bool cloudy = false;
+@@ -137,6 +148,7 @@
+     s_omc[k] = 1.0 - cf;
+     cloudy |= s_omc[k] != 1.0;
+   }
++#endif
+   const int any_cloud = __syncthreads_or(cloudy);
+   if (!any_cloud) {
+     for (int i = (int)threadIdx.x; i < nlay * ngpt; i += blockDim.x)
+@@ -175,6 +187,29 @@
+       }
+     }
+ 
++#if defined(RRTMGP_FAST_MATH)
++    float cdf = 0.0f;
++    float omb = 0.0f;
++    for (int k = 0; k < nlay; ++k) {
++      const int kiss = mcica_advance(s1, s2, s3, s4);
++      const float omc = s_omc[k];
++      if (omc == 1.0f) {
++        mask[(col * nlay + k) * ngpt + g] = 0;
++        cdf = 0.0f;
++        omb = 1.0f;
++        continue;
++      }
++      const float draw = fmaf((float)kiss, 2.328306e-10f, 0.5f);
++      if (k == 0) {
++        cdf = draw;
++      } else if (!(cdf > omb)) {
++        cdf = draw * omb;
++      }
++      mask[(col * nlay + k) * ngpt + g] =
++          (cdf >= omc) ? (unsigned char)1 : (unsigned char)0;
++      omb = omc;
++    }
++#else
+     double cdf = 0.0;
+     double omb = 0.0;  // 1 - cldfra[k-1]; only read once k > 0
+     for (int k = 0; k < nlay; ++k) {
+@@ -201,5 +236,98 @@
+           (cdf >= omc) ? (unsigned char)1 : (unsigned char)0;
+       omb = omc;
+     }
++#endif
++  }
++}
++
++// McICA masks as one bit per g-point (32 to a word); a clear column writes zeros and stops.
++extern "C" __global__ void rrtmgp_mcica_maxran_bits(
++    const float* __restrict__ play,
++    const float* __restrict__ cldfra,
++    unsigned int* __restrict__ mask_bits,
++    const unsigned int* __restrict__ jump_s1,
++    const unsigned int* __restrict__ jump_s2,
++    const unsigned int* __restrict__ jump_s3,
++    const unsigned int* __restrict__ jump_s4,
++    int ncol, int nlay, int ngpt, int permuteseed) {
++  const int col = (int)blockIdx.x;
++  if (col >= ncol) return;
++  const int g = (int)threadIdx.x;
++  const int nwords = (ngpt + 31) >> 5;
++  const int lane = g & 31;
++  const int warp = g >> 5;
++
++  extern __shared__ float s_omc_bits[];
++  __shared__ unsigned int seed[4];
++
++  int local_cld = 0;
++  for (int k = g; k < nlay; k += (int)blockDim.x) {
++    float c = cldfra[col * nlay + k];
++    if (!(c >= 1.0e-20f)) {
++      s_omc_bits[k] = 1.0f;
++    } else {
++      if (c > 1.0f) c = 1.0f;
++      s_omc_bits[k] = 1.0f - c;
++      local_cld = 1;
++    }
++  }
++  if (__syncthreads_or(local_cld) == 0) {
++    const int total = nlay * nwords;
++    unsigned int* out = mask_bits + (size_t)col * total;
++    for (int idx = g; idx < total; idx += (int)blockDim.x) out[idx] = 0u;
++    return;
++  }
++
++  if (g == 0) {
++    unsigned int s1, s2, s3, s4;
++    mcica_seed(play, col, nlay, permuteseed, s1, s2, s3, s4);
++    seed[0] = s1; seed[1] = s2; seed[2] = s3; seed[3] = s4;
++  }
++  __syncthreads();
++
++  unsigned int s1 = seed[0], s2 = seed[1];
++  unsigned int s3 = seed[2], s4 = seed[3];
++  if (g > 0 && g < ngpt) {
++    unsigned int r3 = s3 % MCICA_P3;
++    unsigned int r4 = s4 % MCICA_P4;
++    const unsigned int a1 = jump_s1[g * 2] * s1 + jump_s1[g * 2 + 1];
++    const unsigned int a2 = mcica_gf2_apply(jump_s2 + g, s2, ngpt);
++    r3 = mcica_mod<MCICA_P3>((unsigned long long)r3 * jump_s3[g]);
++    r4 = mcica_mod<MCICA_P4>((unsigned long long)r4 * jump_s4[g]);
++    if (r3 > 1u && r4 > 1u) {
++      s1 = a1; s2 = a2; s3 = r3; s4 = r4;
++    } else {
++      const int steps = g * nlay;
++      for (int i = 0; i < steps; ++i) {
++        s3 = 18000u * (s3 & 65535u) + (s3 >> 16);
++        s4 = 30903u * (s4 & 65535u) + (s4 >> 16);
++      }
++      s1 = a1; s2 = a2;
++    }
++  }
++
++  float cdf = 0.0f;
++  float omb = 0.0f;
++  unsigned int* out = mask_bits + (size_t)col * nlay * nwords;
++  for (int k = 0; k < nlay; ++k) {
++    int bit = 0;
++    if (g < ngpt) {
++      const int kiss = mcica_advance(s1, s2, s3, s4);
++      const float omc = s_omc_bits[k];
++      if (omc == 1.0f) {
++        cdf = 0.0f;
++        omb = 1.0f;
++      } else {
++        const float draw = fmaf((float)kiss, 2.328306e-10f, 0.5f);
++        if (k == 0) cdf = draw;
++        else if (!(cdf > omb)) cdf = draw * omb;
++        bit = (cdf >= omc) ? 1 : 0;
++        omb = omc;
++      }
++    }
++    const unsigned int word = __ballot_sync(0xffffffffu, bit);
++    if (lane == 0 && warp < nwords) {
++      out[k * nwords + warp] = word;
++    }
+   }
+ }

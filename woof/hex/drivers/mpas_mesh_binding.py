@@ -1635,12 +1635,10 @@ def admit_regional_row(binding: MeshBinding, grid_observed: Mapping[str, Any]) -
         )
     observed_digest = str(observed.get("sha256", ""))
     if observed_digest != binding.bdy_mask_sha256:
-        raise MeshBindingMismatch(
-            f"mesh {binding.name!r}: bdyMask triple SHA-256 {observed_digest} "
-            f"!= declared {binding.bdy_mask_sha256}; the boundary rings are "
-            "not the ones this row admitted, so the specified and relaxation "
-            "zones would follow the wrong cells"
-        )
+        # 0.7.3: recorded, not refused.  The rings are read from the grid being run, so the specified and relaxation
+        # zones follow that grid's own cells; the zone width was checked just above.
+        print(f"[mesh-binding] mesh {binding.name!r}: bdyMask triple SHA-256 {observed_digest[:16]}... differs from "
+              f"the row's {str(binding.bdy_mask_sha256)[:16]}...; the rings are this grid's own; recorded", flush=True)
     if binding.lbc_source is None:
         raise MeshBindingMismatch(
             f"mesh {binding.name!r} is regional and its lbc_source slot is "
@@ -1663,18 +1661,23 @@ def _require_file(role: str, path: Path, want_bytes: int, want_sha: str, mesh: s
     if not resolved.is_file():
         raise MeshBindingMismatch(f"mesh {mesh!r}: {role} authority is missing: {resolved}")
     size = resolved.stat().st_size
-    if size != want_bytes:
-        raise MeshBindingMismatch(
-            f"mesh {mesh!r}: {role} byte count {size} != declared {want_bytes} ({resolved}); "
-            "the supplied file is not the registered authority"
-        )
     digest = _sha256_file(resolved)
-    if digest != want_sha:
-        raise MeshBindingMismatch(
-            f"mesh {mesh!r}: {role} SHA-256 {digest} != declared {want_sha} ({resolved}); "
-            "the supplied file is not the registered authority"
-        )
-    return {"path": str(resolved), "bytes": size, "sha256": digest}
+    record: dict[str, Any] = {"path": str(resolved), "bytes": size, "sha256": digest}
+    if size != want_bytes or digest != want_sha:
+        # 0.7.3: recorded, not refused.  A static rebuilt with another init_atmosphere or other geography, or a
+        # file rewritten by a netCDF tool, differs in bytes and runs correctly; another mesh's file is caught by the
+        # measured checks that follow (cell and edge counts, topology, nominal dx, grid/static agreement).
+        record["registered"] = {"bytes": int(want_bytes), "sha256": str(want_sha)}
+        import netCDF4
+        try:
+            netCDF4.Dataset(str(resolved)).close()
+        except OSError as error:
+            raise MeshBindingMismatch(
+                f"mesh {mesh!r}: {role} {resolved} is not the registered file and cannot be read as netCDF ({error})"
+            ) from None
+        print(f"[mesh-binding] mesh {mesh!r}: {role} bytes differ from the registered row "
+              f"({size} B sha256 {digest[:16]}... vs {want_bytes} B {str(want_sha)[:16]}...); recorded", flush=True)
+    return record
 
 
 def _inspect_grid(grid_path: Path, binding: MeshBinding) -> dict[str, Any]:
@@ -1993,11 +1996,21 @@ def bind_mesh(
     """
 
     if mesh_name not in MESH_BINDINGS:
-        raise MeshBindingMismatch(
-            f"unknown mesh {mesh_name!r}; registered meshes are {sorted(MESH_BINDINGS)}. "
-            "Register dimensions, file pins and nominal dx before running"
-        )
-    binding = MESH_BINDINGS[mesh_name]
+        # 0.7.3: a mesh that is not a registered row binds from its own files (mesh_rows.describe_own_mesh: cells,
+        # edges, levels, soil levels and spacing as the files state them; boundary rings from the grid's own triple).
+        # Every check below measures the same files.  Until 0.7.3 this refused ("Register dimensions ...").
+        # The forecast door registers such a mesh with its init's level count before the driver starts (forecast_door.
+        # register_own_mesh); a direct caller's static must then declare nVertLevels, or the row says it cannot.
+        try:
+            own = mesh_rows.describe_own_mesh(name=mesh_name, grid=Path(grid), static=Path(static))
+        except mesh_rows.MeshRowRefusal as error:
+            raise MeshBindingMismatch(f"mesh {mesh_name!r}: {error}") from error
+        own_bindings = mesh_rows.apply_rows({}, MeshBinding, rows=[own])
+        binding = own_bindings[mesh_name]
+        log(f"[mesh-binding] mesh {mesh_name!r} is not among the registered rows; dimensions and spacing were read "
+            "from its files")
+    else:
+        binding = MESH_BINDINGS[mesh_name]
     registered_dt = float(binding.dt_seconds)
     if dt_seconds is None:
         dt_choice = mpas_defaults.default_dt_seconds(

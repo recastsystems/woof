@@ -1,0 +1,6 @@
+# Stage 1 files the Windows cpu job runs after its parallel pass, alone: file # why.
+# Each sizes a process pool to the whole machine. On the hosted windows-2025 runner (4 vCPU, 16 GB, no memory
+# overcommit) beside three xdist siblings they ran out of memory (public ci 48102746724, 3.0.13: 6 errors).
+# tools/battery/run_stage1.py removes them from the parallel pass and runs them with no -n and no --dist.
+tests/test_health_field_census.py # census subprocess pool, about 2.7 GB a worker (ArrayMemoryError 496 MiB)
+tests/test_composition_pricing.py # pricing fixture pool of min(8, cores) processes (BrokenProcessPool)

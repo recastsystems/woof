@@ -178,9 +178,9 @@ class SoilgridsSource:
 
 
 #: Asked in this order, per preparation.  The file server first: it is
-#: a plain static host, and since 2026-11-29 the WCS answers HTTP 400 to
-#: every request.  A row that refuses is not asked again for the other
-#: layers of the same preparation.
+#: a plain static host, and on 2026-11-29 and 30 the WCS answered HTTP 400
+#: to every request (answering again by 2026-11-30 08:20Z).  A row that
+#: refuses is not asked again for the other layers of the same preparation.
 SOILGRIDS_SOURCES: tuple[SoilgridsSource, ...] = (
     SoilgridsSource("isric-files", "vrt-ranges", SOILGRIDS_FILES_VRT_URL,
                     "ISRIC file server (layer VRT, ranged GeoTIFF tile "
@@ -764,6 +764,31 @@ class HighresFetchRefusal(PreparationRefusal):
     """
 
     remedy = HIGHRES_FETCH_REMEDY
+
+
+def soilgrids_fetch_remedy(cache: Path) -> str:
+    """What to do when no SoilGrids source answers, with the cache named.
+
+    The breakage it replaces (gpuwm 3.0.6, a 1 km -> 333 m downscale,
+    2026-11-29): the refusal ended at "HTTP 400" and the remedy, about this
+    computer's connection, was not the cause; the two ways on that need no
+    SoilGrids at all (``--parent-terrain`` on the downscale door, and the
+    30-arc-second baseline) and the way to prepare with no network (windows
+    already in the cache are read from it) were each said nowhere.
+    """
+    return (
+        "remedy: neither SoilGrids source named above gave the soil a grid "
+        "at 600 m or finer is built with (an HTTP status is the host's "
+        "answer; a host not reached can be this computer's connection).  "
+        "Prepare again later: the soil windows "
+        f"already downloaded stay in {cache} and are read from there.  To "
+        "prepare with no network, copy that soilgrids_v2 folder from a "
+        "computer that prepared the same area (each .tif with its "
+        ".sha256.json beside it) into the same place here.  To go on now "
+        "without SoilGrids: `woof downscale ... --parent-terrain` runs the "
+        "child on its parent's terrain, land use and soil; a forecast "
+        "configuration can set enabled = false in [static.highres] to run "
+        "on the 30-arc-second baseline.")
 
 
 #: Transfers of one file before a network fault ends the preparation:
@@ -1912,6 +1937,104 @@ def _md5_stream(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _pinned_row_of(source: LandcoverSource):
+    """The land-cover source as a row of the one pinned-file fetcher.
+
+    The mirrors of the table row with the same id are added only when the
+    source is the published one (same first URL): a source whose URL was
+    replaced names other bytes, and the mirrors serve the published ones.
+    """
+    from woof import pinned_fetch
+    sources = (pinned_fetch.Source(url=source.url),)
+    table = pinned_fetch.pinned_files().get(source.source_id)
+    if table is not None and table.sources and table.sources[0].url == source.url:
+        sources = table.sources
+    return pinned_fetch.PinnedFile(
+        id=source.source_id, file_name=source.file_name,
+        bytes=int(source.pinned_bytes), sha256=str(source.pinned_sha256),
+        md5=source.pinned_md5, sources=sources)
+
+
+def _fetch_pinned_geotiff(source: LandcoverSource, path: Path, *,
+                          urlopen=None) -> FetchedFile:
+    """A pinned whole GeoTIFF through :func:`woof.pinned_fetch.fetch_pinned`.
+
+    Every source the table knows for the file is tried, each over many
+    ranged streams with resume; a file carried here by hand is checked
+    against the pin and used.  The refusal names every source with what
+    it answered and the one step that fixes it by hand.
+    """
+    from woof import pinned_fetch
+
+    def admitted(cached):
+        return cached is not None and cached.bytes == source.pinned_bytes \
+            and cached.sha256 == source.pinned_sha256 and (
+                source.pinned_md5 is None
+                or _md5_file(path) == source.pinned_md5)
+
+    cached = _cache_hit(path, source.url)
+    if admitted(cached):
+        return cached
+    row = _pinned_row_of(source)
+    transport = None
+    # Each source's answer, so a land cover that no source publishes is said
+    # as a coverage fact (CoverageError, as the unpinned path says it), not
+    # as a failed download.
+    answers = {"tried": 0, "absent": 0}
+    if urlopen is not None:
+        def transport(item, pinned, dest):
+            answers["tried"] += 1
+            try:
+                record = fetch_file(item.url, dest, urlopen=urlopen,
+                                    expected_bytes=pinned.bytes,
+                                    expected_sha256=pinned.sha256,
+                                    expected_md5=pinned.md5)
+            except SourceAbsent:
+                answers["absent"] += 1
+                raise
+            return {"bytes": record.bytes, "sha256": record.sha256}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        writer = _one_writer(path).acquire()
+    except fetch_guard.FetchLockBusy as error:
+        raise _lock_refusal(path, error) from error
+    try:
+        cached = _cache_hit(path, source.url)
+        if admitted(cached):
+            return cached
+        try:
+            result = pinned_fetch.fetch_pinned(
+                row, path, transport=transport,
+                progress=lambda line: print(f"[static.highres] {line}",
+                                            file=sys.stderr, flush=True))
+        except pinned_fetch.PinnedFetchError as error:
+            if answers["tried"] and answers["absent"] == answers["tried"]:
+                raise CoverageError(
+                    f"land-cover source {source.source_id!r} is not published "
+                    f"at {source.url}") from error
+            raise HighresFetchRefusal(
+                f"[static.highres] {error.message}",
+                remedy="remedy: " + error.remedy,
+                folders=(path.parent,)) from error
+        if row.md5 is not None and _md5_file(path) != row.md5:
+            raise ValueError(
+                f"{path.name} is published with MD5 {row.md5} and the file "
+                f"at {path} does not match it")
+        print(f"[static.highres] {result.line(source.label or source.source_id)}",
+              flush=True)
+        record = FetchedFile(
+            path=path, url=result.url, sha256=result.sha256,
+            bytes=result.bytes,
+            fetched_utc=datetime.now(timezone.utc).isoformat(),
+            cache_hit=result.how != "fetched")
+        _write_sidecar(path, {"url": record.url, "sha256": record.sha256,
+                              "bytes": record.bytes,
+                              "fetched_utc": record.fetched_utc})
+        return record
+    finally:
+        writer.release()
+
+
 def _fetch_whole_geotiff(source: LandcoverSource, cache_root: Path, *,
                          urlopen=None) -> FetchedFile:
     """Fetch a whole-GeoTIFF source once per cache root and hold it to
@@ -1930,6 +2053,8 @@ def _fetch_whole_geotiff(source: LandcoverSource, cache_root: Path, *,
         print(f"[static.highres] fetching {source.label or source.source_id}"
               f"{size} once into {path.parent}; later preparations with "
               "this cache_root read it from there")
+    if source.pinned_bytes is not None and source.pinned_sha256 is not None:
+        return _fetch_pinned_geotiff(source, path, urlopen=urlopen)
     try:
         fetched = fetch_file(
             source.url, path, urlopen=urlopen,
@@ -2442,7 +2567,7 @@ def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
                     raise CoverageError(message)
                 raise HighresFetchRefusal(
                     "[static.highres] " + message,
-                    remedy=HIGHRES_FETCH_REMEDY, folders=(cache,))
+                    remedy=soilgrids_fetch_remedy(cache), folders=(cache,))
     return out
 
 
@@ -2758,5 +2883,6 @@ __all__ = [
     "derive_landcover_window", "derive_terrain_window", "domain_footprint",
     "fetch_annual_nlcd", "fetch_copernicus_dem_tiles", "fetch_file",
     "fetch_soilgrids", "fetch_three_dep_tiles", "nlcd_year_for",
-    "record_local_artifact", "terrain_source_coverage", "three_dep_tile_ids",
+    "record_local_artifact", "soilgrids_fetch_remedy",
+    "terrain_source_coverage", "three_dep_tile_ids",
 ]

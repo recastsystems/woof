@@ -14,6 +14,8 @@ All reductions use deterministic gather-transpose in FP64 (ZERO atomicAdd).
 """
 from __future__ import annotations
 
+import contextvars
+import functools
 import pathlib
 from typing import Any, Callable
 
@@ -55,15 +57,86 @@ def _rte_max_layers(nlay) -> int:
     return max(128, int(nlay))
 
 
+#: (grads_in of the adjoint handler running now, [(caller's gradient view, accumulator handed to a kernel)])
+_GRADS: contextvars.ContextVar = contextvars.ContextVar("gpuwm_ad_rrtmgp_grads", default=None)
+
+
 def _ptr_or_null(d: dict[int, cp.ndarray], idx: int, *, cast_f64: bool = False):
+    """The array a kernel is handed for ``d[idx]``: the array itself when it is C-contiguous (and binary64 when
+    ``cast_f64``), else a contiguous one.  THE BREAKAGE THIS PREVENTS: for a strided or binary32 gradient
+    destination the kernel added into a temporary copy that nobody read, so the caller's gradient stayed as it
+    was.  A gradient of the adjoint handler running now (see :func:`_with_gradient_writeback`) is handed a zeroed
+    accumulator that is added back into the caller's view when the handler ends; any other array (an input) is
+    handed a contiguous copy of its values."""
     arr = d.get(idx)
     if arr is None:
         return np.uint64(0)
-    if cast_f64 and arr.dtype != cp.float64:
-        arr = cp.ascontiguousarray(arr, dtype=cp.float64)
-    elif not arr.flags.c_contiguous:
-        arr = cp.ascontiguousarray(arr)
-    return arr
+    cast = cast_f64 and arr.dtype != cp.float64
+    if not cast and arr.flags.c_contiguous:
+        return arr
+    ctx = _GRADS.get()
+    if ctx is not None and d is ctx[0]:
+        acc = cp.zeros(arr.shape, dtype=cp.float64 if cast_f64 else arr.dtype)
+        ctx[1].append((arr, acc))
+        return acc
+    return cp.ascontiguousarray(arr, dtype=cp.float64) if cast else cp.ascontiguousarray(arr)
+
+
+def _with_gradient_writeback(fn: Callable) -> Callable:
+    """An adjoint handler whose strided or binary32 gradient destinations get their kernels' increments."""
+    @functools.wraps(fn)
+    def _bwd(meta_launch, pre_args, cotangents_out, grads_in):
+        pending: list = []
+        token = _GRADS.set((grads_in, pending))
+        try:
+            return fn(meta_launch, pre_args, cotangents_out, grads_in)
+        finally:
+            _GRADS.reset(token)
+            for view, acc in pending:
+                view += acc.astype(view.dtype, copy=False)
+    return _bwd
+
+
+def _same_memory(a, b) -> bool:
+    return (isinstance(a, cp.ndarray) and isinstance(b, cp.ndarray) and a.size > 0
+            and a.data.ptr == b.data.ptr)
+
+
+def _seeds(cotangents_out: dict, grads_in: dict, outs) -> dict:
+    """The output seeds, each one that is the same memory as its own input gradient copied first (the kernels
+    then add into that buffer while reading the seed)."""
+    seeds = dict(cotangents_out)
+    for oi in outs:
+        c, g = cotangents_out.get(oi), grads_in.get(oi)
+        if c is not None and g is not None and _same_memory(c, g):
+            seeds[oi] = cp.array(c, dtype=cp.float64, copy=True)
+    return seeds
+
+
+def _flux_pass_through(cotangents_out: dict, grads_in: dict, outs, interior, gpt0: int, nlay: int) -> None:
+    """What the flux outputs pass back to their own old values: everything on a later g-point tile (the forward
+    adds into them), only the interior levels ``[:, 1:nlay]`` of ``interior`` on the first tile (the forward writes
+    the rest).  THE BREAKAGE THIS PREVENTS: a gradient buffer that is the seed's own memory was skipped, so the
+    words the forward overwrites kept their whole seed."""
+    for oi in outs:
+        c, g = cotangents_out.get(oi), grads_in.get(oi)
+        if c is None or g is None:
+            continue
+        keep_inner = oi in interior and nlay > 1
+        if _same_memory(c, g):
+            if gpt0 > 0:
+                continue
+            if keep_inner:
+                g[:, :1] = 0.0
+                g[:, nlay:] = 0.0
+            else:
+                g[...] = 0.0
+            continue
+        c64 = c.astype(cp.float64, copy=False)
+        if gpt0 > 0:
+            g += c64
+        elif keep_inner:
+            g[:, 1:nlay] += c64[:, 1:nlay]
 
 
 def _cot_f64(cotangents_out: dict[int, cp.ndarray], idx: int):
@@ -680,20 +753,14 @@ def bwd_rrtmgp_lw_noscat_pair(meta_launch, pre_args, cotangents_out, grads_in):
     fz_on = int(pre_args[23])
     pk_on = int(pre_args[47])
 
-    c6 = _cot_f64(cotangents_out, 6)
-    c7 = _cot_f64(cotangents_out, 7)
-    c8 = _cot_f64(cotangents_out, 8)
-    c9 = _cot_f64(cotangents_out, 9)
+    seeds = _seeds(cotangents_out, grads_in, (6, 7, 8, 9))
+    c6 = _cot_f64(seeds, 6)
+    c7 = _cot_f64(seeds, 7)
+    c8 = _cot_f64(seeds, 8)
+    c9 = _cot_f64(seeds, 9)
 
     # Pass-through for tile accumulation (gpt0 > 0) or untouched interior clear levels (gpt0 == 0)
-    for oi in (6, 7, 8, 9):
-        c_oi = cotangents_out.get(oi)
-        if c_oi is not None and oi in grads_in and grads_in[oi] is not None and grads_in[oi] is not c_oi:
-            c_f64 = c_oi.astype(cp.float64, copy=False)
-            if gpt0 > 0:
-                grads_in[oi] += c_f64
-            elif oi in (8, 9) and nlay > 1:
-                grads_in[oi][:, 1:nlay] += c_f64[:, 1:nlay]
+    _flux_pass_through(cotangents_out, grads_in, (6, 7, 8, 9), (8, 9), gpt0, nlay)
 
     if c6 is None and c7 is None and c8 is None and c9 is None:
         return
@@ -853,21 +920,15 @@ def bwd_rrtmgp_sw_2stream_pair(meta_launch, pre_args, cotangents_out, grads_in):
     fz_have_mask = int(pre_args[22])
     zero_val = np.float32(pre_args[23])
 
-    c6 = _cot_f64(cotangents_out, 6)
-    c7 = _cot_f64(cotangents_out, 7)
-    c8 = _cot_f64(cotangents_out, 8)
-    c9 = _cot_f64(cotangents_out, 9)
-    c10 = _cot_f64(cotangents_out, 10)
+    seeds = _seeds(cotangents_out, grads_in, (6, 7, 8, 9, 10))
+    c6 = _cot_f64(seeds, 6)
+    c7 = _cot_f64(seeds, 7)
+    c8 = _cot_f64(seeds, 8)
+    c9 = _cot_f64(seeds, 9)
+    c10 = _cot_f64(seeds, 10)
 
     # Pass-through for tile accumulation (gpt0 > 0) or untouched interior clear levels (gpt0 == 0)
-    for oi in (6, 7, 8, 9, 10):
-        c_oi = cotangents_out.get(oi)
-        if c_oi is not None and oi in grads_in and grads_in[oi] is not None and grads_in[oi] is not c_oi:
-            c_f64 = c_oi.astype(cp.float64, copy=False)
-            if gpt0 > 0:
-                grads_in[oi] += c_f64
-            elif oi in (9, 10) and nlay > 1:
-                grads_in[oi][:, 1:nlay] += c_f64[:, 1:nlay]
+    _flux_pass_through(cotangents_out, grads_in, (6, 7, 8, 9, 10), (9, 10), gpt0, nlay)
 
     if c6 is None and c7 is None and c8 is None and c9 is None and c10 is None:
         return
@@ -1004,3 +1065,6 @@ JVP_HANDLERS: dict[str, Callable[..., Any]] = {
     "rls_radconst": jvp_rls_radconst,
     "rls_calc_coszen_hrang": jvp_rls_calc_coszen_hrang,
 }
+
+#: every adjoint handler hands its kernels gradient destinations they can add into (_ptr_or_null)
+HANDLERS = {name: _with_gradient_writeback(fn) for name, fn in HANDLERS.items()}

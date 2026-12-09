@@ -1,0 +1,596 @@
+{
+ "_doc": "SREF v7.1 mock member sources for rw-href (--layout sref --grid 212 --step 3 --bucket-h 3), in the layout of rw-href tables/sources.json: each field is [key, file, NAME, level, kind(, level list)]; kind inst = the frame hour, acc3 = the 3 h bucket ending at it. Keys are the inputs of gpuwm/data/ncep_suite/sref_212_v7.tsv; rw-href derives wind_<P>, dpt_<P>, thk_<a>_<b> and llws from carried fields. `python -m gpuwm.ncep_suite.sref rw-href-sources` adds one slot per member of sref_v7_members.v1.json. Members with no wgrib2 inventory (WOOF-ArWen export) are selected by GRIB2 identity [d, c, p, lt, lv(, lt2, lv2)] from a header scan (\"select\": \"codes\"; {Pa} = the level in Pa); kind accrun = the accumulation since the start (rw-href differences consecutive frames into buckets). Files are read under --local-root: {root}/<core run folder>/{member}/... Table inputs no member carries are named under missing (rw-href writes those records for no member and lists the key in its receipt).",
+ "levels": {
+  "iso": [
+   1000,
+   975,
+   950,
+   925,
+   900,
+   875,
+   850,
+   825,
+   800,
+   775,
+   750,
+   725,
+   700,
+   675,
+   650,
+   625,
+   600,
+   500,
+   300,
+   250
+  ],
+  "tr": [
+   1000,
+   850,
+   700,
+   600,
+   500,
+   300,
+   250
+  ],
+  "absv_nmb": [
+   850,
+   700,
+   500,
+   250
+  ],
+  "iso_arw": [
+   1000,
+   975,
+   950,
+   925,
+   900,
+   875,
+   850,
+   825,
+   800,
+   775,
+   750,
+   725,
+   700,
+   675,
+   650,
+   625,
+   600,
+   500,
+   300,
+   250
+  ]
+ },
+ "keys": {
+  "_interp": "neighbor for categorical and precipitation fields; bilinear otherwise. fill: value where the member covers the point but the field is missing.",
+  "neighbor": [
+   "refc",
+   "apcp_3h",
+   "weasd_3h",
+   "crain",
+   "cfrzr",
+   "cicep",
+   "csnow",
+   "tcdc",
+   "apcp_run",
+   "hgt_ceil"
+  ],
+  "fill": {
+   "refc": -10.0,
+   "hgt_ceil": 20000.0
+  }
+ },
+ "sources": {
+  "sref_nmb": {
+   "label": "WOOF-NAM 16 km SREF NMMB member (woof-nam ensemble, domain sref16), NOAA awphys record set on grid 218",
+   "winds": "grid",
+   "max_fh": 87,
+   "rate_per_min": 0,
+   "files": {
+    "awp": "{root}/sref-nmb/{member}/run/products/woof-nam.t{hh}z.awphys{fh2}.tm00.grib2"
+   },
+   "fields": [
+    [
+     "hgt_sfc",
+     "awp",
+     "HGT",
+     "surface",
+     "inst"
+    ],
+    [
+     "u10",
+     "awp",
+     "UGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "v10",
+     "awp",
+     "VGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "prmsl",
+     "awp",
+     "PRMSL",
+     "mean sea level",
+     "inst"
+    ],
+    [
+     "t2",
+     "awp",
+     "TMP",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "d2",
+     "awp",
+     "DPT",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "rh2",
+     "awp",
+     "RH",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "cape_sfc",
+     "awp",
+     "CAPE",
+     "surface",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "awp",
+     "CIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "awp",
+     "HLCY",
+     "3000-0 m above ground",
+     "inst"
+    ],
+    [
+     "pli_30",
+     "awp",
+     "PLI",
+     "30-0 mb above ground",
+     "inst"
+    ],
+    [
+     "pwat",
+     "awp",
+     "PWAT",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "vis",
+     "awp",
+     "VIS",
+     "surface",
+     "inst"
+    ],
+    [
+     "refc",
+     "awp",
+     "REFC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "awp",
+     "TCDC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "apcp_3h",
+     "awp",
+     "APCP",
+     "surface",
+     "acc3"
+    ],
+    [
+     "ugrd_{P}",
+     "awp",
+     "UGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "vgrd_{P}",
+     "awp",
+     "VGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "hgt_{P}",
+     "awp",
+     "HGT",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "tmp_{P}",
+     "awp",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tr"
+    ],
+    [
+     "rh_{P}",
+     "awp",
+     "RH",
+     "{P} mb",
+     "inst",
+     "tr"
+    ],
+    [
+     "absv_{P}",
+     "awp",
+     "ABSV",
+     "{P} mb",
+     "inst",
+     "absv_nmb"
+    ]
+   ],
+   "missing": [
+    "absv_600, absv_300 (awphys carries ABSV at 1000/850/700/500/250)",
+    "crain/cfrzr/cicep/csnow (the awphys set this port writes has no precipitation type)",
+    "snol (snowfall; awphys has WEASD/SNOD)",
+    "hgt_ceil, hgt_ctop, vis_cloud_base",
+    "fog",
+    "covtw (icing severity)",
+    "tipd_* (icing potential)",
+    "tpfi_* (turbulence)"
+   ]
+  },
+  "sref_arw": {
+   "label": "WOOF-ArWen 16 km SREF ARW member (member-roster ensemble), gpuwm export-grib2 (woof definitions) wrfsfc/wrfprs files on the member's own Lambert grid (WRF's sphere, shape 1, R = 6,370,000 m)",
+   "winds": "grid",
+   "max_fh": 87,
+   "rate_per_min": 0,
+   "select": "codes",
+   "earth_radius_m": 6370000.0,
+   "files": {
+    "sfc": "{root}/sref-arw/{member}/grib2/wrfsfc_d01_{valid}.grib2",
+    "prs": "{root}/sref-arw/{member}/grib2/wrfprs_d01_{valid}.grib2"
+   },
+   "fields": [
+    [
+     "hgt_sfc",
+     "sfc",
+     [
+      0,
+      3,
+      5,
+      1,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "u10",
+     "sfc",
+     [
+      0,
+      2,
+      2,
+      103,
+      10
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "v10",
+     "sfc",
+     [
+      0,
+      2,
+      3,
+      103,
+      10
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "prmsl",
+     "sfc",
+     [
+      0,
+      3,
+      1,
+      101,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "t2",
+     "sfc",
+     [
+      0,
+      0,
+      0,
+      103,
+      2
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "d2",
+     "sfc",
+     [
+      0,
+      0,
+      6,
+      103,
+      2
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "rh2",
+     "sfc",
+     [
+      0,
+      1,
+      1,
+      103,
+      2
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "cape_sfc",
+     "sfc",
+     [
+      0,
+      7,
+      6,
+      1,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "sfc",
+     [
+      0,
+      7,
+      7,
+      1,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "sfc",
+     [
+      0,
+      7,
+      8,
+      103,
+      3000,
+      103,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "pwat",
+     "sfc",
+     [
+      0,
+      1,
+      3,
+      200,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "vis",
+     "sfc",
+     [
+      0,
+      19,
+      0,
+      1,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "refc",
+     "sfc",
+     [
+      0,
+      16,
+      196,
+      200,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "sfc",
+     [
+      0,
+      6,
+      1,
+      200,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "hgt_ceil",
+     "sfc",
+     [
+      0,
+      3,
+      5,
+      215,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "hgt_ctop",
+     "sfc",
+     [
+      0,
+      3,
+      5,
+      3,
+      0
+     ],
+     "",
+     "inst"
+    ],
+    [
+     "apcp_run",
+     "sfc",
+     [
+      0,
+      1,
+      8,
+      1,
+      0
+     ],
+     "",
+     "accrun"
+    ],
+    [
+     "ugrd_{P}",
+     "prs",
+     [
+      0,
+      2,
+      2,
+      100,
+      "{Pa}"
+     ],
+     "",
+     "inst",
+     "iso_arw"
+    ],
+    [
+     "vgrd_{P}",
+     "prs",
+     [
+      0,
+      2,
+      3,
+      100,
+      "{Pa}"
+     ],
+     "",
+     "inst",
+     "iso_arw"
+    ],
+    [
+     "hgt_{P}",
+     "prs",
+     [
+      0,
+      3,
+      5,
+      100,
+      "{Pa}"
+     ],
+     "",
+     "inst",
+     "iso_arw"
+    ],
+    [
+     "tmp_{P}",
+     "prs",
+     [
+      0,
+      0,
+      0,
+      100,
+      "{Pa}"
+     ],
+     "",
+     "inst",
+     "tr"
+    ],
+    [
+     "rh_{P}",
+     "prs",
+     [
+      0,
+      1,
+      1,
+      100,
+      "{Pa}"
+     ],
+     "",
+     "inst",
+     "tr"
+    ],
+    [
+     "dpt_{P}",
+     "prs",
+     [
+      0,
+      0,
+      6,
+      100,
+      "{Pa}"
+     ],
+     "",
+     "inst",
+     "tr"
+    ]
+   ],
+   "missing": [
+    "pli_30 (no parcel lifted index in the WOOF post)",
+    "absv_* (no absolute vorticity in the WOOF post)",
+    "crain/cfrzr/cicep/csnow (no precipitation type in the WOOF post)",
+    "snol (snowfall)",
+    "vis_cloud_base",
+    "fog",
+    "covtw, tipd_*, tpfi_* (icing and turbulence)"
+   ]
+  }
+ }
+}

@@ -193,6 +193,33 @@ Both decisions come from a dry run that costs milliseconds, so neither
 arrives after the relaxation has been paid for. `--dry-run` runs exactly
 that pass and writes nothing.
 
+## Geometry 2 (experimental): one growth rate per cell
+
+    woof mesh --out california.grid.nc --spec california.json \
+      --cells 140000 --geometry 2
+
+`--geometry 2` builds the request the way the woof hex doors do by
+default: the spacing grows by one rate per cell from each region's line
+out to the background (3.7 % a cell for the default 18-cell transition),
+every spacing is built as asked with no halving ladder, and no mesh with
+an obtuse triangle is handed out. `--ramp-onset WIDTHS` (0 to 6) turns
+the corner where the ramp leaves the fine zone into a bend. Without
+`--geometry` the door sends the generator the words it always sent and
+writes the same bytes: every registered mesh is geometry 1.
+
+Geometry 2's plan is sized under its own ramp and prints the ramp's
+growth rate, not the geometry-1 smoothness reading, so the smoothness
+bound above is not applied to it; the generator's own geometry-2 gates
+(every spacing built as asked, no obtuse triangle) are. The three graded
+requests the woof hex doors make by default (a 3 km circle of 324 km on
+96 km, 937.5 m to 100 km on 120 km, and 10 km to 800 km on 80 km) build
+with the engine's generator under geometry 2; under geometry 1 its
+halving ladder refuses all three for their gradient.
+
+The generator refuses an option it does not read, by name, before any
+work: a word it used to drop silently (such as `--geometry` given to a
+build without it) built a different mesh from the one asked for.
+
 ## Checking the estate
 
     woof doctor

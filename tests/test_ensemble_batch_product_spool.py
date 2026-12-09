@@ -47,7 +47,7 @@ def test_postage_source_is_in_exact_product_allocation_plan():
     row = {r["name"]: r for r in plan.inventory(20)}["wind10:members"]
     assert row["shape"] == (20, 3, 5)
     assert row["payload_bytes"] == 20 * 3 * 5 * 4
-    assert request.describe()["postage_stamp"] is True
+    assert request.describe()["postage"] is True
 
 
 def test_replay_plan_prices_original_roster_without_cuda_or_spool(tmp_path):
@@ -193,6 +193,66 @@ def test_exact_counter_cache_keeps_start_baseline_and_bounds_window_history(tmp_
     with pytest.raises(ValueError, match="same captured clock"):
         collector._record_rain(key, 9 * 3_600_000_000, last + np.float32(1))
     assert collector.receipt()["rain_history_host_bytes"] == 8 * 3 * 5 * 4
+
+
+def test_masked_rain_counters_take_a_static_off_domain_mask_only(tmp_path):
+    from datetime import datetime
+    from woof.ensemble import batch_product_output
+    assert batch_product_output.MASKED_RAIN_COUNTERS is True
+    start = datetime(2026, 12, 7)
+    requests = (FieldProducts("rain_total", "mm", (1,)),)
+    key = (1, 0, 0, "geometry")
+    off = np.zeros((3, 5), bool)
+    off[0, :2] = True
+    frames = []
+    for hour in range(3):
+        values = np.full((3, 5), hour, np.float32)
+        values[off] = np.nan
+        frames.append(values)
+    plain = HeadlineDiagnosticCollector(tmp_path / "plain", members=1, renderer="rw_wrfbatch", start_time=start,
+        requests=requests, array_module=np)
+    with pytest.raises(ValueError, match="nonfinite; QPF would be invalid"):
+        plain._record_rain(key, 0, frames[0])
+    masked = HeadlineDiagnosticCollector(tmp_path / "masked", members=1, renderer="rw_wrfbatch", start_time=start,
+        requests=requests, array_module=np, masked_rain_counters=True)
+    for hour, values in enumerate(frames):
+        masked._record_rain(key, hour * 3_600_000_000, values)
+    np.testing.assert_array_equal(np.isnan(masked.rain_history[key]["initial"]), off)
+    np.testing.assert_array_equal(masked.rain_masks[key], off)
+    moved = np.full((3, 5), 3, np.float32)
+    moved[1, 1] = np.nan
+    with pytest.raises(ValueError, match="outside its static off-domain mask"):
+        masked._record_rain(key, 3 * 3_600_000_000, moved)
+    grown = frames[-1] + np.float32(1)
+    grown[2, 4] = np.inf
+    with pytest.raises(ValueError, match="outside its static off-domain mask"):
+        masked._record_rain(key, 4 * 3_600_000_000, grown)
+
+
+def test_collector_source_label_reaches_the_renderer_of_its_spools(tmp_path, monkeypatch):
+    """A collector built with source_label hands it to every spool it opens, and a spool to the renderer call;
+    without it the renderer keeps its own stamp (source_label None), as before."""
+    from datetime import datetime
+    from woof import rustwx
+    from woof.ensemble import batch_product_output as bpo
+    start = datetime(2026, 12, 7)
+    requests = (FieldProducts("rain_total", "mm", (1,)),)
+    plain = HeadlineDiagnosticCollector(tmp_path / "plain", members=1, renderer="rw_wrfbatch", start_time=start,
+        requests=requests, array_module=np)
+    labelled = HeadlineDiagnosticCollector(tmp_path / "label", members=1, renderer="rw_wrfbatch", start_time=start,
+        requests=requests, array_module=np, source_label="Init REFS 2026-12-07 00Z x14")
+    assert plain.source_label is None and labelled.source_label == "Init REFS 2026-12-07 00Z x14"
+    latitude = np.zeros((2, 3), np.float32)
+    spool = bpo.NativeDiagnosticSpool(tmp_path / "spool", members=1, requests=requests, latitude=latitude,
+        longitude=latitude, renderer="rw_wrfbatch", source_label=labelled.source_label)
+    assert spool.source_label == "Init REFS 2026-12-07 00Z x14"
+    assert bpo.NativeDiagnosticSpool(tmp_path / "spool2", members=1, requests=requests, latitude=latitude,
+        longitude=latitude, renderer="rw_wrfbatch").source_label is None
+    import inspect
+    source = inspect.getsource(bpo.NativeDiagnosticSpool)
+    assert "products=render_products, source_label=self.source_label)" in source
+    assert "gpu_replay=self.gpu_replay, source_label=self.source_label," in inspect.getsource(
+        bpo.HeadlineDiagnosticCollector)
 
 
 def test_has_counter_reports_exact_tick_member_and_geometry_without_cuda(tmp_path):
@@ -354,3 +414,17 @@ def test_moving_rain_rebases_comparisons_records_moves_and_keeps_forecast_total(
         assert resumed.receipt()["rain_relocations"][-1]["placement_sequence"] == 4
     finally:
         resumed.product_consumer.close()
+
+
+def test_the_isolated_product_worker_rebuilds_the_spools_source_label():
+    # Breakage: 925a052cac gave NativeDiagnosticSpool a source_label that _finish passes to the renderer, but the
+    # isolated product worker rebuilds the spool with __new__ and never set it, so every product process ended in
+    # "AttributeError: 'NativeDiagnosticSpool' object has no attribute 'source_label'" (R6 on the 3.0.13 candidate:
+    # 8 tests of test_ensemble_batch_product_spool_gpu.py and the ensemble forecast files that render products).
+    import inspect
+    from woof.ensemble import batch_product_output, product_worker
+    worker = inspect.getsource(product_worker.execute_request)
+    assert "spool.source_label = source_label" in worker
+    assert 'request.get("source_label")' in worker
+    finish = inspect.getsource(batch_product_output.NativeDiagnosticSpool)
+    assert 'request["source_label"] = self.source_label' in finish

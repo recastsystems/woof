@@ -221,12 +221,17 @@ def test_rounded_box_area_and_refusals() -> None:
     ({"kind": "cap", "radius_km": 10.0}, "latitude, longitude"),
     ({"kind": "blob"}, "neither a Shape row"),
     ({"kind": "polygon", "vertices_deg": [[0, 0], [1, 1]]}, "encloses no area"),
-    ({"kind": "ellipse", "center_deg": [0, 0], "semi_major_km": 9000.0, "semi_minor_km": 8000.0}, "from its centre"),
     ("a circle", "not an object"),
 ])
 def test_shape_refusals(shape, words) -> None:
     with pytest.raises(MeshAskRefusal, match=words):
         mesh_ask.shape_row(shape)
+
+
+def test_an_outline_past_60_degrees_builds_with_one_line(capsys) -> None:
+    # 0.7.4: 60 to 90 degrees from the centre runs (it was refused); 90 degrees or more still refuses
+    mesh_ask.shape_row({"kind": "ellipse", "center_deg": [0, 0], "semi_major_km": 9000.0, "semi_minor_km": 8000.0})
+    assert capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------
@@ -403,10 +408,8 @@ def test_a_region_with_two_outer_zones_needs_one_named() -> None:
     ({"zones": []}, "needs zones"),
     ({"zones": "core"}, "needs zones"),
     ({"zones": [{"shape": dict(CORE)}]}, "needs fine_dx_m"),
-    ({"zones": [{"shape": dict(CORE), "fine_dx_m": 10.0}]}, "finest spacing this door writes is 50 m"),
     ({"zones": [{"shape": dict(CORE), "fine_dx_m": 3000.0, "colour": "red"}]}, "does not know: colour"),
     ({"background_km": 2.0}, "not coarser than the coarsest zone"),
-    ({"background_km": 900.0}, "not between 0 and 480"),
     ({"background_km": "wide"}, "not a number"),
     ({"fit": "closest"}, "not one of"),
     ({"kind": "something/else"}, "this door reads"),
@@ -415,6 +418,13 @@ def test_a_region_with_two_outer_zones_needs_one_named() -> None:
 def test_row_refusals(change, words) -> None:
     with pytest.raises(MeshAskRefusal, match=words):
         mesh_ask.expand(row(**change))
+
+
+@pytest.mark.parametrize("change", [{"zones": [{"shape": dict(CORE), "fine_dx_m": 10.0}]}, {"background_km": 900.0}])
+def test_a_zone_finer_than_50_m_and_a_background_coarser_than_480_km_run_with_one_line(change, capsys) -> None:
+    # 0.7.4: never-run is a line, not a refusal
+    mesh_ask.expand(row(**change))
+    assert "woof hex" in capsys.readouterr().out
 
 
 def test_is_row_tells_a_row_from_the_generators_spec() -> None:

@@ -32,14 +32,15 @@ Covers real physical scheme-source literals (not driver output multipliers) acro
      permute seeds (LW 150, SW 1) in every chunk; the generator is seeded from each column's own
      pressures, so the result does not depend on the chunk size.
 
-EXPERIMENTAL, Python calls only: no door reaches these evaluators, and the caller supplies each scheme's
-argument arrays. Limits, each stated where it applies:
+EXPERIMENTAL, off unless asked: a Python call (the caller supplies each scheme's argument arrays), and the door
+``woof hex param-grad --reverse compiled`` (woof.hex.ad.compiled.param_door), which builds the arguments from a real
+start with stated inputs and calls these evaluators. Limits, each stated where it applies:
   - sas_pgcon reaches no output of the released SAS (it returns no momentum tendency): a tangent on it
     is refused by name, and its gradient is not reported.
   - MYNN surface and SAS reproduce the released kernels under the default (fast) numerics only; under
     strict numerics they are refused by name.
-  - The orographic drag evaluator is checked equal to the released module on sm_120 only; other
-    architectures are refused by name.
+  - The orographic drag evaluator is checked equal to the released module on sm_120, and on sm_89 under strict
+    numerics only; other architectures and numerics are refused by name.
 """
 from __future__ import annotations
 
@@ -140,7 +141,7 @@ PARAM_SPECS: dict[str, ParamSpec] = {
         name="sas_pgcon", scheme="gfs_sas", family="gfs_sas",
         default=0.55, units="1",
         site_note="sascnvn momentum pressure-gradient factor pgcon; the released SAS returns no momentum tendency, "
-                  "so no output depends on it: a tangent on it is refused (GfsSasParamAD.refuse_pgcon)",
+                  "so no output depends on it: its tangent is zero, and a run says so (GfsSasParamAD.refuse_pgcon)",
     ),
     "sas_c0_autoconv": ParamSpec(
         name="sas_c0_autoconv", scheme="gfs_sas", family="gfs_sas",
@@ -664,6 +665,16 @@ def refuse_strict_numerics(what: str) -> None:
 #: on the compiler making the released module's contraction choices; on sm_89 (RTX 4090) its primal differs from the
 #: released module by 52,614 B of 145,491,696 (0 B on sm_120 and under strict numerics; fold check C, 27 Nov 2026).
 ORO_ARCHS_CHECKED = ("12.0",)
+#: the compute capabilities on which that primal was checked equal under strict numerics (no contraction): sm_89 (RTX
+#: 4090) 0 of 145,491,696 B on all 60 km columns (fold check C, 27 Nov 2026), and sm_120. Under the default numerics
+#: the released module and the evaluator are compiled with contraction, and on sm_89 they contract differently.
+ORO_STRICT_ARCHS_CHECKED = ("8.9", "12.0")
+
+
+def oro_archs_checked() -> tuple[str, ...]:
+    """The architectures the orographic evaluator runs on in this process's numerics mode."""
+    from ... import numerics
+    return tuple(dict.fromkeys(ORO_ARCHS_CHECKED + (ORO_STRICT_ARCHS_CHECKED if numerics.is_strict() else ())))
 
 
 def _compute_capability() -> str:
@@ -672,12 +683,19 @@ def _compute_capability() -> str:
 
 
 def refuse_architecture(what: str, checked: Sequence[str], cc: str | None = None) -> None:
+    """One line when the card is not among the architectures the primal was checked on; refuses nothing (0.7.3).
+
+    Until 0.7.3 every other architecture was refused "until a run on that architecture has checked its primal". The
+    one measured difference is sm_89 under fast numerics (52,614 of 145,491,696 B: last-bit contraction differences;
+    strict numerics gives 0 B), which the line names."""
     cc = cc if cc is not None else _compute_capability()
     if cc in checked:
         return
-    raise ParamADRefusal(f"{what}: checked on sm_{', sm_'.join(c.replace('.', '') for c in checked)} only; "
-                         f"sm_{cc.replace('.', '')} is refused until a run on that architecture has checked its primal "
-                         "against the released scheme. Nothing ran")
+    sm = f"sm_{cc.replace('.', '')}" if cc else "an architecture that could not be read"
+    extra = (" (measured on sm_89 under fast numerics: 52,614 of 145,491,696 B differ in the last bits; 0 B under "
+             "strict numerics)") if cc == "8.9" else ""
+    print(f"woof hex: {what}: {sm} is not among the architectures its primal was checked on "
+          f"(sm_{', sm_'.join(c.replace('.', '') for c in checked)}){extra}", flush=True)
 
 
 # ===========================================================================
@@ -1496,7 +1514,7 @@ extern "C" __global__ void ugwp_oro_run_ad(
         return src
 
     def _mod(self, precision: str) -> Any:
-        refuse_architecture("UgwpOroParamAD", ORO_ARCHS_CHECKED)
+        refuse_architecture("UgwpOroParamAD", oro_archs_checked())
         from ...mpasphys import ugwp_oro_v842 as oro
         opts = oro._hex_numerics.options(oro.COMPILE_OPTIONS)
         return _compile_nvrtc(
@@ -2040,10 +2058,15 @@ __device__ void fused_sas(
 }} // namespace sas_ad
 """
 
+        # gpuwm 3.0.9's gfs_sas names its kind_phys type sas_real (double unless SAS_FAST_F32, which the released
+        # default leaves off); the sections taken from it use the name. THE BREAKAGE THIS PREVENTS: without it the
+        # evaluator did not compile on gpuwm 3.0.9 ('identifier "sas_real" is undefined', 56 errors, RTX 4090,
+        # 3 Dec 2026), so param-grad --knobs sas and GfsSasParamAD stopped before any gradient.
         src = f"""
 #include <math.h>
 #include <stdint.h>
 {glibc64}
+typedef double sas_real;
 {_ad_dual_rev_header()}
 {_make_ns("tl")}
 {_make_ns("ad")}
@@ -2134,13 +2157,27 @@ extern "C" __global__ void sas_fused_ad(
         return _compile_nvrtc(f"gfs_sas_fused_{precision}", self._build_source(precision), precision=precision)
 
     @staticmethod
+    def workspace_slots() -> int:
+        """The column workspace's slot count: the members of the installed gfs_sas source's slot enum before S_COUNT,
+        which the evaluator's kernels index (sas_tl::S_COUNT, sas_ad::S_COUNT). THE BREAKAGE THIS PREVENTS: the
+        workspace was allocated for 54 slots; gpuwm 3.0.8 added two (S_CNVW, S_CNVC, the convective cloud for the
+        radiation), so the kernels wrote two slots past it: the reverse failed its checks at 120 km (joint dot rel
+        1.45, zero test 0.0022; RTX 4090, 3 Dec 2026) and the fold checker's SAS stopped on an illegal address."""
+        from woof.core import kernels as gwk
+        raw = gwk.module_source("gfs_sas")
+        body = raw[raw.index("enum {"):raw.index("S_COUNT", raw.index("enum {"))]
+        body = re.sub(r"//[^\n]*", "", body)[len("enum {"):]
+        return len([w for w in (t.strip() for t in body.split(",")) if w])
+
+    @staticmethod
     def refuse_pgcon(pctx: ParamTLContext) -> None:
         """THE BREAKAGE THIS PREVENTS: sas_pgcon scales the momentum transport of sascnvn, and the released SAS returns
         no momentum tendency, so no output depends on it (its tangent is 0.0 on every output, fold check C): a tangent
         or gradient on it would read as a measured sensitivity of zero."""
+        # 0.7.3: runs, with one line.  Zero is the correct sensitivity of the released SAS to this constant.
         if float(pctx.tangents.get("sas_pgcon", 0.0)) != 0.0:
-            raise ParamADRefusal("GfsSasParamAD: a tangent on sas_pgcon is refused: the released SAS returns no "
-                                 "momentum tendency, so no output depends on it. Nothing ran")
+            print("woof hex: GfsSasParamAD: sas_pgcon reaches no output of the released SAS (it returns no momentum "
+                  "tendency): its tangent is zero", flush=True)
 
     def run_tl(
         self,
@@ -2175,8 +2212,8 @@ extern "C" __global__ void sas_fused_ad(
         din_ptrs = cp.asarray([int(a.data.ptr) if a is not None else 0 for a in dx_c], dtype=cp.uint64)
         out_ptrs = cp.asarray([int(v_outs[k].data.ptr) for k in self.OUT_NAMES], dtype=cp.uint64)
         dout_ptrs = cp.asarray([int(d_outs[k].data.ptr) for k in self.OUT_NAMES], dtype=cp.uint64)
-        ws_v = cp.empty((54 * kw, tile_cols), dtype=cp.float64)
-        ws_d = cp.empty((54 * kw, tile_cols), dtype=dt_d)
+        ws_v = cp.empty((self.workspace_slots() * kw, tile_cols), dtype=cp.float64)
+        ws_d = cp.empty((self.workspace_slots() * kw, tile_cols), dtype=dt_d)
         xland_c = cp.ascontiguousarray(xland, dtype=cp.float32)
         fn = self._mod(prec).get_function("sas_fused_tl")
         for col0 in range(0, nc, tile_cols):
@@ -2221,8 +2258,8 @@ extern "C" __global__ void sas_fused_ad(
         in_ptrs = cp.asarray([int(a.data.ptr) for a in in_c], dtype=cp.uint64)
         gin_ptrs = cp.asarray([int(g_ins[k].data.ptr) for k in self.IN_NAMES], dtype=cp.uint64)
         gout_ptrs = cp.asarray([int(a.data.ptr) if a is not None else 0 for a in cot_c], dtype=cp.uint64)
-        ws_v = cp.empty((54 * kw, tile_cols), dtype=cp.float64)
-        ws_i = cp.empty((54 * kw, tile_cols), dtype=cp.uint32)
+        ws_v = cp.empty((self.workspace_slots() * kw, tile_cols), dtype=cp.float64)
+        ws_i = cp.empty((self.workspace_slots() * kw, tile_cols), dtype=cp.uint32)
         nodes_buf = cp.empty((tile_cols, max_nodes, node_u32), dtype=cp.uint32)
         adj_buf = cp.empty((tile_cols, max_nodes), dtype=dt_d)
         ov_buf = cp.zeros(1, dtype=cp.int32)

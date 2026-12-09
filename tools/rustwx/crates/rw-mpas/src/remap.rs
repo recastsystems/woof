@@ -445,6 +445,40 @@ pub(crate) fn build_conservative_with_nearest(
     off_mesh: &[bool],
     nearest_cell: Option<&[i32]>,
 ) -> ConservativeWeights {
+    build_conservative_core(
+        tree,
+        spacing_m,
+        n_cells,
+        centres_grid,
+        ny,
+        nx,
+        off_mesh,
+        nearest_cell,
+        |_slot, x, hint| tree.nearest_with_hint(x, hint).0,
+    )
+}
+
+/// The conservative quadrature with the cell of each sample supplied by `find(slot, sample, hint)`.
+///
+/// Every caller's `find` must return exactly what `tree.nearest_with_hint(sample, hint).0` returns (the k-d tree's
+/// nearest centre, its tie-breaking included); the weights are then the same bytes whichever finder ran. The cold build
+/// queries the tree for every sample; the warm cache load ([`verify_conservative_against_mesh`]) proves most samples'
+/// cells without a query and asks the tree for the rest.
+#[allow(clippy::too_many_arguments)]
+fn build_conservative_core<F>(
+    tree: &KdTree,
+    spacing_m: &[f64],
+    n_cells: usize,
+    centres_grid: &[[f64; 3]],
+    ny: usize,
+    nx: usize,
+    off_mesh: &[bool],
+    nearest_cell: Option<&[i32]>,
+    find: F,
+) -> ConservativeWeights
+where
+    F: Fn(usize, [f64; 3], u32) -> u32 + Sync,
+{
     if ny == 0 || nx == 0 {
         return ConservativeWeights {
             offsets: vec![0],
@@ -522,7 +556,7 @@ pub(crate) fn build_conservative_with_nearest(
                 let r2 = dot(x, x);
                 let jac = dot(x, cross(xs, xt)).abs() / (r2 * r2.sqrt());
                 let w = jac * inv * inv;
-                let (cell, _) = tree.nearest_with_hint(normalized(x), hint);
+                let cell = find(slot, normalized(x), hint);
                 hint = cell;
                 match acc.iter_mut().find(|(c, _)| *c == cell) {
                     Some(entry) => entry.1 += w,
@@ -653,6 +687,115 @@ pub(crate) fn build_conservative_with_nearest(
         out.samples_min = 0;
     }
     out
+}
+
+/// Two triangle-weight tables are the same bytes: cells, weights (by bit pattern) and the three counts.
+fn same_linear(a: &LinearWeights, b: &LinearWeights) -> bool {
+    a.contained == b.contained
+        && a.widened == b.widened
+        && a.clamped == b.clamped
+        && a.cells == b.cells
+        && a.weights.len() == b.weights.len()
+        && a
+            .weights
+            .par_iter()
+            .zip(b.weights.par_iter())
+            .all(|(x, y)| (0..3).all(|k| x[k].to_bits() == y[k].to_bits()))
+}
+
+/// Margin on the ball test of [`verify_conservative_against_mesh`]. The squared chords it compares are computed with
+/// a relative error of a few units in the last place (every term is non-negative), so a relative margin of 1e-6 is
+/// twelve orders above the rounding and the test never certifies a cell the tree would not return.
+const BALL_MARGIN: f64 = 1.0 + 1.0e-6;
+
+/// Re-integrate a cached conservative table by the live mesh quadrature and return it only if it is the same bytes.
+///
+/// The samples, their area elements and their accumulation are the cold build's ([`build_conservative_core`]); only
+/// the question "which cell is this sample in" is answered differently, and always with the k-d tree's own answer:
+///
+/// * the candidate is the nearest of the cached row's cells (a hint only: nothing in the entry is trusted);
+/// * if the sample lies strictly inside the ball of radius half the candidate's nearest-neighbour distance (that
+///   distance from the live tree), every other centre is strictly further by the triangle inequality, so the tree's
+///   answer is the candidate and no query is made. A hexagonal cell's inscribed circle is 91 % of its area;
+/// * otherwise the tree is asked, seeded with the candidate (`nearest_with_hint`: the cold build's query and tie-break).
+///
+/// So a row with a swapped cell, a permuted overlap, a missing or an extra cell, or a changed sample count is refused,
+/// and an accepted table is exactly what the cold build would write.
+#[allow(clippy::too_many_arguments)]
+fn verify_conservative_against_mesh(
+    tree: &KdTree,
+    spacing_m: &[f64],
+    n_cells: usize,
+    targets: &[[f64; 3]],
+    ny: usize,
+    nx: usize,
+    off_mesh: &[bool],
+    nearest_cell: &[i32],
+    cached: &ConservativeWeights,
+) -> Option<ConservativeWeights> {
+    let n_target = ny.checked_mul(nx)?;
+    if cached.offsets.len() != n_target + 1
+        || cached.offsets.first().copied() != Some(0)
+        || cached.offsets.windows(2).any(|w| w[1] < w[0])
+        || cached.offsets.last().map(|&o| o as usize) != Some(cached.cells.len())
+        || cached.overlap.len() != cached.cells.len()
+        || cached.cells.par_iter().any(|&c| (c as usize) >= n_cells)
+    {
+        return None;
+    }
+    let points = tree.points();
+    // The nearest-neighbour squared chord of every cell a cached row names (the others are never a candidate).
+    let mut named = vec![false; n_cells];
+    for &c in &cached.cells {
+        named[c as usize] = true;
+    }
+    let nn_squared: Vec<f64> = named
+        .par_iter()
+        .enumerate()
+        .map(|(c, &n)| if n { tree.nearest_other_squared(c as u32) } else { 0.0 })
+        .collect();
+    drop(named);
+    let squared = |p: [f64; 3], x: [f64; 3]| (p[0] - x[0]).powi(2) + (p[1] - x[1]).powi(2) + (p[2] - x[2]).powi(2);
+    let fresh = build_conservative_core(
+        tree,
+        spacing_m,
+        n_cells,
+        targets,
+        ny,
+        nx,
+        off_mesh,
+        Some(nearest_cell),
+        |slot, x, hint| {
+            let lo = cached.offsets[slot] as usize;
+            let hi = cached.offsets[slot + 1] as usize;
+            let mut best = (u32::MAX, f64::INFINITY);
+            for &c in &cached.cells[lo..hi] {
+                let d = squared(points[c as usize], x);
+                if d < best.1 {
+                    best = (c, d);
+                }
+            }
+            if best.0 != u32::MAX {
+                if 4.0 * best.1 * BALL_MARGIN < nn_squared[best.0 as usize] {
+                    return best.0;
+                }
+                return tree.nearest_with_hint(x, best.0).0;
+            }
+            tree.nearest_with_hint(x, hint).0
+        },
+    );
+    let same = fresh.offsets == cached.offsets
+        && fresh.cells == cached.cells
+        && fresh.samples_min == cached.samples_min
+        && fresh.samples_max == cached.samples_max
+        && fresh.samples_total == cached.samples_total
+        && fresh.overlap.len() == cached.overlap.len()
+        && fresh
+            .overlap
+            .par_iter()
+            .zip(cached.overlap.par_iter())
+            .all(|(a, b)| a.to_bits() == b.to_bits());
+    same.then_some(fresh)
 }
 
 impl ConservativeWeights {
@@ -835,6 +978,14 @@ impl<'a> ProductRemap<'a> {
         {
             return Err(MpasError::Refusal(
                 "bound linear remap does not match this mesh or window weights identity".to_string(),
+            ));
+        }
+        // THE BREAKAGE THIS PREVENTS: the conservative quadrature asks this tree which cell each
+        // sample is in; a tree of another mesh with the same cell count passed the length check and drew one mesh's
+        // water with another's cells.
+        if !tree.is_built_from(mesh) {
+            return Err(MpasError::Refusal(
+                "the k-d tree passed with a bound linear remap was not built from this mesh's cell centres".to_string(),
             ));
         }
         Self::build_with_tree_inner(
@@ -1101,13 +1252,27 @@ fn remap_digest(nearest: &str, linear: &LinearWeights, conservative: &Conservati
 // Verified, zero-unsafe streaming on-disk cache (v3) for NearestCellWeights and
 // ProductRemap across hourly launches.
 //
-// Only the irreducible lookup/weight tables (`cell_index`, `linear`, and CSR
-// `offsets`/`cells`/`overlap`) are persisted. All derived quantities
-// (`target_latitude`, `target_longitude`, `distance_km`, `off_mesh`,
-// `off_mesh_points`, `boundary_zone`, `pixel_area`, `sampled_cell_area`, and
-// `area_unit`) are recomputed deterministically from the live mesh, window,
-// footprint/boundary policy, and verified CSR rows on load, making silent mask
-// or area/budget drift impossible even against a checksum-valid forged file.
+// Only the lookup/weight tables (`cell_index`, `linear`, and CSR
+// `offsets`/`cells`/`overlap`) are persisted, and on load none of them is
+// believed: each is derived again from the live mesh and compared bit for bit.
+//
+// * the nearest cell of every window point is asked of the live k-d tree,
+//   seeded with the cached cell (`nearest_with_hint`: one pass, the tree's own
+//   answer and tie-breaking);
+// * the triangle weights are rebuilt from the verified nearest cells and the
+//   live `cellsOnVertex` triangles;
+// * every conservative row is re-integrated by the live quadrature: the same
+//   samples and area elements as the cold build, each sample's cell proved
+//   nearest either by a ball test against the live tree's own nearest-neighbour
+//   spacing (no query) or by asking the tree.
+//
+// A checksum-valid entry whose nearest cell, triangle, overlap or sample
+// count differs from what the live mesh gives is refused (a cache miss, then
+// rebuilt and healed). The entry's stored digests are compared against these
+// recomputed tables; they are never the reference (before 3.0.10 an entry
+// carried its own expected digests, so a swapped in-range cell or a permuted
+// overlap row was accepted). `distance_km`, the masks, `pixel_area`,
+// `sampled_cell_area` and `area_unit` come from the live mesh and window.
 // ---------------------------------------------------------------------------
 
 const REMAP_CACHE_MAGIC: &[u8; 8] = b"RWMPASRC";
@@ -1126,7 +1291,11 @@ pub struct RemapCacheExpectation<'a> {
     pub footprint_factor: f64,
     pub spacing_metres: &'a [f64],
     pub boundary_rings: Option<&'a [i32]>,
-    pub mesh_area_unit: Option<&'a [f64]>,
+    /// The live k-d tree of this mesh's centres: every cached nearest cell and conservative row is checked against it.
+    pub tree: &'a KdTree,
+    /// The live triangles and unit-sphere cell areas; required when a product remap is expected (the triangle
+    /// weights are rebuilt from them and the frame's area budget uses their `area_unit`).
+    pub topology: Option<&'a MeshTopology>,
     pub expect_product: bool,
     pub expect_cells_flag: bool,
     pub expect_conservative_built: bool,
@@ -1645,25 +1814,15 @@ pub fn try_load_remap_cache_in(
     if !is_valid_cache_key(key) {
         return None;
     }
-    if expect.spacing_metres.len() != mesh.n_cells() {
+    if expect.spacing_metres.len() != mesh.n_cells() || expect.tree.len() != mesh.n_cells() {
         return None;
     }
-    let area_unit_from_mesh: Option<Vec<f64>> = if expect.expect_product {
-        let au = expect.mesh_area_unit?;
-        if au.len() != mesh.n_cells() {
-            return None;
+    if expect.expect_product {
+        match expect.topology {
+            Some(t) if t.n_cells == mesh.n_cells() && t.area_unit.len() == mesh.n_cells() => {}
+            _ => return None,
         }
-        if au.par_iter().any(|&a| !a.is_finite() || a <= 0.0) {
-            return None;
-        }
-        let total: f64 = au.iter().sum();
-        if !total.is_finite() || total <= 0.0 {
-            return None;
-        }
-        Some(au.to_vec())
-    } else {
-        None
-    };
+    }
 
     let path = dir.join(format!("{key}.bin"));
     let file = std::fs::File::open(&path).ok()?;
@@ -1790,9 +1949,14 @@ pub fn try_load_remap_cache_in(
         0.0
     };
 
-    // Recompute window coordinates, great-circle distances, footprint mask,
-    // boundary-zone mask, and weights_digest directly from the live mesh & policy.
+    // Recompute window coordinates, the nearest cell of every point (the live
+    // tree, seeded with the cached cell), great-circle distances, footprint
+    // mask, boundary-zone mask, and weights_digest from the live mesh & policy.
     let t_weights_verify = std::time::Instant::now();
+    let tree = expect.tree;
+    if !tree.is_built_from(mesh) {
+        return None;
+    }
     let (target_latitude, target_longitude) = expect.window.coordinates().ok()?;
     if target_latitude.len() != n_target || target_longitude.len() != n_target {
         return None;
@@ -1800,17 +1964,21 @@ pub fn try_load_remap_cache_in(
     if cell_index.par_iter().any(|&c| c < 0 || (c as usize) >= n_cells) {
         return None;
     }
+    // The cold build's own query (`build_weights_on`: `tree.nearest`), seeded: `nearest_with_hint` returns the same
+    // cell and the same squared chord bit for bit, so a cached cell that is not the tree's nearest is refused here.
     let distance_km: Vec<f32> = (0..n_target)
         .into_par_iter()
         .map(|slot| {
-            let c = cell_index[slot] as usize;
+            let c = cell_index[slot] as u32;
             let t = unit_vector(target_latitude[slot], target_longitude[slot]);
-            let p = unit_vector(mesh.latitude_degrees[c], mesh.longitude_degrees[c]);
-            let chord_squared = (p[0] - t[0]).powi(2) + (p[1] - t[1]).powi(2) + (p[2] - t[2]).powi(2);
+            let (idx, chord_squared) = tree.nearest_with_hint(t, c);
+            if idx != c {
+                return None;
+            }
             let chord = chord_squared.sqrt();
-            (2.0 * libm::asin((chord / 2.0).clamp(0.0, 1.0)) * MPAS_EARTH_RADIUS_M / 1000.0) as f32
+            Some((2.0 * libm::asin((chord / 2.0).clamp(0.0, 1.0)) * MPAS_EARTH_RADIUS_M / 1000.0) as f32)
         })
-        .collect();
+        .collect::<Option<Vec<f32>>>()?;
     let spec_compact = expect.window.spec_json_compact();
     let recomputed_weights_sha = crate::weights::weights_digest(
         expect.window_name,
@@ -1858,8 +2026,9 @@ pub fn try_load_remap_cache_in(
         + if product_raw.is_none() { trailer_s } else { 0.0 };
     weights.build_seconds = weights_load_seconds;
 
-    // Validate ProductRemap invariants, deterministically recompute pixel_area
-    // and sampled_cell_area from verified CSR overlaps, and verify remap_digest.
+    // Rebuild the triangle weights from the verified nearest cells and the live
+    // triangles, re-integrate every conservative row by the live quadrature,
+    // and refuse the entry unless both equal the cached tables bit for bit.
     let t_prod_verify = std::time::Instant::now();
     let verified_product = match product_raw {
         None => None,
@@ -1867,7 +2036,7 @@ pub fn try_load_remap_cache_in(
             stored_prod_sha,
             cells_flag,
             conservative_built,
-            linear,
+            cached_linear,
             offsets,
             cons_cells,
             overlap,
@@ -1875,53 +2044,44 @@ pub fn try_load_remap_cache_in(
             samples_max,
             samples_total,
         )) => {
-            validate_linear_weights(&linear, n_target, n_cells).ok()?;
+            let topology = expect.topology?;
+            validate_linear_weights(&cached_linear, n_target, n_cells).ok()?;
+            let targets: Vec<[f64; 3]> = weights
+                .target_latitude
+                .par_iter()
+                .zip(weights.target_longitude.par_iter())
+                .map(|(&la, &lo)| unit_vector(la, lo))
+                .collect();
+            let linear = build_linear(tree.points(), topology, &weights.cell_index, &targets);
+            if !same_linear(&linear, &cached_linear) {
+                return None;
+            }
+            drop(cached_linear);
             let conservative = if conservative_built {
                 if cons_cells.par_iter().any(|&cid| (cid as usize) >= n_cells) {
                     return None;
                 }
-                if overlap.par_iter().any(|&w| !w.is_finite() || w < 0.0) {
-                    return None;
-                }
-                // Masked pixels must carry zero CSR entries so a stale/forged
-                // CSR cannot disagree with the live off_mesh policy.
-                let mut pixel_area = Vec::new();
-                pixel_area.try_reserve_exact(n_target).ok()?;
-                let mut sampled_cell_area = Vec::new();
-                sampled_cell_area.try_reserve_exact(n_cells).ok()?;
-                sampled_cell_area.resize(n_cells, 0.0f64);
-                let has_mask = !weights.off_mesh.is_empty();
-                for slot in 0..n_target {
-                    let lo = offsets[slot] as usize;
-                    let hi = offsets[slot + 1] as usize;
-                    if has_mask && weights.off_mesh[slot] && lo != hi {
-                        return None;
-                    }
-                    let mut area = 0.0f64;
-                    for k in lo..hi {
-                        let w = overlap[k];
-                        area += w;
-                        sampled_cell_area[cons_cells[k] as usize] += w;
-                    }
-                    if !area.is_finite() {
-                        return None;
-                    }
-                    pixel_area.push(area);
-                }
-                let sampled_sum: f64 = sampled_cell_area.iter().sum();
-                if !sampled_sum.is_finite() || sampled_sum < 0.0 {
-                    return None;
-                }
-                ConservativeWeights {
+                let cached = ConservativeWeights {
                     offsets,
                     cells: cons_cells,
                     overlap,
-                    pixel_area,
+                    pixel_area: Vec::new(),
                     samples_min,
                     samples_max,
                     samples_total,
-                    sampled_cell_area,
-                }
+                    sampled_cell_area: Vec::new(),
+                };
+                verify_conservative_against_mesh(
+                    tree,
+                    expect.spacing_metres,
+                    n_cells,
+                    &targets,
+                    ny,
+                    nx,
+                    &weights.off_mesh,
+                    &weights.cell_index,
+                    &cached,
+                )?
             } else {
                 ConservativeWeights {
                     offsets,
@@ -1944,7 +2104,7 @@ pub fn try_load_remap_cache_in(
                 linear,
                 conservative,
                 conservative_built,
-                area_unit: area_unit_from_mesh?,
+                area_unit: topology.area_unit.clone(),
                 sha256: recomputed_prod_sha,
             })
         }
@@ -2242,7 +2402,8 @@ mod tests {
             footprint_factor: crate::weights::ON_MESH_SPACING_FACTOR,
             spacing_metres: &spacing,
             boundary_rings: Some(&rings),
-            mesh_area_unit: Some(&topo.area_unit),
+            tree: &tree,
+            topology: Some(&topo),
             expect_product: true,
             expect_cells_flag: false,
             expect_conservative_built: true,
@@ -2344,6 +2505,249 @@ mod tests {
             .count();
         assert_eq!(leftover_tmps, 0, "no temporary cache files may remain");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A finer toy than the icosahedron: 642 generators (the icosahedron refined twice, each new generator the
+    /// normalised midpoint of an edge), with their Delaunay triangles, so a window pixel overlaps several cells.
+    fn refined_sphere() -> (MeshCoordinates, MeshTopology, Vec<f64>) {
+        let (ico, topo0) = icosahedron();
+        let mut pts = ico.clone();
+        let mut faces: Vec<[u32; 3]> = topo0.cells_on_vertex.clone();
+        for _ in 0..3 {
+            let mut mid = std::collections::HashMap::new();
+            let mut next = Vec::with_capacity(faces.len() * 4);
+            let mut midpoint = |a: u32, b: u32, pts: &mut Vec<[f64; 3]>| -> u32 {
+                let key = (a.min(b), a.max(b));
+                *mid.entry(key).or_insert_with(|| {
+                    let (p, q) = (pts[a as usize], pts[b as usize]);
+                    pts.push(normalized([p[0] + q[0], p[1] + q[1], p[2] + q[2]]));
+                    (pts.len() - 1) as u32
+                })
+            };
+            for f in &faces {
+                let ab = midpoint(f[0], f[1], &mut pts);
+                let bc = midpoint(f[1], f[2], &mut pts);
+                let ca = midpoint(f[2], f[0], &mut pts);
+                next.extend_from_slice(&[[f[0], ab, ca], [f[1], bc, ab], [f[2], ca, bc], [ab, bc, ca]]);
+            }
+            faces = next;
+        }
+        let n = pts.len();
+        let mut vertex_offsets = vec![0u32];
+        let mut vertices = Vec::new();
+        let mut of_cell: Vec<Vec<u32>> = vec![Vec::new(); n];
+        for (f, face) in faces.iter().enumerate() {
+            for &c in face {
+                of_cell[c as usize].push(f as u32);
+            }
+        }
+        for list in &of_cell {
+            vertices.extend_from_slice(list);
+            vertex_offsets.push(vertices.len() as u32);
+        }
+        let area = 4.0 * std::f64::consts::PI / n as f64;
+        let mesh = MeshCoordinates {
+            latitude_degrees: pts.iter().map(|c| c[2].asin().to_degrees()).collect(),
+            longitude_degrees: pts.iter().map(|c| c[1].atan2(c[0]).to_degrees()).collect(),
+            source_path: std::path::PathBuf::from("refined.grid.nc"),
+            source_sha256: "def456".to_string(),
+            angle_units: crate::weights::AngleUnits::Declared,
+        };
+        let topo = MeshTopology {
+            n_cells: n,
+            cells_on_vertex: faces,
+            vertex_offsets,
+            vertices,
+            area_unit: vec![area; n],
+        };
+        // About 8.6 degrees between neighbours; 12 degrees of spacing keeps every second-nearest centre on the footprint.
+        let spacing = vec![12.0f64.to_radians() * MPAS_EARTH_RADIUS_M; n];
+        (mesh, topo, spacing)
+    }
+
+    /// THE BREAKAGE THESE PREVENT: a checksum-valid entry that carries its own expected digests.
+    /// Each forgery below is written by the cache's own writer with every digest recomputed to match, so only a
+    /// check against the live mesh can refuse it. On 3.0.9 all three were accepted.
+    #[test]
+    fn a_forged_cache_entry_with_matching_digests_is_refused() {
+        let (mesh, topo, spacing) = refined_sphere();
+        let window = crate::window::Window::named("focus").unwrap();
+        let tree = KdTree::build_from_mesh(&mesh);
+        let mut weights = crate::weights::build_weights_on(&mesh, &tree, "focus", &window).unwrap();
+        weights.mark_footprint(&spacing, crate::weights::ON_MESH_SPACING_FACTOR).unwrap();
+        let remap = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        let key = remap_cache_key(
+            &mesh.source_sha256,
+            "focus",
+            &window.spec_json_compact(),
+            "product",
+            false,
+            crate::weights::ON_MESH_SPACING_FACTOR,
+        );
+        let expect = RemapCacheExpectation {
+            window_name: "focus",
+            window: &window,
+            remap_mode: "product",
+            keep_boundary_zone: false,
+            footprint_factor: crate::weights::ON_MESH_SPACING_FACTOR,
+            spacing_metres: &spacing,
+            boundary_rings: None,
+            tree: &tree,
+            topology: Some(&topo),
+            expect_product: true,
+            expect_cells_flag: false,
+            expect_conservative_built: true,
+        };
+        let dir = std::env::temp_dir().join(format!("rw_mpas_remap_cache_forge_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The matching entry is accepted and gives the cold tables.
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&remap));
+        let matching = try_load_remap_cache_in(&dir, &key, &mesh, &expect).expect("the matching entry is a hit");
+        let prod = matching.product.expect("product");
+        assert_eq!(prod.sha256, remap.sha256);
+        assert_eq!(prod.conservative.overlap, remap.conservative.overlap);
+        assert_eq!(prod.conservative.pixel_area, remap.conservative.pixel_area);
+        assert_eq!(prod.area_unit, remap.area_unit);
+
+        // 1. A swapped in-range nearest cell: the point's SECOND-nearest centre (inside the footprint, so no mask
+        //    or row-count check sees it), its weights digest and product digest recomputed.
+        let slot = weights.cell_index.len() / 2;
+        let target = unit_vector(weights.target_latitude[slot], weights.target_longitude[slot]);
+        let second = tree.nearest_k(target, 2)[1].0;
+        let mut forged = weights.clone();
+        forged.cell_index[slot] = second as i32;
+        assert_ne!(forged.cell_index[slot], weights.cell_index[slot]);
+        forged.weights_sha256 = crate::weights::weights_digest(
+            "focus",
+            &window.spec_json_compact(),
+            &mesh.source_sha256,
+            &forged.cell_index,
+        );
+        let mut forged_remap = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        forged_remap.sha256 = remap_digest(&forged.weights_sha256, &forged_remap.linear, &forged_remap.conservative);
+        save_remap_cache_in(&dir, &key, "product", false, &forged, Some(&forged_remap));
+        assert!(
+            try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(),
+            "a cached nearest cell that is not the tree's nearest must be refused"
+        );
+
+        // 2. A permuted overlap row: two cells' overlaps exchanged, the product digest recomputed.
+        let c = &remap.conservative;
+        let row = (0..c.pixel_area.len())
+            .find(|&s| {
+                let (lo, hi) = (c.offsets[s] as usize, c.offsets[s + 1] as usize);
+                hi - lo >= 2 && c.overlap[lo] != c.overlap[lo + 1]
+            })
+            .expect("the refined sphere has a pixel over two cells with unequal overlaps");
+        let mut permuted = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        let lo = permuted.conservative.offsets[row] as usize;
+        permuted.conservative.overlap.swap(lo, lo + 1);
+        permuted.sha256 = remap_digest(&weights.weights_sha256, &permuted.linear, &permuted.conservative);
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&permuted));
+        assert!(
+            try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(),
+            "a permuted overlap row must be refused"
+        );
+
+        // 2b. The row's cell swapped for another in-range cell (same overlaps).
+        let mut recelled = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        let first = recelled.conservative.offsets[row] as usize;
+        recelled.conservative.cells[first] = (recelled.conservative.cells[first] + 7) % mesh.n_cells() as u32;
+        recelled.sha256 = remap_digest(&weights.weights_sha256, &recelled.linear, &recelled.conservative);
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&recelled));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(), "a swapped row cell must be refused");
+
+        // 3. A permuted triangle weight, the product digest recomputed.
+        let mut tri = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        let k = (0..tri.linear.weights.len())
+            .find(|&k| tri.linear.weights[k][0] != tri.linear.weights[k][1])
+            .expect("a point with unequal barycentric weights");
+        tri.linear.weights[k].swap(0, 1);
+        tri.sha256 = remap_digest(&weights.weights_sha256, &tri.linear, &tri.conservative);
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&tri));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(), "a permuted triangle weight must be refused");
+
+        // 4. A changed sample count with both scientific digests unchanged (R4: it changed the frame's metadata).
+        let mut counted = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        counted.conservative.samples_total += 1;
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&counted));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(), "a changed sample count must be refused");
+
+        // 5. A tree of other centres is refused, not trusted on its length.
+        let mut moved = mesh.clone();
+        moved.latitude_degrees[3] += 1.0e-9;
+        let other_tree = KdTree::build_from_mesh(&moved);
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&remap));
+        let wrong_tree = RemapCacheExpectation { tree: &other_tree, ..expect };
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &wrong_tree).is_none());
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_some(), "the healed matching entry is a hit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The warm quadrature (ball test, else the tree) gives the cold build's bytes on a mesh where pixels straddle
+    /// many cells, and asks the tree for only a minority of samples.
+    #[test]
+    fn the_warm_quadrature_is_the_cold_quadrature() {
+        let (mesh, topo, spacing) = refined_sphere();
+        let tree = KdTree::build_from_mesh(&mesh);
+        for name in ["focus"] {
+            let window = crate::window::Window::named(name).unwrap();
+            let weights = crate::weights::build_weights_on(&mesh, &tree, name, &window).unwrap();
+            let cold = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+            let targets: Vec<[f64; 3]> = weights
+                .target_latitude
+                .iter()
+                .zip(weights.target_longitude.iter())
+                .map(|(&la, &lo)| unit_vector(la, lo))
+                .collect();
+            let warm = verify_conservative_against_mesh(
+                &tree,
+                &spacing,
+                mesh.n_cells(),
+                &targets,
+                weights.ny,
+                weights.nx,
+                &weights.off_mesh,
+                &weights.cell_index,
+                &cold.conservative,
+            )
+            .expect("a matching table verifies");
+            assert_eq!(warm.offsets, cold.conservative.offsets);
+            assert_eq!(warm.cells, cold.conservative.cells);
+            assert!(warm.overlap.iter().zip(&cold.conservative.overlap).all(|(a, b)| a.to_bits() == b.to_bits()));
+            assert!(warm
+                .pixel_area
+                .iter()
+                .zip(&cold.conservative.pixel_area)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+            assert!(warm
+                .sampled_cell_area
+                .iter()
+                .zip(&cold.conservative.sampled_cell_area)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
+    #[test]
+    fn a_bound_linear_remap_refuses_a_tree_of_other_centres() {
+        let (mesh, topo, spacing) = refined_sphere();
+        let tree = KdTree::build_from_mesh(&mesh);
+        let window = crate::window::Window::named("focus").unwrap();
+        let weights = crate::weights::build_weights_on(&mesh, &tree, "focus", &window).unwrap();
+        let targets: Vec<[f64; 3]> = weights
+            .target_latitude
+            .iter()
+            .zip(weights.target_longitude.iter())
+            .map(|(&la, &lo)| unit_vector(la, lo))
+            .collect();
+        let linear = build_linear(tree.points(), &topo, &weights.cell_index, &targets);
+        let bound = || BoundLinear::new(linear.clone(), weights.weights_sha256.clone(), mesh.source_sha256.clone());
+        let mut moved = mesh.clone();
+        moved.longitude_degrees[10] += 1.0e-9;
+        let other = KdTree::build_from_mesh(&moved);
+        assert!(ProductRemap::build_with_bound_linear(&mesh, &topo, &spacing, &weights, &other, bound()).is_err());
+        assert!(ProductRemap::build_with_bound_linear(&mesh, &topo, &spacing, &weights, &tree, bound()).is_ok());
     }
 
     #[test]

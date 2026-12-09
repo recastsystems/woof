@@ -24,9 +24,37 @@ from types import SimpleNamespace
 
 import pytest
 
+from woof.core import thompson_contract
+from woof.core.thompson_contract import TableAsset
 from woof.io import restart
+from woof.physics_compat import THOMPSON_FORK_TABLE_ROOT_ENV
 from test_restart import (
     _cfg, _fill_setup, _identity_bound_physics_state, _shim_driver_state)
+
+
+@pytest.fixture(autouse=True)
+def staged_fork_tables(tmp_path, monkeypatch):
+    """A staged Thompson WRF 3.9 fork table set, pinned by its own sizes and SHA-256.
+
+    An mp=28 checkpoint under thompson_version = "wrf_39_noaa" binds the fork's
+    process tables (restart._thompson_fork_table_identity validates every asset).
+    The v4.6.1 tables these tests bind come from the checkout's packaged root;
+    the fork set has no checkout copy, so on a machine whose HOME had not staged
+    it every fork row refused with a missing qr_acr_qg.dat.  Stand-ins pinned as
+    tests/test_thompson_fork_restart_identity.py pins them keep the validation
+    real and the rows independent of the machine.
+    """
+    fork = tmp_path / "staged-thompson-wrf39-noaa"
+    fork.mkdir()
+    assets = []
+    for asset in thompson_contract.FORK_TABLE_ASSETS:
+        payload = f"fork stand-in {asset.filename}".encode()
+        (fork / asset.filename).write_bytes(payload)
+        assets.append(TableAsset(asset.filename, len(payload),
+                                 hashlib.sha256(payload).hexdigest()))
+    monkeypatch.setattr(thompson_contract, "FORK_TABLE_ASSETS", tuple(assets))
+    monkeypatch.setenv(THOMPSON_FORK_TABLE_ROOT_ENV, str(fork))
+    return fork
 
 
 #: development branch: bound wherever a land surface runs prognostic sea ice.

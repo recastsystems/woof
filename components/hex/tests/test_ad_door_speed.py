@@ -226,13 +226,14 @@ def test_the_tape_free_route_keeps_its_decision_book_by_plan_kernel_set_runner_a
     assert d.gradient_line_words(ctx, line, ctx.args, ctx.out)["env"]["AD_TAPE_PREDICT_BOOK"] != str(book)
 
 
-def test_an_optional_image_is_used_only_when_the_asset_root_holds_the_pinned_build(tmp_path, table):
+def test_an_optional_image_is_used_when_the_asset_root_holds_it_and_the_card_loads_it(tmp_path, table):
     image = tmp_path / "assets" / "latest" / "aux" / "ugwp.dad.sm_120.cubin"
     image.parent.mkdir(parents=True)
     image.write_bytes(b"drag image")
     ctx = _ctx(tmp_path, table, boundary_layer="taped")
     line = d.gradient_line(ctx, ctx.args)
-    assert "AD_P4_UGWP_DIRECT" not in d.gradient_line_words(ctx, line, ctx.args, ctx.out)["env"]   # another build
+    # 0.7.3: another build (rebuilt for this card) is used, its digest recorded
+    assert d.gradient_line_words(ctx, line, ctx.args, ctx.out)["env"]["AD_P4_UGWP_DIRECT"] == str(image)
     line["row"] = json.loads(json.dumps(line["row"]))
     line["row"]["optional_assets"]["AD_P4_UGWP_DIRECT"]["sha256"] = hashlib.sha256(b"drag image").hexdigest()
     assert d.gradient_line_words(ctx, line, ctx.args, ctx.out)["env"]["AD_P4_UGWP_DIRECT"] == str(image)
@@ -307,11 +308,11 @@ def test_the_tape_free_boundary_layer_is_the_rows_default_and_is_refused_by_name
     with pytest.raises(d.AdDoorError, match="card 0 is sm_89"):
         d.gradient_line_words(ctx, d.gradient_line(ctx, ctx.args), ctx.args, ctx.out)
     ctx.arch = "sm_120"
-    # an image that is not the pinned build, or not there: refused by name, never left out
+    # 0.7.3: an image rebuilt for this card runs with its digest recorded; one not there is refused by name
     image = tmp_path / "assets" / route["images"]["AD_P3_DIRECT_FWD"]["path"]
     image.write_bytes(b"another build")
-    with pytest.raises(d.AdDoorError, match="is not the build the table pins.*--boundary-layer taped"):
-        d.gradient_line_words(ctx, d.gradient_line(ctx, ctx.args), ctx.args, ctx.out)
+    d.gradient_line_words(ctx, d.gradient_line(ctx, ctx.args), ctx.args, ctx.out)
+    assert "not the release's own build" in capsys.readouterr().out
     image.unlink()
     with pytest.raises(d.AdDoorError, match="cap120.cubin.*does not hold.*--boundary-layer taped"):
         d.gradient_line_words(ctx, d.gradient_line(ctx, ctx.args), ctx.args, ctx.out)

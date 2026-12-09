@@ -200,8 +200,17 @@ class ArwenGfsDrag:
         area = np.asarray(self.cell_area_m2, dtype=np.float64).reshape(-1)[:ncol]
         settings = port.GfsV17DragSettings.for_mesh(float(np.sqrt(np.mean(area))))
         self.settings = settings.receipt()
+        # On a variable mesh (largest cell spacing at least twice the smallest) each cell takes the GFS resolution
+        # row of its own size, as the gfs_v17 suite's drag does (woof.core.ugwpv1_gsldrag.column_rows); a
+        # quasi-uniform mesh keeps the one row of its mean spacing, byte for byte.  Engines without the per-cell
+        # rows keep the one row.
+        column_rows = getattr(port, "column_rows", None)
+        rows = column_rows(area, area, None) if column_rows is not None else None
+        if rows is not None:
+            self.settings["column_rows"] = rows.receipt()
         dt = np.float64 if self.request.precision == "double" else np.float32
-        self._drag = port.GfsV17Drag(zu, settings, precision=self.request.precision, threads=min(ncol, 65536))
+        self._drag = port.GfsV17Drag(zu, settings, precision=self.request.precision, threads=min(ncol, 65536),
+                                     **({"rows": rows} if rows is not None else {}))
         oro, elvmax_msl, self.provenance = _mesh_statistics(self.mesh_file)
         terrain = cp.asnumpy(cp.asarray(prepared.z_p)[0, :ncol]).astype(np.float64)
         statics = port.mesh_statics({k: v[:ncol] for k, v in oro.items()}, elvmax_msl[:ncol], terrain, dtype=dt)

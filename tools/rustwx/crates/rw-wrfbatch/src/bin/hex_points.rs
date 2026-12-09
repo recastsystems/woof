@@ -1114,31 +1114,106 @@ fn draw_meteogram(
     Ok(buf)
 }
 
-fn json_num_value(v: f64) -> serde_json::Value {
-    if v.is_finite() {
-        serde_json::from_str::<serde_json::Value>(&format!("{v:.4}"))
-            .unwrap_or(serde_json::Value::Null)
-    } else {
-        serde_json::Value::Null
-    }
+/// A receipt number as 3.0.8 wrote it: four decimals, `null` when not finite.
+fn json_num(v: f64) -> String {
+    if v.is_finite() { format!("{v:.4}") } else { "null".to_string() }
 }
 
-/// Group job indices by their destination output path so jobs writing distinct
-/// files run in parallel while jobs sharing the same destination path execute
-/// sequentially in exact original input order (eliminating concurrent PNG races).
-fn group_indices_by_path(paths: &[PathBuf]) -> Vec<Vec<usize>> {
-    let mut index_by_path: std::collections::HashMap<&Path, usize> =
-        std::collections::HashMap::with_capacity(paths.len());
-    let mut groups: Vec<Vec<usize>> = Vec::new();
-    for (idx, p) in paths.iter().enumerate() {
-        if let Some(&g) = index_by_path.get(p.as_path()) {
-            groups[g].push(idx);
-        } else {
-            index_by_path.insert(p.as_path(), groups.len());
-            groups.push(vec![idx]);
-        }
+/// A receipt string, quoted and escaped as JSON. For text with no quote, backslash or control character this is the
+/// bytes 3.0.8 wrote (`"text"`); 3.0.8 wrote such characters raw, so a Windows path or a quoted name broke the file.
+fn json_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "null".to_string())
+}
+
+/// One sounding's receipt record, in 3.0.8's layout (one line, its keys in this order).
+#[allow(clippy::too_many_arguments)]
+fn sounding_record(slug: &str, valid_iso: &str, lead_h: f64, png: &str, idx: &SoundingIndices, levels: usize) -> String {
+    format!(
+        "{{\"point\": {}, \"valid\": {}, \"lead_hours\": {}, \"png\": {}, \"sbcape_j_kg\": {}, \"sbcin_j_kg\": {}, \"lcl_m_agl\": {}, \"pw_mm\": {}, \"shear_0_6km_kt\": {}, \"mlcape_j_kg\": {}, \"mlcin_j_kg\": {}, \"mucape_j_kg\": {}, \"shear_0_1km_kt\": {}, \"srh_0_1km_m2_s2\": {}, \"srh_0_3km_m2_s2\": {}, \"bunkers_right_u_v_m_s\": [{}, {}], \"bunkers_left_u_v_m_s\": [{}, {}], \"helicity_relative_to\": \"{}\", \"levels\": {}}}",
+        json_str(slug),
+        json_str(valid_iso),
+        json_num(lead_h),
+        json_str(png),
+        json_num(idx.sbcape),
+        json_num(idx.sbcin),
+        json_num(idx.lcl_m),
+        json_num(idx.pw_mm),
+        json_num(idx.shear06_kt),
+        json_num(idx.mlcape),
+        json_num(idx.mlcin),
+        json_num(idx.mucape),
+        json_num(idx.shear01_kt),
+        json_num(idx.srh01),
+        json_num(idx.srh03),
+        json_num(idx.storm_rm.0),
+        json_num(idx.storm_rm.1),
+        json_num(idx.storm_lm.0),
+        json_num(idx.storm_lm.1),
+        if idx.storm_is_right { "bunkers right mover" } else { "bunkers left mover" },
+        levels
+    )
+}
+
+/// The whole receipt, in 3.0.8's layout: the header keys in order, one record a line.
+///
+/// THE BREAKAGE THIS PREVENTS: 3.0.9 built the receipt as a `serde_json::Value` and pretty-printed it, which sorts
+/// the keys and spells numbers anew (`0.0` for `0.0000`), so a 100-point run's receipt was 1,990,852 bytes against
+/// 3.0.8's 1,555,108 with the same values, and anything comparing receipts by digest saw a change. Strings keep
+/// 3.0.9's escaping.
+#[allow(clippy::too_many_arguments)]
+fn receipt_body(
+    headline: &str,
+    brand: Option<&str>,
+    init_iso: &str,
+    linear: (usize, usize, usize),
+    soundings: &[String],
+    meteograms: &[String],
+) -> String {
+    format!(
+        "{{\n  \"schema\": \"gpuwm-hex.points/v1\",\n  \"engine\": \"rw_hex_points (rust)\",\n  \"interpolation\": \"linear barycentric on the mesh Delaunay triangles (cellsOnVertex)\",\n  \"mslp\": \"NCEP Shuell reduction (as the GFS post computes PRMSL) from the lowest model level: a 6.5 K/km column below the terrain, its sea-level temperature adjusted only above 290.66 K\",\n  \"headline\": {},\n  \"brand\": {},\n  \"init\": {},\n  \"linear\": {{\"contained\": {}, \"widened\": {}, \"clamped\": {}}},\n  \"soundings\": [\n    {}\n  ],\n  \"meteograms\": [\n    {}\n  ]\n}}\n",
+        json_str(headline),
+        brand.map_or("null".to_string(), json_str),
+        json_str(init_iso),
+        linear.0,
+        linear.1,
+        linear.2,
+        soundings.join(",\n    "),
+        meteograms.join(",\n    ")
+    )
+}
+
+/// Render items `0..n` side by side `chunk` at a time and hand each to `write` in index order, stopping at the
+/// first render or write error: what is written, and in what order, is what a one-thread loop writes, while at most
+/// two chunks of rendered output are held (the one being written and the next, rendered beside the writes).
+/// Colliding output paths are written in index order, the last one winning.
+fn render_in_order_chunks<T, R, W>(n: usize, chunk: usize, render: R, mut write: W) -> Result<(), String>
+where
+    T: Send,
+    R: Fn(usize) -> Result<T, String> + Sync,
+    W: FnMut(usize, T) -> Result<(), String> + Send,
+{
+    let chunk = chunk.max(1);
+    let render_range = |a: usize, b: usize| -> Vec<Result<T, String>> { (a..b).into_par_iter().map(&render).collect() };
+    let mut first = 0usize;
+    let mut current = render_range(0, chunk.min(n));
+    while first < n {
+        let end = (first + chunk).min(n);
+        let items = std::mem::take(&mut current);
+        let write = &mut write;
+        let (written, next) = rayon::join(
+            move || -> Result<(), String> {
+                for (k, item) in (first..end).zip(items) {
+                    write(k, item?)?;
+                }
+                Ok(())
+            },
+            || if end < n { render_range(end, (end + chunk).min(n)) } else { Vec::new() },
+        );
+        written?;
+        current = next;
+        first = end;
     }
-    groups
+    Ok(())
 }
 
 /// One frame's columns as an `rw_soundings` JSON column frame (rw-soundings `input.rs`, JsonFrame): lowest level
@@ -1187,30 +1262,54 @@ fn column_frame(valid: &Timestamp, init: &Timestamp, shape: Option<&str>, cols: 
     frame
 }
 
+/// How many soundings or meteograms are rendered side by side before their PNGs are written: two per worker thread,
+/// at least eight. The output does not depend on it; the encoded PNGs held at once (at most two chunks: the one being
+/// written and the next, rendered beside the writes) do.
+fn point_png_chunk() -> usize {
+    (rayon::current_num_threads() * 2).max(8)
+}
+
 fn run() -> Result<(), String> {
     let args = parse()?;
     let started = std::time::Instant::now();
-    // Open the mesh once without hashing the entire multi-GB grid file
-    // (rw_hex_points never publishes or checks mesh_sha256).
-    let mesh_file = netcrust::File::open(&args.mesh)
-        .map_err(|e| rw_mpas::MpasError::from(e).to_string())?;
-    let mesh = read_mesh_coordinates_from_file(&mesh_file, &args.mesh, String::new())
-        .map_err(|e| e.to_string())?;
-    let (spacing, raw_area_cell) =
-        read_mesh_cell_spacing_and_area_from_file(&mesh_file, &args.mesh)
+    // Open the mesh once. Its digest (the source-digest memo, as 3.0.8 took it) is taken beside the reads: a history
+    // without cell centres takes them from this mesh, and its split-source record names the mesh by that digest
+    // (3.0.9 passed an empty string there).
+    let (digest, read) = rayon::join(
+        || rw_mpas::sha256_file(&args.mesh).map_err(|e| e.to_string()),
+        || -> Result<_, String> {
+            let mesh_file = netcrust::File::open(&args.mesh)
+                .map_err(|e| rw_mpas::MpasError::from(e).to_string())?;
+            let mesh = read_mesh_coordinates_from_file(&mesh_file, &args.mesh, String::new())
+                .map_err(|e| e.to_string())?;
+            let (spacing, raw_area_cell) =
+                read_mesh_cell_spacing_and_area_from_file(&mesh_file, &args.mesh)
+                    .map_err(|e| e.to_string())?;
+            let topology = read_mesh_topology_from_file_with_area(
+                &mesh_file,
+                &args.mesh,
+                mesh.n_cells(),
+                raw_area_cell.as_deref(),
+            )
             .map_err(|e| e.to_string())?;
-    let topology = read_mesh_topology_from_file_with_area(
-        &mesh_file,
-        &args.mesh,
-        mesh.n_cells(),
-        raw_area_cell.as_deref(),
-    )
-    .map_err(|e| e.to_string())?;
-    drop(mesh_file);
+            // A limited-area mesh's boundary rings: the headline names the cells inside them, as the maps draw.
+            let boundary_mask = mesh_file
+                .read_f64("bdyMaskCell")
+                .ok()
+                .filter(|values| values.len() == mesh.n_cells())
+                .map(|values| values.iter().map(|value| *value as i32).collect::<Vec<i32>>());
+            Ok((mesh, spacing, topology, boundary_mask))
+        },
+    );
+    let (mut mesh, spacing, topology, boundary_mask) = read?;
+    mesh.source_sha256 = digest?;
     let sampler = PointSampler::build(&mesh, &topology, &spacing.spacing_metres, args.points.clone())
         .map_err(|e| e.to_string())?;
     let grid_label = args.grid_label.clone().or_else(|| {
-        rw_mpas::convert::grid_label(Some(&args.model_label), &spacing.spacing_metres)
+        // The maps' own rule over the cells the maps draw, finest first: a region's sounding and its maps
+        // name one range (hex 0.7.6 walk: `hex 6.2-3 km` here against `Core zoom 3-6.9 km` on the maps).
+        rw_mpas::convert::points_grid_label(Some(&args.model_label), &spacing.spacing_metres,
+                                            boundary_mask.as_deref())
     });
     let headline = grid_label.clone().unwrap_or_else(|| args.model_label.clone());
     for (k, p) in sampler.points.iter().enumerate() {
@@ -1259,7 +1358,7 @@ fn run() -> Result<(), String> {
             precip_in: vec![],
         })
         .collect();
-    let mut soundings_json: Vec<serde_json::Value> = Vec::new();
+    let mut soundings_json: Vec<String> = Vec::new();
     // Each frame is read once, at the cells the points' triangles touch only,
     // and the frames are read in parallel (read_history_cells names the
     // breakage: whole-file hashes and whole-mesh reads per frame).
@@ -1338,22 +1437,18 @@ fn run() -> Result<(), String> {
         }
     }
     // Render and PNG-encode soundings in parallel in memory (pure CPU, no disk
-    // side-effects), then write files and replay stdout/errors in exact original
-    // order so colliding paths never race and a failure never writes later PNGs.
-    let sounding_paths: Vec<PathBuf> = sounding_jobs.iter().map(|j| j.4.clone()).collect();
-    let sounding_groups = group_indices_by_path(&sounding_paths);
-    let grouped_sounding_outcomes: Vec<Vec<(usize, Result<(Vec<u8>, String, serde_json::Value), String>)>> =
-        sounding_groups
-            .par_iter()
-            .map(|group| {
-                group
-                    .iter()
-                    .map(|&job_id| {
+    // side-effects), one bounded chunk of jobs at a time, then write that chunk's
+    // files and replay stdout/errors in exact original order, so colliding paths
+    // never race, a failure never writes later PNGs, and at most one chunk of
+    // encoded PNGs is held (THE COST THIS REMOVES: every PNG of the
+    // run was held before the first write, so peak memory grew with points x hours).
+    let chunk = point_png_chunk();
+    let render_sounding = |job_id: usize| -> Result<(Vec<u8>, String, String), String> {
                         let (fi, k, valid, lead_h, ref file) = sounding_jobs[job_id];
                         let c = &frame_columns[fi][k];
                         let p = &sampler.points[k];
                         let idx = sounding_indices(c, p.lat);
-                        let res = draw_sounding(
+                        draw_sounding(
                             file,
                             c,
                             p,
@@ -1374,57 +1469,46 @@ fn run() -> Result<(), String> {
                                 idx.sbcin,
                                 idx.pw_mm
                             );
-                            let json = serde_json::json!({
-                                "point": p.slug(),
-                                "valid": valid.iso(),
-                                "lead_hours": json_num_value(lead_h),
-                                "png": file.display().to_string(),
-                                "sbcape_j_kg": json_num_value(idx.sbcape),
-                                "sbcin_j_kg": json_num_value(idx.sbcin),
-                                "lcl_m_agl": json_num_value(idx.lcl_m),
-                                "pw_mm": json_num_value(idx.pw_mm),
-                                "shear_0_6km_kt": json_num_value(idx.shear06_kt),
-                                "mlcape_j_kg": json_num_value(idx.mlcape),
-                                "mlcin_j_kg": json_num_value(idx.mlcin),
-                                "mucape_j_kg": json_num_value(idx.mucape),
-                                "shear_0_1km_kt": json_num_value(idx.shear01_kt),
-                                "srh_0_1km_m2_s2": json_num_value(idx.srh01),
-                                "srh_0_3km_m2_s2": json_num_value(idx.srh03),
-                                "bunkers_right_u_v_m_s": [json_num_value(idx.storm_rm.0), json_num_value(idx.storm_rm.1)],
-                                "bunkers_left_u_v_m_s": [json_num_value(idx.storm_lm.0), json_num_value(idx.storm_lm.1)],
-                                "helicity_relative_to": if idx.storm_is_right { "bunkers right mover" } else { "bunkers left mover" },
-                                "levels": c.pressure_pa.len(),
-                            });
+                            let json = sounding_record(
+                                &p.slug(),
+                                &valid.iso(),
+                                lead_h,
+                                &file.display().to_string(),
+                                &idx,
+                                c.pressure_pa.len(),
+                            );
                             (png_bytes, line, json)
-                        });
-                        (job_id, res)
-                    })
-                    .collect()
-            })
-            .collect();
-    let mut sounding_outcomes: Vec<Option<Result<(Vec<u8>, String, serde_json::Value), String>>> =
-        (0..sounding_jobs.len()).map(|_| None).collect();
-    for group in grouped_sounding_outcomes {
-        for (job_id, res) in group {
-            sounding_outcomes[job_id] = Some(res);
-        }
+                        })
+    };
+    // Write files and replay POINTS MISSING, SOUNDING lines, and errors in exact original order: the events are the
+    // items, a POINTS MISSING line renders to itself.
+    enum Rendered {
+        Line(String),
+        Sounding(Vec<u8>, String, String, usize),
     }
-    // Write files and replay POINTS MISSING, SOUNDING lines, and errors in exact original order.
-    for ev in sounding_events {
-        match ev {
-            SoundingEvent::MissingWind(line) => println!("{line}"),
+    render_in_order_chunks(
+        sounding_events.len(),
+        chunk,
+        |e| match &sounding_events[e] {
+            SoundingEvent::MissingWind(line) => Ok(Rendered::Line(line.clone())),
             SoundingEvent::SoundingJob(job_id) => {
-                let (png_bytes, line, json) = sounding_outcomes[job_id]
-                    .take()
-                    .expect("sounding job outcome populated")?;
-                write_png_file(&sounding_jobs[job_id].4, &png_bytes)?;
-                println!("{line}");
-                soundings_json.push(json);
+                render_sounding(*job_id).map(|(png, line, json)| Rendered::Sounding(png, line, json, *job_id))
             }
-        }
-    }
+        },
+        |_, item| {
+            match item {
+                Rendered::Line(line) => println!("{line}"),
+                Rendered::Sounding(png_bytes, line, json, job_id) => {
+                    write_png_file(&sounding_jobs[job_id].4, &png_bytes)?;
+                    println!("{line}");
+                    soundings_json.push(json);
+                }
+            }
+            Ok(())
+        },
+    )?;
 
-    let mut meteograms_json: Vec<serde_json::Value> = Vec::new();
+    let mut meteograms_json: Vec<String> = Vec::new();
     if !args.soundings_only {
         let meteo_paths: Vec<PathBuf> = sampler
             .points
@@ -1440,17 +1524,10 @@ fn run() -> Result<(), String> {
                 ))
             })
             .collect();
-        let meteo_groups = group_indices_by_path(&meteo_paths);
-        let grouped_meteo_outcomes: Vec<Vec<(usize, Result<(Vec<u8>, String, serde_json::Value), String>)>> =
-            meteo_groups
-                .par_iter()
-                .map(|group| {
-                    group
-                        .iter()
-                        .map(|&k| {
+        let render_meteogram = |k: usize| -> Result<(Vec<u8>, String, String), String> {
                             let p = &sampler.points[k];
                             let file = &meteo_paths[k];
-                            let res = draw_meteogram(
+                            draw_meteogram(
                                 file,
                                 &series[k],
                                 p,
@@ -1466,64 +1543,43 @@ fn run() -> Result<(), String> {
                                     series[k].leads_h.len()
                                 );
                                 let s = &series[k];
-                                let list = |v: &[f64]| {
-                                    v.iter().map(|x| json_num_value(*x)).collect::<Vec<_>>()
-                                };
-                                let json = serde_json::json!({
-                                    "point": p.slug(),
-                                    "name": p.name,
-                                    "lat": p.lat,
-                                    "lon": p.lon,
-                                    "nearest_km": json_num_value(sampler.nearest_km[k]),
-                                    "local_dx_km": json_num_value(sampler.local_spacing_m[k] / 1000.0),
-                                    "png": file.display().to_string(),
-                                    "lead_hours": list(&s.leads_h),
-                                    "t2_f": list(&s.t2_f),
-                                    "td2_f": list(&s.td2_f),
-                                    "wind10_kt": list(&s.wind_kt),
-                                    "mslp_hpa": list(&s.mslp_hpa),
-                                    "precip_total_in": list(&s.precip_in),
-                                });
+                                let list = |v: &[f64]| v.iter().map(|x| json_num(*x)).collect::<Vec<_>>().join(", ");
+                                let json = format!(
+                                    "{{\"point\": {}, \"name\": {}, \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": {}, \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}]}}",
+                                    json_str(&p.slug()),
+                                    json_str(&p.name),
+                                    p.lat,
+                                    p.lon,
+                                    json_num(sampler.nearest_km[k]),
+                                    json_num(sampler.local_spacing_m[k] / 1000.0),
+                                    json_str(&file.display().to_string()),
+                                    list(&s.leads_h),
+                                    list(&s.t2_f),
+                                    list(&s.td2_f),
+                                    list(&s.wind_kt),
+                                    list(&s.mslp_hpa),
+                                    list(&s.precip_in)
+                                );
                                 (png_bytes, line, json)
-                            });
-                            (k, res)
-                        })
-                        .collect()
-                })
-                .collect();
-        let mut meteo_outcomes: Vec<Option<Result<(Vec<u8>, String, serde_json::Value), String>>> =
-            (0..sampler.points.len()).map(|_| None).collect();
-        for group in grouped_meteo_outcomes {
-            for (k, res) in group {
-                meteo_outcomes[k] = Some(res);
-            }
-        }
-        for (k, outcome) in meteo_outcomes.into_iter().enumerate() {
-            let (png_bytes, line, json) = outcome.expect("meteogram outcome populated")?;
+                            })
+        };
+        // One bounded chunk at a time, written in point order, stopping at the first error (as the soundings).
+        render_in_order_chunks(sampler.points.len(), chunk, render_meteogram, |k, (png_bytes, line, json)| {
             write_png_file(&meteo_paths[k], &png_bytes)?;
             println!("{line}");
             meteograms_json.push(json);
-        }
+            Ok(())
+        })?;
     }
     if let Some(path) = &args.json {
-        let receipt = serde_json::json!({
-            "schema": "gpuwm-hex.points/v1",
-            "engine": "rw_hex_points (rust)",
-            "interpolation": "linear barycentric on the mesh Delaunay triangles (cellsOnVertex)",
-            "mslp": "NCEP Shuell reduction (as the GFS post computes PRMSL) from the lowest model level: a 6.5 K/km column below the terrain, its sea-level temperature adjusted only above 290.66 K",
-            "headline": headline,
-            "brand": brand,
-            "init": init.iso(),
-            "linear": {
-                "contained": sampler.linear.contained,
-                "widened": sampler.linear.widened,
-                "clamped": sampler.linear.clamped,
-            },
-            "soundings": soundings_json,
-            "meteograms": meteograms_json,
-        });
-        let mut body = serde_json::to_string_pretty(&receipt).map_err(|e| e.to_string())?;
-        body.push('\n');
+        let body = receipt_body(
+            &headline,
+            brand.as_deref(),
+            &init.iso(),
+            (sampler.linear.contained, sampler.linear.widened, sampler.linear.clamped),
+            &soundings_json,
+            &meteograms_json,
+        );
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
@@ -1690,33 +1746,61 @@ mod tests {
     }
 
     #[test]
-    fn colliding_output_paths_stay_in_one_ordered_group() {
-        let paths = vec![
-            PathBuf::from("/out/abc/s1.png"),
-            PathBuf::from("/out/def/s1.png"),
-            PathBuf::from("/out/abc/s1.png"),
-            PathBuf::from("/out/ghi/s1.png"),
-            PathBuf::from("/out/abc/s1.png"),
-        ];
-        let groups = group_indices_by_path(&paths);
-        assert_eq!(groups, vec![vec![0, 2, 4], vec![1], vec![3]]);
+    fn chunked_rendering_writes_in_order_holds_two_chunks_and_stops_at_the_first_error() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let live = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let mut written = Vec::new();
+        let res = render_in_order_chunks(
+            23,
+            4,
+            |k| {
+                let now = live.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                if k == 13 { Err(format!("render {k} failed")) } else { Ok(k * 10) }
+            },
+            |k, v| {
+                live.fetch_sub(1, Ordering::SeqCst);
+                assert_eq!(v, k * 10);
+                written.push(k);
+                Ok(())
+            },
+        );
+        assert_eq!(res, Err("render 13 failed".to_string()));
+        assert_eq!(written, (0..13).collect::<Vec<_>>(), "everything before the failure, in order, and nothing after");
+        assert!(peak.load(Ordering::SeqCst) <= 8, "at most two chunks rendered and unwritten");
+        let mut all = Vec::new();
+        render_in_order_chunks(10, 3, |k| Ok(k), |k, v: usize| { assert_eq!(k, v); all.push(k); Ok(()) }).unwrap();
+        assert_eq!(all, (0..10).collect::<Vec<_>>());
+        let mut stop = Vec::new();
+        let r = render_in_order_chunks(10, 3, |k| Ok(k), |k, _| { if k == 4 { return Err("disk full".into()); } stop.push(k); Ok(()) });
+        assert_eq!(r, Err("disk full".to_string()));
+        assert_eq!(stop, vec![0, 1, 2, 3]);
     }
 
     #[test]
-    fn json_receipt_escapes_windows_paths_and_quotes() {
-        let val = serde_json::json!({
-            "name": "St. \"Louis\" Station",
-            "headline": "WOOF \"Hex\" \\ test",
-            "png": "C:\\work\\out\\abc\\sounding.png",
-            "val": json_num_value(12.34567),
-            "nan": json_num_value(f64::NAN),
-        });
-        let text = serde_json::to_string(&val).unwrap();
-        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(parsed["name"], "St. \"Louis\" Station");
+    fn json_receipt_escapes_windows_paths_and_quotes_in_the_308_layout() {
+        // Plain text is 3.0.8's bytes: quoted as is, numbers to four decimals, null when not finite.
+        assert_eq!(json_str("p001"), "\"p001\"");
+        assert_eq!(json_str("WOOF Hex \u{b7} Init 31 Mar 2023 12Z"), "\"WOOF Hex \u{b7} Init 31 Mar 2023 12Z\"");
+        assert_eq!(json_num(0.0), "0.0000");
+        assert_eq!(json_num(12.34567), "12.3457");
+        assert_eq!(json_num(f64::NAN), "null");
+        let body = receipt_body(
+            "WOOF \"Hex\" \\ test",
+            Some("St. \"Louis\""),
+            "2023-03-31T12:00:00",
+            (3, 1, 0),
+            &[format!("{{\"png\": {}, \"val\": {}}}", json_str("C:\\work\\out\\abc\\sounding.png"), json_num(f64::NAN))],
+            &[],
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&body).expect("the receipt is JSON");
         assert_eq!(parsed["headline"], "WOOF \"Hex\" \\ test");
-        assert_eq!(parsed["png"], "C:\\work\\out\\abc\\sounding.png");
-        assert_eq!(parsed["val"].as_f64(), Some(12.3457));
-        assert!(parsed["nan"].is_null());
+        assert_eq!(parsed["brand"], "St. \"Louis\"");
+        assert_eq!(parsed["soundings"][0]["png"], "C:\\work\\out\\abc\\sounding.png");
+        assert!(parsed["soundings"][0]["val"].is_null());
+        assert_eq!(parsed["linear"]["contained"], 3);
+        assert!(body.starts_with("{\n  \"schema\": \"gpuwm-hex.points/v1\",\n  \"engine\""));
+        assert!(body.ends_with("  ],\n  \"meteograms\": [\n    \n  ]\n}\n"));
     }
 }

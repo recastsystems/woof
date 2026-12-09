@@ -226,6 +226,12 @@ class FieldProducts:
     paintball: bool = False
     spaghetti: bool = False
     postage_stamp: bool = False
+    # Experimental neighbourhood products, off unless named (see NEIGHBOURHOOD_CONTRACT).
+    # nmep_km: NMEP radii; lpmm_km: the localized PMM's calculation radius; both in km
+    # on a lattice of grid_spacing_m, which must be given with either.
+    nmep_km: tuple[float, ...] = ()
+    lpmm_km: float | None = None
+    grid_spacing_m: float | None = None
 
     def __post_init__(self):
         if not isinstance(self.field, str) or not _IDENTIFIER.fullmatch(self.field):
@@ -242,12 +248,64 @@ class FieldProducts:
         if (self.paintball or self.spaghetti) and not thresholds:
             raise ValueError(f"{self.field} contour products need thresholds")
         object.__setattr__(self, "thresholds", thresholds)
+        radii = tuple(_positive_km(value, f"{self.field} NMEP radius") for value in self.nmep_km)
+        if len(set(radii)) != len(radii):
+            raise ValueError(f"{self.field} has duplicate NMEP radii")
+        if radii and not thresholds:
+            raise ValueError(f"{self.field} NMEP needs thresholds")
+        object.__setattr__(self, "nmep_km", radii)
+        if self.lpmm_km is not None:
+            object.__setattr__(self, "lpmm_km", _positive_km(self.lpmm_km, f"{self.field} LPMM radius"))
+        named = bool(radii) or self.lpmm_km is not None
+        if self.grid_spacing_m is not None:
+            if not named:
+                raise ValueError(f"{self.field} grid_spacing_m names no neighbourhood product")
+            spacing = self.grid_spacing_m
+            if (isinstance(spacing, bool) or not isinstance(spacing, (int, float, np.floating, np.integer))
+                    or not isfinite(float(spacing)) or float(spacing) <= 0):
+                raise ValueError(f"{self.field} grid spacing must be a positive finite number of metres")
+            object.__setattr__(self, "grid_spacing_m", float(spacing))
+        elif named:
+            raise ValueError(f"{self.field} NMEP/LPMM radii are in km and need the lattice grid spacing (grid_spacing_m)")
 
     def describe(self):
-        return {"field": self.field, "units": self.units,
-                "thresholds": list(self.thresholds), "comparison": self.comparison,
-                "paintball": self.paintball, "spaghetti": self.spaghetti,
-                "postage_stamp": self.postage_stamp}
+        row = {"field": self.field, "units": self.units,
+               "thresholds": list(self.thresholds), "comparison": self.comparison,
+               "paintball": self.paintball, "spaghetti": self.spaghetti,
+               "postage": self.postage_stamp}
+        # Plain requests keep their exact manifest identity.
+        if self.nmep_km:
+            row["nmep_km"] = list(self.nmep_km)
+        if self.lpmm_km is not None:
+            row["lpmm_km"] = self.lpmm_km
+        if self.grid_spacing_m is not None:
+            row["grid_spacing_m"] = self.grid_spacing_m
+        return row
+
+    @classmethod
+    def from_description(cls, row):
+        """Reconstruct a request from describe(), accepting both 'postage' and legacy 'postage_stamp'."""
+        if not isinstance(row, dict):
+            raise ValueError("product description must be a mapping")
+        data = dict(row)
+        if "postage" in data and "postage_stamp" in data and bool(data["postage"]) != bool(data["postage_stamp"]):
+            raise ValueError("product description has conflicting postage and postage_stamp flags")
+        if "postage" in data:
+            data["postage_stamp"] = bool(data.pop("postage"))
+        if "thresholds" in data:
+            data["thresholds"] = tuple(data["thresholds"])
+        if "nmep_km" in data:
+            data["nmep_km"] = tuple(data["nmep_km"])
+        return cls(**data)
+
+
+def _positive_km(value, name):
+    if isinstance(value, bool) or not isinstance(value, (int, float, np.floating, np.integer)):
+        raise ValueError(f"{name} must be a positive finite number of km")
+    value = float(value)
+    if not isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive finite number of km")
+    return value
 
 
 def product_memory_plan(requests, field_shapes, *, members, reserved_bytes=0, include_pmm=False, member_weights=None):
@@ -291,6 +349,15 @@ def product_memory_plan(requests, field_shapes, *, members, reserved_bytes=0, in
             rows.append(BatchArraySpec(f"{request.field}:spaghetti", (thresholds, members, shape[0] - 1, shape[1] - 1), "shared", "uint8"))
         if request.postage_stamp:
             rows.append(BatchArraySpec(f"{request.field}:members", (members,) + shape, "shared"))
+        if request.nmep_km or request.lpmm_km is not None:
+            if len(shape) != 2:
+                raise ValueError(f"{request.field} NMEP/LPMM need a two-dimensional grid")
+            if request.nmep_km:
+                rows.append(BatchArraySpec(f"{request.field}:nmep", (len(request.nmep_km), thresholds) + shape, "shared"))
+            if request.lpmm_km is not None:
+                rows.append(BatchArraySpec(f"{request.field}:lpmm", shape, "shared"))
+                # Complete-roster float64 member means that rank the LPMM disc.
+                rows.append(BatchArraySpec(f"{request.field}:lpmm_order", shape, "shared", "float64"))
     return BatchMemoryPlan(tuple(rows), reserved_bytes=reserved_bytes)
 
 
@@ -437,6 +504,317 @@ def probability_matched_mean(values, mean, xp, member_weights=None):
     return out.reshape(mean.shape)
 
 
+# ---------------------------------------------------------------------------
+# Neighbourhood products: NMEP and localized PMM (experimental, opt-in per request)
+# ---------------------------------------------------------------------------
+#
+# NMEP, the neighbourhood maximum ensemble probability (Schwartz and Sobash 2017,
+# Mon. Wea. Rev. 145, 3397-3418, after Roberts and Lean 2008): each member is
+# reduced to "the event happens somewhere in the disc of radius r around this
+# point", then the member fraction is taken. Taking the fraction first and the
+# neighbourhood maximum after would report one member's hit at full confidence.
+# The disc is every grid offset with dy*dy + dx*dx <= r*r (r in grid lengths),
+# clipped to the grid: no edge value is replicated outward. Unsmoothed.
+#
+# LPMM, the localized probability-matched mean (Clark 2017, Wea. Forecasting 32,
+# 1569-1583; the point-wise form of Snook et al. 2019, Wea. Forecasting 34): at
+# each point, Ebert's (2001) PMM restricted to the disc of the calculation radius
+# around that point, read at that point. In the disc's n complete-roster points the
+# point's ensemble-mean rank i (ties by flat index, Ebert's exact rule) picks the
+# (i*M)-th largest of the n*M pooled member values. Every output is therefore a
+# member value from its own neighbourhood, and local intensity is kept where a
+# domain-wide PMM would hand one region's extremes to another.
+#
+# Both follow the aggregate rule above: a point where any member is not finite
+# is NaN; a non-finite neighbour is skipped (it never turns a hit into a miss).
+NEIGHBOURHOOD_CONTRACT = "gpuwm-ensemble-neighbourhood-products.v1"
+# Thresholds one NMEP launch counts at once (the kernel accumulator); more are launched in blocks.
+_NMEP_THRESHOLD_BLOCK = 16
+
+# The product table: which fields carry which neighbourhood rows when a caller
+# asks for them (with_neighbourhood_products). Radii are km on the product lattice.
+DEFAULT_NEIGHBOURHOODS = {
+    "refl": {"nmep_km": (40.0,), "lpmm_km": 60.0},
+    "qpf_1h": {"nmep_km": (40.0,), "lpmm_km": 60.0},
+    "qpf_3h": {"nmep_km": (40.0,), "lpmm_km": 60.0},
+    "qpf_6h": {"nmep_km": (40.0,), "lpmm_km": 60.0},
+    "rain_total": {"nmep_km": (40.0,), "lpmm_km": 60.0},
+    "uh": {"nmep_km": (40.0,), "lpmm_km": 60.0},
+    "uh01": {"nmep_km": (40.0,)},
+    "uh02": {"nmep_km": (40.0,)},
+    "uh03": {"nmep_km": (40.0,)},
+}
+
+
+def with_neighbourhood_products(requests, *, grid_spacing_m, table=None):
+    """Attach the table's NMEP radii and LPMM radius to the fields it names.
+
+    Requests for other fields are returned as the same objects, so their
+    manifest identity and allocations do not change.
+    """
+    if (isinstance(grid_spacing_m, bool) or not isinstance(grid_spacing_m, (int, float, np.floating, np.integer))
+            or not isfinite(float(grid_spacing_m)) or float(grid_spacing_m) <= 0):
+        raise ValueError("neighbourhood products need the lattice grid spacing in metres (positive, finite)")
+    from dataclasses import replace
+    table = DEFAULT_NEIGHBOURHOODS if table is None else table
+    attached = []
+    for request in requests:
+        row = table.get(request.field)
+        nmep = tuple(row.get("nmep_km", ())) if row and request.thresholds else ()
+        lpmm = row.get("lpmm_km") if row else None
+        if not nmep and lpmm is None:
+            attached.append(request)
+            continue
+        attached.append(replace(request, nmep_km=nmep, lpmm_km=lpmm, grid_spacing_m=float(grid_spacing_m)))
+    return tuple(attached)
+
+
+def without_neighbourhood(request):
+    """The same request with no neighbourhood rows (the tile and CPU-reduction form)."""
+    if not request.nmep_km and request.lpmm_km is None:
+        return request
+    from dataclasses import replace
+    return replace(request, nmep_km=(), lpmm_km=None, grid_spacing_m=None)
+
+
+def neighbourhood_cells(request):
+    """(NMEP radii, LPMM radius) in grid lengths of the request's lattice."""
+    spacing = request.grid_spacing_m
+    nmep = tuple(km * 1000.0 / spacing for km in request.nmep_km)
+    lpmm = None if request.lpmm_km is None else request.lpmm_km * 1000.0 / spacing
+    return nmep, lpmm
+
+
+def neighbourhood_receipt(request):
+    nmep, lpmm = neighbourhood_cells(request)
+    return {"contract": NEIGHBOURHOOD_CONTRACT, "grid_spacing_m": request.grid_spacing_m,
+            "nmep_km": list(request.nmep_km), "nmep_radius_cells": list(nmep),
+            "lpmm_km": request.lpmm_km, "lpmm_radius_cells": lpmm,
+            "neighbourhood": "disc dy*dy+dx*dx <= r*r, clipped to the grid",
+            "nmep": "member event anywhere in the disc, then the member fraction",
+            "lpmm_ties": "equal ensemble means rank by flat index (Ebert)",
+            "smoothing": "none"}
+
+
+_NEIGHBOURHOOD_SOURCE = r'''
+extern "C" __device__ __forceinline__ bool nb_selected(float x, float threshold, int relation) {
+    return relation == 0 ? x >= threshold : relation == 1 ? x > threshold :
+           relation == 2 ? x <= threshold : x < threshold;
+}
+extern "C" __global__ void ensemble_nmep(
+    const float *values, const float *thresholds, const double *radius_sq, const int *reach,
+    float *nmep, int ny, int nx, int members, int threshold_count, int radius_count,
+    int relation, const double *weights, int weighted) {
+    long long cells = (long long)ny * nx;
+    long long cell = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (cell >= cells) return;
+    int y = (int)(cell / nx), x = (int)(cell % nx);
+    bool complete = true;
+    double mass = 0.0;
+    for (int m = 0; m < members; ++m) {
+        if (!isfinite(values[(long long)m * cells + cell])) complete = false;
+        mass = __dadd_rn(mass, weighted ? weights[m] : 1.0);
+    }
+    float missing = __int_as_float(0x7fc00000);
+    // ge/gt are reached by the disc maximum, le/lt by the disc minimum.
+    bool upper = relation <= 1;
+    for (int r = 0; r < radius_count; ++r) {
+        float *plane = nmep + (long long)r * threshold_count * cells;
+        if (!complete) {
+            for (int t = 0; t < threshold_count; ++t) plane[(long long)t * cells + cell] = missing;
+            continue;
+        }
+        double hits[16];
+        for (int t = 0; t < threshold_count; ++t) hits[t] = 0.0;
+        int lim = reach[r];
+        double rsq = radius_sq[r];
+        for (int m = 0; m < members; ++m) {
+            const float *member = values + (long long)m * cells;
+            float extreme = 0.0f;
+            bool found = false;
+            for (int dy = -lim; dy <= lim; ++dy) {
+                int yy = y + dy;
+                if (yy < 0 || yy >= ny) continue;
+                for (int dx = -lim; dx <= lim; ++dx) {
+                    if ((double)(dy * dy + dx * dx) > rsq) continue;
+                    int xx = x + dx;
+                    if (xx < 0 || xx >= nx) continue;
+                    float v = member[(long long)yy * nx + xx];
+                    if (!isfinite(v)) continue;
+                    if (!found) { extreme = v; found = true; }
+                    else extreme = upper ? fmaxf(extreme, v) : fminf(extreme, v);
+                }
+            }
+            if (!found) continue;
+            double w = weighted ? weights[m] : 1.0;
+            for (int t = 0; t < threshold_count; ++t)
+                if (nb_selected(extreme, thresholds[t], relation)) hits[t] = __dadd_rn(hits[t], w);
+        }
+        for (int t = 0; t < threshold_count; ++t)
+            plane[(long long)t * cells + cell] = __double2float_rn(
+                __ddiv_rn(hits[t], weighted ? mass : (double)members));
+    }
+}
+extern "C" __global__ void ensemble_lpmm_order(
+    const float *values, double *order, long long cells, int members) {
+    long long cell = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (cell >= cells) return;
+    double total = 0.0;
+    for (int m = 0; m < members; ++m) {
+        float v = values[(long long)m * cells + cell];
+        if (!isfinite(v)) { order[cell] = __longlong_as_double(0x7ff8000000000000LL); return; }
+        total = __dadd_rn(total, (double)v);
+    }
+    order[cell] = __ddiv_rn(total, (double)members);
+}
+__device__ __forceinline__ unsigned int nb_key(float v) {
+    unsigned int u = __float_as_uint(v);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+__device__ __forceinline__ float nb_value(unsigned int key) {
+    return __uint_as_float((key & 0x80000000u) ? (key & 0x7fffffffu) : ~key);
+}
+__device__ unsigned long long nb_block_sum(unsigned long long value, unsigned long long *scratch) {
+    scratch[threadIdx.x] = value;
+    __syncthreads();
+    for (int stride = blockDim.x / 2; stride > 0; stride >>= 1) {
+        if (threadIdx.x < stride) scratch[threadIdx.x] += scratch[threadIdx.x + stride];
+        __syncthreads();
+    }
+    unsigned long long total = scratch[0];
+    __syncthreads();
+    return total;
+}
+extern "C" __global__ void ensemble_lpmm(
+    const float *values, const double *order, float *lpmm,
+    int ny, int nx, int members, int reach, double radius_sq) {
+    __shared__ unsigned long long scratch[256];
+    long long cells = (long long)ny * nx;
+    long long cell = blockIdx.x;
+    if (cell >= cells) return;
+    double centre = order[cell];
+    if (isnan(centre)) {
+        if (threadIdx.x == 0) lpmm[cell] = __int_as_float(0x7fc00000);
+        return;
+    }
+    int y = (int)(cell / nx), x = (int)(cell % nx);
+    // The disc's bounding box, clipped to the grid.
+    int y0 = max(0, y - reach), y1 = min(ny - 1, y + reach);
+    int x0 = max(0, x - reach), x1 = min(nx - 1, x + reach);
+    int width = x1 - x0 + 1;
+    long long area = (long long)(y1 - y0 + 1) * width;
+    unsigned long long above = 0;
+    for (long long k = threadIdx.x; k < area; k += blockDim.x) {
+        int yy = y0 + (int)(k / width), xx = x0 + (int)(k % width);
+        int dy = yy - y, dx = xx - x;
+        if ((double)(dy * dy + dx * dx) > radius_sq) continue;
+        long long p = (long long)yy * nx + xx;
+        double mean = order[p];
+        if (isnan(mean)) continue;
+        if (mean > centre || (mean == centre && p < cell)) ++above;
+    }
+    // The point's rank i picks pooled value i*M (0-based, descending); the
+    // k-th largest key is the largest t with count(key >= t) >= k + 1.
+    unsigned long long target = nb_block_sum(above, scratch) * (unsigned long long)members + 1ULL;
+    unsigned int t = 0u;
+    for (int bit = 31; bit >= 0; --bit) {
+        unsigned int candidate = t | (1u << bit);
+        unsigned long long count = 0;
+        for (long long k = threadIdx.x; k < area; k += blockDim.x) {
+            int yy = y0 + (int)(k / width), xx = x0 + (int)(k % width);
+            int dy = yy - y, dx = xx - x;
+            if ((double)(dy * dy + dx * dx) > radius_sq) continue;
+            long long p = (long long)yy * nx + xx;
+            if (isnan(order[p])) continue;
+            for (int m = 0; m < members; ++m)
+                count += nb_key(values[(long long)m * cells + p]) >= candidate;
+        }
+        if (nb_block_sum(count, scratch) >= target) t = candidate;
+    }
+    if (threadIdx.x == 0) lpmm[cell] = nb_value(t);
+}
+'''
+
+_NEIGHBOURHOOD_MODULES = {}
+
+
+def _neighbourhood_kernels(xp):
+    device = int(xp.cuda.runtime.getDevice())
+    kernels = _NEIGHBOURHOOD_MODULES.get(device)
+    if kernels is None:
+        module = xp.RawModule(code=_NEIGHBOURHOOD_SOURCE, options=("--std=c++17",))
+        record_module("woof.ensemble.batch_products:neighbourhood", source=_NEIGHBOURHOOD_SOURCE,
+                      options=("--std=c++17",), module=module)
+        kernels = tuple(module.get_function(name) for name in ("ensemble_nmep", "ensemble_lpmm_order", "ensemble_lpmm"))
+        _NEIGHBOURHOOD_MODULES[device] = kernels
+    return kernels
+
+
+def reduce_neighbourhood(values, request, xp, *, member_weights=None, outputs=None):
+    """NMEP and LPMM of one resident (member, y, x) float32 field, on its GPU.
+
+    Returns {"<field>:nmep": (radii, thresholds, y, x), "<field>:lpmm": (y, x)}
+    for what the request names, writing into ``outputs`` when it holds them.
+    """
+    field = request.field
+    if not request.nmep_km and request.lpmm_km is None:
+        raise ValueError(f"{field} names no neighbourhood product")
+    if xp is np or not hasattr(xp, "RawModule") or not isinstance(values, xp.ndarray):
+        raise RuntimeError(f"{field} NMEP/LPMM run on the GPU; this call has no CUDA arrays")
+    if (values.dtype != np.dtype("float32") or not values.flags.c_contiguous or values.ndim != 3
+            or int(values.device.id) != int(xp.cuda.runtime.getDevice())):
+        raise ValueError(f"{field} NMEP/LPMM need resident contiguous float32 (member, y, x) on the current device")
+    members, ny, nx = (int(n) for n in values.shape)
+    from woof.ensemble.member_weights import validate_weights, unequal_weights
+    weights = validate_weights(member_weights, members)
+    weighted = unequal_weights(weights)
+    nmep_cells, lpmm_cells = neighbourhood_cells(request)
+    nmep_kernel, order_kernel, lpmm_kernel = _neighbourhood_kernels(xp)
+    outputs = {} if outputs is None else outputs
+    result = {}
+    cells = ny * nx
+    if request.nmep_km:
+        shape = (len(nmep_cells), len(request.thresholds), ny, nx)
+        plane = outputs.get(f"{field}:nmep")
+        if plane is None:
+            plane = xp.empty(shape, dtype=xp.float32)
+        elif tuple(plane.shape) != shape or plane.dtype != np.dtype("float32"):
+            raise ValueError(f"{field}:nmep output does not match the request's radii and thresholds")
+        radius_sq = xp.asarray([r * r for r in nmep_cells], dtype=xp.float64)
+        reach = xp.asarray([int(np.floor(r)) for r in nmep_cells], dtype=xp.int32)
+        mass = (xp.asarray(np.asarray(weights, np.float64) / max(weights), dtype=xp.float64)
+                if weighted else radius_sq)
+        relation = ("ge", "gt", "le", "lt").index(request.comparison)
+        count = len(request.thresholds)
+        for start in range(0, count, _NMEP_THRESHOLD_BLOCK):
+            block = request.thresholds[start:start + _NMEP_THRESHOLD_BLOCK]
+            target = plane if len(block) == count else xp.empty((len(nmep_cells), len(block), ny, nx), dtype=xp.float32)
+            nmep_kernel(((cells + 255) // 256,), (256,),
+                        (values, xp.asarray(block, dtype=xp.float32), radius_sq, reach, target, np.int32(ny),
+                         np.int32(nx), np.int32(members), np.int32(len(block)), np.int32(len(nmep_cells)),
+                         np.int32(relation), mass, np.int32(weighted)))
+            if target is not plane:
+                plane[:, start:start + len(block)] = target
+        result[f"{field}:nmep"] = plane
+    if request.lpmm_km is not None:
+        if weighted:
+            raise ValueError(f"{field} LPMM with unequal member weights is not built; "
+                             "drop lpmm_km or use equal weights")
+        plane = outputs.get(f"{field}:lpmm")
+        if plane is None:
+            plane = xp.empty((ny, nx), dtype=xp.float32)
+        elif tuple(plane.shape) != (ny, nx) or plane.dtype != np.dtype("float32"):
+            raise ValueError(f"{field}:lpmm output does not match the grid")
+        order = outputs.get(f"{field}:lpmm_order")
+        if order is None:
+            order = xp.empty((ny, nx), dtype=xp.float64)
+        order_kernel(((cells + 255) // 256,), (256,), (values, order, np.int64(cells), np.int32(members)))
+        lpmm_kernel((cells,), (256,), (values, order, plane, np.int32(ny), np.int32(nx), np.int32(members),
+                                       np.int32(int(np.floor(lpmm_cells))), np.float64(lpmm_cells * lpmm_cells)))
+        result[f"{field}:lpmm"] = plane
+    return result
+
+
 def apply_member_weights(products, member_weights):
     """Weight the existing aggregate buffers on their resident GPU.
 
@@ -469,6 +847,10 @@ def apply_member_weights(products, member_weights):
             products.outputs[prefix + "pmm"][:] = probability_matched_mean(
                 values, products.outputs[prefix + "mean"], xp,
                 None if np.all(weights == weights[0]) else weights)
+        if prefix + "nmep" in products.outputs and not np.all(weights == weights[0]) and xp is not np and hasattr(xp, "RawModule"):
+            from dataclasses import replace
+            reduce_neighbourhood(values, replace(request, lpmm_km=None), xp,
+                                 member_weights=weights.tolist(), outputs=products.outputs)
     return products
 
 
@@ -531,12 +913,18 @@ class PreparedProductFrame:
             if f"{request.field}:pmm" in self.outputs:
                 self.outputs[f"{request.field}:pmm"][:] = probability_matched_mean(
                     self.fields[request.field], self.outputs[f"{request.field}:mean"], self._xp, self.member_weights)
+            if request.nmep_km or request.lpmm_km is not None:
+                reduce_neighbourhood(self.fields[request.field], request, self._xp,
+                                     member_weights=self.member_weights, outputs=self.outputs)
         self.calls += 1
         return self.outputs
 
     def receipt(self):
         from woof.ensemble.member_weights import weight_receipt
+        neighbourhood = {r.field: neighbourhood_receipt(r) for r in self.requests
+                         if r.nmep_km or r.lpmm_km is not None}
         return {**weight_receipt(range(self.members), self.member_weights),
+                **({"neighbourhood": neighbourhood} if neighbourhood else {}),
                 "contract": PRODUCT_CONTRACT, "members": self.members,
                 "device": self.device, "spread_ddof": 1,
                 "nonfinite_policy": "mask aggregate; retain finite_count",
@@ -790,6 +1178,21 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                     variable.bit_order = "word * 64 + least-significant-bit index is member index"
                     array = products.outputs[f"{field}:paintball"]
                     variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
+                if f"{field}:nmep" in products.outputs:
+                    radius_dim = f"{field}_nmep_radius"
+                    writer.createDimension(radius_dim, len(request.nmep_km))
+                    variable = writer.createVariable(f"{field}_nmep_radius_km", "float32", (radius_dim,))
+                    variable.units = "km"
+                    variable[:] = np.asarray(request.nmep_km, np.float32)
+                    variable = writer.createVariable(f"{field}_nmep", "float32",
+                                                     (radius_dim, threshold_dim, "south_north", "west_east"))
+                    variable.units = "1"
+                    variable.comparison = request.comparison
+                    variable.ensemble_product = "nmep"
+                    variable.neighbourhood_contract = NEIGHBOURHOOD_CONTRACT
+                    variable.grid_spacing_m = request.grid_spacing_m
+                    array = products.outputs[f"{field}:nmep"]
+                    variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
                 if request.spaghetti:
                     member_dim, row_dim, col_dim = f"{field}_member", f"{field}_cell_y", f"{field}_cell_x"
                     for dim, size in ((member_dim, products.members), (row_dim, shape[0] - 1), (col_dim, shape[1] - 1)):
@@ -798,6 +1201,15 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                     variable.corner_order = "bits 0,1,2,3: top-left,top-right,bottom-right,bottom-left; 255 missing"
                     array = products.outputs[f"{field}:spaghetti"]
                     variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
+            if f"{field}:lpmm" in products.outputs:
+                variable = writer.createVariable(f"{field}_lpmm", "float32", ("south_north", "west_east"))
+                variable.units = request.units
+                variable.ensemble_product = "lpmm"
+                variable.lpmm_radius_km = request.lpmm_km
+                variable.neighbourhood_contract = NEIGHBOURHOOD_CONTRACT
+                variable.grid_spacing_m = request.grid_spacing_m
+                array = products.outputs[f"{field}:lpmm"]
+                variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
             if request.postage_stamp:
                 member_dim = f"{field}_member"
                 if member_dim not in writer.dimensions:
@@ -805,6 +1217,100 @@ def write_product_frame(path, products, *, valid_time, latitude, longitude,
                 variable = writer.createVariable(f"{field}_members", "float32", (member_dim, "south_north", "west_east"))
                 variable.units = request.units
                 variable.ensemble_product = "postage_stamp_source"
+                labels, families = _member_stamp_metadata(products)
+                if labels is not None:
+                    variable.member_labels = json.dumps(labels)
+                if families is not None:
+                    variable.member_families = json.dumps(families)
                 array = products.outputs[f"{field}:members"]
                 variable[:] = xp.asnumpy(array) if hasattr(xp, "asnumpy") else np.asarray(array)
     return path
+
+
+def _member_stamp_metadata(products):
+    """Extract optional per-member postage-stamp labels and parent families."""
+    count = int(products.members)
+    explicit_labels = getattr(products, "member_labels", None)
+    explicit_families = getattr(products, "member_families", None)
+    if explicit_labels is not None or explicit_families is not None:
+        labels = [str(v).strip() if v is not None else "" for v in (explicit_labels or [""] * count)]
+        families = [str(v).strip() if v is not None else "" for v in (explicit_families or [""] * count)]
+        if len(labels) != count or len(families) != count:
+            raise ValueError("member_labels and member_families must match ensemble member count")
+        if any(labels) or any(families):
+            return labels, families
+        return None, None
+    metadata = getattr(products, "member_metadata", None)
+    if not metadata or len(metadata) != count:
+        return None, None
+    from woof.ensemble.lineage import READABLE_SCHEMAS
+    records = [_provenance_record(row, READABLE_SCHEMAS) for row in metadata]
+    days = {_cycle_text(record)[:10] for record in records if record and _cycle_text(record)}
+    labels, families = [], []
+    for row, record in zip(metadata, records):
+        if not isinstance(row, dict):
+            labels.append("")
+            families.append("")
+            continue
+        prov = row.get("provenance") if isinstance(row.get("provenance"), dict) else {}
+        # A provenance record's own "label" is its canonical JSON identity, not a title.
+        label = next((str(row[k]).strip() for k in ("label", "member_label", "key", "member_tag", "run_id")
+                      if isinstance(row.get(k), str) and row.get(k).strip()
+                      and not row.get(k).lstrip().startswith("{")), "")
+        if not label and record is not None:
+            label, family = _provenance_stamp_words(row, record, several_days=len(days) > 1)
+        else:
+            family = next((str(val).strip() for val in (
+                prov.get("parent_family"), row.get("parent_family"), row.get("family"), prov.get("family"))
+                if isinstance(val, str) and val.strip()), "")
+        labels.append(label)
+        families.append(family)
+    if any(labels) or any(families):
+        return labels, families
+    return None, None
+
+
+def _provenance_record(row, schemas):
+    """The member provenance record a metadata row carries (merged into the row or under "provenance")."""
+    if not isinstance(row, dict):
+        return None
+    if row.get("schema") in schemas:
+        return row
+    prov = row.get("provenance")
+    return prov if isinstance(prov, dict) and prov.get("schema") in schemas else None
+
+
+def _cycle_text(record):
+    """``YYYY-MM-DDTHH`` of a record's cycle (written as ``...T12``, ``... 12:00:00`` or ISO), else ''."""
+    text = str(record.get("cycle") or "").strip()
+    if len(text) >= 13 and text[4] == "-" and text[7] == "-" and text[10] in "T " and text[11:13].isdigit():
+        return text[:10] + "T" + text[11:13]
+    return ""
+
+
+def _provenance_stamp_words(row, record, *, several_days=False):
+    """(title label, subtitle recipe) of one postage stamp from the member's provenance record.
+
+    The title names the member as the run names it (``m03``); the subtitle carries its short recipe:
+    source and source member, the cycle it started from (``12Z``, or ``07/18Z`` when the members start
+    on more than one day), the physics arm when it is not the base, and a perturbation.
+    Breakage it prevents: the stamp title was the record's canonical JSON label, the whole provenance."""
+    member = row.get("member_id", record.get("member"))
+    label = f"m{member:02d}" if isinstance(member, int) and not isinstance(member, bool) else ""
+    words = []
+    source = str(record.get("source") or "").strip()
+    if source:
+        source_member = record.get("source_member")
+        words.append(source if source_member in (None, "") else f"{source} {source_member}")
+    cycle = _cycle_text(record)
+    if cycle:
+        words.append(f"{cycle[8:10]}/{cycle[11:13]}Z" if several_days else f"{cycle[11:13]}Z")
+    arm = str(record.get("physics_arm") or "").strip()
+    if arm and arm != "base":
+        words.append(arm)
+    perturbation = record.get("perturbation")
+    if isinstance(perturbation, dict) and perturbation.get("kind"):
+        amplitude = perturbation.get("amplitude_m_s")
+        words.append(f"wind {amplitude:g} m/s" if perturbation["kind"] == "uniform-wind"
+                     and isinstance(amplitude, (int, float)) else str(perturbation["kind"]))
+    return label, " ".join(words)

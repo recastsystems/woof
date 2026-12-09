@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict, dataclass, fields
+import functools
 import hashlib
 import json
 from numbers import Real
@@ -21,8 +22,12 @@ LAND_KEYS = frozenset({"sf_surface_physics", "num_soil_layers"})
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
 
+@functools.cache
 def member_physics_keys():
-    """Use the ordinary schema, keeping source layout and draws out of arms."""
+    """Use the ordinary schema, keeping source layout and draws out of arms.
+
+    Computed once: the answer is fixed by the RunConfig class, and the roster
+    check asks it for every member."""
     from woof.config import RunConfig
     from woof.experiment import _SHARED_FORBIDDEN
     source = SOURCE_RUN_FIELDS | frozenset(_SHARED_FORBIDDEN) | frozenset({
@@ -227,9 +232,18 @@ def require_distinct_variants(raw, variants, *, experiments, trajectories=()):
     previous = {}
     if len(experiments) != len(variants):
         raise ValueError("member diversity must be checked against every loaded member experiment")
+    # The binding drops [ensemble] (the roster itself); dropping it before the
+    # per-member copy keeps this check linear in members.
+    raw = {key: value for key, value in raw.items() if key != "ensemble"}
+    # One binding per (physics arm, loaded experiment object): members that
+    # share a load and an arm share the key; ``experiments`` holds them alive.
+    bound = {}
     for index, (variant, experiment) in enumerate(zip(variants, experiments)):
-        key = (preparation_binding_key("shared-source", variant_configuration(raw, variant), experiment=experiment),
-               surface_binding_key(variant["surface"]))
+        arm = (_canonical(variant["physics"]), id(experiment))
+        if arm not in bound:
+            bound[arm] = preparation_binding_key(
+                "shared-source", variant_configuration(raw, variant), experiment=experiment)
+        key = (bound[arm], surface_binding_key(variant["surface"]))
         if trajectories:
             key = (key, trajectories[index].identity)
         if variant.get("wind"):

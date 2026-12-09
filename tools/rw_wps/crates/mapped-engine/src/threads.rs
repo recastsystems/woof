@@ -520,6 +520,24 @@ pub fn admit_width(per_time_bytes: u64, field_bytes: &[u64], whole_per_time_byte
     Ok(width())
 }
 
+/// One more priced component: what a composition holds resident for the
+/// whole compose beside the primary's per-time decode (a companion donor's
+/// decoded columns, priced by the caller).  The caller's price (`one_time_peak_bytes`) sums every
+/// component line, so it covers what the process holds.
+///
+/// Named breakage: an RRFS ensemble member composed with its deterministic
+/// companion printed 2.6 GB a time and held 10.5 GB for one lead (369 x 279
+/// box, 2026-12-07): the companion's 248 whole-grid records were decoded and
+/// held, and no line priced them.
+pub fn report_resident_component(stage: &str, held_bytes: u64) {
+    let _ = writeln!(std::io::stderr(), "GPUWM_PREP_THREADS {}", serde_json::json!({
+        "stage": stage,
+        "memory_priced": !UNPRICED_ACQUISITION.load(Ordering::SeqCst), "per_time_bytes": held_bytes.max(1),
+        "whole_per_time_bytes": held_bytes.max(1),
+        "process_rss_bytes": process_memory().map(|(rss, _)| rss),
+    }));
+}
+
 fn require_priced_pool() -> crate::refusal::Result<()> {
     if pool().is_none() && (declared_memory_budget()?.is_some() || rayon::current_num_threads() > width()) {
         return Err(crate::refusal::host_memory(

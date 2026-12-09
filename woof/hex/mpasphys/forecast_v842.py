@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from functools import partial
 from datetime import datetime, timedelta
 from fractions import Fraction
@@ -315,6 +316,15 @@ def init_pin_refusal(init: Any, route_key: str, route: Mapping[str, Any], suite:
         return
     made_pin = str(producers.get(made_by, {}).get('source_pin') or producer.get('source_pin') or '?')[:8]
     run_pin = route.get('pin_set') or route_key
+    from .. import numerics
+    if not numerics.is_strict():
+        # 0.7.3: one line, not a refusal, under the default numerics.  The state is a valid start (it differs from the
+        # route's own producer in tke, w and the 2 m / 10 m diagnostics); the refusal stays under strict numerics, the
+        # proof mode, where the run must be the pin it names.
+        print(f'woof hex: {init} was made by the init producer {made_by} (fork {made_pin}); this forecast runs '
+              f'{suite!r} on the {run_pin} route, whose producer is {" or ".join(sorted(wanted))}; running from it '
+              '(strict numerics refuses this)', flush=True)
+        return
     raise ValueError(
         f'{init} was made by the init producer {made_by} (fork {made_pin}, {receipt.name}), but this '
         f'forecast runs suite {suite!r} on the {run_pin} route, whose producer is {" or ".join(sorted(wanted))}. '
@@ -452,6 +462,19 @@ def init_dimension_refusal(arguments: Any, config: Any, text: str | None, suite:
 def native_route(arguments: Any, *, default_mode: str = 'exact'):
     """Table-selected explicit suite (_native_route), plus --ocean-mode pwp in the OML slot."""
     config, text = _native_route(arguments, default_mode=default_mode)
+    if config is not None and os.environ.get('WOOF_HEX_OCEAN_MODE') == 'coupled':
+        named = [item.partition('=')[0].strip().casefold() for item in (getattr(arguments, 'physics', None) or ())]
+        path = getattr(arguments, 'physics_namelist', None)
+        supplied = parse_fortran_namelist(path.read_text()) if path else {}
+        if 'config_oml1d' in named or any('config_oml1d' in {key.casefold() for key in group}
+                                          for group in supplied.values()):
+            raise ValueError('--ocean-mode coupled runs in the OML1D slot; drop config_oml1d')
+        from copy import copy
+        with_slot = copy(arguments)
+        with_slot.physics = [*(getattr(arguments, 'physics', None) or ()), 'config_oml1d=true']
+        config, text = _native_route(with_slot, default_mode=default_mode)
+        from .ocean_coupled_v842 import configure as configure_coupled
+        return configure_coupled(config), text
     if config is None or os.environ.get('WOOF_HEX_OCEAN_MODE') != 'pwp':
         return config, text
     named = [item.partition('=')[0].strip().casefold() for item in (getattr(arguments, 'physics', None) or ())]
@@ -486,6 +509,51 @@ def suite_route_matches(selected, pin_set=None, providers=None):
             and (row.get('pin_set') == pin_set if pin_set else route_default_for(row, selected))]
 
 
+def _native_radiation_interval(text: str, seconds: float) -> str:
+    requested = Decimal(str(seconds))
+    if not requested.is_finite() or requested <= 0:
+        raise ValueError('--radiation-seconds must be finite and positive')
+    whole, _, fraction = format(requested, 'f').partition('.')
+    fraction = fraction.rstrip('0')
+    days, rest = divmod(int(whole), 86400)
+    prefix = f'{days}_' if days else ''
+    suffix = f'.{fraction}' if fraction else ''
+    interval = f'{prefix}{rest // 3600:02d}:{rest % 3600 // 60:02d}:{rest % 60:02d}{suffix}'
+    missing = {}
+    for key in ('config_radtlw_interval', 'config_radtsw_interval'):
+        named = namelist_option(text, 'physics', key)
+        if named is None:
+            missing[key] = interval
+        elif interval_seconds(named) != requested:
+            raise ValueError(f'--radiation-seconds {seconds:g} and {key} {named!r} name two intervals for one run')
+    return set_namelist_options(text, {'physics': missing}) if missing else text
+
+
+#: --convection's words -> the MPAS spelling (woof.hex.forecast_door._CONVECTION_SPELLING).
+_CONVECTION_WORDS = {'off': 'off', 'gf': 'cu_grell_freitas', 'ntiedtke': 'cu_ntiedtke'}
+
+
+def _with_convection_request(arguments: Any, overrides: list) -> list:
+    """``--physics`` overrides with an explicit ``--convection`` added as ``config_convection_scheme``.
+
+    THE BREAKAGE THIS PREVENTS (deep-scheme cost, 2026-12-01, hex 0.7.0 candidate c5c793a21): on this route
+    ``woof hex forecast --physics-suite hrrrv5 --convection ntiedtke`` was accepted and never read: the run's
+    receipt said ``config_convection_scheme = 'off'``, no convection call ran in 600 steps, and the hour cost the
+    same as plain hrrrv5, while ``--physics config_convection_scheme=cu_ntiedtke`` ran the scheme.  ``auto`` (the
+    flag's default) leaves the suite's own choice; two different selections are refused, as the WOOF-ArWen route does.
+    """
+    explicit = getattr(arguments, 'convection', None)
+    if explicit in (None, 'auto'):
+        return overrides
+    spelled = _CONVECTION_WORDS.get(explicit, explicit)
+    given = [item.partition('=')[2].strip().strip("\"'") for item in overrides
+             if item.partition('=')[0].strip().casefold() == 'config_convection_scheme']
+    if given and given[-1] != spelled:
+        raise ValueError(f'--convection {explicit} and --physics config_convection_scheme={given[-1]} name two '
+                         'cumulus selections for one run; give one')
+    return overrides if given else [*overrides, f'config_convection_scheme={spelled}']
+
+
 def _native_route(arguments: Any, *, default_mode: str = 'exact'):
     """Table-selected explicit suite; mpas_atmphys_control.F:92-332.
 
@@ -508,6 +576,7 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
             raise ValueError('physics profile and command-line suite differ')
         supplied = profile['base_suite']
     overrides = list(getattr(arguments, 'physics', None) or ())
+    overrides = _with_convection_request(arguments, overrides)
     if profile:
         explicit = {k for options in groups.values() for k in options}
         overrides = [f'{k}={_literal(v)}' for k,v in profile['options'].items()
@@ -628,6 +697,10 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
         text = '\n'.join('&'+name+'\n'+'\n'.join(f'{k}={_literal(v)}' for k,v in values.items())+'\n/'
                          for name,values in groups.items())
         config = route_namelist(text, **mode)
+    radiation_seconds = getattr(arguments, 'radiation_seconds', None)
+    if config is not None and radiation_seconds is not None:
+        text = _native_radiation_interval(text, radiation_seconds)
+        config = route_namelist(text, **mode)
     if config is not None and matches and path is None:
         # Only a run that brings no namelist of its own: a native namelist keeps pristine Registry defaults.
         config, text = _workflow_namelist(config, text, matches[0][1], route_namelist, mode, arguments)
@@ -724,8 +797,10 @@ def _workflow_meshdep(config, row, arguments) -> dict[str, dict[str, Any]]:
               f"{dx:g} m nominal spacing (nearest {pick['mesh']}); the door's own step, sub-steps and radiation "
               "interval stay", file=sys.stderr, flush=True)
         return {}
-    radt = f"00:{int(pick['radt_minutes']):02d}:00"
-    out: dict[str, dict[str, Any]] = {'physics': {'config_radtlw_interval': radt, 'config_radtsw_interval': radt}}
+    out: dict[str, dict[str, Any]] = {'physics': {}}
+    if getattr(arguments, 'radiation_seconds', None) is None:
+        radt = f"00:{int(pick['radt_minutes']):02d}:00"
+        out['physics'].update(config_radtlw_interval=radt, config_radtsw_interval=radt)
     # NOAA's per-mesh namelist additions (exrrfs_fcst.sh:62-67: cu_ntiedtke and config_gfl_sub3d=1 on its 12 km meshes).
     # An option the run names is kept: the caller only fills options its namelist leaves unset.
     out['physics'].update(dict(pick.get('physics') or {}))
@@ -973,8 +1048,8 @@ def bind_limited_area(arguments: Any, text: str) -> str:
     # Retired 2026-10-29 (feat/stochastic-physics): stochastic physics on a limited-area mesh.  The pattern is
     # synthesised on the fly at the region's own cells and vertices (no global basis), boundary edges carry no
     # SKEB curl, and the lateral-boundary zone (bdyMaskCell > 0) takes no forcing (woof.hex.stochastic).
-    if getattr(arguments, 'chemistry_config', None):
-        gaps.append('chemistry transport (its tracer rows are not driven by the lateral-boundary series)')
+    # 0.7.3: chemistry on a limited-area mesh runs; its tracer rows take zero (clean-air) inflow at the lateral
+    # boundary (chem_transport.mark_zero_inflow).  It was refused.
     if gaps:
         raise ValueError('a limited-area MPAS suite run (--lbc-dir) cannot take ' + '; '.join(gaps) +
                          ' yet.  Drop that option, or run the region on the default ArWen physics')
@@ -1644,6 +1719,11 @@ def run_forecast(arguments: Any, config: Any, text: str) -> int:
               pool_manifest=str(scratch/'native-pools/manifest.json'),identity_checked=False)
     if dynamics:
         plan['dynamics_overrides'] = dict(dynamics)
+    # The door's --init-source text, so the product stage's brand names the start's source (this route writes no
+    # forecast-receipt.json).  THE BREAKAGE THIS PREVENTS (0.7.6 walk): every MPAS-suite region was branded
+    # 'WOOF Hex · Region 3 km · Init 8 Dec 2026 17Z' with no HRRR, though --help says the brand names the source.
+    if getattr(arguments, 'init_source', None):
+        plan['init_source'] = str(arguments.init_source)
     if getattr(arguments, 'jedi_background', False):
         plan['native_state_publication'] = True
         from .rrfs.cold_start_rrfs import load_producers

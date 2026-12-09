@@ -354,7 +354,11 @@ BASELINE_PINNED: dict[str, str] = {
     # the coordinate translation unit is unchanged. Both exports' driver
     # attributes are recorded through the production loader on sm_120.
     "diff_opt1":
-        "bbe1360f8ea5249270a89a11f5f2cd77f3fdc573d66d57755a37852ddacaa161",
+        # 3.0.12: wrf_diff_opt1_horizontal_set and wrf_diff_opt1_scalars_set write a carrying row
+        # whole (zero plus wrf_diff_opt1_horizontal's arithmetic), eight scalar rows to a launch; the
+        # adding kernel is unchanged.  Reading: every word equal to a zeroed row plus the adding kernel
+        # on an RTX 4090 (tests/test_diff_opt1_rows_set_gpu.py).  Previously bbe1360f.
+        "496d0265ad3f56c960f5a50c67709a994f1e19f90105a313fdf83c38145e739b",
     # 6c974973d: native cold-start soil liquid water reuses frozen Noah FRH2O.
     # test_wrfinput_cold_start.py drives real kernels against WRF-order
     # startup mirrors; test_kernel_loader_inert.py preserves forecast Noah.
@@ -432,8 +436,15 @@ BASELINE_PINNED: dict[str, str] = {
     # breaking out of the pass, as WRF does; it moved the strict A071 hour's
     # first wind difference from step 87 to step 169 against stock WRF
     # 4.6.1 (2026-10-09 exact-chain-resume).  Previously ad4148a8.
+    # RE-PINNED by fix/a071-strict: gfd_pdf_normalizer takes the stock gamma
+    # sequence (gf_wrf_normalization.cuh) again under GPUWM_WRF_EXACT, which
+    # 6d79b6e9c5 had dropped.  Strict A071 against stock WRF 4.6.1 goes from
+    # 271,667,341 differing words (first at step 1, RAINC (4, 4)) to 0 of
+    # 654,871,971 over 241 frames; the default build compiles the #else arm,
+    # the same code as before, and its A071 hour is byte-identical.
+    # Previously 1dfaed78.
     "gf":
-        "1dfaed78588a04d58d6fb5d544cc1d989df6e08505d5c403618488c936eaa668",
+        "175afaface8b72a55f4267e0dd7a4d4268eb8a520f283433979142538f6066d4",
     # 1ee7f0be0 tiles: name the streamed-run config table, and part it from cycle streaming
     "health_tile":
         "2943d5e226a61487aefbe7f191dc120420a4cfe3f96deef19c90c2bb8c15bead",
@@ -1346,7 +1357,11 @@ BASELINE_PINNED: dict[str, str] = {
     "physics_exner": "14d8847f39847e9637efc83b63dbf323eddfe4d3f21675210b6398ffe85c3636",
     "rrtmgp_gas_default": '057bb354209bf2f4c901e0f9d0d1e6158023c89cc9c727b9b15f19ba64dc43e2',
     "rrtmgp_rte_default": '8828f3a98e34c56a1d11959a816ada11ee3033445a1a617dc53e68e5afbba318',
-    "thompson_classic": 'efc122d5dcdc19763584ed856dc7800b20621fd1b7dd80defefe82583b6152bd',
+    # RE-PINNED on exact/3.0.13 (b64262be94): the strict classic unit calls
+    # glibc's FMA powf (gfk_pow_fma) at its 72 powf sites; QSNOW at step 11
+    # of the 21 May 2024 3 km case is WRF's word
+    # (tests/test_strict_wrf461_seeds_20240521.py).
+    "thompson_classic": '9325e28eea7dee4041f4630f458e635907a1c75a59da6c1204c90dbf922d99f8',
     "thompson_fork": "c7313ce62d863bdeb9478b7a503c8faffae6d17c8a20cbb1b6d458c216e4c947",
     "ysu_default": 'a707e08230d605193406ed43ad43c8c534d3e5b5aa449871f32aeb5688c3a730',
     # Fitch wind-farm drag and turbine TKE inside the GPU MYNN step (labs/windfarm 73cb37dd11, 2.9.11; opt-in
@@ -1589,6 +1604,9 @@ PINNED_HEADERS = {
     # r290 exact-chain intake: source identity, numerical gates separate.
     'atan_scalar_flt32.cuh': '452366ab8ec8512b57430851ab231d494a057d49d27943cc2db12c62c7d05648',
     'glibc_flt32_extra.cuh': 'aaec88d638b359b6f0a06418bc907efb70863f11d6304342fce083a176880595',
+    # exact/3.0.13: glibc 2.39 powf as built with -mfma, for the strict
+    # classic Thompson unit only (tools/strict_seed_columns/powf_fma_probe.py).
+    'glibc_flt32_fma.cuh': 'd061f2229e7175de5959c0768d73ae64d884b21efed4be330ab72bd564e979b2',
     'morrison_constants.cuh': '23c88a2e00f6002187c62550162760c4deebb5a8eabbbda6c2f29c605a91ca37',
     'sfire_libm.cuh': '22f44144a81d60fbbd767cfcb33d260e4d1f08fdc759d962165bae70bb603ee3',
     'thompson_classic_constants.cuh': '3d0855fa3de4ca6c6a7c4afe4fcb18a7cd016e43c04de75f03c14d02095cfeea',

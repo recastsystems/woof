@@ -12,6 +12,8 @@ byte gates run against the retained dual-certified pair
 from __future__ import annotations
 
 import math
+import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -160,6 +162,47 @@ def _tables(cp, nz, ny, nx, width):
     return {"theta": theta, "mu": mu}
 
 
+def test_ranked_inflow_uses_canonical_staggered_edges(monkeypatch):
+    monkeypatch.setitem(sys.modules, "cupy", np)
+    nz, ny, nx, width = 4, 7, 8, 3
+    resident = _TableState(np, nz, ny, nx)
+    resident.u = np.arange(nz * ny * (nx + 1), dtype=np.float32).reshape(
+        nz, ny, nx + 1)
+    resident.v = -np.arange(nz * (ny + 1) * nx, dtype=np.float32).reshape(
+        nz, ny + 1, nx)
+
+    class EdgeSource:
+        def shape(self, name):
+            return getattr(resident, name).shape
+
+        def device(self, name, window=None):
+            array = getattr(resident, name)
+            if array.ndim < 2:
+                assert window is None
+                return array
+            y, x = window
+            assert min(y.stop - y.start, x.stop - x.start) <= width
+            return np.ascontiguousarray(array[(..., y, x)])
+
+    generator = ip.InflowPerturbation.__new__(ip.InflowPerturbation)
+    source = EdgeSource()
+    template = SimpleNamespace()
+    assert generator._inward_means(template, 3, source) == (
+        generator._inward_means(resident, 3))
+
+    reference = _tables(np, nz, ny, nx, width)
+    ranked = _tables(np, nz, ny, nx, width)
+    for face in reference["theta"]:
+        length = ny if face in ("west", "east") else nx
+        delta = np.full((nz, length), 0.125, dtype=np.float32)
+        ip.add_coupled_theta(reference, face, delta, resident,
+                             spec_zone=1, relax_zone=3)
+        ip.add_coupled_theta(ranked, face, delta, template, source=source,
+                             spec_zone=1, relax_zone=3)
+        np.testing.assert_array_equal(ranked["theta"][face][0],
+                                      reference["theta"][face][0])
+
+
 @pytest.mark.parametrize("face", ["west", "east", "south", "north"])
 def test_coupled_write_touches_only_relax_rows(face):
     cp = pytest.importorskip("cupy")
@@ -210,6 +253,49 @@ def test_coupled_write_touches_only_relax_rows(face):
     # Levels the caller zeroed are untouched even inside relax rows.
     zeroed = value[(slice(3, None), *rows[1:])]
     assert cp.array_equal(zeroed, old[(slice(3, None), *rows[1:])])
+
+
+def test_inflow_reads_live_staggered_faces_from_split_child(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(
+        asarray=np.asarray, asnumpy=np.asarray, float64=np.float64))
+    nz, ny, nx = 9, 24, 20
+    state = _TableState(np, nz, ny, nx)
+    rng = np.random.default_rng(2)
+    state.u = rng.uniform(-20, 20, (nz, ny, nx + 1)).astype(np.float32)
+    state.v = rng.uniform(-20, 20, (nz, ny + 1, nx)).astype(np.float32)
+    state.mup = np.zeros((ny, nx), np.float32)
+    state.phb = rng.uniform(0, 10000, (nz + 1, ny, nx)).astype(np.float32)
+    requests = []
+
+    def device(name, window=None):
+        requests.append((name, window))
+        value = getattr(state, name)
+        return value if window is None else value[(...,) + window]
+
+    source = SimpleNamespace(device=device, array=lambda name: getattr(state, name),
+                             shape=lambda name: getattr(state, name).shape)
+    node = _CfgNode(_nested_cfg(nx=nx, ny=ny, nz=nz))
+    resident, split = ip.InflowPerturbation(node), ip.InflowPerturbation(node)
+    placeholder = object()
+    assert np.array_equal(resident._base_half_heights(state),
+                          split._base_half_heights(placeholder, source))
+    assert resident._inward_means(state, nz) == split._inward_means(placeholder, nz, source)
+    assert requests == [
+        ("u", (slice(0, ny), slice(0, 1))),
+        ("u", (slice(0, ny), slice(nx, nx + 1))),
+        ("v", (slice(0, 1), slice(0, nx))),
+        ("v", (slice(ny, ny + 1), slice(0, nx))),
+    ]
+    expected, actual = _tables(np, nz, ny, nx, 5), _tables(np, nz, ny, nx, 5)
+    for face, length in (("west", ny), ("east", ny), ("south", nx), ("north", nx)):
+        delta = np.full((nz, length), 0.1, dtype=np.float32)
+        ip.add_coupled_theta(expected, face, delta, state, spec_zone=1, relax_zone=4)
+        ip.add_coupled_theta(actual, face, delta, placeholder,
+                             spec_zone=1, relax_zone=4, source=source)
+        assert np.array_equal(expected["theta"][face][0], actual["theta"][face][0])
 
 
 # ---------------------------------------------------------------------------

@@ -1247,9 +1247,14 @@ WIF/aerosol-input option pair. The old refusal does not make a real-data
 comparison impossible. Such a comparison still needs matched inputs and
 a retained result; its absence limits the evidence label. WOOF-ArWen does couple
 `nwfa`/`nifa` from the lateral boundary when its aerosol initial state came
-from WRF's monthly WIF climatology; without that dataset a domain with
-external lateral boundaries is refused at the run door, before step 0,
-rather than run into the depletion described below.
+from WRF's monthly WIF climatology. The run doors (`woof go`, `woof prep`,
+`woof run`) stage that dataset (`QNWFA_QNIFA_SIGMA_MONTHLY.dat`, 225 MB,
+into `~/.woof/wif`, once) themselves before the forecast starts, with the
+download `woof fetch-tables --wif` makes; when it cannot be fetched, a
+domain with external lateral boundaries is refused at the run door, before
+step 0, naming the command and the offline ways in, rather than run into
+the depletion described below. `[shared] mp28_aerosol_source = 'synthetic'`
+is the deliberate way to run without it.
 
 Through 2.7.5 that coupling stopped one operator short. The lateral
 relaxation and the per-step boundary tendency reached `nwfa`/`nifa`, but the
@@ -2758,8 +2763,18 @@ run is **FAIL** on all four domains
 so the runs are not bit-identical ([VERIFICATION.md](VERIFICATION.md)).
 Below 1 km, the current automatic
 choice is the Thompson/MYNN/RUC suite described above, where the source
-route can initialize RUC. Neither automatic choice has a current
-whole-forecast matched WRF comparison established by the July run.
+route can initialize RUC. From 1 km up to 4 km (the convection-permitting
+line, `physics_menu.CONVECTION_PERMITTING_BELOW_M`), a domain with no
+`--physics-profile` runs the HRRR route's suite,
+`thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` (Thompson
+aerosol-aware, MYNN, RUC, legacy RRTMG, no cumulus), on every source whose
+route admits it; a source whose route refuses it keeps its own default,
+and `woof cyclone-setup` keeps the MM5 surface layer its `--isftcflx`
+needs. The reason is the radar picture: Morrison's wet-snow reflectivity
+drew a 45-55 dBZ shield over stratiform rain that MRMS saw at 20-35 dBZ
+(CHANGELOG 3.0.11 has the cases and their scope). Neither automatic choice
+has a current whole-forecast matched WRF comparison established by the
+July run.
 
 ## Selecting an experimental scheme
 
@@ -3008,8 +3023,8 @@ with Grell-Freitas, SASE on the revised MM5 surface layer, and the three
 large-eddy closures (1.5-order TKE, 3D Smagorinsky, constant K). None of
 them reads anything source-specific, so none of them is a source's
 choice to make, and every source that names any suite at all names all
-six. On the prepared single-domain route that is sixty of its
-sixty-one sources; the other one is the caller-supplied composition row,
+six. On the prepared single-domain route that is sixty-eight of its
+sixty-nine sources; the other one is the caller-supplied composition row,
 which names no suite because the caller states the physics. A source
 with no measured suite of its own is not emptied: it reports the suites
 that route names for every source it HAS measured, with the limitation
@@ -3019,7 +3034,7 @@ the four sources that declare a suite list.
 The aerosol-aware Thompson suite is named beside them on both prepared
 routes, for the same sources. Its initialization is built like any
 other suite's: nc, nr and ni start at exact zero and nwfa/nifa come from
-WRF's monthly WIF climatology, which the fetch stage acquires before any forcing; a run that opts out
+WRF's monthly WIF climatology, which `woof go` stages with its own line before it claims the run folder or fetches any forcing; a run that opts out
 (`[fetch] wif = false`) or names a missing file is refused by name before anything is fetched, with
 `mp28_aerosol_source = 'synthetic'` offered as the way out.
 
@@ -3514,10 +3529,13 @@ category is urban, the urban type map and the
 10 m wind override stay WRF's. It is not WRF's rule and is off until it beats
 WRF's against station observations. Urban options 2 and 3 are
 refused, as WRF refuses them (module_check_a_mundo.F:505-518). A nest that
-moves or is spawned mid-run, and a domain that streams through `[tiles]`, are
-refused with mosaic on when the experiment loads or the stream is built: each
-rebuilds the physics without the tiles, which only the initialization doors
-build. Stock-WRF export does not inventory mosaic land state. Off mode retains
+moves or is spawned mid-run is refused with mosaic on when the experiment
+loads: it rebuilds the physics without the tiles, which only the
+initialization doors build. The offline child (`woof downscale`) is refused
+with mosaic on for the same reason. A domain that streams through `[tiles]`
+or splits through `[devices]` runs mosaic (experimental, 3.0.10): each tile
+buffer or slab builds its tiles with the initialization door's builder and
+is filled with the domain's tiles. Stock-WRF export does not inventory mosaic land state. Off mode retains
 the existing Noah path.
 
 Noah mosaic: three declared divergences from WRF v4.7.1, each a WRF defect,

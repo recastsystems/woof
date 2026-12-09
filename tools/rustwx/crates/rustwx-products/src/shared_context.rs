@@ -653,6 +653,7 @@ pub fn build_weather_map_request(
     });
     request.projected_lines = projected.lines.clone();
     request.projected_polygons = projected.polygons.clone();
+    request.projected_place_labels.extend(projected.labels.iter().cloned());
     Ok(request)
 }
 
@@ -692,6 +693,7 @@ pub fn render_two_by_four_weather_panel(
         });
         request.projected_lines = projected.lines.clone();
         request.projected_polygons = projected.polygons.clone();
+        request.projected_place_labels.extend(projected.labels.iter().cloned());
         requests.push(request);
     }
 
@@ -756,6 +758,7 @@ mod tests {
                 lines: Vec::<ProjectedLineOverlay>::new(),
                 polygons: Vec::<ProjectedPolygonFill>::new(),
                 inverse_raster_projection: None,
+                labels: Vec::new(),
             },
         );
         assert!(context.contains_size(700, 520));

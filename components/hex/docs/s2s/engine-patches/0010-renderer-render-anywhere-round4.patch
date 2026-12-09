@@ -1,161 +1,6 @@
-diff --git a/tools/rustwx/crates/rustwx-models/src/lib.rs b/tools/rustwx/crates/rustwx-models/src/lib.rs
-index c7828513..b53df8ce 100644
---- a/tools/rustwx/crates/rustwx-models/src/lib.rs
-+++ b/tools/rustwx/crates/rustwx-models/src/lib.rs
-@@ -1191,6 +1191,49 @@ const FIELD_850_TEMP: GribFieldSpec = field_spec(
-     &["TMP:850 mb"],
- );
- 
-+// The 600 hPa level (render-anywhere item 29, Lhasa and Everest, 22 Nov 2026): over a plateau whose ground stands
-+// at 550-650 hPa, 850 and 700 hPa are underground and 500 hPa is the only level offered; 600 hPa is the level
-+// people read over high ground.
-+const FIELD_600_TEMP: GribFieldSpec = field_spec(
-+    "temperature_600mb",
-+    "600mb Temperature",
-+    ProductFamily::Pressure,
-+    GribLevelKind::IsobaricHpa,
-+    Some(600),
-+    Some(FieldSelector::isobaric(CanonicalField::Temperature, 600)),
-+    &["TMP:600 mb"],
-+);
-+
-+const FIELD_600_HEIGHT: GribFieldSpec = field_spec(
-+    "height_600mb",
-+    "600mb Height",
-+    ProductFamily::Pressure,
-+    GribLevelKind::IsobaricHpa,
-+    Some(600),
-+    Some(FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 600)),
-+    &["HGT:600 mb"],
-+);
-+
-+const FIELD_600_U: GribFieldSpec = field_spec(
-+    "u_600mb",
-+    "600mb U Wind",
-+    ProductFamily::Pressure,
-+    GribLevelKind::IsobaricHpa,
-+    Some(600),
-+    Some(FieldSelector::isobaric(CanonicalField::UWind, 600)),
-+    &["UGRD:600 mb"],
-+);
-+
-+const FIELD_600_V: GribFieldSpec = field_spec(
-+    "v_600mb",
-+    "600mb V Wind",
-+    ProductFamily::Pressure,
-+    GribLevelKind::IsobaricHpa,
-+    Some(600),
-+    Some(FieldSelector::isobaric(CanonicalField::VWind, 600)),
-+    &["VGRD:600 mb"],
-+);
-+
- const FIELD_700_TEMP: GribFieldSpec = field_spec(
-     "temperature_700mb",
-     "700mb Temperature",
-@@ -4376,6 +4419,15 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
-         barbs_v: Some(FIELD_700_V),
-         style: RenderStyle::WeatherTemperature,
-     },
-+    PlotRecipe {
-+        slug: "600mb_temperature_height_winds",
-+        title: "600mb Temperature / Height / Winds",
-+        filled: FIELD_600_TEMP,
-+        contours: Some(FIELD_600_HEIGHT),
-+        barbs_u: Some(FIELD_600_U),
-+        barbs_v: Some(FIELD_600_V),
-+        style: RenderStyle::WeatherTemperature,
-+    },
-     PlotRecipe {
-         slug: "2m_relative_humidity",
-         title: "2m AGL Relative Humidity",
-@@ -6853,6 +6905,13 @@ pub fn selector_supported_for_model(selector: FieldSelector, model: ModelId) ->
-             | CanonicalField::VWind,
-             VerticalSelector::IsobaricHpa(level_hpa),
-         ) if is_supported_upper_air_level(level_hpa) => true,
-+        (
-+            CanonicalField::GeopotentialHeight
-+            | CanonicalField::Temperature
-+            | CanonicalField::UWind
-+            | CanonicalField::VWind,
-+            VerticalSelector::IsobaricHpa(600),
-+        ) => model_files_carry_600_hpa(model),
-         (CanonicalField::Dewpoint, VerticalSelector::IsobaricHpa(level_hpa))
-             if matches!(level_hpa, 700 | 850) =>
-         {
-@@ -9289,6 +9348,28 @@ fn model_specific_surface_field_gap(field: &GribFieldSpec, model: ModelId) -> Op
- // NOTE: rustwx-io has a same-named fn with intentionally wider semantics
- // (every 25 hPa from 100 to 1000): that one is what extraction can admit;
- // this one is what recipe validation/UI exposes.
-+/// The models whose wired files carry the 600 hPa temperature, height and wind (25 hPa pressure files, GFS and GDAS
-+/// 0.25-degree pgrb2, ECMWF open data's pressure levels) and local WRF output, whose volumes are interpolated on a
-+/// 25 hPa ladder. The rest (GEFS pgrb2a, SREF, the AI and ensemble products) do not, or are not verified, and stay
-+/// blocked by name.
-+fn model_files_carry_600_hpa(model: ModelId) -> bool {
-+    matches!(
-+        model,
-+        ModelId::Hrrr
-+            | ModelId::HrrrAk
-+            | ModelId::Gfs
-+            | ModelId::Gdas
-+            | ModelId::Rap
-+            | ModelId::Nam
-+            | ModelId::RrfsA
-+            | ModelId::Rrfs
-+            | ModelId::RrfsPublic
-+            | ModelId::RrfsFireWx
-+            | ModelId::EcmwfOpenData
-+            | ModelId::WrfGdex
-+    )
-+}
-+
- fn is_supported_upper_air_level(level_hpa: u16) -> bool {
-     matches!(level_hpa, 200 | 250 | 300 | 500 | 700 | 850 | 925)
- }
-diff --git a/tools/rustwx/crates/rustwx-models/src/tests.rs b/tools/rustwx/crates/rustwx-models/src/tests.rs
-index 0bbb2315..cc15be49 100644
---- a/tools/rustwx/crates/rustwx-models/src/tests.rs
-+++ b/tools/rustwx/crates/rustwx-models/src/tests.rs
-@@ -3501,3 +3501,35 @@ fn the_column_plane_rows_ask_for_the_selectors_the_wrfout_import_writes() {
-         assert!(plot_recipe_fetch_plan(slug, ModelId::WrfGdex).is_ok(), "{slug}");
-     }
- }
-+
-+/// render-anywhere item 29 (Lhasa, 22 Nov 2026): no 600 hPa map existed for a plateau. The recipe resolves for every
-+/// model whose files carry the level and is blocked by name for the rest.
-+#[test]
-+fn temperature_600_recipe_tracks_model_support() {
-+    let selectors = vec![
-+        FieldSelector::isobaric(CanonicalField::Temperature, 600),
-+        FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 600),
-+        FieldSelector::isobaric(CanonicalField::UWind, 600),
-+        FieldSelector::isobaric(CanonicalField::VWind, 600),
-+    ];
-+    assert!(plot_recipe("600mb_temperature_height_winds").is_some());
-+    for model in [ModelId::Hrrr, ModelId::Gfs, ModelId::Gdas, ModelId::Rap, ModelId::Nam, ModelId::RrfsA,
-+                  ModelId::EcmwfOpenData, ModelId::WrfGdex] {
-+        let plan = plot_recipe_fetch_plan("600mb_temperature_height_winds", model).unwrap();
-+        assert_eq!(plan.selectors(), selectors, "{model}");
-+        assert!(plot_recipe_fetch_blockers("600mb_temperature_height_winds", model).unwrap().is_empty(), "{model}");
-+    }
-+    for model in [ModelId::Gefs, ModelId::Sref, ModelId::Rtma, ModelId::Href] {
-+        let blockers = plot_recipe_fetch_blockers("600mb_temperature_height_winds", model).unwrap();
-+        assert!(!blockers.is_empty(), "{model} does not carry 600 hPa");
-+    }
-+    // the store contract is model-free: a local run asks for the four planes
-+    let needs: Vec<_> = plot_recipe_store_requirements("600mb_temperature_height_winds")
-+        .unwrap()
-+        .into_iter()
-+        .filter_map(|requirement| requirement.selector)
-+        .collect();
-+    for selector in &selectors {
-+        assert!(needs.contains(selector), "{selector}");
-+    }
-+}
-diff --git a/tools/rustwx/crates/rustwx-products/src/derived.rs b/tools/rustwx/crates/rustwx-products/src/derived.rs
-index 674483d0..503e1435 100644
 --- a/tools/rustwx/crates/rustwx-products/src/derived.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/derived.rs
-@@ -2700,6 +2700,41 @@ fn heavy_ecape_subtitle_right(recipe: DerivedRecipe, source: SourceId) -> String
+@@ -2704,6 +2704,41 @@
      }
  }
  
@@ -197,7 +42,7 @@ index 674483d0..503e1435 100644
  fn render_derived_heavy_recipe(
      request: &DerivedBatchRequest,
      recipe: DerivedRecipe,
-@@ -3414,7 +3449,12 @@ fn render_derived_output_recipe(
+@@ -3420,7 +3455,12 @@
          .map_err(thread_render_error)?,
      );
      render_request.geographic_bounds = Some(request.domain.bounds);
@@ -211,11 +56,9 @@ index 674483d0..503e1435 100644
      render_request.title = Some(title.clone());
      if let Some(subtitle_left) = render_overrides.subtitle_left {
          render_request.subtitle_left = Some(subtitle_left.to_string());
-diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
-index 5b6a496a..e3527bf6 100644
 --- a/tools/rustwx/crates/rustwx-products/src/direct.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
-@@ -37,6 +37,7 @@ mod planning;
+@@ -37,6 +37,7 @@
  mod projection;
  mod query;
  mod rendering;
@@ -223,11 +66,9 @@ index 5b6a496a..e3527bf6 100644
  mod titles;
  mod types;
  pub use titles::{local_accumulation_window, local_accumulation_window_from_cycle};
-diff --git a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
-index 78c8e9fe..743db034 100644
 --- a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
-@@ -450,6 +450,180 @@ fn maybe_apply_below_ground_mask_overlay(
+@@ -491,6 +491,180 @@
      Ok(())
  }
  
@@ -408,7 +249,7 @@ index 78c8e9fe..743db034 100644
  /// A short note on what a map leaves out or adds (a mask, isobars not drawn,
  /// isotherms), carried in the request's centre subtitle until the caller
  /// appends it to the left subtitle ([`take_map_note_into_subtitle`]).
-@@ -1803,3 +1977,72 @@ mod precipitable_water_legend_tests {
+@@ -1997,3 +2171,72 @@
          assert_eq!(mode, Some(LegendMode::Thresholds));
      }
  }
@@ -481,11 +322,9 @@ index 78c8e9fe..743db034 100644
 +        assert!(plain.projected_mask_polygons.is_empty());
 +    }
 +}
-diff --git a/tools/rustwx/crates/rustwx-products/src/non_ecape.rs b/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
-index 306d581b..2edc8eca 100644
 --- a/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
-@@ -627,6 +627,7 @@ fn prepare_non_ecape_hour(
+@@ -627,6 +627,7 @@
              None
          } else {
              let windowed_request = HrrrWindowedBatchRequest {
@@ -493,7 +332,7 @@ index 306d581b..2edc8eca 100644
                  model: request.model,
                  date_yyyymmdd: latest.cycle.date_yyyymmdd.clone(),
                  cycle_override_utc: Some(latest.cycle.hour_utc),
-@@ -917,6 +918,7 @@ fn run_prepared_non_ecape_domain(
+@@ -917,6 +918,7 @@
  
      let windowed_request =
          (!prepared.normalized.windowed_products.is_empty()).then(|| HrrrWindowedBatchRequest {
@@ -501,36 +340,9 @@ index 306d581b..2edc8eca 100644
              model: request.model,
              date_yyyymmdd: pinned_date.clone(),
              cycle_override_utc: pinned_cycle,
-diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-index f727cd90..0daf533e 100644
---- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-+++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-@@ -460,6 +460,7 @@ pub fn operational_fill_scale_for_recipe_in(
-                 VerticalSelector::IsobaricHpa(250) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
-                 VerticalSelector::IsobaricHpa(300) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
-                 VerticalSelector::IsobaricHpa(500) => (-50.0, 6.0, 1.0, Some((-40.0, 70.0))),
-+                VerticalSelector::IsobaricHpa(600) => (-45.0, 16.0, 1.0, Some((-40.0, 80.0))),
-                 VerticalSelector::IsobaricHpa(700) => (-40.0, 26.0, 1.0, Some((-40.0, 90.0))),
-                 VerticalSelector::IsobaricHpa(850) => (-40.0, 40.0, 5.0, Some((-40.0, 110.0))),
-                 _ => (-50.0, 50.5, 0.5, Some((-40.0, 120.0))),
-@@ -723,6 +724,12 @@ pub fn operational_contour_layer_for_values(
-             vertical: rustwx_core::VerticalSelector::IsobaricHpa(700),
-             ..
-         } => operational_height_contour_policy(range_step(100.0, 401.0, 6.0)),
-+        // 600 hPa stands near 4,200 m: 330-510 dam covers the polar winter to the tropics.
-+        FieldSelector {
-+            field: CanonicalField::GeopotentialHeight,
-+            vertical: rustwx_core::VerticalSelector::IsobaricHpa(600),
-+            ..
-+        } => operational_height_contour_policy(range_step(330.0, 511.0, 6.0)),
-         FieldSelector {
-             field: CanonicalField::GeopotentialHeight,
-             vertical: rustwx_core::VerticalSelector::IsobaricHpa(850),
-diff --git a/tools/rustwx/crates/rustwx-products/src/viewer.rs b/tools/rustwx/crates/rustwx-products/src/viewer.rs
-index 0395dbb8..de343084 100644
 --- a/tools/rustwx/crates/rustwx-products/src/viewer.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/viewer.rs
-@@ -531,7 +531,7 @@ fn curated_headline(name: &str) -> Option<&'static str> {
+@@ -537,7 +537,7 @@
          "graupelnc" => Some("Graupel since start, liquid equivalent"),
          "hailnc" => Some("Hail since start, liquid equivalent"),
          "sst" => Some("Sea-surface temperature"),
@@ -539,7 +351,7 @@ index 0395dbb8..de343084 100644
          "snow_level_ft" => Some("Snow level guide: wet-bulb 0 C height"),
          _ => None,
      }
-@@ -1273,6 +1273,15 @@ mod tests {
+@@ -1315,6 +1315,15 @@
          assert_eq!(ice.convert, UnitConvert::FractionToPercent);
          assert!((ice.convert.apply(0.15) - 15.0).abs() < 1e-4);
          assert!(ice.title.starts_with("Sea-ice concentration"));
@@ -555,7 +367,7 @@ index 0395dbb8..de343084 100644
          let sst = curated_style_for_store_variable("wrf_sst", &derived, "K", ModelId::WrfGdex).unwrap();
          assert_eq!(sst.title, "Sea-surface temperature");
          let feet = curated_style_for_store_variable("wrf_snow_level_ft", &derived, "ft", ModelId::WrfGdex).unwrap();
-@@ -2199,12 +2208,21 @@ mod category_plane_regression {
+@@ -2266,12 +2275,21 @@
  /// Snow level (wet-bulb 0 C height, ft MSL): 500 ft bins from 2,000 to
  /// 10,000 ft, purple-blue where snow reaches the plains, through green and
  /// yellow to red where only the high peaks are cold enough.
@@ -580,7 +392,7 @@ index 0395dbb8..de343084 100644
          .iter()
          .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
          .collect();
-@@ -2213,7 +2231,7 @@ fn sea_ice_concentration_style() -> StoreVariableStyle {
+@@ -2280,13 +2298,14 @@
      apply_probe_static_design(&mut request);
      request.legend.mode = LegendMode::Thresholds;
      StoreVariableStyle {
@@ -589,11 +401,16 @@ index 0395dbb8..de343084 100644
          display_units: "%".to_string(),
          convert: UnitConvert::FractionToPercent,
          scale: request.scale,
-diff --git a/tools/rustwx/crates/rustwx-products/src/windowed.rs b/tools/rustwx/crates/rustwx-products/src/windowed.rs
-index 33c6aa94..f21239be 100644
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     }
+ }
+ 
 --- a/tools/rustwx/crates/rustwx-products/src/windowed.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/windowed.rs
-@@ -574,6 +574,11 @@ pub struct HrrrWindowedBatchRequest {
+@@ -574,6 +574,11 @@
      /// Where these frames came from, for the headline parenthetical.
      #[serde(default)]
      pub title_provenance: TitleProvenance,
@@ -605,7 +422,7 @@ index 33c6aa94..f21239be 100644
  }
  
  impl HrrrWindowedBatchRequest {
-@@ -1241,6 +1246,7 @@ fn sampling_windowed_request(
+@@ -1241,6 +1246,7 @@
      use_cache: bool,
  ) -> HrrrWindowedBatchRequest {
      HrrrWindowedBatchRequest {
@@ -613,7 +430,7 @@ index 33c6aa94..f21239be 100644
          model,
          date_yyyymmdd: String::new(),
          cycle_override_utc: None,
-@@ -1633,6 +1639,25 @@ pub fn render_windowed_products_from_store_grids(
+@@ -1633,6 +1639,25 @@
      Ok(run_hrrr_windowed_batch_from_prepared(request, &prepared)?.products)
  }
  
@@ -639,7 +456,7 @@ index 33c6aa94..f21239be 100644
  /// Shared-timing placeholder for store-rendered windowed batches: nothing
  /// was fetched or decoded, so every counter is zero and every fetch list
  /// empty.
-@@ -1770,6 +1795,15 @@ fn run_hrrr_windowed_batch_from_prepared_with_total_start(
+@@ -1770,6 +1795,15 @@
                          )
                          .map_err(thread_windowed_error)?;
                      }
@@ -652,14 +469,12 @@ index 33c6aa94..f21239be 100644
 +                        target_ratio,
 +                    )
 +                    .map_err(thread_windowed_error)?;
+                     // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+                     crate::plot_design::apply_user_scale(product.slug(), &mut render_request);
                      let save_timing = save_png_profile_with_options(
-                         &render_request,
-                         &output_path,
-diff --git a/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs b/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs
-index bb6acbfd..d065d032 100644
 --- a/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs
-@@ -156,6 +156,7 @@ fn windowed_render_request_uses_modern_map_chrome() {
+@@ -156,6 +156,7 @@
          scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
      };
      let request = HrrrWindowedBatchRequest {
@@ -667,7 +482,7 @@ index bb6acbfd..d065d032 100644
          model: ModelId::Hrrr,
          date_yyyymmdd: "20260424".to_string(),
          cycle_override_utc: Some(22),
-@@ -260,6 +261,7 @@ fn windowed_render_request_carries_the_maps_inverse_raster_projection() {
+@@ -263,6 +264,7 @@
          scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
      };
      let request = HrrrWindowedBatchRequest {
@@ -675,7 +490,7 @@ index bb6acbfd..d065d032 100644
          model: ModelId::Gfs,
          date_yyyymmdd: "20260920".to_string(),
          cycle_override_utc: Some(0),
-@@ -342,6 +344,7 @@ fn a_locally_imported_windowed_title_names_its_grid() {
+@@ -346,6 +348,7 @@
          scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
      };
      let request = HrrrWindowedBatchRequest {
@@ -683,7 +498,7 @@ index bb6acbfd..d065d032 100644
          model: ModelId::WrfGdex,
          date_yyyymmdd: "20260801".to_string(),
          cycle_override_utc: Some(8),
-@@ -423,6 +426,7 @@ fn windowed_render_request_labels_fixed_window_instead_of_requested_end_hour() {
+@@ -428,6 +431,7 @@
          scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::rh2m_scale(true)),
      };
      let request = HrrrWindowedBatchRequest {
@@ -691,7 +506,7 @@ index bb6acbfd..d065d032 100644
          model: ModelId::Hrrr,
          date_yyyymmdd: "20260424".to_string(),
          cycle_override_utc: Some(0),
-@@ -581,3 +585,77 @@ fn full_longitude_envelope_keeps_windowed_grid_uncropped() {
+@@ -587,3 +591,78 @@
      assert!(point_in_geographic_bounds(179.99, 37.0, narrow));
      assert!(!point_in_geographic_bounds(-92.0, 37.0, narrow));
  }
@@ -746,6 +561,7 @@ index bb6acbfd..d065d032 100644
 +        lines: Vec::new(),
 +        polygons: Vec::new(),
 +        inverse_raster_projection: None,
++        labels: Vec::new(),
 +    };
 +    let build = |request: &HrrrWindowedBatchRequest| {
 +        build_windowed_render_request(
@@ -769,151 +585,9 @@ index bb6acbfd..d065d032 100644
 +        .unwrap();
 +    assert_eq!(plain.projected_lines.len(), before);
 +}
-diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
-index 54569e1d..4f5609f6 100644
---- a/tools/rustwx/crates/rustwx-render/src/lib.rs
-+++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
-@@ -669,6 +669,8 @@ impl RustRenderer {
-                         let (centered, shift_x) = center_horizontal_canvas_content(
-                             &image,
-                             opts.presentation.canvas_background,
-+                            // the middle half of the map rectangle: clear of the header and its descenders
-+                            image_timing.map_y + image_timing.map_h / 4..image_timing.map_y + image_timing.map_h * 3 / 4,
-                         );
-                         moved_x += shift_x;
-                         centered
-diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
-index 11b0d293..54f33aa7 100644
---- a/tools/rustwx/crates/rustwx-render/src/render.rs
-+++ b/tools/rustwx/crates/rustwx-render/src/render.rs
-@@ -5917,32 +5917,50 @@ fn pixel_matches_background(px: image::Rgba<u8>, background: Rgba) -> bool {
- /// (positive = rightward).  gpuwm addition (VENDOR.md): this is the pass
- /// every regional domain-framed panel takes, so until it reported its
- /// shift no regional panel could publish a georeference at all.
-+///
-+/// The margins balanced are those of `map_rows` (the middle of the map rectangle: the frame, the field, the colour bar
-+/// and its labels); the header above is moved with them but not counted, and the move is held so the header stays on the
-+/// canvas. THE BREAKAGE THIS PREVENTS (render-anywhere item 15, the Western Cape core zoom and any tall window, 22 Nov
-+/// 2026): a narrow frame's header widens to the left of the frame until its text fits, so balancing the whole
-+/// content put the header-and-map group in the middle and the map right of it, with the left third of the picture
-+/// empty. A frame as wide as its header (every wide window) has the same margins either way and is not moved
-+/// differently.
- pub(crate) fn center_horizontal_canvas_content(
-     img: &RgbaImage,
-     background: Rgba,
-+    map_rows: std::ops::Range<u32>,
- ) -> (RgbaImage, i64) {
-     if img.width() <= 2 {
-         return (img.clone(), 0);
-     }
- 
--    let mut min_x = img.width();
--    let mut max_x = 0;
--    for y in 0..img.height() {
--        for x in 0..img.width() {
--            if !pixel_matches_background(*img.get_pixel(x, y), background) {
--                min_x = min_x.min(x);
--                max_x = max_x.max(x);
-+    let bounds = |rows: std::ops::Range<u32>| {
-+        let mut min_x = img.width();
-+        let mut max_x = 0;
-+        for y in rows {
-+            for x in 0..img.width() {
-+                if !pixel_matches_background(*img.get_pixel(x, y), background) {
-+                    min_x = min_x.min(x);
-+                    max_x = max_x.max(x);
-+                }
-             }
-         }
--    }
--
--    if min_x > max_x {
-+        (min_x <= max_x).then_some((min_x, max_x))
-+    };
-+    let map_rows = map_rows.start.min(img.height())..map_rows.end.min(img.height());
-+    let map_top = map_rows.start;
-+    let Some((min_x, max_x)) = bounds(map_rows).or_else(|| bounds(0..img.height())) else {
-         return (img.clone(), 0);
--    }
-+    };
- 
-     let left_margin = min_x;
-     let right_margin = img.width().saturating_sub(max_x).saturating_sub(1);
--    let shift = (right_margin as i64 - left_margin as i64) / 2;
-+    let mut shift = (right_margin as i64 - left_margin as i64) / 2;
-+    if let Some((header_min, header_max)) = bounds(0..map_top) {
-+        let room_left = -i64::from(header_min);
-+        let room_right = i64::from(img.width()) - 1 - i64::from(header_max);
-+        shift = shift.clamp(room_left.min(0), room_right.max(0));
-+    }
-     if shift == 0 {
-         return (img.clone(), 0);
-     }
-diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-index eb0f86f0..2eebb156 100644
---- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-+++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
-@@ -998,7 +998,7 @@ fn center_horizontal_canvas_content_balances_outer_margins() {
-         img.put_pixel(x, 1, Rgba::BLACK.to_image_rgba());
-     }
- 
--    let (centered, shift) = center_horizontal_canvas_content(&img, bg);
-+    let (centered, shift) = center_horizontal_canvas_content(&img, bg, 0..0);
-     let mut min_x = centered.width();
-     let mut max_x = 0;
-     for y in 0..centered.height() {
-@@ -2541,3 +2541,46 @@ fn dimensionless_units_carry_no_colorbar_label() {
-         assert_eq!(crate::legend_units_label(units).as_deref(), Some(units));
-     }
- }
-+
-+/// render-anywhere item 15 (the Western Cape core zoom and a tall California window, 22 Nov 2026): the header of a
-+/// narrow frame hangs left of it, and balancing the whole content left the map right of centre with the left third
-+/// empty. The map's own rows are balanced now; the header moves with them and stays on the canvas. A content block
-+/// whose header is no wider than its map is moved exactly as before.
-+#[test]
-+fn a_narrow_map_is_centred_on_its_own_rows_not_its_header() {
-+    let bg = Rgba::new(247, 248, 250);
-+    let ink = image::Rgba([20, 20, 20, 255]);
-+    let mut img = RgbaImage::from_pixel(1200, 900, bg.to_image_rgba());
-+    // header rows 10-60 from x 16 to 730; map frame and bar rows 80-860 from x 387 to 808
-+    for y in 10..60 {
-+        for x in 16..=730 {
-+            img.put_pixel(x, y, ink);
-+        }
-+    }
-+    for y in 80..860 {
-+        for x in 387..=808 {
-+            img.put_pixel(x, y, ink);
-+        }
-+    }
-+    let (_, whole) = center_horizontal_canvas_content(&img, bg, 0..0);
-+    let (centered, shift) = center_horizontal_canvas_content(&img, bg, 80..860);
-+    let left = (0..1200).find(|&x| centered.get_pixel(x, 400) == &ink).unwrap();
-+    let right = (0..1200).rev().find(|&x| centered.get_pixel(x, 400) == &ink).unwrap();
-+    assert!(whole > 150, "balancing the header put the map {whole} px right");
-+    assert!((left as i64 - (1199 - right as i64)).abs() <= 2, "the map is centred: {left}..{right}, shift {shift}");
-+    let header_left = (0..1200).find(|&x| centered.get_pixel(x, 30) == &ink).unwrap();
-+    assert_eq!(header_left as i64, 16 + shift, "the header moves with the map and stays on the canvas");
-+    // a wide map under a narrower header: the same move as before
-+    let mut wide = RgbaImage::from_pixel(1200, 900, bg.to_image_rgba());
-+    for y in 10..60 {
-+        for x in 100..=700 {
-+            wide.put_pixel(x, y, ink);
-+        }
-+    }
-+    for y in 80..860 {
-+        for x in 40..=1100 {
-+            wide.put_pixel(x, y, ink);
-+        }
-+    }
-+    assert_eq!(center_horizontal_canvas_content(&wide, bg, 80..860).1, center_horizontal_canvas_content(&wide, bg, 0..0).1);
-+}
-diff --git a/tools/rustwx/crates/rusty-weather/src/render_all.rs b/tools/rustwx/crates/rusty-weather/src/render_all.rs
-index f148857b..ea00d3f9 100644
 --- a/tools/rustwx/crates/rusty-weather/src/render_all.rs
 +++ b/tools/rustwx/crates/rusty-weather/src/render_all.rs
-@@ -681,6 +681,7 @@ pub fn render_windowed_products(
+@@ -687,6 +687,7 @@
      )?;
      let compute_ms = compute_started.elapsed().as_millis();
      let windowed_request = HrrrWindowedBatchRequest {
@@ -921,11 +595,9 @@ index f148857b..ea00d3f9 100644
          model: config.model,
          date_yyyymmdd: config.date_yyyymmdd.clone(),
          cycle_override_utc: Some(config.cycle_utc),
-diff --git a/tools/rustwx/crates/rusty-weather/src/store_render.rs b/tools/rustwx/crates/rusty-weather/src/store_render.rs
-index a0f3bc99..6d9ab48d 100644
 --- a/tools/rustwx/crates/rusty-weather/src/store_render.rs
 +++ b/tools/rustwx/crates/rusty-weather/src/store_render.rs
-@@ -379,6 +379,45 @@ pub struct GenericRenderedVariable {
+@@ -379,6 +379,45 @@
  /// from the decoded plane itself rather than the writer-recorded tile
  /// statistics (`stats_2d`), because this lane always decodes the full
  /// plane anyway and the vendored rw-store predates the stats reader.
@@ -971,7 +643,7 @@ index a0f3bc99..6d9ab48d 100644
  pub fn render_generic_store_variable(
      source: &StoreFieldSource,
      config: &super::StoreRenderConfig,
-@@ -474,7 +513,10 @@ pub fn render_generic_store_variable(
+@@ -474,7 +513,10 @@
          .apply_to_request(&mut request);
      request.width = config.output_width;
      request.height = config.output_height;
@@ -983,9 +655,9 @@ index a0f3bc99..6d9ab48d 100644
      request.cbar_tick_step = style.cbar_tick_step;
      request.render_density = style.colormap_options.render_density;
      request.legend = style.colormap_options.legend;
-@@ -488,6 +530,9 @@ pub fn render_generic_store_variable(
-     request.projected_lines = projected.lines;
+@@ -490,6 +532,9 @@
      request.projected_polygons = projected.polygons;
+     request.projected_place_labels.extend(projected.labels);
      request.inverse_raster_projection = projected.inverse_raster_projection;
 +    if is_water_only_plane(variable) {
 +        rustwx_products::direct::mask_land_on_water_only_plane(&mut request)?;
@@ -993,11 +665,9 @@ index a0f3bc99..6d9ab48d 100644
      // gpuwm addition (VENDOR.md): publish the panel's own transform with
      // EXACTLY the arguments the `build_projected_map_with_projection`
      // call above took, so the georeference the save path emits can never
-diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs
-index 62f22cda..14351df8 100644
 --- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs
 +++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs
-@@ -264,6 +264,9 @@ pub(crate) fn planned_store_selectors(options: &WrfProcessOptions) -> Vec<FieldS
+@@ -264,6 +264,9 @@
          .collect()
  }
  
@@ -1007,7 +677,7 @@ index 62f22cda..14351df8 100644
  /// A column's native fields for one frame, read once and shared by every
  /// plane that needs them.
  struct Columns {
-@@ -769,6 +772,23 @@ pub(crate) fn push_column_planes(
+@@ -769,6 +772,23 @@
                  let slices: Vec<&[f64]> = ice.iter().map(|q| q.as_slice()).collect();
                  ice_water_path(&slices, layer_mass.as_deref().expect("set above"), nz, cells)
              }
@@ -1031,25 +701,10 @@ index 62f22cda..14351df8 100644
              ColumnPlaneKind::SimulatedInfrared => {
                  let (Some(cloud_water), Some(water_vapour)) =
                      (read_volume("QCLOUD"), read_volume("QVAPOR"))
-diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
-index cde0997c..474a3a1f 100644
---- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
-+++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
-@@ -3849,7 +3849,7 @@ fn push_canonical(
- /// of the canonical 37-level ladder the volumes interpolate, so publishing
- /// them is a copy of existing certified planes, never a second
- /// interpolation.
--const ISOBARIC_RECIPE_LEVELS_HPA: [u16; 7] = [200, 250, 300, 500, 700, 850, 925];
-+const ISOBARIC_RECIPE_LEVELS_HPA: [u16; 8] = [200, 250, 300, 500, 600, 700, 850, 925];
- 
- /// Publish the chart-recipe levels of the interpolated `*_iso` volumes as
- /// canonical selector planes (`geopotential_height_500hpa`, ...).  Values
-diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs b/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
-index b8122a7a..877bc7d6 100644
 --- a/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
 +++ b/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
-@@ -315,6 +315,15 @@ fn draw_hodo_trace(p: &Painter, g: &Geom, prof: &Profile) -> bool {
- fn draw_smv(p: &Painter, g: &Geom, fonts: &Fonts, prof: &Profile, style: &SkewTStyle) {
+@@ -454,6 +454,15 @@
+ ) {
      let (rstu, rstv, lstu, lstv) = prof.srwind;
      if !qc(rstu) || !qc(lstu) {
 +        if prof.storm_readouts_withheld() {
@@ -1064,11 +719,9 @@ index b8122a7a..877bc7d6 100644
          return;
      }
      let stroke = Stroke::new(1.0, style.fg_color);
-diff --git a/tools/rustwx/vendor/sharppyrs/src/profile.rs b/tools/rustwx/vendor/sharppyrs/src/profile.rs
-index e2e7edf4..40fb0ded 100644
 --- a/tools/rustwx/vendor/sharppyrs/src/profile.rs
 +++ b/tools/rustwx/vendor/sharppyrs/src/profile.rs
-@@ -130,6 +130,23 @@ pub struct Profile {
+@@ -130,6 +130,23 @@
      location_footprint: Option<LocationFootprint>,
  }
  
@@ -1092,7 +745,7 @@ index e2e7edf4..40fb0ded 100644
  fn clean(v: &[f64], missing: f64) -> Vec<f64> {
      v.iter()
          .map(|x| {
-@@ -210,6 +227,15 @@ impl Profile {
+@@ -210,6 +227,15 @@
              ));
          }
  
@@ -1108,7 +761,7 @@ index e2e7edf4..40fb0ded 100644
          let mlr = indices::max_lapse_rate(
              &inner,
              Some(2000.0),
-@@ -243,6 +269,13 @@ impl Profile {
+@@ -243,6 +269,13 @@
          }
      }
  
@@ -1122,7 +775,7 @@ index e2e7edf4..40fb0ded 100644
      /// Attach or clear the sampled area represented by this profile.
      pub fn set_location_footprint(&mut self, footprint: Option<LocationFootprint>) {
          self.location_footprint = footprint;
-@@ -368,3 +401,36 @@ mod tests {
+@@ -368,3 +401,36 @@
          assert!(LocationFootprint::new(35.0, f64::NAN, 36.0, -98.0).is_none());
      }
  }

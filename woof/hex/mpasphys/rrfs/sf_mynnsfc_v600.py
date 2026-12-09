@@ -3520,19 +3520,23 @@ extern "C" __global__ void mynnsfc_subnormal(float *x) {
 _MODULES = {}
 
 
-def cuda_source(waves=False, corrections=()):
+def cuda_source(waves=False, corrections=(), *, native_math=False):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/physics_noaa/MYNN-SFC/MPAS/module_sf_mynnsfc_driver.F90:73-87 @1d6e370e.
 
-    ``corrections``: correct mode's fork ids (SF1); none is the pinned source byte for byte."""
+    ``corrections``: correct mode's fork ids (SF1); none is the pinned source byte for byte.
+    ``native_math`` (the experimental WOOF_HEX_FAST_NATIVE_MATH): the surface layer's log, exp, pow and atan are
+    CUDA's own binary32 functions instead of the glibc-exact ones, whose kernels hold binary64 steps; the body and
+    every other line are the same."""
     kernels=files('woof').joinpath('core/kernels')
     body=SOURCE
     if "SF1" in _corrections_key(corrections):
         if body.count(_SF1[0])!=1:
             raise ValueError(f"MYNN-SFC correct mode: SF1 anchor found {body.count(_SF1[0])} times")
         body=body.replace(*_SF1)
-    source = ("typedef float real;\n#define SL_LOG mynn_glibc_logf\n"
-            "#define SL_EXP mynn_glibc_expf\n#define SL_POW mynn_glibc_powf\n"
-            "#define SL_ATAN glibc_atanf\n#define SL_SQRT __fsqrt_rn\n"
+    maths = ("#define SL_LOG logf\n#define SL_EXP expf\n#define SL_POW powf\n#define SL_ATAN atanf\n" if native_math else
+             "#define SL_LOG mynn_glibc_logf\n#define SL_EXP mynn_glibc_expf\n#define SL_POW mynn_glibc_powf\n"
+             "#define SL_ATAN glibc_atanf\n")
+    source = ("typedef float real;\n" + maths + "#define SL_SQRT __fsqrt_rn\n"
             + kernels.joinpath('mynn_libm.cuh').read_text()
             + kernels.joinpath('glibc_trig_flt32.cuh').read_text() + body + _driver_source())
     if waves:
@@ -3548,8 +3552,12 @@ def module(waves=False, corrections=()):
     dev=cp.cuda.runtime.getDevice()
     chosen=_corrections_key(corrections)
     key = (dev, waves) if not chosen else (dev, waves, chosen)
+    from ...turbo_controls import fast_native_math_enabled
+    native=fast_native_math_enabled()
+    if native:
+        key = key + ('native-math',)
     if key not in _MODULES:
-        binary,_=compiler.compile_using_nvrtc(cuda_source(waves=waves, corrections=chosen),
+        binary,_=compiler.compile_using_nvrtc(cuda_source(waves=waves, corrections=chosen, native_math=native),
             options=_hex_numerics.options(('--std=c++17','--fmad=false','--ftz=false',
                      '--prec-div=true','--prec-sqrt=true')),
             arch=_compilation_target(dev, xp=cp),cache_in_memory=True)

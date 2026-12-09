@@ -126,8 +126,11 @@ def kernel_capacity(nz: int) -> int:
     backing store the moment the first history frame comes due.
     """
     nz = int(nz)
-    if nz < 1 or nz > _KMAX:
-        raise ValueError(f"nz={nz} exceeds REFL_KMAX={_KMAX}")
+    if nz < 1:
+        raise ValueError(f"reflectivity needs nz >= 1, got {nz}")
+    # No ceiling (refusal audit, 3 Dec 2026): past 256 the unit compiles at
+    # REFL_KMAX = nz like any other depth, and preflight prices the frame
+    # per level (LEVEL_SPECIALIZED_KERNEL_FRAMES["refl"]).
     return nz
 
 
@@ -684,8 +687,6 @@ def launch_refl10cm_wdm6(qv, qr, nr, qs, qg, t, p, refl, *,
     if len(shape) != 3:
         raise ValueError(f"refl fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz > _KMAX:
-        raise ValueError(f"nz={nz} exceeds REFL_KMAX={_KMAX}")
     _check_fields({"qv": qv, "qr": qr, "nr": nr, "qs": qs, "qg": qg,
                    "t": t, "p": p, "refl": refl}, shape)
     if int(mp_physics) == 26:
@@ -693,7 +694,7 @@ def launch_refl10cm_wdm6(qv, qr, nr, qs, qg, t, p, refl, *,
         words_f, words_d = _wdm6_device_words(0)
         blocks = (ny * nx + _COLUMN_TPB - 1) // _COLUMN_TPB
         kernel = get_kernel_int_defines("wdm7_refl", "refl10cm_wdm6_column",
-                                        (("REFL_KMAX", _KMAX), ("WDM_HAIL", 1)))
+                                        (("REFL_KMAX", max(_KMAX, nz)), ("WDM_HAIL", 1)))
         kernel((blocks,), (_COLUMN_TPB,),
                (qv, qr, nr, qs, qg, t, p, _device_tables(), words_f, words_d,
                 refl, np.int32(nz), np.int32(ny), np.int32(nx)))
@@ -840,8 +841,6 @@ def launch_refl10cm_thompson(
     if len(shape) != 3:
         raise ValueError(f"refl fields must be 3-D, got {shape}")
     nz, ny, nx = shape
-    if nz > _KMAX:
-        raise ValueError(f"nz={nz} exceeds REFL_KMAX={_KMAX}")
     _check_fields({
         "qv": qv, "qr": qr, "nr": nr, "qs": qs, "qg": qg,
         "graupel_number_shadow": graupel_number_shadow,

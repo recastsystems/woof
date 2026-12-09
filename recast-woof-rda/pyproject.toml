@@ -1,0 +1,75 @@
+# The WOOF-RDA distribution.  One repository, three distributions: this directory is built on
+# its own (`python -m build recast-woof-rda`), as recast-woof-data/ is, and the root
+# pyproject.toml builds `woof`.  All three are cut from the same commit at the same version.
+#
+# Why a distribution of its own, and not a part of `recast-woof`: WOOF-RDA is experimental and
+# off by default.  `recast-woof` installed alone has no `woof rda` door and its help and every
+# other door are byte-identical with or without this distribution present; installing this one
+# (`pip install "recast-woof[rda]"`) adds the door and nothing else.  Its code, licences and
+# scans stay in this folder.
+#
+# It depends on `recast-woof` at the same version and on nothing of gpuwm-hex: inside WOOF the
+# hex engine is `woof.hex`, and one family carries one engine copy.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "recast-woof-rda"
+description = "WOOF-RDA for Recast WOOF: rapid data assimilation on GPUs (Level II radar and surface stations into WOOF-HEX-A forecasts by 4D-Var); experimental, opt-in"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+# Read from woof_rda/VERSION, which must equal recast-woof's version to the character
+# (tests/test_distribution.py holds the two together, and the pin below with them).
+dynamic = ["version"]
+dependencies = [
+    "recast-woof==1.2.3",
+    "numpy>=2.0",
+    "scipy>=1.11",
+    "netCDF4>=1.6",
+    "PyYAML>=6.0",
+    "Pillow>=10.0",
+    "requests>=2.28",
+    # The HRRR wind background the radial-velocity dealiasing starts from, and the global engine's BUFR
+    # tables, are read with ecCodes (its PyPI wheels carry the library).  Without it the observation
+    # builder fell back to a VAD-only background with no word (found on 9 Dec 2026).
+    "eccodes>=2.37",
+]
+keywords = ["data assimilation", "4D-Var", "radar", "MPAS", "weather", "woof"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: GPU :: NVIDIA CUDA",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Atmospheric Science",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.optional-dependencies]
+# The same CuPy line as recast-woof's gpu-cu12 extra: one CuPy per environment.
+gpu = ["cupy-cuda12x[ctk]>=14.0"]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+woof-rda = "woof_rda.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/recastsystems/woof"
+Repository = "https://github.com/recastsystems/woof"
+
+[tool.setuptools.dynamic]
+version = { file = ["woof_rda/VERSION"] }
+
+[tool.setuptools.packages.find]
+include = ["woof_rda", "woof_rda.*"]
+
+[tool.setuptools.package-data]
+woof_rda = ["VERSION"]
+"woof_rda.configs" = ["*.yaml", "*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

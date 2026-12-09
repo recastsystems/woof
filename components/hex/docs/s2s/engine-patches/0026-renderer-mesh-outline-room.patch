@@ -1,0 +1,84 @@
+--- a/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs	2026-12-04 05:58:34.192367235 +0000
++++ b/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs	2026-12-04 05:58:34.207337878 +0000
+@@ -111,12 +111,18 @@
+     // refined region came out DARKER than its neighbours and the panel
+     // reported the mesh where the field belonged.  The measurement has to be
+     // the field; the mesh is drawn where there is room to draw it.
++    //
++    // The room is the cell's SMALLER side.  THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.3, a 60 km global
++    // mesh on a whole-globe map): a latitude-longitude map stretches a cell east-west by 1/cos(latitude), so
++    // poleward of about 35 degrees the cells' WIDTH passed the floor while their height stayed under two
++    // pixels; each was outlined, the outline covered its fill, and the map showed only dark mesh lines
++    // outside a band about the equator whose edges followed the icosahedron's faces.
+     let floor = f64::from(style.edge_width_px) * 2.0;
+     for ring in rings {
+         if ring.len() < 2 {
+             continue;
+         }
+-        if ring_extent(ring) < floor {
++        if ring_smaller_side(ring) < floor {
+             continue;
+         }
+         for index in 0..ring.len() {
+@@ -127,8 +133,8 @@
+     }
+ }
+ 
+-/// The larger side of a ring's pixel bounding box.
+-fn ring_extent(ring: &[(f64, f64)]) -> f64 {
++/// The smaller side of a ring's pixel bounding box: how much room the cell has for an outline.
++fn ring_smaller_side(ring: &[(f64, f64)]) -> f64 {
+     let mut min_x = f64::INFINITY;
+     let mut max_x = f64::NEG_INFINITY;
+     let mut min_y = f64::INFINITY;
+@@ -145,7 +151,7 @@
+     if !min_x.is_finite() || !min_y.is_finite() {
+         return 0.0;
+     }
+-    (max_x - min_x).max(max_y - min_y)
++    (max_x - min_x).min(max_y - min_y)
+ }
+ 
+ /// One anti-aliased segment, clipped to `clip`.
+@@ -342,6 +348,41 @@
+     }
+ 
+     #[test]
++    fn a_cell_stretched_toward_the_pole_keeps_its_fill() {
++        // A 60 km cell on a 1,072-pixel whole-globe map is about 1.85 pixels tall; at 70 degrees latitude a
++        // latitude-longitude map draws it 1/cos(70) = 2.9 times as wide. Its height leaves no room for an
++        // outline, so it is not outlined, and every cell of the row shows its own fill.
++        let height = 1.85_f64;
++        let r = height / 3.0_f64.sqrt();
++        let stretch = 1.0 / 70.0_f64.to_radians().cos();
++        let colour = Rgba::with_alpha(220, 120, 30, 255);
++        let mut rings = Vec::new();
++        let mut centres = Vec::new();
++        for k in 0..12 {
++            let cx = 10.5 + f64::from(k) * 2.0 * r * stretch * 0.75;
++            let cy = 20.5;
++            let ring: Vec<(f64, f64)> = regular_hexagon(0.0, 0.0, r)
++                .into_iter()
++                .map(|(x, y)| (cx + x * stretch, cy + y))
++                .collect();
++            assert!(ring_smaller_side(&ring) < 2.0 && (ring_smaller_side(&ring) - height).abs() < 1e-9);
++            rings.push(ring);
++            centres.push((cx, cy));
++        }
++        let colors = vec![colour; rings.len()];
++        let mut img = RgbaImage::from_pixel(120, 40, image::Rgba([0, 0, 0, 255]));
++        draw_mesh_cells_pixels(&mut img, &rings, &colors, style(), None);
++        for (index, (cx, cy)) in centres.iter().enumerate() {
++            let pixel = img.get_pixel(cx.floor() as u32, cy.floor() as u32).0;
++            assert_eq!(
++                [pixel[0], pixel[1], pixel[2]],
++                [colour.r, colour.g, colour.b],
++                "cell {index} shows its fill, not an outline"
++            );
++        }
++    }
++
++    #[test]
+     fn the_clip_rectangle_keeps_a_cell_out_of_the_chrome() {
+         let rings = vec![regular_hexagon(60.0, 60.0, 40.0)];
+         let colors = vec![Rgba::with_alpha(255, 0, 0, 255)];

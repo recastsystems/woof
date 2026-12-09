@@ -3,6 +3,7 @@
 Synthetic words exercise storage only. These are not forecast identity proofs.
 """
 from datetime import datetime, timedelta
+from ctypes import memmove
 import os
 from types import SimpleNamespace
 
@@ -59,6 +60,50 @@ def session(*, resident):
 def stream():
     return Stream('output', ('output',), 'history.nc', 'none', '00:01:00',
                   ('scalars', 'Time', 'xtime', 'initial_time'))
+
+
+def test_ordered_download_caps_device_packing_and_keeps_words(monkeypatch):
+    class Array(DeviceArray):
+        @property
+        def data(self):
+            return SimpleNamespace(ptr=self.ctypes.data)
+
+    words = np.resize(np.array([0x80000000, 0x7fc12345, 1, 0x3f800000], np.uint32),
+                      (3, 4, 11))
+    arrays = (words[..., :-1], words[:, ::-1, ::2], np.asfortranarray(words),
+              words.copy(), words[:0])
+    targets = [np.empty(wire.shape, wire.dtype) for wire in arrays]
+    allocated, copied, events = [], [], []
+    stream = SimpleNamespace(ptr=23)
+
+    def empty(size, dtype):
+        allocated.append(size)
+        return np.empty(size, dtype).view(Array)
+
+    def memcpy(dst, src, count, direction, stream_ptr):
+        assert direction == 7 and stream_ptr == stream.ptr
+        copied.append(count)
+        memmove(dst, src, count)
+
+    def record(copy_stream):
+        assert copy_stream is stream
+        events.append('record')
+
+    cuda = SimpleNamespace(runtime=SimpleNamespace(memcpyAsync=memcpy, memcpyDeviceToHost=7),
+                           Event=lambda **_: SimpleNamespace(record=record,
+                                                            synchronize=lambda: events.append('wait')))
+    cp = SimpleNamespace(empty=empty, uint8=np.uint8, cuda=cuda)
+    monkeypatch.setattr(PhysicsStreams, 'DOWNLOAD_SLAB_BYTES', 32)
+    writer = PhysicsStreams.__new__(PhysicsStreams)
+    ready = writer._queue_ordered_download(cp, [(wire.view(Array), target)
+                                              for wire, target in zip(arrays, targets)], stream)
+    assert allocated == [32]
+    assert copied[-1] == words.nbytes and max(copied[:-1]) <= 32
+    assert events == ['record']
+    ready()
+    assert events == ['record', 'wait']
+    for actual, expected in zip(targets, arrays):
+        np.testing.assert_array_equal(actual, expected)
 
 
 def test_default_streams_retain_every_active_registry_member(tmp_path):
@@ -310,6 +355,24 @@ def test_background_failure_propagates_on_close(tmp_path):
     writer.write(step=0, dt=60, receipt={})
     with pytest.raises(OSError, match='encoder failed'):
         writer.close()
+    assert not list(tmp_path.glob('*.nc'))
+
+
+def test_background_validation_refuses_output_before_encoding(tmp_path):
+    state, _, _, start = session(resident=True)
+    writer = PhysicsStreams(state, (stream(),), tmp_path, final_time=start+timedelta(minutes=2))
+    encoded = []
+
+    def refuse():
+        raise ValueError('invalid frame state')
+
+    writer.output_validator = lambda: refuse
+    writer._encode = lambda *args: encoded.append(args)
+    writer.write(step=0, dt=60, receipt={})
+    with pytest.raises(ValueError, match='invalid frame state'):
+        writer.close()
+
+    assert not encoded
     assert not list(tmp_path.glob('*.nc'))
 
 

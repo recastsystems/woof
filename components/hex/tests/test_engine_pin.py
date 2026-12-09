@@ -102,8 +102,8 @@ def test_the_range_is_the_floors_whole_minor_so_pip_never_downgrades(monkeypatch
         _row("2.5.6"),
         _row("2.5.7", moved=("woof/io/restart.py",)),
     ))
-    assert engine_pin.gpuwm_ceiling() == "2.6"
-    assert engine_pin.gpuwm_requirement() == f"{DIST}>=2.5.6,<2.6"
+    assert engine_pin.gpuwm_ceiling() == "3"   # 0.7.3: the next major
+    assert engine_pin.gpuwm_requirement() == f"{DIST}>=2.5.6,<3"
 
 
 def test_the_2_9_0_pin_derives_the_call_14_range(monkeypatch):
@@ -114,24 +114,19 @@ def test_the_2_9_0_pin_derives_the_call_14_range(monkeypatch):
         _row("2.9.0"),
         _row("2.9.1", moved=("woof/core/rrtmg_legacy.py",)),
     ))
-    assert engine_pin.gpuwm_requirement() == f"{DIST}>=2.9.0,<2.10"
+    assert engine_pin.gpuwm_requirement() == f"{DIST}>=2.9.0,<3"
 
 
-def test_an_unmeasured_minor_is_never_admitted(monkeypatch):
-    """The property that stops the NEXT engine minor re-opening this.
-
-    The ceiling is the next minor after the floor -- never "unbounded".  An
-    engine minor nobody has compared against the manifest is exactly the
-    engine the original defect resolved onto.
-    """
+def test_the_ceiling_is_the_next_major_never_unbounded(monkeypatch):
+    """0.7.3: the ceiling is the next major after the floor (it was the next minor) -- never "unbounded"."""
 
     monkeypatch.setattr(engine_pin, "GPUWM_INSTALL_MINIMUM", "2.5.0")
     monkeypatch.setattr(engine_pin, "PUBLISHED_ENGINES", (
         _row("2.5.6"),
         _row("2.5.7"),
     ))
-    assert engine_pin.gpuwm_ceiling() == "2.6"
-    assert engine_pin.gpuwm_requirement() == f"{DIST}>=2.5.6,<2.6"
+    assert engine_pin.gpuwm_ceiling() == "3"   # 0.7.3: the next major
+    assert engine_pin.gpuwm_requirement() == f"{DIST}>=2.5.6,<3"
 
 
 def test_no_usable_engine_is_a_refusal_rather_than_a_silent_range(monkeypatch):
@@ -144,8 +139,8 @@ def test_no_usable_engine_is_a_refusal_rather_than_a_silent_range(monkeypatch):
 
 
 @pytest.mark.parametrize("measured,minimum,expected,ceiling", [
-    ("2.9.0", "2.9.2", "2.9.2", "2.10"),
-    ("3.0.1", "2.9.2", "3.0.1", "3.1"),
+    ("2.9.0", "2.9.2", "2.9.2", "3"),
+    ("3.0.1", "2.9.2", "3.0.1", "4"),
 ])
 def test_installation_policy_does_not_relabel_measured_bytes(
     monkeypatch, measured, minimum, expected, ceiling,
@@ -164,8 +159,9 @@ def test_installation_policy_does_not_relabel_measured_bytes(
 
 
 def test_shipped_installation_minimum_keeps_the_release_range():
-    assert engine_pin.GPUWM_INSTALL_MINIMUM == "3.0.9"
-    assert engine_pin.gpuwm_requirement() == f"{DIST}>=3.0.9,<3.1"
+    assert engine_pin.GPUWM_INSTALL_MINIMUM == "3.0.14"
+    # 0.7.6: the seam is measured at 3.0.13 (3.0.14 carries the same bytes); the policy minimum 3.0.14 is the floor
+    assert engine_pin.gpuwm_requirement() == f"{DIST}>=3.0.14,<4"
 
 
 def _repin_documents() -> dict[str, dict]:
@@ -203,9 +199,16 @@ def test_the_shipped_table_says_what_the_measurement_said():
     # The record's requirement was derived under the policy of its day (a
     # one-patch range until plan call 14); the floor it measured is what
     # still binds, and the range is that floor's whole minor.
-    assert verdicts["requirement"].startswith(f"{DIST}>={pinned},")
+    # Since 0.7.3 the record writes the installation floor (the measured floor or the release-policy minimum,
+    # whichever is higher) and the next major as the ceiling, as engine_pin.gpuwm_requirement does.
+    floor = max((pinned, engine_pin.GPUWM_INSTALL_MINIMUM), key=_version_key)
+    assert verdicts["requirement"].startswith(f"{DIST}>={floor},")
     assert engine_pin.gpuwm_requirement() == f"{DIST}>={engine_pin.gpuwm_floor()},<{engine_pin.gpuwm_ceiling()}"
-    assert [row.version for row in engine_pin.PUBLISHED_ENGINES if row.usable] == [pinned]
+    # The pinned engine is the lowest usable row. A LATER engine whose seam bytes are the same is usable too (woof
+    # 3.0.10 publishes the 3.0.9 seam byte for byte, measured by the 3.0.9 repin); every usable row moved nothing.
+    usable = [row.version for row in engine_pin.PUBLISHED_ENGINES if row.usable]
+    assert usable[0] == pinned
+    assert all(engine_pin.engine(v).moved == () for v in usable)
     current = engine_pin.engine(pinned)
     assert current.on_pypi and current.offline_build_road and current.moved == ()
     # The previous pin cannot silently remain installable.
@@ -213,7 +216,7 @@ def test_the_shipped_table_says_what_the_measurement_said():
     assert previous, "no earlier repin of record to hold the previous pin to"
     assert engine_pin.engine(max(previous, key=_version_key)).moved
     for row in engine_pin.PUBLISHED_ENGINES:
-        if row.version != pinned:
+        if _version_key(row.version) < _version_key(pinned):
             assert row.moved, f"unqualified engine {row.version} claims the new seam"
     # Tag-only rows and the incomplete old build road retain their refusals.
     assert not engine_pin.engine("2.5.5").on_pypi

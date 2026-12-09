@@ -29,6 +29,8 @@ class NestWindowSource:
             self._store = domain_store(state)
         self.geography = (getattr(self.owner, "_geography", None) or {})
         self.template = (getattr(self.owner, "template_state", None) or state)
+        self._setup_writable = (getattr(state, "_setup_feedback_base", None) is not None
+                                or getattr(state, "_setup_feedback_geography", None) is not None)
         self._geography_flags = None
         self._batch = {}
         self.host_to_device_bytes = 0
@@ -46,10 +48,30 @@ class NestWindowSource:
 
     def shape(self, name):
         """Query dimensions without reading a possibly stale host value."""
-        key = name if '/' in name else f'state/{name}'
+        key = self._carrier_key(name)
         if self._ranked is not None and key in self._ranked.raw_store:
             return self._ranked.raw_store[key].shape
         return self.array(name).shape
+
+    def _carrier_key(self, name):
+        if '/' in name:
+            return name
+        live_key = f'state/{name}'
+        if (self._ranked is not None and not self._setup_writable
+                and live_key not in self._ranked.raw_store
+                and f'setup/{name}' in self.geography):
+            return f'setup/{name}'
+        return live_key
+
+    def _count_rank_host_bytes(self, size):
+        self.host_to_device_bytes += size
+        self.device_to_host_bytes += size
+
+    def has(self, name):
+        key = name if "/" in name else f"state/{name}"
+        if self._ranked is not None and key in self._ranked.raw_store:
+            return True
+        return self.array(name) is not None
 
     @property
     def mass_carriers_ready(self):
@@ -67,8 +89,10 @@ class NestWindowSource:
             key = name if "/" in name else f"state/{name}"
             keys = self._ranked.raw_store if self._ranked is not None else self.store
             if key in keys:
+                if self._ranked is not None and key in self._ranked.global_keys:
+                    return keys[key]
                 return self.store[key]
-            key = f"setup/{name}"
+            key = name if name.startswith("setup/") else f"setup/{name}"
             if key in self.geography:
                 return self.geography[key]
             value = self._resident_array(name)
@@ -118,6 +142,11 @@ class NestWindowSource:
             attr = {"t": "thp", "ph": "php"}.get(kind, kind)
             requests.append((attr, (slice(j0, j1+int(kind == "v")),
                                     slice(i0, i1+int(kind == "u")))))
+        if (kind == "u" and i0 == 0) or (kind == "v" and j0 == 0):
+            from woof.wrf_exact import ENABLED as wrf_exact
+            if wrf_exact:
+                requests.append(("scratch/wrf_exact_mu_halo",
+                                 (slice(j0, j1), slice(i0, i1))))
         return requests
 
     def prepare(self, requests):
@@ -126,17 +155,15 @@ class NestWindowSource:
                         for name, window in requests)
         ranked = {}
         if self._ranked is not None:
-            selected = [(name if '/' in name else f'state/{name}', window)
-                        for name, window in requests.values()]
-            ranked = self._ranked.read_windows(selected)
+            selected = [(self._carrier_key(name), window) for name, window in requests.values()]
+            ranked = self._ranked.read_windows(
+                selected, report_host_bytes=self._count_rank_host_bytes)
         host = []
         for token, (name, window) in requests.items():
-            key = name if '/' in name else f'state/{name}'
+            key = self._carrier_key(name)
             value = ranked.get(self.request_key(key, window))
             if value is not None:
                 self._batch[token] = value
-                self.host_to_device_bytes += int(value.nbytes)
-                self.device_to_host_bytes += int(value.nbytes)
                 self.max_operand_bytes = max(self.max_operand_bytes, int(value.nbytes))
                 continue
             value = self.array(name)
@@ -175,11 +202,10 @@ class NestWindowSource:
         if token in self._batch:
             return self._batch[token]
         if self._ranked is not None and window is not None:
-            key = name if '/' in name else f'state/{name}'
-            value = self._ranked.read_window(key, window)
+            key = self._carrier_key(name)
+            value = self._ranked.read_window(
+                key, window, report_host_bytes=self._count_rank_host_bytes)
             if value is not None:
-                self.host_to_device_bytes += int(value.nbytes)
-                self.device_to_host_bytes += int(value.nbytes)
                 self.max_operand_bytes = max(self.max_operand_bytes, int(value.nbytes))
                 return value
         return self.device_array(self.array(name), window)
@@ -433,7 +459,7 @@ def smooth_canonical_parent(source, kind, reg, *, smooth_option, chunk_shape):
 
 
 
-def couple_round_trip_canonical(source, run, *, chunk_shape, emit=None):
+def couple_round_trip_canonical(source, run, *, chunk_shape, emit=None, attrs=None):
     """Apply the unchanged strict operator to disjoint canonical windows.
 
     One mass halo supplies u/v face neighbours; only physical domain edges
@@ -442,9 +468,11 @@ def couple_round_trip_canonical(source, run, *, chunk_shape, emit=None):
     """
     from woof.core.nest_round_trip import couple_round_trip, round_trip_targets
     from woof.core.nest_fields import nest_field_kinds
-    ny, nx = source.array("mup").shape
-    attrs = [{"t": "thp", "ph": "php"}.get(k, k)
-             for k in nest_field_kinds(run) if k != "mu"]
+    ny, nx = source.shape("mup")
+    if attrs is None:
+        attrs = [{"t": "thp", "ph": "php"}.get(k, k)
+                 for k in nest_field_kinds(run) if k != "mu"]
+    attrs = [name for name in attrs if source.has(name)]
     for win in rectangle_windows((slice(0, ny), slice(0, nx)), chunk_shape):
         y, x = win
         j0, j1 = max(0, y.start-1), min(ny, y.stop+1)
@@ -458,11 +486,9 @@ def couple_round_trip_canonical(source, run, *, chunk_shape, emit=None):
         local.existing_scratch = lambda _slot: mass_halo
         local._wrf_mass_carriers_ready = source.mass_carriers_ready
         for name in attrs:
-            value = source.array(name)
-            if value is not None:
-                setattr(local, name, source.device(name, (
-                    slice(j0, j1+int(name == "v")),
-                    slice(i0, i1+int(name == "u")))))
+            setattr(local, name, source.device(name, (
+                slice(j0, j1+int(name == "v")),
+                slice(i0, i1+int(name == "u")))))
         # Always copy: a resident operand may already be contiguous. The
         # crop owns the only writes, including the closing physical faces.
         targets = {name: value.copy() for name, value in round_trip_targets(local, run).items()}
@@ -480,7 +506,7 @@ def radiation_canonical_frame(source, fields, *, chunk_shape, destinations):
     Only bounded device windows do arithmetic. Canonical diagnostics and
     producer words remain unchanged by history publication.
     """
-    if "RTHRATEN" not in fields or source.array("diag/_wrf_rthraten") is None:
+    if "RTHRATEN" not in fields or not source.has("diag/_wrf_rthraten"):
         return fields
     import cupy as cp
     driver = getattr(source.template, "physics", None)
@@ -490,7 +516,7 @@ def radiation_canonical_frame(source, fields, *, chunk_shape, destinations):
     if name not in destinations:
         destinations[name] = np.empty_like(fields[name])
     target = destinations[name]
-    ny, nx = source.array("mup").shape
+    ny, nx = source.shape("mup")
     c1h, c2h = source.device("c1h"), source.device("c2h")
     for win in rectangle_windows((slice(0, ny), slice(0, nx)), chunk_shape):
         heating = source.device("diag/_wrf_rthraten", win)
@@ -535,7 +561,9 @@ def round_tripped_canonical_frame(source, run, fields, plan, *, chunk_shape,
             host = cp.asnumpy(value)
             for name in names[attr]:
                 destinations[name][(...,) + window] = host
-    couple_round_trip_canonical(source, run, chunk_shape=chunk_shape, emit=emit)
+    if names:
+        couple_round_trip_canonical(source, run, chunk_shape=chunk_shape,
+                                   emit=emit, attrs=names)
     return result
 
 

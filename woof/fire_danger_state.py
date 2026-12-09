@@ -54,11 +54,11 @@ def _find() -> Path | None:
 
 
 def run(request: Path, *, render: bool = False) -> dict:
-    subprocess.run([str(binary()), str(request)], check=True)
+    from woof import rustwx
+    subprocess.run([str(binary()), str(request)], check=True, env=rustwx.renderer_env())
     config = json.loads(request.read_text())
     receipt = json.loads(Path(config["receipt"]).read_text())
     if render:
-        from woof import rustwx
         renderer = rustwx.find_renderer()
         if renderer is None:
             raise FileNotFoundError("rw_wrfbatch is required for fire-danger maps")
@@ -160,7 +160,9 @@ def main() -> None:
     if args.command == "spinup":
         spinup(args.request)
     elif args.command in ("verify", "verify-nfdrs", "climatology", "compare"):
-        subprocess.run([str(binary()), args.command, str(args.request)], check=True)
+        from woof import rustwx
+        subprocess.run([str(binary()), args.command, str(args.request)], check=True,
+                       env=rustwx.renderer_env())
     else:
         run(args.request, render=args.render)
 

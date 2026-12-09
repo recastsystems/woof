@@ -37,6 +37,23 @@ def _frame(rng, cells, edges, levels, soil):
     return {"arrays": arrays}, static
 
 
+@pytest.fixture(autouse=True)
+def _own_time_ledger(monkeypatch):
+    """Each test starts with an empty woof.hex.time_ledger process state.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.6 G0 under pytest-xdist, 8 Dec 2026): time_ledger holds events whose
+    destination folder does not exist yet in a process-wide ``_pending`` list and appends them at the next write.  An
+    earlier test in the same worker left forecast-driver history events (attrs ``{"step": ...}``) there, and they were
+    appended to this file's ledger, so test_overlapping_fallback_writes_have_distinct_span_ids read an event with no
+    ``span_id`` (KeyError) depending on which tests shared its worker.
+    """
+    from woof.hex import time_ledger
+
+    monkeypatch.setattr(time_ledger, "_root", None)
+    monkeypatch.setattr(time_ledger, "_pending", [])
+    monkeypatch.setattr(time_ledger, "_open", set())
+
+
 @pytest.fixture
 def small_mesh(monkeypatch):
     # The mesh binding rebinds these at run time; the writer process must

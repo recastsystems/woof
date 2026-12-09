@@ -63,13 +63,15 @@ def test_an_attached_handler_sees_the_seam_and_calls_through():
 
 def test_every_engine_seam_has_an_adjoint_handler_and_no_handler_is_orphaned():
     from woof.ad.regional.seams import SEAMS
-    declared = {n for n in _all_seams() if not n.startswith("test.")}
+    # Seams a test module registers (test., tests.) are not engine seams; a helper module under tests/ can
+    # leave one registered for the rest of the process (tests.ensemble_batch_physics in stage 1's order).
+    declared = {n for n in _all_seams() if not n.startswith(("test.", "tests."))}
     assert declared == set(SEAMS), {"no handler": sorted(declared - set(SEAMS)),
                                     "no seam": sorted(set(SEAMS) - declared)}
 
 
 def test_the_seam_list_is_the_one_documented():
-    names = {n for n in _all_seams() if not n.startswith("test.")}
+    names = {n for n in _all_seams() if not n.startswith(("test.", "tests."))}
     assert len(names) == 52, sorted(names)
 
 

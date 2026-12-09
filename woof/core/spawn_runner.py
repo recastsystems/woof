@@ -143,7 +143,7 @@ class SpawnRunner:
 
     def __init__(self, *, experiment, on_child_built, controller=None,
                  statics_provider=None, receipts_path=None,
-                 array_module=None):
+                 array_module=None, child_materializer=None):
         from woof.core.nest_spawn import SpawnController
 
         if on_child_built is None:
@@ -164,6 +164,7 @@ class SpawnRunner:
         self.on_child_built = on_child_built
         self.statics_provider = statics_provider
         self.array_module = array_module
+        self.child_materializer = child_materializer
         self.receipts_path = (None if receipts_path is None
                               else Path(receipts_path))
         #: The append-only stream, opened on the first record.  Lazy so a
@@ -199,7 +200,7 @@ class SpawnRunner:
     @classmethod
     def from_experiment(cls, exp, *, on_child_built, statics_provider=None,
                         receipts_path=None,
-                        array_module=None) -> "SpawnRunner | None":
+                        array_module=None, child_materializer=None) -> "SpawnRunner | None":
         """The route's one-line hookup; ``None`` when nothing is dormant."""
         from woof.core.nest_spawn import SpawnController
 
@@ -208,7 +209,8 @@ class SpawnRunner:
             return None
         return cls(experiment=exp, on_child_built=on_child_built,
                    controller=controller, statics_provider=statics_provider,
-                   receipts_path=receipts_path, array_module=array_module)
+                   receipts_path=receipts_path, array_module=array_module,
+                   child_materializer=child_materializer)
 
     # -- the leg views ----------------------------------------------------
 
@@ -882,7 +884,8 @@ class SpawnRunner:
             parent_node = model.node(int(self.controller.parent_of[gid]))
             statics = (None if self.statics_provider is None
                        else self.statics_provider(child_dc, parent_node))
-            receipt = spawn_child_from_parent(
+            materialize = self.child_materializer or spawn_child_from_parent
+            receipt = materialize(
                 child_dc, parent_node,
                 static_fields=statics,
                 blend_width=int(getattr(self.experiment, "blend_width", 5)),

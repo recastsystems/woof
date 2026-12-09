@@ -231,6 +231,7 @@ def report_workaround(operation: str, reason: str) -> None:
     The line names the concrete breakage, not just the substitution: a
     scipy plan's tie-breaking is traversal order, so the integer mapping
     a case is scored through stops being a function of its two grids.
+    On stderr, as the static-fields note: stdout may be a machine-read receipt.
     """
     if operation not in _REPORTED_FALLBACKS:
         _REPORTED_FALLBACKS.add(operation)
@@ -239,7 +240,8 @@ def report_workaround(operation: str, reason: str) -> None:
               f"exactly-tied nearest neighbours are resolved by cKDTree "
               f"traversal order rather than by lowest source index, so a "
               f"remap plan is no longer a function of its two grids alone "
-              f"and arms remapped on different boxes may not be comparable")
+              f"and arms remapped on different boxes may not be comparable",
+              file=sys.stderr)
 
 
 def python_fallback_requested() -> bool:

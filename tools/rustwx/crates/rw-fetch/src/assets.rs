@@ -68,12 +68,23 @@ pub fn command(kind: &str, args: &[String]) -> Result<String, Failure> {
             let fetcher = Fetcher::new(None)?;
             let reporter = crate::ProgressReporter::start(fetcher.progress(), Box::new(|line| eprint!("{line}")));
             reporter.object(0);
-            let receipt = if kind == "asset" {
+            let doc = if kind == "asset" {
+                // A pinned object is fetched in chunks that survive a stopped
+                // process (resume.rs); the chunks left by an earlier call,
+                // from this source or another serving the same pin, are kept.
                 let (bytes, sha) = pin()?;
-                fetcher.stream_pinned_file(url, path, bytes, sha)?
-            } else { fetcher.stream_encoded_file(url, path)? };
+                fetcher.progress().set_total(bytes);
+                let outcome = crate::resume::fetch(fetcher.client(), url, path, bytes, sha, &|_| {})?;
+                let mut doc = serde_json::to_value(&outcome.receipt).map_err(|e| Failure::Refused(e.to_string()))?;
+                doc["resumed_bytes"] = outcome.resumed_bytes.into();
+                doc["fetched_bytes"] = outcome.fetched_bytes.into();
+                doc["streams_used"] = outcome.streams.into();
+                doc
+            } else {
+                serde_json::to_value(fetcher.stream_encoded_file(url, path)?).map_err(|e| Failure::Refused(e.to_string()))?
+            };
             reporter.finish();
-            serde_json::to_value(receipt).map_err(|e| Failure::Refused(e.to_string()))?
+            doc
         }
         "hash" => {
             let path = Path::new(get("--input")?);

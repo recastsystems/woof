@@ -110,120 +110,155 @@ def _resolve_ptr_table_mode(meta_launch: dict, pre_args: tuple, cotangents_out: 
     return ptr_to_idx, ptr_cot, ptr_grad
 
 
-def _bwd_rk_copy_words(meta_launch, pre_args, cotangents_out, grads_in):
-    """Forward: dst_r[0:n] = src_r[0:n] (overwrites dst_r).
-    Backward: grad_src_r[0:n] += cot_dst_r[0:n]; grad_dst_r receives 0 (overwritten).
-    """
+class _WordTableIO:
+    """The arrays of a word-table launch (rk_copy_words, rk_zero_words, glue_add_arrays), addressed by the table's
+    pointers in either mode of :func:`_resolve_ptr_table_mode`: by argument index (expanded-argument mode), or by
+    pointer through ``meta_launch['ptr_cotangents'] / ['ptr_grads'] / ['ptr_tangents']`` (pointer-only mode).
+
+    THE BREAKAGE THIS PREVENTS (audit of the 3.0.9 regional families): each of the three launches writes only the
+    first ``n`` words of its destination.  The rules derived from them dropped the rest: the reverse of an add
+    passed back only ``cot[:n]`` (a seed on a destination word past ``n`` read 1 in the tangent and 0 in the
+    reverse), the copy and zero reverses dropped the whole destination, their tangents started from zeros instead
+    of the destination's own tangent, and in pointer-only mode the tangent returned nothing while the reverse
+    moved a cotangent.  Now both modes and both directions keep every untouched word as the identity."""
+
+    def __init__(self, meta_launch, pre_args, cotangents_out=None, grads_in=None, tangents_in=None):
+        self.ptr_to_idx, self.ptr_cot, self.ptr_grad = _resolve_ptr_table_mode(
+            meta_launch, pre_args, cotangents_out or {}, grads_in or {})
+        self.ptr_tan = meta_launch.get("ptr_tangents")
+        self.pre_args = pre_args
+        self.cot, self.grads, self.tans = cotangents_out, grads_in, tangents_in
+
+    def known(self, ptr: int) -> bool:
+        """Whether the tangent can address this array (its input tangent and its output)."""
+        if self.ptr_tan is not None:
+            return ptr in self.ptr_tan
+        return ptr in self.ptr_to_idx
+
+    def cotangent(self, ptr: int):
+        """The destination's whole output cotangent (a copy the caller may change), or None."""
+        if self.ptr_cot is not None or self.ptr_grad is not None:
+            c = (self.ptr_cot or {}).get(ptr)
+            return None if c is None else cp.array(c, dtype=cp.float64).ravel()
+        i = self.ptr_to_idx.get(ptr)
+        return None if i is None else _cot(self.cot, i, self.pre_args[i]).ravel().copy()
+
+    def grad(self, ptr: int):
+        """The flat gradient buffer the reverse accumulates into for this array, or None."""
+        if self.ptr_cot is not None or self.ptr_grad is not None:
+            g = (self.ptr_grad or {}).get(ptr)
+            return None if g is None else g.reshape(-1)
+        i = self.ptr_to_idx.get(ptr)
+        return None if i is None else _ensure_grad(self.grads, i, self.pre_args[i]).reshape(-1)
+
+    def tangent(self, ptr: int):
+        """The array's input tangent (a flat copy), or None when the array is not addressable."""
+        if self.ptr_tan is not None:
+            t = self.ptr_tan.get(ptr)
+            if t is not None:
+                return cp.array(t, dtype=cp.float64).ravel()
+            return None
+        i = self.ptr_to_idx.get(ptr)
+        return None if i is None else _tan(self.tans, i, self.pre_args[i]).ravel().copy()
+
+    def out_key(self, ptr: int):
+        """Where the tangent's output for this array goes: its argument index, or the pointer in pointer-only mode."""
+        return ptr if self.ptr_tan is not None else self.ptr_to_idx[ptr]
+
+    def shape(self, ptr: int):
+        if self.ptr_tan is not None:
+            return self.ptr_tan[ptr].shape
+        return self.pre_args[self.ptr_to_idx[ptr]].shape
+
+
+def _word_rows(meta_launch, pre_args):
     grid = meta_launch.get("grid", (1, 1))
     nrows = int(grid[1]) if len(grid) > 1 else int(meta_launch.get("nrows", 0))
     rows = _unpack_word_table(pre_args[0], nrows)
-    ptr_to_idx, ptr_cot, ptr_grad = _resolve_ptr_table_mode(meta_launch, pre_args, cotangents_out, grads_in)
+    return [(int(r[0]), int(r[1]), int(r[2])) for r in rows]
 
-    for r in range(nrows):
-        src_p, dst_p, nwords = int(rows[r, 0]), int(rows[r, 1]), int(rows[r, 2])
-        if nwords == 0:
+
+def _bwd_word_table(kind: str, meta_launch, pre_args, cotangents_out, grads_in):
+    """Reverse of the rows of one word-table launch, taken in reverse order on a working cotangent per destination
+    (rows of one launch may share a destination): ``copy`` dst[:n] = src[:n], ``zero`` dst[:n] = 0, ``add``
+    dst[:n] += src[:n].  Words past ``n`` pass through; the working cotangent goes back to the destination once."""
+    io = _WordTableIO(meta_launch, pre_args, cotangents_out, grads_in)
+    work: dict[int, cp.ndarray] = {}
+    for src_p, dst_p, n in reversed(_word_rows(meta_launch, pre_args)):
+        if dst_p not in work:
+            c = io.cotangent(dst_p)
+            if c is None:
+                continue
+            work[dst_p] = c
+        w = work[dst_p]
+        if n <= 0:
             continue
-        if ptr_cot is not None and ptr_grad is not None:
-            cd = ptr_cot.get(dst_p)
-            if cd is not None and src_p in ptr_grad:
-                ptr_grad[src_p].ravel()[:nwords] += cd.ravel()[:nwords]
-        elif dst_p in ptr_to_idx and src_p in ptr_to_idx:
-            si, di = ptr_to_idx[src_p], ptr_to_idx[dst_p]
-            cd = _cot(cotangents_out, di, pre_args[di])
-            gs = _ensure_grad(grads_in, si, pre_args[si])
-            gs.ravel()[:nwords] += cd.ravel()[:nwords]
-            # dst is fully overwritten -> ensure grad entry exists (stays 0 if newly created)
-            _ensure_grad(grads_in, di, pre_args[di])
+        if kind != "zero":
+            g_src = io.grad(src_p) if src_p != 0 else None
+            if g_src is not None:
+                g_src[:n] += w[:n]
+        if kind != "add":
+            w[:n] = 0.0
+    for dst_p, w in work.items():
+        g = io.grad(dst_p)
+        if g is not None:
+            g += w
+
+
+def _jvp_word_table(kind: str, meta_launch, pre_args, tangents_in):
+    """Tangent of the rows of one word-table launch, in order, on a working tangent per destination that starts
+    from the destination's own tangent (words past ``n`` keep it)."""
+    io = _WordTableIO(meta_launch, pre_args, tangents_in=tangents_in)
+    work: dict[int, cp.ndarray] = {}
+    for src_p, dst_p, n in _word_rows(meta_launch, pre_args):
+        if not io.known(dst_p):
+            continue
+        if dst_p not in work:
+            t = io.tangent(dst_p)
+            work[dst_p] = t if t is not None else cp.zeros(int(np.prod(io.shape(dst_p))), cp.float64)
+        if n <= 0:
+            continue
+        w = work[dst_p]
+        if kind == "zero":
+            w[:n] = 0.0
+            continue
+        t_src = io.tangent(src_p) if src_p != 0 else None
+        if t_src is None:
+            t_src = cp.zeros(n, cp.float64)
+        if kind == "copy":
+            w[:n] = t_src[:n]
+        else:
+            w[:n] += t_src[:n]
+    return {io.out_key(p): w.reshape(io.shape(p)) for p, w in work.items()}
+
+
+def _bwd_rk_copy_words(meta_launch, pre_args, cotangents_out, grads_in):
+    """Forward: dst_r[0:n] = src_r[0:n].  Backward: grad_src_r[0:n] += cot_dst_r[0:n]; dst words past n pass
+    their cotangent through; the overwritten words' cotangent stops."""
+    _bwd_word_table("copy", meta_launch, pre_args, cotangents_out, grads_in)
 
 
 def _jvp_rk_copy_words(meta_launch, pre_args, tangents_in):
-    grid = meta_launch.get("grid", (1, 1))
-    nrows = int(grid[1]) if len(grid) > 1 else int(meta_launch.get("nrows", 0))
-    rows = _unpack_word_table(pre_args[0], nrows)
-    ptr_to_idx, _, _ = _resolve_ptr_table_mode(meta_launch, pre_args, {}, {})
-    out = {}
-    for r in range(nrows):
-        src_p, dst_p, nwords = int(rows[r, 0]), int(rows[r, 1]), int(rows[r, 2])
-        if dst_p in ptr_to_idx and src_p in ptr_to_idx:
-            si, di = ptr_to_idx[src_p], ptr_to_idx[dst_p]
-            d_dst = cp.zeros(pre_args[di].shape, dtype=cp.float64)
-            d_dst.ravel()[:nwords] = _tan(tangents_in, si, pre_args[si]).ravel()[:nwords]
-            out[di] = d_dst
-    return out
+    return _jvp_word_table("copy", meta_launch, pre_args, tangents_in)
 
 
 def _bwd_rk_zero_words(meta_launch, pre_args, cotangents_out, grads_in):
-    """Forward: dst_r[0:n] = 0 (overwrites dst_r).
-    Backward: grad_dst_r receives 0 (does not pass cot_dst_r through).
-    """
-    grid = meta_launch.get("grid", (1, 1))
-    nrows = int(grid[1]) if len(grid) > 1 else int(meta_launch.get("nrows", 0))
-    rows = _unpack_word_table(pre_args[0], nrows)
-    ptr_to_idx, _, _ = _resolve_ptr_table_mode(meta_launch, pre_args, cotangents_out, grads_in)
-    for r in range(nrows):
-        dst_p = int(rows[r, 1])
-        if dst_p in ptr_to_idx:
-            di = ptr_to_idx[dst_p]
-            _ensure_grad(grads_in, di, pre_args[di])
+    """Forward: dst_r[0:n] = 0.  Backward: dst words past n pass their cotangent through; the rest stops."""
+    _bwd_word_table("zero", meta_launch, pre_args, cotangents_out, grads_in)
 
 
 def _jvp_rk_zero_words(meta_launch, pre_args, tangents_in):
-    grid = meta_launch.get("grid", (1, 1))
-    nrows = int(grid[1]) if len(grid) > 1 else int(meta_launch.get("nrows", 0))
-    rows = _unpack_word_table(pre_args[0], nrows)
-    ptr_to_idx, _, _ = _resolve_ptr_table_mode(meta_launch, pre_args, {}, {})
-    out = {}
-    for r in range(nrows):
-        dst_p = int(rows[r, 1])
-        if dst_p in ptr_to_idx:
-            di = ptr_to_idx[dst_p]
-            out[di] = cp.zeros(pre_args[di].shape, dtype=cp.float64)
-    return out
+    return _jvp_word_table("zero", meta_launch, pre_args, tangents_in)
 
 
 def _bwd_glue_add_arrays(meta_launch, pre_args, cotangents_out, grads_in):
-    """Forward: dst_r[0:n] += src_r[0:n] (INOUT on dst_r).
-    Backward: grad_src_r += cot_dst_r; grad_dst_r += cot_dst_r.
-    """
-    grid = meta_launch.get("grid", (1, 1))
-    nrows = int(grid[1]) if len(grid) > 1 else int(meta_launch.get("nrows", 0))
-    rows = _unpack_word_table(pre_args[0], nrows)
-    ptr_to_idx, ptr_cot, ptr_grad = _resolve_ptr_table_mode(meta_launch, pre_args, cotangents_out, grads_in)
-
-    for r in range(nrows):
-        src_p, dst_p, n = int(rows[r, 0]), int(rows[r, 1]), int(rows[r, 2])
-        if n == 0:
-            continue
-        if ptr_cot is not None and ptr_grad is not None:
-            cd = ptr_cot.get(dst_p)
-            if cd is not None:
-                if src_p in ptr_grad:
-                    ptr_grad[src_p].ravel()[:n] += cd.ravel()[:n]
-                if dst_p in ptr_grad:
-                    ptr_grad[dst_p].ravel()[:n] += cd.ravel()[:n]
-        elif dst_p in ptr_to_idx and src_p in ptr_to_idx:
-            si, di = ptr_to_idx[src_p], ptr_to_idx[dst_p]
-            cd = _cot(cotangents_out, di, pre_args[di])
-            gs = _ensure_grad(grads_in, si, pre_args[si])
-            gd = _ensure_grad(grads_in, di, pre_args[di])
-            gs.ravel()[:n] += cd.ravel()[:n]
-            gd.ravel()[:n] += cd.ravel()[:n]
+    """Forward: dst_r[0:n] += src_r[0:n] (INOUT on dst_r).  Backward: grad_src_r[0:n] += cot_dst_r[0:n]; the whole
+    destination cotangent passes through once (a zero-length add included)."""
+    _bwd_word_table("add", meta_launch, pre_args, cotangents_out, grads_in)
 
 
 def _jvp_glue_add_arrays(meta_launch, pre_args, tangents_in):
-    grid = meta_launch.get("grid", (1, 1))
-    nrows = int(grid[1]) if len(grid) > 1 else int(meta_launch.get("nrows", 0))
-    rows = _unpack_word_table(pre_args[0], nrows)
-    ptr_to_idx, _, _ = _resolve_ptr_table_mode(meta_launch, pre_args, {}, {})
-    out = {}
-    for r in range(nrows):
-        src_p, dst_p, n = int(rows[r, 0]), int(rows[r, 1]), int(rows[r, 2])
-        if dst_p in ptr_to_idx and src_p in ptr_to_idx:
-            si, di = ptr_to_idx[src_p], ptr_to_idx[dst_p]
-            d_dst = _tan(tangents_in, di, pre_args[di]).copy()
-            d_dst.ravel()[:n] += _tan(tangents_in, si, pre_args[si]).ravel()[:n]
-            out[di] = d_dst
-    return out
+    return _jvp_word_table("add", meta_launch, pre_args, tangents_in)
 
 
 def _bwd_mp_ring_copy(meta_launch, pre_args, cotangents_out, grads_in):

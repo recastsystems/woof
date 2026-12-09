@@ -13,7 +13,7 @@ import numpy as np
 from woof.hex.mixing_v842_les import ROUTINES, LesDissipationV842, _extent
 
 
-def fixtures():
+def fixtures(levels=5):
     for routine, spec in ROUTINES.items():
         if routine == "calculate_n2":
             choices = itertools.product([0, 2], [0, 1])
@@ -23,7 +23,7 @@ def fixtures():
             choices = itertools.product([0, 1, 2], [0, 1, 2], [0, 1], [0, 1], [1, 2], [0, 1])
         for case, choice in enumerate(choices):
             rng = np.random.default_rng(981+case)
-            a = {"nvertlevels":5,"maxedges":2,"num_scalars":3,"ncells":3,"nedges":3,"nvertices":3,"vertexdegree":2,
+            a = {"nvertlevels":levels,"maxedges":2,"num_scalars":3,"ncells":3,"nedges":3,"nvertices":3,"vertexdegree":2,
                  "cellstart":1,"cellend":3,"cellsolvestart":2,"cellsolveend":3,
                  "edgestart":1,"edgeend":3,"edgesolvestart":2,"edgesolveend":3,"vertexstart":1,"vertexend":3,
                  "index_tke":3,"index_qv":1,"index_qc":2,"num_scalars_dummy":3,
@@ -56,7 +56,7 @@ def fixtures():
                 if name=='cellsonedge':v[:]=[[1,2,1,1],[2,3,3,1]]
                 if name=='verticesonedge':v[:]=[[1,2,1,1],[2,3,3,1]]
                 if name.endswith('_sign'):v[:]=[[1.,-1.,-1.,1.],[-1.,1.,1.,-1.]]
-                if name=='zgrid':v[:]=np.arange(6,dtype='f4')[:,None]*np.array([10.,23.,17.,21.],dtype='f4')[None,:]
+                if name=='zgrid':v[:]=np.arange(levels + 1,dtype='f4')[:,None]*np.array([10.,23.,17.,21.],dtype='f4')[None,:]
                 if name in ('rho_zz','rho_edge','zz','eddy_visc_horz','eddy_visc_vert','prandtl_3d_inv'):v[:]=np.abs(v)+np.float32(.2)
                 if name in ('rdzu','rdzw'):v[:]=np.float32(.05)
                 if name in ('fzm','fzp'):v[:]=np.float32(.5)
@@ -71,14 +71,14 @@ def fixtures():
                 if name=='scalars':
                     v[0]=np.float32(.01)+np.abs(v[0])*np.float32(.005)
                     v[1]=np.float32(.0001)*np.abs(v[1])
-                    v[2]=np.array([-2.,0.,.003,20.,400.],dtype='f4')[:,None]
-                if name=='bv_freq2':v[:]=np.array([-.01,0.,.000001,.000002,.02],dtype='f4')[:,None]
+                    v[2]=np.resize(np.array([-2.,0.,.003,20.,400.],dtype='f4'),levels)[:,None]
+                if name=='bv_freq2':v[:]=np.resize(np.array([-.01,0.,.000001,.000002,.02],dtype='f4'),levels)[:,None]
                 if name=='qtot':v[:]=np.float32(.01)+np.abs(v)*np.float32(.005)
             if routine=='u_dissipation_3d' and a['les_surface_opt'].item()==2:
                 a['u'][0,:]=np.float32(0);a['v'][0,:]=np.float32(0)
             # Separate buoyancy branches and pressure<esw correction.
             if routine=='calculate_n2':
-                a['scalars'][1,:]=np.array([0.,.000009,.00001,.001,0.],dtype='f4')[:,None]
+                a['scalars'][1,:]=np.resize(np.array([0.,.000009,.00001,.001,0.],dtype='f4'),levels)[:,None]
                 if choice[1]:a['pressure_b'][:]=np.float32(1000)
             if routine=='les_models' and choice[2]:
                 a['u'][:]*=np.float32(1000);a['v'][:]*=np.float32(1000)

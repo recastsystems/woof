@@ -20,9 +20,14 @@ import time
 
 from woof.remote_artifacts import _encoded, _file_sha as _hash, _stamp
 
-MAX_BLOB_BYTES = 16 * 1024 ** 3
-MAX_BUNDLE_BLOB_BYTES = 64 * 1024 ** 3
-MAX_BLOBS = 64
+#: No size or count cap of our own (the 16 GiB / 64 GiB / 64-object caps named no
+#: breakage, and a 72 h 3 km HRRR-driven run needs 146 native files).  What bounds
+#: a transfer is the node's free disk, checked per object in :func:`receive` and
+#: for the whole selection in :func:`status`.  These stay as integers so the
+#: identity checks keep their shape.
+MAX_BLOB_BYTES = 2 ** 62
+MAX_BUNDLE_BLOB_BYTES = 2 ** 62
+MAX_BLOBS = 1_000_000
 MAX_HEADER = 128 * 1024
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 
@@ -70,7 +75,7 @@ def status(request, workspace):
         raise ValueError("Unsupported streamed-input status fields")
     values = request.get("inputs")
     if not isinstance(values, list) or not 1 <= len(values) <= MAX_BLOBS:
-        raise ValueError("Input status accepts one to sixty-four selected raw objects")
+        raise ValueError("Input status accepts one or more selected raw objects")
     seen, total, result = set(), 0, []
     for value in values:
         value = _identity(value)
@@ -81,6 +86,13 @@ def status(request, workspace):
         if total > MAX_BUNDLE_BLOB_BYTES:
             raise ValueError("Selected raw inputs exceed the 64 GiB staging limit")
         result.append({**value, "ready": object_path(workspace, value).is_file()})
+    missing = sum(item["size"] for item in result if not item["ready"])
+    if missing:
+        folder = object_path(workspace, result[0]).parent
+        free = shutil.disk_usage(folder).free
+        if free < missing + 64 * 1024 ** 2:
+            raise ValueError(f"The selected node has {free:,} bytes free for {missing:,} bytes of raw "
+                             "inputs not yet on it and their staging reserve")
     return {"inputs": result}
 
 

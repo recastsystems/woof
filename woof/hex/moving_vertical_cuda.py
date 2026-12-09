@@ -72,7 +72,13 @@ def _cumulative_geometry(weights):
         arrays = (matrix.indptr.astype(np.int64), weights.cols.astype(np.int64),
                   weights.areas, weights.sample_layer, weights.sample_height,
                   weights.source_zgrid, weights.source_centres)
-        cache = dict(device=device, arrays=tuple(cp.asarray(np.ascontiguousarray(x)) for x in arrays))
+        # Publish target_area inside the synchronized @shared_geometry critical
+        # section so concurrent interface/rate streams never race on lazy upload.
+        cache = dict(
+            device=device,
+            arrays=tuple(cp.asarray(np.ascontiguousarray(x)) for x in arrays),
+            target_area=cp.asarray(np.ascontiguousarray(weights.target_area, dtype=np.float64)),
+        )
         weights._cuda_cumulative_geometry = cache
     return cache
 
@@ -165,9 +171,7 @@ def interface_integral(weights, values):
     geometry = _cumulative_geometry(weights)
     # The final cumulative-geometry array (source centres) is unused here.
     arrays = geometry['arrays'][:6]
-    area = geometry.get('target_area')
-    if area is None:
-        area = geometry['target_area'] = cp.asarray(weights.target_area)
+    area = geometry['target_area']
     source = cp.asarray(np.ascontiguousarray(values, dtype=np.float64))
     out = cp.empty(weights.target_zgrid.shape, dtype=cp.float64)
     ns, nt = len(weights.source_area), len(weights.target_area)
@@ -283,9 +287,7 @@ def _rate_geometry(weights):
     if cache is None or cache['device'] != device:
         base = _cumulative_geometry(weights)
         arrays = base['arrays']
-        area = base.get('target_area')
-        if area is None:
-            area = base['target_area'] = cp.asarray(weights.target_area)
+        area = base['target_area']
         cache = dict(device=device, arrays=(*arrays[:3], arrays[4], arrays[6], area))
         weights._cuda_rate_geometry = cache
     return cache

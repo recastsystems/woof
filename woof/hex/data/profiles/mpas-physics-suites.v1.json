@@ -1323,7 +1323,7 @@
       "gfs_history": true,
       "experimental": true,
       "radiation_seconds": 3600,
-      "describes": "Experimental, opt-in: NOAA GFS v17's physics on the hex engine. Each step calls GFS v17's physics group in GFS's call order, every scheme a CUDA port of ccpp-physics 8b1a0085: the GFS RRTMGP radiation group every hour, the two-pass surface loop (sfc_diff, NSST, Noah-MP, sea ice), dcyc2t3, SA-TKE-EDMF, UGWP v1 with the GSL drag suite, ozone and water-vapour photochemistry, SAMF deep and shallow convection; TEMPO runs after the dynamics. Its settings are the gfs_v17_namelist table of this row, one value per GFS namelist word with its source.",
+      "describes": "NOAA GFS v17's physics on the hex engine: the default for a plain global run from a source with a gfs_v17 start (woof hex global); every other door runs it when --physics-suite gfs_v17 names it. Each step calls GFS v17's physics group in GFS's call order, every scheme a CUDA port of ccpp-physics 8b1a0085: the GFS RRTMGP radiation group every hour, the two-pass surface loop (sfc_diff, NSST, Noah-MP, sea ice), dcyc2t3, SA-TKE-EDMF, UGWP v1 with the GSL drag suite, ozone and water-vapour photochemistry, SAMF deep and shallow convection; TEMPO runs after the dynamics. Its settings are the gfs_v17_namelist table of this row, one value per GFS namelist word with its source.",
       "selectors": {
         "config_microp_scheme": "mp_tempo",
         "config_convection_scheme": "cu_gfs_sas",
@@ -2716,6 +2716,16 @@
         "value": 864000.0
       }
     },
+    "registry_groups": {
+      "nhyd_model": [
+        "config_les_model",
+        "config_les_surface",
+        "config_mix_scalars",
+        "config_surface_drag_coefficient",
+        "config_surface_heat_flux",
+        "config_surface_moisture_flux"
+      ]
+    },
     "backend_namelist_group": "hex_mpasphys",
     "services": {
       "surface_update": {
@@ -2863,6 +2873,9 @@
             "module": "rrfs.cu_gfl_bf6a4b0",
             "call": "run_slot",
             "bind": "bind_native_pools",
+            "corrections": [
+              "GL1"
+            ],
             "halo_groups": [
               {
                 "name": "physics:sub3d_cuten",
@@ -3247,6 +3260,7 @@
           "cld_fraction_mynn": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC1"],
             "bind": "bind_native_pools"
           },
           "cld_tempo": {
@@ -6451,6 +6465,9 @@
             "module": "rrfs.cu_gfl_bf6a4b0",
             "call": "run_slot",
             "bind": "bind_native_pools",
+            "corrections": [
+              "GL1"
+            ],
             "halo_groups": [
               {
                 "name": "physics:sub3d_cuten",
@@ -6781,6 +6798,7 @@
           "cld_fraction_mynn": {
             "module": "rrfs.radiation_rrfs",
             "call": "cloudiness_slot",
+            "corrections": ["RC1"],
             "bind": "bind_native_pools"
           },
           "cld_tempo": {

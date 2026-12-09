@@ -117,8 +117,12 @@ thickness but no area fraction at any lead (0.25 and 0.1 degree, checked
 2026-10-28), so the IFS rows declare a `surface_input`: the same cycle's GFS
 analysis ICEC and LAND records (about 130 kB) are written to a second WPS
 intermediate and passed to the init as `--sfc-met` (MPAS `config_input_sst`).
-The init interpolates that SEAICE over water with the GFS file's OWN land mask,
-and MPAS's own rule then marks water whose skin is below 271 K as ice.
+The init interpolates that SEAICE over water with the GFS file's OWN land mask.
+MPAS's rule that marks water below 271 K as ice reads the SST of the surface
+input, so it applies only when that input carries an SST (or SKINTEMP) record;
+this companion carries none, and the init keeps GFS's own concentration (with
+gpuwm 3.0.14; earlier engines applied the rule to the first guess's skin and
+set every water cell below 271 K to ice concentration 1).
 
 `SOILGEO` is a scratch input and `SOILHGT` is a declared derived output.
 The existing writer computes `SOILHGT = SOILGEO / 9.81`; the output row is

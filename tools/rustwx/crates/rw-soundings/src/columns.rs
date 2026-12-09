@@ -490,13 +490,17 @@ mod tests {
     /// aborts here in the debug test build the cargo gate runs (measured 25 Nov 2026, 3 runs each): on Linux at
     /// 64 KiB (with the fix it passes at 64 KiB); on Windows at 128 to 512 KiB, where 64 KiB overflows even with the
     /// fix and 128 KiB is enough with it, so Windows takes 256 KiB. A release build does not discriminate on Linux.
+    /// Linux takes 128 KiB: at 64 KiB the fixed loop itself overflowed now and then when the 384 workers shared a
+    /// few cores (a public CI clean room, 4 Dec 2026: 2 of 100 runs on 4 cores; 5 of 100 in an earlier count), as
+    /// more workers wait in joins and nest stolen pieces. Measured that day on 4 and on 24 cores, debug build:
+    /// with the fix at 128 KiB 400 of 400 runs passed; without it 40 of 40 aborted at 128 KiB and 10 of 10 at 64.
     #[test]
     fn global_grid_on_many_threads_fits_a_small_worker_stack() {
         if std::env::var_os("RW_COLUMNS_STACK_CHILD").is_none() {
             assert!(child_passes("columns::tests::global_grid_on_many_threads_fits_a_small_worker_stack"));
             return;
         }
-        let stack = if cfg!(windows) { 256 << 10 } else { 64 << 10 };
+        let stack = if cfg!(windows) { 256 << 10 } else { 128 << 10 };
         let pool = rayon::ThreadPoolBuilder::new().num_threads(384).stack_size(stack).build().unwrap();
         let g = grid(1440, 721, 1);
         let first = pool.install(|| dewpoint_plane(&g));

@@ -857,8 +857,16 @@ class RegionalContract:
 #: no code line, launch, argument or arithmetic of this set moved (the file's diff is those two comment lines).
 #: The former source set was 25f40f66d75f95da7eb9fdacce78bdee4070e0fa46183d19d90109f7699fc20e.
 #: Re-derived by tools/repin_source_tables.py.
+#: (47) LES integration: the strict dry mint skips the switched regional acoustic
+#: path, and its non-monotonic configuration skips the switched FCT fusion. The
+#: default padded LBC path fills the same slab words directly and drops unused
+#: allocations. Re-derived by tools/repin_source_tables.py. The archived class
+#: receipts retain their original source digests and measurement scopes.
+#: (48) The 0.7.4 fold: the large-eddy levers and the multi-card branch merged together, and cuda_driver.py back at
+#: its 0.7.1 bytes (the engine pins it), so the switched fused regional acoustic is not wired into the v8.4.1
+#: regional driver. Re-derived by tools/repin_source_tables.py.
 MINTED_KERNEL_SET_SHA256 = (
-    "9017f18f26da47934fda51bb6c0edf849a7ce54b1bfba992396192d19475a2b1"
+    "418afcde7d5f518f1ab6880eaad0d981b993587ea2f49b49bfaf555a8ee610c8"
 )
 
 _DRY_MINT_CAVEAT = (

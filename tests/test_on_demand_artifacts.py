@@ -56,6 +56,8 @@ STREAM_DOORS = {"rw_igra2", "rw_amv", "rw_ndbc", "rw_gnssro", "rw_wis2", "rw_pre
                 "rw_mpas_convert", "rw_mpas_geometry", "rw_mpas_mesh",
                 "rw_storm_merge", "rw_tc_vitals", "public-aerosol-build",
                 "aerosol-grid",
+                # 3.0.10: the opt-in NCEP suite doors (HiresW, HREF/SREF products, the field-set writer).
+                "rw_rrfs_upp", "rw_ncep_products", "rw_href",
                 # WOOF 1.1.6 (PyPI per-file limit: the platform wheel built at 105.5 MB): the
                 # ERA5 ARCO reader, the GRIB2 exporter, the radar ingest and superob, and the
                 # hydro forcing library, each fetched on first use.

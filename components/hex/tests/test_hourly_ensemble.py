@@ -79,6 +79,7 @@ def test_native_export_accepts_equivalent_longitude_branches(tmp_path):
     export_native(history,template,tmp_path / "out.nc","2026-10-10_07:00:00")
 
 
+@pytest.mark.gpu
 def test_recenter_preserves_anomalies_and_mean(tmp_path):
     a, b = state(tmp_path / "a.nc"), state(tmp_path / "b.nc", 2)
     base = state(tmp_path / "base.nc", 4)
@@ -89,6 +90,7 @@ def test_recenter_preserves_anomalies_and_mean(tmp_path):
             assert np.allclose(y[name][:]-x[name][:], 2)
 
 
+@pytest.mark.gpu
 def test_recenter_relative_humidity_stays_positive_where_additive_refuses(tmp_path):
     a, b = state(tmp_path / "a.nc"), state(tmp_path / "b.nc", 2)
     base = state(tmp_path / "base.nc", 4)
@@ -121,6 +123,26 @@ def test_recenter_relative_humidity_stays_positive_where_additive_refuses(tmp_pa
     result = recenter([a, b], base, tmp_path / "dry", humidity="relative")
     with Dataset(result[0]) as x, Dataset(base) as z:
         assert np.allclose(x["qv"][:], z["qv"][:])
+
+
+@pytest.mark.gpu
+def test_recenter_keeps_a_limited_area_members_own_specified_rows(tmp_path):
+    """A limited-area member keeps its own state where its boundaries are specified (bdyMaskCell above the relaxation
+    rows) and takes half the increment on the third relaxation row; the interior is analysis + member - mean.
+    THE BREAKAGE: an untapered recentre put the analysis in the specified rows while the member's boundary frame there
+    is its own, a seam along the rim at the first step."""
+    paths = [state(tmp_path / "a.nc"), state(tmp_path / "b.nc", 2), state(tmp_path / "base.nc", 4)]
+    for path in paths:
+        with Dataset(path, "r+") as ds:
+            ds.createVariable("bdyMaskCell", "i4", ("nCells",))[:] = [0, 3, 7]
+            ds.createVariable("bdyMaskEdge", "i4", ("nEdges",))[:] = [0, 3, 7]
+    a, b, base = paths
+    result = recenter([a, b], base, tmp_path / "recenter")
+    with Dataset(result[0]) as x, Dataset(a) as member, Dataset(base) as z:
+        for name in ("theta", "u"):
+            assert np.allclose(x[name][0, 0], z[name][0, 0] - 1)            # interior: analysis + member - mean
+            assert np.allclose(x[name][0, 1], member[name][0, 1] + 0.5 * (z[name][0, 1] - 1 - member[name][0, 1]))
+            assert np.array_equal(x[name][0, 2], member[name][0, 2])        # specified row: the member's own
 
 
 def test_recenter_humidity_door_is_off_by_default_and_needs_an_analysis(tmp_path):

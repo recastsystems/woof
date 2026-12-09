@@ -19,5 +19,7 @@ The commands below are in `woof hex --help` and are not covered by the guides th
 - `woof hex add-nest RUN --lat LAT --lon LON` adds a WOOF-ArWen nest to a hex run while it runs, on the box already
   running the parent: it starts from a frame the parent has closed (`--start now` by default, or `--start -2h`) and
   is fed by the parent as it writes each frame; `--watch` starts one for every nest a `[hex_nests]` trigger writes.
+  The nest's boundaries come at the parent's own history spacing (every 15 minutes from a parent that writes every
+  15 minutes); `--cadence-minutes` or `--cadence-hours` picks a coarser whole multiple of it.
 
 The kept store of a run and its globe store are described in [the kept store](store.md).

@@ -140,7 +140,7 @@
   },
   "rows": [
     {"id": "global-120km", "mesh": "x1.40962", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
-     "about": "120 km quasi-uniform globe: the quick row, and the one that fits a 16 GB consumer card"},
+     "about": "120 km quasi-uniform globe: the quick row; on a 16 GB consumer card with --physics-row mpas or arwen (the default gfs_v17 suite in binary64 asks a larger card)"},
     {"id": "global-60km", "mesh": "x1.163842", "physics": "mpas", "hours": 24, "history_every_minutes": 60,
      "about": "60 km quasi-uniform globe"},
     {"id": "global-30km", "mesh": "x1.655362", "physics": "mpas", "hours": 24, "history_every_minutes": 60,

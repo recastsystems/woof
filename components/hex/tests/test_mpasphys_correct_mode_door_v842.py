@@ -364,3 +364,17 @@ def test_input_validation_keeps_suite_cycling_preflight(tmp_path, native_preflig
     assert door._run_forecast(args) == 0
     receipt = json.loads((tmp_path / "out/native-physics-request.json").read_text())
     assert receipt["steps"] == 54
+
+
+def test_the_suite_route_request_carries_the_init_source(tmp_path, native_preflight):
+    """The product stage brands a run from this request (no forecast-receipt.json on this route), so it carries
+    --init-source; a run that names none writes no key (0.7.6 walk, fresh-regional labels)."""
+    text = "NCEP HRRR 3 km CONUS (native hybrid wrfnat + soil) 2026-12-08T17; regional row point-3000m"
+    arguments = door_arguments(tmp_path, "--physics-suite", "convection_permitting", "--init-source", text)
+    assert door._run_forecast(arguments) == 0
+    request = json.loads((tmp_path / "out/native-physics-request.json").read_text())
+    assert request["init_source"] == text
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert door._run_forecast(door_arguments(bare, "--physics-suite", "convection_permitting")) == 0
+    assert "init_source" not in json.loads((bare / "out/native-physics-request.json").read_text())

@@ -59,8 +59,36 @@ def made_split(table: dict, row: dict) -> dict | None:
     out["plans"] = {str(n): {"pkg": "(given with --rank-plans)", "need_free_mib_rank": need,
                              "need_host_mib_rank": None, "shm_mib": None,
                              "measured": "not measured per rank: the made row's one-card need, an upper bound"}
-                    for n in range(2, int(entry.get("cards_max") or 1) + 1)}
+                    for n in range(2, max(int(entry.get("cards_max") or 1), host_cards() or 0) + 1)}
     return out
+
+
+def host_cards() -> int | None:
+    """The number of cards this host has (nvidia-smi -L), or None when it cannot be read.
+
+    0.7.3: a split's card count is bounded by the host's cards, not by the table's cards_max (8, with no reason
+    given): the ranks exchange halos through shared memory on one host, so the host's card count is the real limit."""
+    import shutil
+    import subprocess
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        listed = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=20).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    count = sum(1 for line in listed.splitlines() if line.startswith("GPU "))
+    return count or None
+
+
+# adjoint-test checks the gradient with Taylor and finite-difference rows, each a perturbed forward; the runner exchanges
+# a rank plan's halos for the recorded forward only and refuses those rows on a rank plan (window.rs, "--taylor on a
+# rank plan"). THE BREAKAGE THIS PREVENTS: the table offered adjoint-test over cards, the door admitted the cards, cut
+# the objective and started the ranks, and every rank stopped at its first window line.
+ADJOINT_TEST_ON_RANKS = ("row {row}: adjoint-test does not run over several cards: its check replays perturbed forwards (the "
+                         "Taylor and finite-difference rows), and a rank plan exchanges its halos for the recorded forward "
+                         "only. Run adjoint-test on one card (--card N): the same plan and the same check. For the gradient "
+                         "over the cards run sensitivity with the same --cards (and --rank-plans); its split gradient is "
+                         "the one-card gradient, every start field. Nothing was downloaded")
 
 
 def choose(split: dict, row_name: str, n_cards: int, door: str) -> dict:
@@ -69,12 +97,22 @@ def choose(split: dict, row_name: str, n_cards: int, door: str) -> dict:
     THE BREAKAGE THIS PREVENTS: before this, ``--cards 0,1`` on a row without a column-sharded class used card 0 only
     and said nothing, so a user who asked for two cards got a one-card window and a one-card receipt."""
     doors = split.get("doors") or []
+    if door == "adjoint-test":
+        raise RankSplitError(ADJOINT_TEST_ON_RANKS.format(row=row_name))
     if door not in doors:
-        raise RankSplitError(f"row {row_name}: the {door} door does not run as ranks yet (the rank route is wired for "
-                             f"{', '.join(doors) or 'no door'}); run it on one card (--card N)")
+        # Kept, with its breakage named (checked 3 Dec 2026): only sensitivity gathers its ranks' outputs back onto
+        # the global mesh (ad_doors Context.gather_rank_grads, a covector sum of the halo copies); the tangent and
+        # param-grad doors have no gather of rank outputs, so a split run would hand back N rank pieces, and a tangent
+        # field gathered by the covector sum would count its halo cells twice.
+        raise RankSplitError(f"row {row_name}: the {door} door has no gather of its ranks' outputs back onto the global "
+                             f"mesh (only {', '.join(doors) or 'no door'} has one), so its split run would return "
+                             "pieces, not a field; run it on one card (--card N)")
     cards_max = int(split.get("cards_max") or 1)
     if n_cards > cards_max:
-        raise RankSplitError(f"row {row_name}: {n_cards} cards given; this row splits over at most {cards_max}")
+        # 0.7.3: no refusal; cards_max is the largest split measured.  The host's cards bound a split (one rank a
+        # card), and a missing N-rank plan package is refused below by name.
+        print(f"woof hex: row {row_name}: {n_cards} cards is above the largest split measured for it ({cards_max}); "
+              "EXPERIMENTAL", flush=True)
     plans = split.get("plans") or {}
     entry = plans.get(str(n_cards))
     if entry is None:

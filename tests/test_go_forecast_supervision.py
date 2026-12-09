@@ -96,6 +96,19 @@ def test_watchdog_bounds_each_nonterminal_phase(tmp_path, monkeypatch, phase):
         now[0] = 7 * 86400.
         assert watch.check(os.getpid()) is None
         return
+    if phase == "integrating":
+        # No step timed yet: still preparation, no bound.
+        now[0] = 7 * 86400.
+        assert watch.check(os.getpid()) is None
+        # Three steps timed at 60 s: the hang bound is max(10 x 60, 900) s.
+        for seconds in (60., 60., 60.):
+            watch.history.add(seconds)
+        watch.last_signal = now[0]
+        now[0] += 900. - .1
+        assert watch.check(os.getpid()) is None
+        now[0] += .2
+        assert phase in watch.check(os.getpid())
+        return
     bound = 120. + (10 if work else 0)
     now[0] = bound - .1
     assert watch.check(os.getpid()) is None
@@ -236,7 +249,9 @@ def test_a_write_hands_back_the_status_it_interrupted(tmp_path, monkeypatch):
     record = supervisor.read_heartbeat(watch.path)
     assert (record.status, record.outer_step) == ("integrating", 2)
     assert watch.check(os.getpid()) is None
-    now[0] += 121.
+    for seconds in (60., 60., 60.):
+        watch.history.add(seconds)
+    now[0] += watch.history.integration_hang_seconds + 1.
     assert "stalled in integrating" in watch.check(os.getpid())
 
 

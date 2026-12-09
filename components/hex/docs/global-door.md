@@ -33,23 +33,38 @@ cached grid and static.
 
 ## Rows
 
-| row | mesh | cells | physics |
-|---|---|---|---|
-| `global-120km` | x1.40962 | 40,962 | MPAS (default): convection_permitting |
-| `global-60km` | x1.163842 | 163,842 | MPAS: convection_permitting |
-| `global-30km` | x1.655362 | 655,362 | MPAS: convection_permitting |
-| `global-15km` | x1.2621442 | 2,621,442 | MPAS: convection_permitting |
-| `global-*-morrison` | as above | | the Morrison suite: Morrison, Grell-Freitas, YSU, revised MM5, Noah, RRTMGP |
+| row | mesh | cells | physics of a plain run | `--physics-row mpas` |
+|---|---|---|---|---|
+| `global-120km` | x1.40962 | 40,962 | `gfs_v17` | MPAS: convection_permitting |
+| `global-60km` | x1.163842 | 163,842 | `gfs_v17` | MPAS: convection_permitting |
+| `global-30km` | x1.655362 | 655,362 | `gfs_v17` | MPAS: convection_permitting |
+| `global-15km` | x1.2621442 | 2,621,442 | `gfs_v17` | MPAS: convection_permitting |
+| `global-10km` | x1.5898242 | 5,898,242 | `gfs_v17` | MPAS: convection_permitting |
+| `global-*-morrison` (120, 60, 30, 15 and 10 km) | as above | | the Morrison suite: Morrison, Grell-Freitas, YSU, revised MM5, Noah, RRTMGP | |
+| `global-120km-high-top` | x1.40962 | 40,962 | 80 layers to 50 km (about 1 hPa); `woof hex global` runs it with `gfs_v17` and RRTMG radiation, `woof hex s2s` with ArWen physics (docs/s2s-high-top.md) | |
 
-The `mpas` arm is the hex default (0.4.6): MPAS-A's own suite for the mesh, from
-`src/hexcore/data/profiles/physics-default.v1.json`, at the forecast door's own
-step for that suite. `--physics-row arwen` runs ArWen physics (the arm every
-row ran before 0.4.6, with its long-step cap).
+Since 0.7.5 a plain run (no suite, namelist or physics option and no `--physics-row`, on a row whose physics names
+no overrides) from a source with a `gfs_v17` start, `gfs` (the default source) among them, runs GFS v17 physics
+(`gfs_v17`, docs/gfs-v17.md) with its binary64 column state; its first line names the suite and the way back.
+`GPUWM_FWD_SPEED=1` (experimental) runs it in binary32, faster and with less card memory. `--physics-row mpas` runs
+the row's `mpas` arm, MPAS-A's own suite for the mesh from `src/hexcore/data/profiles/physics-default.v1.json` (the
+default before `gfs_v17`), at the forecast door's own step for that suite. `--physics-row arwen` runs WOOF-ArWen
+physics (the arm every row ran before 0.4.6, with its long-step cap). `woof hex global --list` prints each row's
+arm (`physics=mpas` for the plain rows), not the `gfs_v17` default a plain run takes.
+
+On the `mpas` arm the history's `q2` and `qsfc` can be negative over high snow
+and sea ice, as in native MPAS-A v8.4.2, whose Noah land surface writes `qsfc`
+and whose surface diagnostics write `q2` with no floor. Correct and exact modes
+give the same cells (120 km globe, hours 1 and 2: `q2` below 0 in 40 to 58 of
+40,962 cells, minimum -5.7e-4 kg/kg; `qsfc` in 312 to 423, minimum -1.5e-3).
 
 `--physics-row` swaps the physics arm of any row. A new resolution, mesh or
 physics arm is a row in the table, not a code path.
 
 ## Step
+
+This section is about the MPAS and WOOF-ArWen arms (`--physics-row`); the `gfs_v17` default's settings are in
+docs/gfs-v17.md.
 
 A row runs at the mesh's own step (MPAS's 6 s per km, rounded down to divide
 the 30 min radiation interval: 600 s at 120 km, 360 s at 60 km, 180 s at
@@ -81,6 +96,17 @@ WOOF-ArWen column steps TEMPO once over the whole model step where MPAS-A
 sub-steps its microphysics. The cap goes when the engine names the fix
 (`max_dt_retired_by_engine`). MPAS-A's own suites run TEMPO on the MPAS
 route and are not capped.
+
+A history interval (`--history-every-minutes`) must be a whole number of the
+step the forecast door will run. The global door reads that step from the
+flags it hands the forecast door (`woof.hex.global_door.forecast_door_step`):
+the suite's radiation interval (`gfs_v17`: 720 s at 120 km, 360 s at 60 km,
+90 s at 15 km), the YSU and Grell-Freitas caps, TEMPO's 150 s cap on an
+WOOF-route suite (`tempo_edmf`, `rrfs_v2_tempo_candidate`, or
+`--physics config_microp_scheme=mp_tempo`), and an explicit `--dt`. An
+interval that is not a whole number of steps is refused before any stage,
+naming the step; the plan's `step` records it, with `forecast_door` saying
+which cap set it when it differs from the global door's own.
 
 Why: at long steps YSU puts single layers at the boundary-layer top that are
 5 to 25 K hotter than the layers above and below. On the 120 km globe over
@@ -131,6 +157,17 @@ Under `--work-dir`:
 workspace to offer.
 
 ## Measured
+
+The plain `global-120km` command runs `gfs_v17` in binary64: one forecast hour held 19,169 MiB at its peak on one
+card, a 32 GB card class (README, five-minute quickstart). On a 16 GB RTX 5070 Ti (8 Dec 2026) the door refuses it
+before the forecast (it needs 20,002.4 MiB free; the card had 15,610.5). That card takes `GPUWM_FWD_SPEED=1` or
+`WOOF_GFS_V17_FP32_POOL=1` (the binary32 state; the door asks 13,112 MiB free, and a 6 h `GPUWM_FWD_SPEED=1` run
+reached 11,872 MiB on the card), or `--physics-row mpas`, which runs the MPAS suite measured below. On that host
+(31 GB of memory) the 6 h binary32 run was stopped twice by the host's out-of-memory killer; a 24 h binary32 run
+with the coupled ocean completed there.
+
+The figures below were measured on 0.4 to 0.6 builds, when the bare command ran MPAS `convection_permitting` (now
+`--physics-row mpas`).
 
 `global-120km`, GFS 2026-10-11 12Z, 24 h, one RTX 5070 Ti (16 GB): mesh 2 s,
 static 59 s, init 92 s, forecast 263 s door time (144 steps of 600 s), products

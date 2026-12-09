@@ -293,8 +293,12 @@ class LiveColumns:
                 self._write(frame)
 
     def _no_renderer(self, error: BaseException) -> None:
-        """No store on this install: said once, and no hour is counted as missing (:func:`renderer_unavailable`)."""
-        line = f"{type(error).__name__}: {error}"[:400]
+        """No store on this install: said once, and no hour is counted as missing (:func:`renderer_unavailable`).
+
+        Said whole, not clipped: the reason ends with its remedy (the variable an offline site sets, from
+        bridge_assets.offline_bundle_remedy), and a 400-character clip cut that off mid-name in 3.0.11's runs ahead of
+        the release's assets ("... sets G")."""
+        line = f"{type(error).__name__}: {error}"
         with self._lock:
             first, self._unavailable = self._unavailable is None, self._unavailable or line
         if first:

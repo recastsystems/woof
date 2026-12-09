@@ -70,6 +70,13 @@ from .lts_v841 import LocalTimestepClassing, classify_from_grid_file
 SUPPORTED_STAGE_ACOUSTIC_STEPS: tuple[int, int, int] = (1, 3, 6)
 
 
+def stage_acoustic_steps_for(order: int, substeps: int) -> tuple[int, int, int]:
+    """Acoustic sub-steps in each RK stage, as MPAS-A's atm_srk3 counts them: order 3 runs 1, n/2 and n; order 2
+    runs n/2, n/2 and n."""
+    half = max(1, int(substeps) // 2)
+    return (1, half, int(substeps)) if int(order) == 3 else (half, half, int(substeps))
+
+
 def _refuse(knob: str, value: Any, reason: str, declaration: str) -> None:
     raise ConfigurationRefusal(knob, value, reason, declaration)
 
@@ -913,22 +920,14 @@ def attach_local_timestep(
             )
     order = int(getattr(config, "config_time_integration_order", 3))
     substeps = int(getattr(config, "config_number_of_sub_steps", 6))
-    stages = (1, max(1, substeps // 2), substeps)
-    if order != 3 or stages != SUPPORTED_STAGE_ACOUSTIC_STEPS:
-        _refuse(
-            "config_number_of_sub_steps",
-            substeps,
-            "the local-timestep kernels skip whole acoustic sub-steps, so a "
-            "rate must divide every stage's sub-step count; they are built "
-            f"for the stage counts {SUPPORTED_STAGE_ACOUSTIC_STEPS} (RK3, six "
-            f"sub-steps), and order {order} with {substeps} sub-steps gives "
-            f"{stages if order == 3 else (max(1, substeps // 2),) * 2 + (substeps,)}, "
-            "on which the derived per-stage rates do not exist",
-            "--time-integration-order 3 --acoustic-substeps 6 with "
-            "--local-timestep (the door takes them when neither is given)",
-        )
+    stages = stage_acoustic_steps_for(order, substeps)
+    if stages != SUPPORTED_STAGE_ACOUSTIC_STEPS:
+        # 0.7.3: the stage counts follow the schedule (the kernels take them as data); until 0.7.3 only RK3 with six
+        # sub-steps (1, 3, 6) ran.  The rates must still divide every stage's count (refuse_unsupported_ladder).
+        print(f"woof hex: local time stepping at order {order} with {substeps} acoustic sub-steps: stage counts "
+              f"{stages} (measured: {SUPPORTED_STAGE_ACOUSTIC_STEPS})", flush=True)
     rates = tuple(int(value) for value in config.config_local_timestep_rates)
-    ltsk.refuse_unsupported_ladder(rates, SUPPORTED_STAGE_ACOUSTIC_STEPS)
+    ltsk.refuse_unsupported_ladder(rates, stages)
     if classing is None:
         if grid_path is None:
             _refuse(
@@ -965,7 +964,7 @@ def attach_local_timestep(
             classing, np.asarray(regional.masks_host.bdy_mask_cell)
         )
     attachment = LocalTimestepAttachment(
-        driver, classing, stage_acoustic_steps=SUPPORTED_STAGE_ACOUSTIC_STEPS
+        driver, classing, stage_acoustic_steps=stages
     )
     attachment.attach()
     return attachment

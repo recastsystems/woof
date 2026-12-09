@@ -83,8 +83,8 @@ def read(path, compiler) -> list[dict]:
         raise ValueError(f"{path}: built for compiler {document.get('compiler')!r}, "
                          f"this process has {compiler!r}")
     records = document.get("entries")
-    if not isinstance(records, list) or len(records) > MAX_ENTRIES:
-        raise ValueError(f"{path}: entries missing or over {MAX_ENTRIES}")
+    if not isinstance(records, list):   # 0.7.3: no entry cap (it was 16,000)
+        raise ValueError(f"{path}: entries missing")
     rows = []
     for record in records:
         arguments = record.get("arguments") if isinstance(record, dict) else None
@@ -97,8 +97,7 @@ def read(path, compiler) -> list[dict]:
 def write(path, compiler, entries) -> None:
     path = Path(path)
     entries = list(entries)
-    if len(entries) > MAX_ENTRIES:
-        raise ValueError(f"{len(entries)} entries exceed the {MAX_ENTRIES} cap")
+    # 0.7.3: no entry cap on writing a pack (MAX_ENTRIES named no breakage).
     document = {"schema": SCHEMA, "compiler": compiler,
                 "entries": [{"sha256": digest(row), "arguments": row} for row in entries]}
     data = (json.dumps(document, sort_keys=True) + "\n").encode("utf-8")

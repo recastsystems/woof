@@ -11,6 +11,36 @@ from .mixing_v842_les import (LesDissipationV842, ROUTINES, _extent,
     les_boundary_arguments, les_model_from_string, les_surface_from_string)
 
 
+# The Laplacians write every physical column before reading it. Their
+# incoming fields have finished by the time momentum dissipation starts.
+_DISSIPATION_STORAGE = {
+    'delsq_divergence': 'qtot',
+    'delsq_w': 'exner',
+    'delsq_theta': 'exner',
+}
+_FRAME_ALIASES = {
+    'bv_freq2': 'bn2',
+    'ureconstructzonal': 'ucell',
+    'ureconstructmeridional': 'vcell',
+    **_DISSIPATION_STORAGE,
+}
+
+
+def _allocate_frame_arrays(cp, frame, schema):
+    for key, spec in schema.items():
+        if key in _FRAME_ALIASES:
+            continue
+        if spec['dims']:
+            dims = [str(frame['ncells'] + 1) if d == ':' else d for d in spec['dims']]
+            shape = tuple(_extent(d, frame) for d in dims)
+            dtype = cp.float32 if spec['type'] == 'float' else cp.int32
+            frame[key] = cp.zeros(shape, dtype=dtype, order='F')
+        elif spec['type'] == 'float' and spec['intent'] != 'in':
+            frame[key] = cp.zeros(1, dtype=cp.float32)
+    for key, owner in _FRAME_ALIASES.items():
+        frame[key] = frame[owner]
+
+
 class ResidentLesV842(LesDissipationV842):
     """Own native-layout scratch and retain RK1 tendencies through RK2/3."""
 
@@ -24,6 +54,7 @@ class ResidentLesV842(LesDissipationV842):
         self.cp, self.config = cp, config
         self.names = tuple(scalar_names)
         self.counts = Counter()
+        self.halo = None
         a = mesh.arrays
         nc, ne, nv = mesh.n_cells, mesh.n_edges, mesh.n_vertices
         nl = vertical.n_vert_levels
@@ -52,14 +83,7 @@ class ResidentLesV842(LesDissipationV842):
             raise ValueError('prognostic LES requires a transported TKE scalar carrier')
 
         schema = les_boundary_arguments()
-        for key, spec in schema.items():
-            if spec['dims']:
-                dims = [str(nc+1) if d == ':' else d for d in spec['dims']]
-                shape = tuple(_extent(d, f) for d in dims)
-                dtype = cp.float32 if spec['type']=='float' else cp.int32
-                f[key] = cp.zeros(shape, dtype=dtype, order='F')
-            elif spec['type']=='float' and spec['intent']!='in':
-                f[key] = cp.zeros(1, dtype=cp.float32)
+        _allocate_frame_arrays(cp, f, schema)
         self.initialized = set(key for key,spec in schema.items() if not spec['dims'])
 
         # mesh.py stores zero-based connectivity. Native reserves entity n+1.
@@ -101,9 +125,6 @@ class ResidentLesV842(LesDissipationV842):
                      'delsq_u','delsq_vorticity','delsq_divergence','delsq_w','delsq_theta',
                      'tend_u_euler','tend_w_euler','tend_theta_euler','ustm','hfx','qfx'):
             self.initialized.add(name)
-        self.frame['bv_freq2']=self.frame['bn2']
-        self.frame['ureconstructzonal']=self.frame['ucell']
-        self.frame['ureconstructmeridional']=self.frame['vcell']
 
     def set(self, name, value):
         """Copy actual words into native storage; leave its sentinel untouched."""
@@ -117,12 +138,36 @@ class ResidentLesV842(LesDissipationV842):
             raise ValueError(f'LES {name}: {value.shape} cannot fill {target.shape}')
         self.initialized.add(name)
 
+    def bind_halo(self, halo, owned_cells):
+        self.halo = halo
+        self.owned_cells = owned_cells
+
+    def set_surface_fluxes(self, fields):
+        """Publish the physics columns before dissipation reads either end of an edge."""
+        for name, value in fields.items():
+            if self.halo is not None and value.shape == (self.owned_cells,):
+                self.frame[name][:self.owned_cells] = self.cp.asarray(value)
+            else:
+                self.set(name, value)
+        self.exchange('surface', [(name, 'cell') for name in fields])
+
+    def exchange(self, label, fields):
+        if self.halo is not None and fields:
+            self.halo.exchange(f'les_{label}', [
+                (f'physics/les_{name}', self.frame[name], kind) for name, kind in fields
+            ])
+
     def dispatch(self, routine):
         """Count completed launches, not requested steps."""
         args=ROUTINES[routine]['args']
         missing=set(args)-self.initialized
         if missing:
             raise RuntimeError(f'LES {routine} has unbound fields: {sorted(missing)}')
+        if routine == 'u_dissipation_3d':
+            # The input may include a nonzero garbage column. The original
+            # separate Laplacian buffers kept that column at positive zero.
+            for owner in dict.fromkeys(_DISSIPATION_STORAGE.values()):
+                self.frame[owner][..., -1].fill(0)
         self.call(routine,**{key:self.frame[key] for key in args})
         self.counts[routine]+=1
 
@@ -180,12 +225,17 @@ class ResidentLesV842(LesDissipationV842):
             for k in range(f['nvertlevels']-n,f['nvertlevels']):
                 value=base*(np.float32(1)-np.float32(f['nvertlevels']-k-1)/np.float32(n))
                 f['eddy_visc_horz'][k,:-1]=self.cp.maximum(f['eddy_visc_horz'][k,:-1],value)
+        self.exchange('eddy_viscosity', [('eddy_visc_horz', 'cell'), ('eddy_visc_vert', 'cell')])
 
     def tendencies(self, seed_u, sources):
         """Seed u first; retain separate w mixing before pressure subtraction."""
         self.set('tend_u_euler',seed_u)
         for routine in ('u_dissipation_3d','w_dissipation_3d','scalar_dissipation_3d_les'):
             self.dispatch(routine)
+        self.exchange('tendencies', [
+            ('tend_u_euler', 'edge'), ('tend_w_euler', 'cell'),
+            ('tend_theta_euler', 'cell'), ('tend_scalars', 'cell'),
+        ])
         f = self.frame
         sources.scalars[..., :f['ncells']] = f['tend_scalars'][..., :-1]
         # The regional dycore addresses these arrays with its full padded stride.

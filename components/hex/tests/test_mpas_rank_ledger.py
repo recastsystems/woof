@@ -142,8 +142,50 @@ def test_what_the_old_curve_asked_of_the_measured_runs():
         assert ledger["comfortable_bytes"] >= fullest["card_peak_mib"] * MIB    # none is now
 
 
+def test_h100_regional_rank_estimate_matches_the_observed_process_peaks(monkeypatch):
+    from woof.hex import numerics
+
+    monkeypatch.setattr(numerics, "_mode", "fast")
+    h100 = CardProfile("NVIDIA H100 80GB HBM3", 132, 2048)
+    evidence = [(138_269, 136_330, 29_050), (138_257, 136_339, 27_948),
+                (302_856, 299_997, 55_222), (302_826, 299_990, 55_740),
+                (304_634, 301_768, 56_528), (304_643, 301_761, 56_152)]
+    for local, owned, sampled in evidence:
+        default = rank_ledger.rank_ledger(local, 59, suite="hrrrv5", owned_cells=owned)
+        regional = rank_ledger.rank_ledger(local, 59, suite="hrrrv5", owned_cells=owned, regional_card=h100)
+        assert sampled <= regional["required_bytes"] / MIB <= sampled * 1.07
+        assert regional["row"] == "hrrrv5-59l-h100-regional"
+        assert default["required_bytes"] > regional["required_bytes"]
+        assert rank_ledger.rank_ledger(local, 59, suite="hrrrv5", owned_cells=owned, regional_card=PRO6000) == default
+
+    options = dict(local_cells=[138_269, 138_257], devices=[0, 1], profiles={0: h100, 1: h100}, levels=59,
+                   suite="hrrrv5", owned_cells=[136_330, 136_339])
+    region = rank_requirements(**options, configuration="limited-area", regional_processes=True)
+    globe = rank_requirements(**options, regional_processes=True)
+    assert max(region.values()) < min(globe.values())
+    assert rank_requirements(**options, configuration="limited-area") == globe
+    assert rank_requirements(**options, configuration="limited-area", regional_processes=True,
+                             rollback_armed=True) == globe
+    monkeypatch.setenv("WOOF_HEX_LIMITER_BATCH", "1")
+    assert rank_requirements(**options, configuration="limited-area", regional_processes=True) == globe
+
+
+def test_h100_regional_plan_uses_the_measured_row_for_two_cards_only(monkeypatch):
+    from woof.hex import card_fit, numerics
+
+    monkeypatch.setattr(numerics, "_mode", "fast")
+    options = dict(card={"admission_card": "h100-80gb", "nameplate_mib": 81_559}, levels=59, dt_seconds=6,
+                   hours=1, suite="hrrrv5", observations=[])
+    globe = card_fit.by_card_count(500_000, **options)["by_cards"]
+    region = card_fit.by_card_count(500_000, **options, regional=True)["by_cards"]
+    assert globe[0] == region[0]
+    assert region[1]["required_free_mib"] < globe[1]["required_free_mib"]
+    assert globe[2:] == region[2:]
+
+
 def test_the_shipped_terms_are_the_fit_of_the_shipped_runs():
-    for shipped in rank_ledger.table()["rows"] + rank_ledger.table()["retired_rows"]:
+    ledger = rank_ledger.table()
+    for shipped in ledger["rows"] + ledger.get("regional_rows", []) + ledger["retired_rows"]:
         again = rank_ledger.refit(shipped)
         for term, refitted in zip(shipped["terms"], again["terms"]):
             assert term["bytes"] == pytest.approx(refitted["bytes"], rel=1e-9), (shipped["id"], term["name"])

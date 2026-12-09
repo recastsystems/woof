@@ -151,10 +151,17 @@ def test_the_global_plan_of_the_15km_row_says_four_cards_and_leases_the_ledger(t
     from woof.hex.cli import build_parser
 
     _host(monkeypatch)
-    args = build_parser().parse_args(["global", "--row", "global-15km", "--cycle", "2026-10-11T12",
-                                      "--work-dir", str(tmp_path / "run"), "--cache-dir", str(tmp_path / "cache"),
-                                      "--stage", "plan"])
-    value = global_door.plan(args)
+
+    def parse():
+        return build_parser().parse_args(["global", "--row", "global-15km", "--cycle", "2026-10-11T12",
+                                          "--work-dir", str(tmp_path / "run"), "--cache-dir", str(tmp_path / "cache"),
+                                          "--stage", "plan"])
+    # 0.7.5: a plain global run from a GFS start runs gfs_v17, whose default state needs eight 96 GB cards at 15 km
+    # (docs/gfs-v17.md, "Choose a mesh and cards")
+    assert global_door.plan(parse())["cards"]["selected_cards"] == 8
+    # the mesh's own default suite, which a source with no gfs_v17 start keeps
+    monkeypatch.setattr(global_door, "global_default_suite", lambda *a, **k: None)
+    value = global_door.plan(parse())
     suite = value["physics"]["suite"]
     assert value["cards"]["selected_cards"] == 4
     lease = value["cards"]["lease"]

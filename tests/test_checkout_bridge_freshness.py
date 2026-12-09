@@ -320,7 +320,7 @@ def test_a_binary_whose_own_name_begins_with_lib_keeps_it(
 def _record_inputs(binary: Path, *inputs: Path) -> None:
     """Write the dep-info cargo leaves beside an artifact it linked."""
 
-    listed = " ".join(str(path).replace(" ", "\ ") for path in inputs)
+    listed = " ".join(str(path).replace(" ", "\\ ") for path in inputs)
     binary.with_name(binary.stem + ".d").write_text(
         f"{binary}: {listed}\n", encoding="utf-8")
 

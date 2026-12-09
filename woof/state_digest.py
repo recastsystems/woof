@@ -47,7 +47,7 @@ descriptor and every payload byte.
 WHAT THE STORE CANNOT CARRY, STATED RATHER THAN PAPERED OVER
 ------------------------------------------------------------
 Two member classes are in the resident digest and are absent from a
-store-direct domain's, and both absences are properties of the run rather
+store-direct domain's store, and both absences are properties of the run rather
 than of this module.  (A third, ``restart.RESTART_ONLY_DRIVER_SLOTS``, is
 absent from BOTH: the resident walk reaches it through
 ``restart._driver_manifest`` and :func:`canonical_state_digest` subtracts it
@@ -56,7 +56,11 @@ never produce is not evidence -- it is a difference between two roads
 reporting the same weather.)  ``scratch/lbc_weights_0`` is created on FIRST
 FORCE by ``lateral_bc._resident_weights`` on whichever state stepped; a
 streamed domain steps tile buffers, so it does not exist on the domain
-object either way, and a store-direct run has no domain object at all.  The
+object either way, and a store-direct run has no domain object at all.  It
+is not left out for that: ``StreamedDomain.canonical_digest_inputs`` adds the
+buffers' own weights (the ranked road its slabs', through
+``RankedRun.canonical_store``), and ``StreamedDomain.refresh_state`` puts them
+on a domain state the route digests, so every streamed road hashes it.  The
 ``nest_*`` rolling tables belong to a coupled child, and streaming refuses a
 nest.  A store that nonetheless turns up carrying an unrecognised member
 under one of :data:`_CANONICAL_EXTRA_PREFIXES` is refused here exactly as
@@ -453,7 +457,10 @@ def canonical_store_digest(store, scalars, clock, *,
     """
     if scope not in ("trajectory", "full"):
         raise ValueError(f"unknown canonical digest scope {scope!r}")
+    from woof.core.gsd_diagnostics import finalize_host_lightning_carriers
+
     manifest = _canonical_store_manifest(store)
+    finalize_host_lightning_carriers(manifest)
     if scope == "trajectory":
         for member in CHILD_DUTY_SCRATCH_MEMBERS:
             manifest.pop(member, None)

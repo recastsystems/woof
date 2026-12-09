@@ -247,9 +247,13 @@ def test_vertical_bounds_are_the_preflights_own_bounds(capsys):
 
     default = next(entry for entry in document["profiles"]
                    if entry["profile_id"] == DEFAULT_PHYSICS_PROFILE)
-    assert default["vertical_levels"]["maximum"] == min(
-        bound for bound in (YSU_VERTICAL_LEVEL_BOUNDS[1], 128, 256)
-        if bound is not None)
+    switches = dict(single_domain_runtime_switches(DEFAULT_PHYSICS_PROFILE))
+    switches["nz"] = 40
+    ceilings = [check["maximum"] for check in
+                validate_resolved_physics_vertical_levels(switches)["checks"]
+                if check.get("maximum") is not None]
+    assert YSU_VERTICAL_LEVEL_BOUNDS[1] is None    # YSU compiles its own depth since 3.0.11
+    assert default["vertical_levels"]["maximum"] == (min(ceilings) if ceilings else None)
 
 
 # ---------------------------------------------------------------------------

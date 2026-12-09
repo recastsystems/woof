@@ -915,3 +915,49 @@ def test_wofs_preparation_keeps_generated_configs_in_private_test_directory():
     assert tomllib.loads(args.config.read_text())["ensemble"]["members"] == 2
     assert args.config.with_suffix(".ladder.json").is_file()
     assert shipped.read_bytes() == original
+
+
+@pytest.mark.parametrize("command", ["ensemble", "go"])
+def test_a_dry_run_and_a_refused_run_leave_nothing_beside_the_config(command, tmp_path):
+    """Breakage it prevents: every `woof ensemble CONFIG --members N --dry-run`, and every run
+    refused before its run folder, left the expanded ladder config and its ladder JSON (a fresh
+    random name each time) beside the user's config (3.0.13, 8 Dec 2026)."""
+    folder = WITH_ENSEMBLE.parent
+    before = sorted(path.name for path in folder.iterdir())
+    result = _gpuwm(command, str(WITH_ENSEMBLE), "--members", "2", "--dry-run",
+                    "--outdir", str(tmp_path / "out"), cwd=tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "dry run: nothing was fetched, prepared or run" in result.stdout
+    assert sorted(path.name for path in folder.iterdir()) == before, result.stderr
+    note = [line for line in result.stderr.splitlines()
+            if line.startswith("wofs ladder: dry run: a real run writes ")]
+    assert len(note) == 1 and ".wofs-" in note[0] and ".ladder.json" in note[0], result.stderr
+    assert str(folder) in note[0]
+    refused = _gpuwm(command, str(WITH_ENSEMBLE), "--members", "2", "--dry-run",
+                     "--data-dir", str(tmp_path / "data"), "--outdir", str(tmp_path / "out"), cwd=tmp_path)
+    assert refused.returncode == 2, refused.stdout + refused.stderr
+    assert "An ensemble recipe does not use --data-dir" in refused.stderr
+    assert sorted(path.name for path in folder.iterdir()) == before
+
+
+def test_a_launch_that_claims_its_run_folder_keeps_the_expanded_config():
+    """The receipt of a claimed run names the expanded config, so it stays where it is written."""
+    from woof.ensemble.wofs_recipe import expansion_claimed, expansion_scope, prepare_launch
+
+    def launch(**flags):
+        return SimpleNamespace(config=WITH_ENSEMBLE, recipe="wofs", members=2,
+            command="ensemble", wind_amplitude=.5, physics_arms="fill",
+            no_surface_fill=False, max_lag_hours=24, ensemble_seed=0,
+            era5_provider="arco", cycle=None, **flags)
+
+    claimed = launch(dry_run=False)
+    with expansion_scope(claimed):
+        prepare_launch(claimed)
+        expansion_claimed()
+    assert claimed.config.is_file() and claimed.config.with_suffix(".ladder.json").is_file()
+    unclaimed = launch(dry_run=False)
+    with pytest.raises(RuntimeError):
+        with expansion_scope(unclaimed):
+            prepare_launch(unclaimed)
+            raise RuntimeError("refused before its run folder")
+    assert not unclaimed.config.exists() and not unclaimed.config.with_suffix(".ladder.json").exists()

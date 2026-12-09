@@ -318,7 +318,16 @@ def _forecast_flag(argv: Sequence[str], flag: str) -> str | None:
     return None
 
 
-def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> int | None:
+def admission_configuration(mesh_kind: str, route: str) -> str:
+    """The footprint configuration a member's roster admission prices it on: a globe is ``global``; a regional cull
+    (``point-cull``) on the WOOF-ArWen route is ``limited-area`` (the forecast door's own choice for a run with an
+    ``--lbc-dir``); the MPAS route's roster admission (``multi_member.admit_suite_group``) reads the ``global`` row
+    for any mesh and is priced from its measured whole runs."""
+    return "limited-area" if mesh_kind != "global" and route != "mpas" else "global"
+
+
+def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace,
+                       mesh_kind: str = "global") -> int | None:
     """Members per group the smallest visible card holds, priced exactly as the roster admission prices them.
 
     Same sum as the roster admissions (``multi_member._run_members``, ``multi_member.admit_suite_group``): each
@@ -332,7 +341,7 @@ def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> in
     from . import forecast_door as door
     from .device_admission import (card_profile_from_attributes, co_tenancy_limits, model_for_card,
                                    mpas_member_increment_bytes, route_required_free_bytes)
-    from .multi_member import argv_physics_route, argv_physics_suite
+    from .multi_member import argv_physics_route, argv_physics_suite, argv_physics_table_key
 
     cards = _probe_cards(getattr(args, "devices", None))
     if not cards:
@@ -346,17 +355,20 @@ def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> in
     margin = None if headroom is None else int(round(float(headroom) * door.MIB))
     cells = int(value["mesh"]["cells"])
     levels = int(value.get("vertical", {}).get("n_vert_levels", 55))
-    additional = [door.stochastic_array_bytes(cells, member.get("stochastic"), levels=levels)
+    # Each member's stochastic arrays as its route resolves them (the RRFS rows' preset adds a pattern process).
+    table_key = argv_physics_table_key(argv) if route == "mpas" else None
+    additional = [door.stochastic_array_bytes(cells, member.get("stochastic"), levels=levels, table_key=table_key)
                   for member in value.get("members") or []]
     limits = []
     for card in cards:
         profile = card_profile_from_attributes(card["name"], {"MultiProcessorCount": card["sms"],
                                                               "MaxThreadsPerMultiProcessor": card["threads"]})
-        model = model_for_card(profile, "global", rollback_armed="--stop-on-refusal" in argv)
+        model = model_for_card(profile, admission_configuration(mesh_kind, route),
+                               rollback_armed="--stop-on-refusal" in argv)
         solo = route_required_free_bytes(cells, model, margin, route=route, suite=suite)
-        increment = mpas_member_increment_bytes(cells, levels) if route == "mpas" else None
+        increment = mpas_member_increment_bytes(cells, levels, suite=suite, mesh_kind=mesh_kind, route=route)
         table, memory = co_tenancy_limits(
-            mesh_kind="global", cells=cells, levels=levels, card_bytes=int(card["total"]),
+            mesh_kind=mesh_kind, cells=cells, levels=levels, card_bytes=int(card["total"]),
             free_bytes=int(card["free"]), solo_required_bytes=solo,
             member_additional_bytes=additional,
             member_increment_bytes=None if increment is None else min(increment, solo))
@@ -364,7 +376,22 @@ def memory_group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> in
     return max(1, min(limits))
 
 
-def group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> int:
+def arwen_route_resident_race(value: Mapping[str, Any]) -> bool:
+    """Whether the members run the WOOF-ArWen column route (``--physics-suite arwen_mpas_column``), where ``auto`` packs one
+    member a card.
+
+    THE BREAKAGE THIS PREVENTS (7 Dec 2026, RTX 5090, REFS 2026-12-07 00Z, 30,120 cells, 14 members):
+    several ArWen-route members resident on one card stopped at step 0 in about half of the groups (shared state in
+    the resident physics preparation, not yet found; the regional route pads its columns), and each stopped group was
+    rerun one member at a time. Regional meshes only (``point-cull``): global ArWen-route groups keep their price.
+    Retire this when that race is fixed and a resident WOOF-ArWen group runs clean at that shape."""
+    from .multi_member import argv_physics_route
+
+    argv = ((value.get("commands") or {}).get("forecast")) if isinstance(value, Mapping) else None
+    return bool(argv) and argv_physics_route(argv) == "arwen"
+
+
+def group_limit(value: Mapping[str, Any], args: argparse.Namespace, mesh_kind: str = "global") -> int:
     """``--members-per-card``, else the smaller of the co-tenancy table's limit and what the card's memory holds.
 
     THE BREAKAGE THIS PREVENTS (RTX 5090, 60 km GEFS members 1-2, 2026-10-20): the table alone gave 3
@@ -374,23 +401,27 @@ def group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> int:
 
     if getattr(args, "members_per_card", None) not in (None, "auto"):
         limit = int(args.members_per_card)
-        if not 1 <= limit <= 4:
-            raise EnsembleDoorError("--members-per-card is 1 to 4: the forecast door's roster holds 1 to 4 members")
+        if limit < 1:   # 0.7.3: no upper bound; the co-tenancy memory price decides (it was 1 to 4, unsourced)
+            raise EnsembleDoorError("--members-per-card is at least 1")
         return limit
+    if mesh_kind == "point-cull" and arwen_route_resident_race(value):
+        print("ensemble: WOOF-ArWen-route members run one a card (--members-per-card auto); several on one card stop at "
+              "step 0 about half the time; --members-per-card N still packs N", flush=True)
+        return 1
     from .device_admission import CO_TENANCY_ROWS
     from .global_door import _visible_cards
 
     memory = _visible_cards()
     if not memory:
         return 1
-    rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == "global"
+    rows = [row for row in CO_TENANCY_ROWS if row.mesh_kind == mesh_kind
             and int(value["mesh"]["cells"]) <= row.maximum_cells
             and int(value.get("vertical", {}).get("n_vert_levels", 55)) <= row.maximum_levels
             and min(memory) >= row.minimum_card_bytes]
     table = max((row.maximum_members for row in rows), default=1)
     if table == 1:
         return 1
-    priced = memory_group_limit(value, args)
+    priced = memory_group_limit(value, args, mesh_kind)
     return table if priced is None else max(1, min(table, priced))
 
 
@@ -402,7 +433,7 @@ RANK_HALO_SHARE = 0.10
 
 
 def cards_per_member(value: Mapping[str, Any], args: argparse.Namespace,
-                     cards: list[dict[str, Any]] | None = None) -> int:
+                     cards: list[dict[str, Any]] | None = None, mesh_kind: str = "global") -> int:
     """Cards one member runs on: ``--cards-per-member``, else the fewest cards whose per-rank price fits the
     smallest visible card.
 
@@ -450,7 +481,8 @@ def cards_per_member(value: Mapping[str, Any], args: argparse.Namespace,
     smallest = min(cards, key=lambda card: int(card["total"]))
     profile = card_profile_from_attributes(smallest["name"], {"MultiProcessorCount": smallest["sms"],
                                                                "MaxThreadsPerMultiProcessor": smallest["threads"]})
-    model = model_for_card(profile, "global", rollback_armed="--stop-on-refusal" in argv)
+    model = model_for_card(profile, admission_configuration(mesh_kind, route),
+                           rollback_armed="--stop-on-refusal" in argv)
     total = int(smallest["total"])
     if route_required_free_bytes(cells, model, margin, route=route, suite=suite) <= total:
         return 1
@@ -504,6 +536,8 @@ def member_forecast_argv(value: Mapping[str, Any], member: Mapping[str, Any], ou
         at = argv.index("--samehost-devices")
         del argv[at:at + 2]
     _set_flag(argv, "--init", str(member["init"]))
+    if member.get("lbc_dir"):   # a regional member's own boundaries
+        _set_flag(argv, "--lbc-dir", str(member["lbc_dir"]))
     _set_flag(argv, "--out", str(out / member["run_id"]))
     if "--icechunk-store" in argv:
         at = argv.index("--icechunk-store") + 1
@@ -512,7 +546,7 @@ def member_forecast_argv(value: Mapping[str, Any], member: Mapping[str, Any], ou
     _set_flag(argv, "--start-time", str(member["start_time"]))
     _set_flag(argv, "--hours", f"{float(member['hours']):g}")
     _set_flag(argv, "--history-from-minutes", f"{float(member.get('history_from_minutes') or 0):g}")
-    _set_flag(argv, "--init-source", json.dumps(member["provenance"], sort_keys=True))
+    _set_flag(argv, "--init-source", member.get("init_source") or json.dumps(member["provenance"], sort_keys=True))
     _set_flag(argv, "--stochastic", json.dumps(member["stochastic"], sort_keys=True))
     return [*argv, "--samehost-devices", ",".join(str(index) for index in range(ranks))]
 
@@ -710,8 +744,10 @@ def member_case(value: Mapping[str, Any], member: Mapping[str, Any]) -> str:
     first look and the full pass so the two write one tree."""
     from .global_door import runtime_mesh_name
     from .products_door import case_token
-    return case_token(None, Path(value["paths"]["grid"]), str(member["start_time"]),
-                      runtime_mesh_name(value["mesh"]["id"]))
+    # A regional cull runs under its own registered row name (the regional door's products case); a globe under the
+    # global door's runtime name for its mesh.
+    name = value["mesh"].get("runtime_name") or runtime_mesh_name(value["mesh"]["id"])
+    return case_token(None, Path(value["paths"]["grid"]), str(member["start_time"]), name)
 
 
 def member_labels(member: Mapping[str, Any], count: int, args) -> list[str]:
@@ -765,7 +801,7 @@ def forecast_argv(value: Mapping[str, Any], roster: Path, out: Path, scratch: Pa
 
 def run_forecasts(value: Mapping[str, Any], members: list[dict[str, Any]], args, status, env,
                   live: bool = False, ensemble: list[dict[str, Any]] | None = None, group_size: int | None = None,
-                  prefix: str = "") -> dict[str, Any]:
+                  prefix: str = "", mesh_kind: str = "global") -> dict[str, Any]:
     """``live``: the products stage follows, so each member's maps are drawn while its group integrates.
     ``ensemble``: the whole ensemble when ``members`` is a retry of some of them (each member's stochastic identity is
     sized by the whole ensemble, so a retried member is the same member); ``group_size`` and ``prefix`` (its group
@@ -774,8 +810,8 @@ def run_forecasts(value: Mapping[str, Any], members: list[dict[str, Any]], args,
     whole = ensemble or members
     gate = live_draw_gate(len(members)) if live else None
     devices = forecast_devices(args.devices)
-    ranks = cards_per_member(value, args)
-    limit = 1 if ranks > 1 else (group_size or group_limit(value, args))
+    ranks = cards_per_member(value, args, mesh_kind=mesh_kind)
+    limit = 1 if ranks > 1 else (group_size or group_limit(value, args, mesh_kind))
     cards = card_slots(devices, ranks)
     if not cards:
         raise EnsembleDoorError(f"a member needs {ranks} cards and this door can use {len(devices)}")
@@ -831,7 +867,9 @@ def run_forecasts(value: Mapping[str, Any], members: list[dict[str, Any]], args,
             roster.write_text(json.dumps([
                 {"run_id": m["run_id"], "init": m["init"], "stochastic": m["stochastic"],
                  **{key: m[key] for key in ("start_time", "hours", "history_from_minutes")},
-                 "init_source": json.dumps(m["provenance"], sort_keys=True)}
+                 # A regional member reads its own boundaries; a globe has none.
+                 **({"lbc_dir": m["lbc_dir"]} if m.get("lbc_dir") else {}),
+                 "init_source": m.get("init_source") or json.dumps(m["provenance"], sort_keys=True)}
                 for m in group], indent=2) + "\n", encoding="utf-8")
             argv = forecast_argv(value, roster, out, scratch, group[0]["init"])
         log = work / "ensemble" / f"{name}.log"
@@ -959,7 +997,7 @@ def restore_forecasts(value, members):
 
 
 def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[str], status,
-                 env: Mapping[str, str]) -> dict[str, Any]:
+                 env: Mapping[str, str], mesh_kind: str = "global") -> dict[str, Any]:
     from .global_door import _run_door
 
     work = Path(value["paths"]["work"])
@@ -988,7 +1026,8 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                         record["missing"].append({"run_id": member["run_id"], **member["missing"]})
             elif name == "forecast":
                 ready = [m for m in members if not m.get("missing")]
-                result = run_forecasts(value, ready, args, status, env, live="products" in stages, ensemble=members)
+                result = run_forecasts(value, ready, args, status, env, live="products" in stages, ensemble=members,
+                                       mesh_kind=mesh_kind)
                 record["stages"]["forecast"] = result
                 for attempt in range(2, 2 + MEMBER_RETRIES):
                     failed = [m for m in ready if m.get("forecast_returncode") != 0]
@@ -1003,7 +1042,7 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                                 + ", ".join(m["run_id"] for m in failed))
                     began = time.monotonic()
                     again = run_forecasts(value, failed, args, status, env, live="products" in stages, ensemble=members,
-                                          group_size=1, prefix=f"r{attempt - 1}")
+                                          group_size=1, prefix=f"r{attempt - 1}", mesh_kind=mesh_kind)
                     seconds = round(time.monotonic() - began, 1)
                     record["stages"].setdefault("forecast_retries", []).append(again)
                     for m in failed:
@@ -1037,7 +1076,8 @@ def run_ensemble(value: dict[str, Any], args: argparse.Namespace, stages: list[s
                         if member.get("live_frames"):
                             argv += ["--live-frames", member["live_frames"]]
                     elif name == "export":
-                        argv = ["export", forecast, "--out", str(out / "export"), "--window", "global",
+                        argv = ["export", forecast, "--out", str(out / "export"),
+                                "--window", "global" if mesh_kind == "global" else "mesh",
                                 "--field-set", args.export_field_set, "--overwrite"]
                     else:
                         config = out / "observation-scorecard.config.json"
@@ -1109,7 +1149,7 @@ def add_ensemble_arguments(parser: argparse.ArgumentParser) -> None:
                         help="source members, or generated stochastic identities for a deterministic source, e.g. 1-30: each member's init, "
                              "then the members resident on the card in groups (see --members-per-card)")
     parser.add_argument("--members-per-card", default="auto", metavar="N|auto",
-                        help="resident members per group, 1 to 4 (default: the co-tenancy table's limit, capped by what the card's memory holds)")
+                        help="resident members per group, 1 or more; the card's priced memory refuses what does not fit (default: the co-tenancy table's limit, capped by what the card's memory holds)")
     parser.add_argument("--cards-per-member", default="auto", metavar="N|auto",
                         help="cards one member runs on (the forecast door's same-host ranks; default auto: 1 when a "
                              "member fits one card, else the fewest cards whose per-rank price fits)")

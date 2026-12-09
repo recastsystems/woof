@@ -224,7 +224,7 @@ def test_an_explicit_radius_is_honoured_and_echoed():
     assert cfg.to_json()["radius_km"] == 25.0
 
 
-@pytest.mark.parametrize("bad", [0.0, 0.5, 501.0, -10.0])
+@pytest.mark.parametrize("bad", [0.0, 0.5, float("inf"), -10.0])
 def test_a_radius_outside_the_band_refuses_with_the_units(bad):
     with pytest.raises(ValueError, match="radius_km"):
         build_follow_config(_base(radius_km=bad), "x")
@@ -298,3 +298,9 @@ def test_the_refinement_source_carries_the_refine_grids_own_spacing():
     # 50 km on a 643 m grid is ~78 cells -- the number the Melissa
     # measurement was made at.
     assert radius_in_cells(50.0, src.dx_m) == pytest.approx(77.78, abs=0.01)
+
+
+def test_a_radius_past_the_old_500_km_band_runs():
+    # 500 km named no breakage: the centroid draws from a wider region, as asked.
+    cfg = build_follow_config(_base(radius_km=800.0), "x")
+    assert cfg.to_json()["radius_km"] == 800.0

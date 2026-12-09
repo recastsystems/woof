@@ -45,8 +45,10 @@ def check_pair(xp: Any, src: int, dst: int, *, words: int = DEFAULT_WORDS,
         source = _pattern(xp, words)
         xp.cuda.Device(src).synchronize()
     with xp.cuda.Device(dst):
-        received = xp.zeros(words, dtype=xp.uint32)
         stream = xp.cuda.Stream(non_blocking=True)
+        # The default stream's zero-fill can otherwise finish after the peer copy.
+        with stream:
+            received = xp.zeros(words, dtype=xp.uint32)
         done = xp.cuda.Event(disable_timing=True)
         started = time.monotonic()
         rt.memcpyPeerAsync(received.data.ptr, dst, source.data.ptr, src, nbytes, stream.ptr)

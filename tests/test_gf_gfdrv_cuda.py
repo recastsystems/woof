@@ -119,7 +119,20 @@ def exact(fixture):
 
 @pytest.mark.gpu
 def test_strict_driver_computes_stock_normalization_without_pins():
-    """Actual scalar-build factors are computed without runtime pins."""
+    """Actual scalar-build factors are computed without runtime pins.
+
+    Strict (GPUWM_WRF_EXACT=1) returns the stock build's words: gfortran binds
+    GAMMA() to glibc 2.39 tgammaf for Gamma(a + b) and Gamma(a), and folds the
+    constant Gamma(b) at compile time (module_cu_gf_deep.F get_zu_zd_pdf_fim,
+    fzu = gamma(alpha + beta)/(gamma(alpha)*gamma(beta))).  The correctly rounded
+    composition gives 0x40cd2e4a and 0x439edc77 here, one ULP from each.  With
+    the correctly rounded words in strict, A071 left stock WRF 4.6.1 at its
+    first step: RAINC at (j, i) = (4, 4) was 6.06679e-05 against WRF's
+    5.3209358e-05, every GF output of that column 1.140 times WRF's, and
+    271,667,341 of 654,871,971 words differed over the hour.  Default
+    arithmetic keeps the correctly rounded gamma
+    (docs/gf_gamma_known_delta.md).
+    """
     from woof.wrf_exact import ENABLED
     if not ENABLED:
         pytest.skip("stock operation sequence is the strict arithmetic arm")

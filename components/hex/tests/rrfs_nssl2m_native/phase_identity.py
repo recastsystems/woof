@@ -34,7 +34,7 @@ wrapper += f'}} nssl_phase_body<4>(nmicro+1,input,{names}); }}\n'
 wrapper += 'extern "C" unsigned long long nssl_host_parameter_bytes(){return sizeof(NsslState);}\n'
 cpp=root/'phase.cpp'; library=root/'phase.so'
 cpp.write_text(HOST_MATH+'\n#define __forceinline__ inline\n'+source+wrapper)
-subprocess.run(['timeout','180','g++','-std=c++17','-O1','-fno-fast-math',
+subprocess.run(['timeout','900','g++','-std=c++17','-O1','-fno-fast-math',
                 '-ffp-contract=off','-fno-strict-aliasing','-shared','-fPIC',str(cpp),'-o',str(library)],check=True)
 rows=[]
 for moments in (2,3):

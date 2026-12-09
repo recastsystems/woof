@@ -250,6 +250,58 @@ extern "C" __global__ void vertex_diagnostics_hoist_fast_v841(
     }
 }
 
+extern "C" __global__ void vorticity_only_fast_v841(
+    const float * __restrict__ normal_velocity,
+    const int * __restrict__ eov_sm,
+    const int * __restrict__ vertices_on_edge,
+    const float * __restrict__ dc_edge,
+    const float * __restrict__ inv_area_triangle,
+    const int nlev, const int nedges, const int nvertices, const int vertex_degree,
+    float * __restrict__ vorticity,
+    const int lpt)
+{
+    const int nchunks = (nlev + lpt - 1) / lpt;
+    const int idx = blockDim.x * blockIdx.x + threadIdx.x;
+    if (idx >= nvertices * nchunks) return;
+    const int vertex = idx % nvertices;
+    const int k0 = (idx / nvertices) * lpt;
+    const int k1 = min(nlev, k0 + lpt);
+
+    int ed[3];
+    float sdc[3];
+    const bool deg3 = (vertex_degree == 3);
+    if (deg3) {
+#pragma unroll
+        for (int s = 0; s < 3; ++s) {
+            const int e = eov_sm[s * nvertices + vertex];
+            ed[s] = e;
+            sdc[s] = (e >= 0) ? mpas_mul(((vertices_on_edge[2 * e] == vertex) ? -1.0f : 1.0f), dc_edge[e]) : 0.0f;
+        }
+    }
+    const float inv_at = inv_area_triangle[vertex];
+    for (int k = k0; k < k1; ++k) {
+        float vort = 0.0f;
+        if (deg3) {
+#pragma unroll
+            for (int s = 0; s < 3; ++s) {
+                const int e = ed[s];
+                if (e >= 0) {
+                    vort = mpas_add(vort, mpas_mul(sdc[s], normal_velocity[E2(k, e, nedges)]));
+                }
+            }
+        } else {
+            for (int s = 0; s < vertex_degree; ++s) {
+                const int e = eov_sm[s * nvertices + vertex];
+                if (e < 0) continue;
+                vort = mpas_add(vort, mpas_mul(
+                    mpas_mul(((vertices_on_edge[2 * e] == vertex) ? -1.0f : 1.0f), dc_edge[e]),
+                    normal_velocity[E2(k, e, nedges)]));
+            }
+        }
+        vorticity[V2(k, vertex, nvertices)] = mpas_mul(vort, inv_at);
+    }
+}
+
 /* FUSED cell_diagnostics + pv_cell + mass_flux_divergence!
    Reads edges_sm, vx_sm, ka_sm, kv_pv_vertex (LDG.64), normal_velocity, rho_u ONCE! */
 extern "C" __global__ void cell_diag_pv_massdiv_fast_v841(
@@ -2980,3 +3032,36 @@ def launch_add_diabatic_and_pair_fast(
         total,
         (np.int32(total), np.int32(mode), rho, diabatic_theta, se, pt, tend_rt),
     )
+
+
+def launch_vorticity_only_fast(
+    horizontal: Any,
+    normal_velocity: Any,
+) -> Any:
+    """Fast hoisted vertex vorticity without ke_edge / ke_vertex / pv_vertex."""
+    cp = horizontal.cp
+    nlev = int(horizontal.nlev)
+    nedges = int(horizontal.nedges)
+    nvertices = int(horizontal.nvertices)
+    (eov_sm,) = fast_stencil_layout((horizontal.mesh.edges_on_vertex,), nvertices)
+    lpt = _full_lpt(nlev)
+    nchunks = (nlev + lpt - 1) // lpt
+    vorticity = cp.empty((nlev, nvertices), dtype=cp.float32)
+    _launch_1d(
+        _get_kernel("vorticity_only_fast_v841", horizontal.kernel_cache),
+        nvertices * nchunks,
+        (
+            normal_velocity,
+            eov_sm,
+            horizontal.mesh.vertices_on_edge,
+            horizontal.mesh.dc_edge,
+            horizontal.v841.inv_area_triangle,
+            np.int32(nlev),
+            np.int32(nedges),
+            np.int32(nvertices),
+            np.int32(horizontal.vertex_degree),
+            vorticity,
+            np.int32(lpt),
+        ),
+    )
+    return vorticity

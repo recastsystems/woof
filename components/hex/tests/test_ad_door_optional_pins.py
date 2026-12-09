@@ -15,7 +15,7 @@ PLAIN = types.SimpleNamespace(plan=None, init=None)
 def _names():
     pins = assets.load_pins()
     aux = [n for n, r in pins["assets"].items() if r["kind"] == "ad-aux" and "ugwp" in n]
-    kset = [n for n, r in pins["assets"].items() if r["kind"] == "ad-kset" and "dyn6" in n]
+    kset = [n for n, r in pins["assets"].items() if r["kind"] == "ad-kset" and n.endswith("-dyn6-v1.tar.gz")]
     assert len(aux) == 1 and len(kset) == 1
     return pins, aux[0], kset[0]
 

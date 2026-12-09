@@ -86,6 +86,11 @@ above 120 % in 18,741 against 3,374; the additive form also went negative in
 `woof.hex.ensemble.recenter`. The option has not been judged against
 observations. Without `--analysis` the option is refused.
 
+The recentre runs on the GPU (`woof.hex.recentre`, `docs/recentre.md`), the same code as
+`woof hex recentre` and `woof hex regional --recenter-on`; a process with no card is refused in one line.
+Number concentrations move as a ratio under either humidity setting, and the facts of the recentre (fields,
+spread before and after, the card) are written to `recentered/recentre-receipt.json`.
+
 `spread.f000.json`, `spread.f001.json` and later hours report the area-weighted
 RMS of pointwise sample standard deviation (`ddof=1`) for each variable and
 native model level. Cell fields use `areaCell`; edge wind uses `dcEdge*dvEdge`.

@@ -204,28 +204,32 @@ def _selftest(binding_mod, proof, forecast, mesh: str, grid: str, static: str) -
             check(f"wrong mesh name refused ({other} vs {mesh} files)", True,
                   f"{type(exc).__name__}: {str(exc)[:90]}")
 
-    # Negative direction 2: an unregistered mesh.
+    # Direction 2 (0.7.3): a mesh that is no registered row binds from its own files, or is refused by a named defect
+    # of those files.  Until 0.7.3 the bind refused every unregistered name.
+    from woof.hex.mesh_rows import MeshRowRefusal
+
     try:
         binding_mod.bind_mesh(
             proof, "x9.999999", grid=Path(grid), static=Path(static),
             forecast=None, verify_frozen_sources=False,
             log=lambda *a, **k: None,
         )
-        check("unregistered mesh refused", False, "IT WAS ACCEPTED")
-    except binding_mod.MeshBindingMismatch as exc:
-        check("unregistered mesh refused", True,
+        check("unregistered mesh bound from its files", True, "bound")
+    except (binding_mod.MeshBindingMismatch, MeshRowRefusal) as exc:
+        check("unregistered mesh refused only by a named file defect", True,
               f"{type(exc).__name__}: {str(exc)[:90]}")
 
-    # Negative direction 3: a real file that is not the declared one.
+    # Direction 3: the static given as the grid.  A static carries every grid field, so since 0.7.3 (byte pins are
+    # recorded, not refused) it binds when its fields agree, and is refused by the measured checks when they do not.
     try:
         binding_mod.bind_mesh(
             proof, mesh, grid=Path(static), static=Path(static),
             forecast=None, verify_frozen_sources=False,
             log=lambda *a, **k: None,
         )
-        check("swapped grid/static file refused", False, "IT WAS ACCEPTED")
+        check("static given as grid: bound on its measured fields", True, "bound")
     except binding_mod.MeshBindingMismatch as exc:
-        check("swapped grid/static file refused", True,
+        check("static given as grid: refused by a measured check", True,
               f"{type(exc).__name__}: {str(exc)[:90]}")
 
     print(

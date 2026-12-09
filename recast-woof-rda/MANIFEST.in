@@ -1,0 +1,6 @@
+# The source distribution carries the package, its records and its own tests (small, no data
+# files); compiled caches never.
+include README.md LICENSE NOTICE PROVENANCE.md THIRD-PARTY-LICENSES.md
+recursive-include tests *.py
+global-exclude *.py[cod]
+prune **/__pycache__

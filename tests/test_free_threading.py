@@ -129,16 +129,18 @@ def _interpreter(monkeypatch, *, free_threaded, locked):
 
 
 @pytest.mark.parametrize("free_threaded, locked", [(False, True), (True, True)])
-def test_multi_card_split_is_refused_while_the_lock_is_on(real_lock_gate, monkeypatch,
-                                                          free_threaded, locked):
-    # An 8-card box got the wheel by hand into a venv on its GIL Python and
-    # --devices 8 was about to run with nothing said: 2 cards measured 0.78x of 1.
-    from woof.core.devices import DevicesRefused
+def test_multi_card_split_runs_with_one_line_while_the_lock_is_on(real_lock_gate, monkeypatch,
+                                                                  capsys, free_threaded, locked):
+    # Speed only (2 cards measured 0.78x of 1, byte-identical histories): the
+    # split runs and says why it is slower than it could be, once.
     _interpreter(monkeypatch, free_threaded=free_threaded, locked=locked)
-    with pytest.raises(DevicesRefused) as caught:
-        ft.refuse_multi_card_under_gil(8, "woof go")
-    assert ft.MULTI_CARD_GIL_REFUSAL in str(caught.value)
-    assert "serialised by the GIL" in str(caught.value) and "8-card" in str(caught.value)
+    ft._WARNED.clear()
+    ft.refuse_multi_card_under_gil(8, "woof go")
+    err = capsys.readouterr().err
+    assert ft.MULTI_CARD_GIL_REFUSAL in err
+    assert "8-card" in err and len(err.splitlines()) == 1
+    ft.refuse_multi_card_under_gil(8, "woof go")
+    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize("free_threaded, locked", [(False, True), (True, True), (True, False)])
@@ -161,11 +163,12 @@ def _go_plan(tmp_path, devices):
                                    devices=devices)
 
 
-def test_go_door_refuses_devices_two_on_a_gil_build(real_lock_gate, monkeypatch, tmp_path):
-    from woof.core.devices import DevicesRefused
+def test_go_door_plans_devices_two_on_a_gil_build(real_lock_gate, monkeypatch, tmp_path, capsys):
     _interpreter(monkeypatch, free_threaded=False, locked=True)
-    with pytest.raises(DevicesRefused, match="serialised by the GIL"):
-        _go_plan(tmp_path, 2)
+    ft._WARNED.clear()
+    plan = _go_plan(tmp_path, 2)
+    assert plan["devices_count_override"] == 2
+    assert "serialised by the GIL" in capsys.readouterr().err
 
 
 def test_go_door_passes_devices_one_on_a_gil_build(real_lock_gate, monkeypatch, tmp_path):
@@ -199,7 +202,7 @@ def test_doctor_names_a_locked_interpreter_without_blocking(real_lock_gate, monk
     check = doctor._host_threads_check()
     assert check.status == "info" and check.blocking is False
     assert sys.executable in check.detail and "GIL build" in check.detail
-    assert "--devices N>1" in check.detail and "refuse" in check.detail
+    assert "--devices N>1" in check.detail and "slower" in check.detail
     assert "0.78x" in check.detail
     lines = [line.strip() for line in check.remedy.splitlines() if line.strip()]
     assert all(line.startswith("#") for line in lines), lines
@@ -278,14 +281,18 @@ def _front_door_go(tmp_path, source, devices):
                  "--no-memory-gate"])
 
 
-@pytest.mark.parametrize("source", ["gfs", "hrrr"])
-def test_go_dry_run_refuses_devices_two_on_a_gil_build(real_lock_gate, monkeypatch,
-                                                       tmp_path, capsys, source):
+@pytest.mark.parametrize("source", ["hrrr"])
+def test_go_dry_run_starts_devices_two_on_a_gil_build(real_lock_gate, monkeypatch,
+                                                      tmp_path, capsys, source):
     _interpreter(monkeypatch, free_threaded=False, locked=True)
+    ft._WARNED.clear()
     rc = _front_door_go(tmp_path, source, 2)
     captured = capsys.readouterr()
-    assert rc == 2, captured.out + captured.err
+    assert "a 2-card split is refused" not in captured.err, captured.err
     assert ft.MULTI_CARD_GIL_REFUSAL in captured.err, captured.err
+    # Past the interpreter line the door goes on to its card probe; a CPU-only
+    # host stops there by name, which is not this gate.
+    assert rc == 0 or "card probe failed" in captured.err, captured.out + captured.err
 
 
 # The gfs branch's one-card pass is test_go_door_passes_devices_one_on_a_gil_build

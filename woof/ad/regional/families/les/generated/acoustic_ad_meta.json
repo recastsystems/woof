@@ -1,6 +1,6 @@
 {
   "source": "gpuwm/core/kernels/acoustic.cu",
-  "source_sha256": "ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5",
+  "source_sha256": "d4c1442ae180397e26e7573c3e2405a9191b2f36f335f2c4bf3b0cd3714dbe85",
   "scalar_type": "real",
   "kernels": [
     {

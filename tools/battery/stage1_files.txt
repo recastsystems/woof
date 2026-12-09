@@ -44,6 +44,8 @@
 #   exists, rejects duplicates, and pins the two entries whose absence
 #   caused a real miss.
 
+tests/test_rrtmg_fast_sw_own_kernels.py
+tests/test_fast_defaults_scope.py
 tests/test_runplan.py
 tests/test_nest_spawn_soil.py
 tests/test_nocturnal_radiation_guard.py
@@ -1368,6 +1370,7 @@ tests/test_ad_regional_proven.py
 tests/test_ad_torch_front.py
 tests/test_ad_regional_held.py
 tests/test_ad_regional_les.py
+tests/test_ad_regional_fd_processes.py
 tests/test_no_forecast_gate.py
 tests/test_ntiedtke_aliasing_audit.py
 tests/test_ntiedtke_call_order_vs_source.py
@@ -1679,6 +1682,17 @@ tests/test_tiled_gfs_preprocess_routing.py
 tests/test_cyclone_setup.py
 tests/test_domain_target_hardware.py
 tests/test_lifecycle_reflectivity_restart.py
+# An ordinary checkpoint carries the held reflectivity the native NWP
+# REFD_MAX window reads, on the resident and streamed roads, and an old
+# checkpoint resumed at a frame says what its first frame lacks (3.0.12).
+tests/test_resume_held_reflectivity_restart.py
+# A strict [tiles] or split run resumed from its own checkpoint reads the
+# carried strict mass: the streamed reader and writer keep the cold marker
+# as the resident ones do (3.0.12).
+tests/test_strict_tiled_resume_mass.py
+# The tilestream lanes' post-step hook keeps WRF's dry history T under
+# use_theta_m = 1, as the resident and ranked roads (3.0.12).
+tests/test_tiled_dry_history_t.py
 tests/test_remote_processed_v2.py
 tests/test_capability_gates.py
 tests/test_noah_mosaic_config.py
@@ -1825,6 +1839,26 @@ tests/test_run_preprocess_backend.py
 tests/test_devices_door.py
 # Ranked geometry, transport choice, clock refusals and CFL host arithmetic.
 tests/test_ranked_domain.py
+# Auto transport when a split run's cards span NUMA nodes, over recorded
+# topologies and a fake NVML.  Prevents auto staging NVLink pairs through host
+# memory, a PCIe peer copy mixed across sockets (the 245 ms exchange), and
+# paths that differ by direction for one card pair.
+tests/test_transport_nvlink.py
+# A split axis that is not periodic is cut so every slab computes the same width,
+# halo included. Prevents an inner slab (two halos) stepping wider than the end slabs
+# and every step waiting on it, a balanced cut that drops or doubles a column, and a
+# cut that moves where it was already balanced (one or two slabs, a periodic axis).
+tests/test_balanced_split.py
+# The carriers a split run's post-step seam leaves out, and the cases that keep them.
+# Prevents a prognostic or a field read in the halo dropped from the seam, strict
+# numerics losing p and al (its first RK stage reads them as left), SST or sea ice
+# dropped under an ocean or sea-ice model, and held cumulus or PBL tendencies dropped.
+tests/test_seam_carriers.py
+# A split run's halo covers one RK stage when its ranks exchange between stages.
+# Prevents the stage radius growing back to the whole step or shrinking below the
+# last stage's cone, planner, admission and run disagreeing on the halo, and chemistry
+# or the fire grid (fields outside the stage seam) getting the narrow halo.
+tests/test_stage_halo.py
 # A165 (lane 281-w-crit-cfl): WRF's w_crit_cfl.  Its CPU rows: the option
 # and its named refusals, the namelist import, the restart and tree
 # identity, and the WRF 4.7.1 fixture checked in WRF's own float32 order;
@@ -2188,6 +2222,10 @@ tests/test_ruc_memory.py
 # doctor must name a locked interpreter without blocking. Prevents netCDF4's
 # import putting every [devices] slab thread back on one interpreter lock.
 tests/test_free_threading.py
+# MULTIGPU.md says a split on a locked interpreter runs (slower), and scopes the
+# PYTHON_GIL=0 refusal to Python 3.13+ built with the lock. Prevents the page
+# again telling a reader a split needs the lock off, or that 3.11/3.12 refuse.
+tests/test_multigpu_doc_interpreter_lock.py
 # Slab threads bind to card-local CPUs only on multi-node hosts and never
 # outside the allowed set; auto stages every seam when cards span NUMA nodes.
 # Prevents threads floating across sockets, the mixed peer-copy collapse
@@ -2688,9 +2726,11 @@ tests/test_hrrr_masked_aerosol_pair.py
 # latitudes/longitudes" while holding them.
 tests/test_metem_wif_grid.py
 
+# 3.0.11: requires_gpu implies the gpu marker (tests/conftest.py); the scratch-module check.
+tests/test_requires_gpu_marker.py
+
 # Selected-stack coverage; collection decides the CPU and GPU legs.
 tests/test_acoustic_adaptation.py
-tests/test_advect_wrf_exact.py
 tests/test_aerosol_fill_receipt.py
 tests/test_combo_sweep_generator.py
 tests/test_combo_sweep_round2_fixes.py
@@ -3422,10 +3462,133 @@ tests/test_gfs_v17_coldstart_speed.py
 tests/test_gfs_v17_pbl_conv_gwd_fast.py
 tests/test_gfsv17_fast_physics_v2.py
 tests/test_regional_fwd_speed.py
+# GPUWM_RRTMG_FAST and WOOF_THOMPSON_FAST_POW (3.0.12, experimental, opt-in): off by
+# default, refused by name under strict numerics, not gathered by GPUWM_FWD_SPEED, and
+# assembled from today's ordinary sources (a moved anchor raises) without changing them.
+tests/test_rrtmg_fast_switch.py
+tests/test_thompson_fast_pow.py
+# 3.0.12 regional fast physics: the fast forms composed from kernels/fast/*.diff (each hunk
+# once, a moved anchor refused, default and strict sources free of them), WOOF_FWD_SPEED_ALL,
+# the aerosol-aware binary32 Thompson units, RRTMGP's fast form by its define, and the
+# in-place Dudhia launch's merge conditions.
+tests/test_regional_fast_physics.py
+tests/test_thompson_f32_aerosol.py
+tests/test_rrtmgp_fast_form.py
+tests/test_dudhia_in_place_gpu.py
 tests/test_rrtmgp_fwd_v2.py
 
 # 3.0.9: the record-and-replay adjoint and its long-window stabilisation (CPU tests).
 tests/test_ad_gfs_v17_record_replay.py
 tests/test_ad_gfs_v17_stabilize_cpu.py
+# REASON: GitHub issue #6 (Windows, HRRR fetch stopped on [WinError 5] when the
+# runtime-surface append renamed its copy over a soil file another handle held).
+tests/test_runtime_surface_windows_replace.py
+
+# REASON: GitHub issue #9 (a nest loop switched its 2 m temperature colour scale between
+# frames); held scales, the --scale option and RUSTWX_SCALES refusals. Three cases start the
+# real renderer and skip without rw_wrfbatch.
+tests/test_colour_scales.py
+# REASON: woof go --dry-run on a split or nudged configuration fetched and prepared its
+# source; the dry-run tests block the network and the preparation.
+tests/test_nudging_config.py
+# REASON: GitHub issue #12 (SoilGrids WCS HTTP 400): the soil refusal names the cache folder,
+# the copied-folder route, --parent-terrain and enabled = false.
+tests/test_soilgrids_refusal_remedy.py
+# 3.0.11: gfs_v17 forward package (start clock, restore refusals, lid layers, start-build switch).
+tests/test_gfs_v17_start_clock.py
+tests/test_gfs_v17_restore_state_rejects.py
+tests/test_gfs_v17_lid.py
+tests/test_gfs_v17_start_fast_switch.py
+# 3.0.12: dycore and start-up speed (the experimental dycore switches, the ocean-ice pre-scan, the split
+# run's clock swap, the radiation guards' flag).
+tests/test_dycore_fast_switches.py
+tests/test_prepared_store_ice_prescan.py
+tests/test_ranked_live_clock.py
+tests/test_radiation_guard_any_set.py
+# 3.0.12: a split run's per-step refresh reads each carrier where restart's
+# manifest builders read it.  Prevents a refresh that walks every step, a
+# re-bind it does not follow, a carrier no read reaches being served, and a
+# read that drifted from the walk going unrefused.
+tests/test_located_carrier_refresh.py
+# 3.0.12: the strict-numerics split frame flag is classified for the restart
+# manifest.  Prevents every strict split forecast ending in RestartManifestError
+# at its final full-state health check.
+tests/test_restart_strict_split_frame_flag.py
+# 3.0.12: the run door stages the monthly aerosol climatology mp_physics=28 reads,
+# or refuses before the start (prevents a forecast whose aerosol drains to zero
+# through zero-inflow boundaries); check, prefetch and prep say the same.
+tests/test_aerosol_climatology_run_staging.py
+# 3.0.12: the registered woof go routes (NAM 218, HRRR, staged) end with the
+# validity, first-plot and launch-to-done lines the GFS route prints.
+tests/test_go_registered_closing_lines.py
+# 3.0.12: a crop on a whole-file source is refused in a sentence naming the flag.
+tests/test_fetch_whole_file_crop_refusal.py
+# 3.0.12: km_opt = 2's TKE in the history (it was dropped); the fast-libm additions (the remaining
+# Rayleigh sinf, the upper wind limiter, the nest edge diagnosis, the LES square roots) and their
+# refusals; the WOOF_FWD_SPEED_ALL umbrella: its members are the page, both ways, and reach it.
+tests/test_history_tke_km2.py
+tests/test_fast_libm_les_nest_units.py
+tests/test_experimental_fast_umbrella.py
+# 3.0.13: the card test archive carries every helper module and manifest its tests reach that an installed
+# package does not (prevents a multi-card test run that cannot start from the archive alone).
+tests/test_pack_card_tests.py
+# 3.0.13: a run with experimental switches on records them (console, report.json, history attribute);
+# strict numerics refuses them at every forecast door; WOOF_THOMPSON_FAST_POW where it is not read is said.
+tests/test_experimental_switch_record.py
+# 3.0.13: doctor blocks on an unfetched geography tree; the tables a run stages itself are notes; the
+# sounding store's absence reaches woof go and the run folder; the README's woof hex line.
+tests/test_first_run_gaps.py
+# After 3.0.13: test files 3.0.13 added on no list (run once beside the 3.0.13 gate at its final commit).
+# Their CPU rows run here; their card rows are on tools/battery/gpu_shard_files.txt.
+# Ensemble contract v3: manifest-driven family products, postage titles, sub-hourly frames, the launcher ABI
+# guard (prevents a family product the manifest names and the renderer does not draw).
+tests/test_ensemble_contract_gaps.py
+# NMEP and localized PMM (experimental, opt-in): the host half of the contract, its slugs and refusals.
+tests/test_ensemble_neighbourhood_products.py
+# A met_em without SOILHGT starts as real.exe starts it (prevents a refusal of a start WRF takes).
+tests/test_metem_optional_soilhgt.py
+# REFS members on Alaska, Hawaii and Puerto Rico (GDT 3.10 Mercator, the rrfs-ens-ak/-hi/-pr routes), and a REFS
+# member composed on its own through source-intermediate; the real-data row runs when WOOF_REFS_FETCH_DIR names
+# a seven-lead member fetch.
+tests/test_rrfs_ens_domains.py
+tests/test_rrfs_ens_member_compose.py
+# Strict radiation holds the driver's RTHRATEN on dry theta (prevents a strict W that leaves WRF's word).
+tests/test_strict_radiation_driver_total.py
+# 3.0.14 fixes. The gfs_v17 start's land remap keeps glacier and non-glacier land apart and holds soil moisture at
+# porosity (prevents a land cell beside the ice starting at soil moisture 1.0); its card row is on the GPU list.
+tests/test_gfs_v17_start_glacier.py
+# The TEMPO derivative twin follows the stabilisation policy with the analytical switch set (prevents an
+# unregularized rain adjoint under WOOF_AD_STABILIZE=1).
+tests/test_ad_tempo_twin_policy_cpu.py
+# The binary64 TEMPO twin's build target on compute capability 8.6 to 8.9 (prevents an illegal address at its
+# first record); its card row is on the GPU list.
+tests/test_ad_tempo_twin_build_arch.py
+# TempoPhase2 ad_mode: "full" (the default) unchanged, "damped" and "passthrough" opt-in through the constructor
+# keyword, each with its exact transpose (prevents a mode that changes the default derivative).
+tests/test_tempo_phase2_ad_mode.py
+# fetch-geog --help states each selection size from the fetch table, and the user pages quote the same table (prevents the
+# help stating the part --datasets wrf leaves out, 5.4 GiB, where the fetch stages 27.7 GB).
+tests/test_fetch_geog_help_sizes.py
+# The restored default path (WOOF_FAST_DEFAULTS=0) is stated as every history variable word-identical in README and
+# docs/regional-fast.md, the 3.0.13 CHANGELOG form (prevents a byte-identical claim the files do not meet: GPUWM_VERSION differs).
+tests/test_fast_defaults_restore_wording.py
+# woof bench report: the benchmark statistic from a run's own progress.jsonl, held against the campaign parser's
+# arithmetic, and go's closing lines in launch.log (prevents a report that disagrees with the published method).
+tests/test_bench_report.py
+# The mp=28 restart identity under thompson_version = "wrf_39_noaa" binds the fork tables it reads (prevents a
+# fresh install stopping the first forecast on the v4.6.1 tables it never loads).
+tests/test_thompson_fork_restart_identity.py
+# woof domain --grid NXxNY: the stated root equals the hand edit it replaces, its forcing area is the stated
+# grid's, and the four refusals (prevents a stated grid the wizard's other figures do not describe).
+tests/test_domain_wizard_grid.py
+# woof check --prepared-root binds a go --prepare-only run folder as woof go --prepared-root does (prevents check
+# refusing, as "differs from the portable source manifest", a bundle go runs), and prices the verified bundle.
+tests/test_check_prepared_bem_price.py
+# go's own disk admission before its folder claim and fetch; --prepare-only is admitted on its download and
+# preparation and says the forecast's share (prevents a preparation refused for history and pictures it never writes).
+tests/test_go_disk_admission.py
+# woof les-batch's first history frame waits one step for the first radiation call's OLR and is otherwise the
+# start state's frame (prevents a first frame of zeros in T2, TH2, Q2 and OLR).
+tests/test_les_batch_first_frame.py
 tests/test_hex_mpas_route_imports.py
 tests/test_wheel_packed_data.py

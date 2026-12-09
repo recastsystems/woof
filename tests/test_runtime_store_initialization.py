@@ -75,6 +75,63 @@ def test_store_health_checks_rows_outside_the_template(monkeypatch):
         health.require_healthy(phase='last-domain-row')
 
 
+def test_synchronous_history_waits_for_a_ranked_frame(tmp_path, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    from woof import runtime
+    from woof.core import refl
+    from woof.io import wrfout
+
+    fields = {"T": object()}
+    metadata = {"HGT": object()}
+    reflectivity = np.zeros((4, 2, 3), dtype=np.float32)
+    expected_frame = {**fields, **metadata, "REFL_10CM": reflectivity}
+    written = []
+    events = []
+
+    class Writer:
+        def __init__(self, path, *, field_schema, **kwargs):
+            assert list(field_schema) == list(expected_frame)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def write_frame(self, time, frame):
+            written.append(frame)
+
+        def complete_output_identity(self):
+            return None
+
+    def materialize():
+        events.append("materialize")
+        return dict(fields)
+
+    def consume(state):
+        events.append("consume")
+        return reflectivity
+
+    deferred = SimpleNamespace(deferred=True, materialize=materialize)
+    state = SimpleNamespace(qv=object(), _streamed_domain=SimpleNamespace(
+        history_fields=lambda: deferred))
+    prepared = SimpleNamespace(
+        initial_result=SimpleNamespace(state=state, coord=None),
+        cfg=SimpleNamespace(nx=3, ny=2, nz=4, dx=3000., dy=3000., mp_physics=8,
+                            sf_surface_physics=2, num_soil_layers=4),
+        grid=None, static_fields={})
+    monkeypatch.setattr(wrfout, "WrfoutWriter", Writer)
+    monkeypatch.setattr(refl, "consume_refl_10cm", consume)
+    monkeypatch.setattr(runtime, "_metadata_frame", lambda *args: metadata)
+    monkeypatch.setattr(runtime, "_global_wrf_attrs", lambda *args, **kwargs: {})
+    start = datetime(2012, 3, 2, 19)
+    runtime.write_case_output(prepared, tmp_path, start, start_time=start, title="Regional forecast")
+    assert written == [expected_frame]
+    assert events == ["materialize", "consume"]
+
+
 def test_case_row_context_preserves_resolved_soil_and_explicit_physics(monkeypatch):
     from types import SimpleNamespace
     from woof import runtime

@@ -31,8 +31,11 @@ def test_cfs_row_field_map_and_archive_templates():
     assert row["first_guess"] == {"nfglevels": 38, "nfgsoillevels": 4, "use_spechumd": "no"}
     cycle = src.Cycle.parse("2023-03-31T00")
     plans = src.plan_products(row, cycle, None)
-    assert plans[0].url.endswith("6-hourly-by-pressure/2023/202303/20230331/cdas1.t00z.pgrbh00.grib2")
-    assert plans[0].index_url.endswith("cdas1.t00z.pgrbh00.inv")
+    # the NOAA bucket first (it holds recent cycles; NCEI posts days later), then NCEI, whose index ends .grib2.inv
+    assert plans[0].url == "https://noaa-cfs-pds.s3.amazonaws.com/cdas.20230331/cdas1.t00z.pgrbh00.grib2"
+    assert plans[0].index_url.endswith("cdas.20230331/cdas1.t00z.pgrbh00.grib2.idx")
+    assert plans[0].url_mirrors[0].endswith("6-hourly-by-pressure/2023/202303/20230331/cdas1.t00z.pgrbh00.grib2")
+    assert plans[0].index_mirrors[0].endswith("cdas1.t00z.pgrbh00.grib2.inv")
     assert row["decode"]["map_source"] == "ncep-cdas-cfsv2"
     inventory = "\n".join(f"{i}:{i*100}:d=2023033100:{variable}:{level}:anl:"
                            for i,(variable,level) in enumerate([

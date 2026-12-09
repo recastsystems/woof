@@ -17,6 +17,15 @@ pub const MAPPING_SCHEMA: &str = "rw-wps.mapping.v1";
 
 pub const GRID_FAMILY_REGULAR: &str = "regular_latitude_longitude";
 pub const GRID_FAMILY_LAMBERT: &str = "lambert_conformal";
+/// A polar-stereographic grid (GRIB2 GDT 3.20), declared with the Lambert
+/// parameter set: `latin1` = `latin2` is LaD, the latitude where `dx_m`
+/// is true; `lov` is LoV.  HRRR Alaska.
+pub const GRID_FAMILY_POLAR: &str = "polar_stereographic";
+/// A Mercator grid (GRIB2 GDT 3.10), declared with the Lambert parameter
+/// set: `latin1` = `latin2` is LaD, the latitude where `dx_m` = `dy_m` is
+/// true; `lov` is GDT 3.10's orientation of the grid, which must be 0 (the
+/// i direction along the equator).  RRFS Hawaii and Puerto Rico.
+pub const GRID_FAMILY_MERCATOR: &str = "mercator";
 /// GRIB2 GDT 3.1: a regular latitude/longitude lattice in a ROTATED
 /// spherical frame (ECCC's HRDPS and RDPS publish on one).  Projected
 /// like Lambert: its canonical axes are distances along the rotated
@@ -302,10 +311,12 @@ impl Mapping {
         if family == GRID_FAMILY_REGULAR {
             return Ok(GridDeclaration::regular());
         }
-        if family != GRID_FAMILY_LAMBERT && family != GRID_FAMILY_ROTATED {
+        if family != GRID_FAMILY_LAMBERT && family != GRID_FAMILY_ROTATED
+            && family != GRID_FAMILY_POLAR && family != GRID_FAMILY_MERCATOR {
             return Err(mapping_invalid(format!(
                 "unsupported mapping.grid.family {family:?}; supported: \
-                 {GRID_FAMILY_REGULAR}, {GRID_FAMILY_LAMBERT}, {GRID_FAMILY_ROTATED}"
+                 {GRID_FAMILY_REGULAR}, {GRID_FAMILY_LAMBERT}, {GRID_FAMILY_ROTATED}, \
+                 {GRID_FAMILY_POLAR}, {GRID_FAMILY_MERCATOR}"
             )));
         }
         let wind_basis = grid
@@ -389,8 +400,34 @@ impl Mapping {
                 span_units * PROJECTED_AXIS_UNIT_M / 1000.0
             )));
         }
+        let polar = family == GRID_FAMILY_POLAR;
+        if polar && (lambert.latin1 != lambert.latin2 || lambert.latin1 == 0.0) {
+            return Err(mapping_invalid(
+                "a polar_stereographic grid declares its true latitude (GRIB2 \
+                 LaD) as latin1 = latin2, away from the equator",
+            ));
+        }
+        let mercator = family == GRID_FAMILY_MERCATOR;
+        // THE BREAKAGE THIS PREVENTS: WPS's Mercator transcription has one
+        // spacing and no grid rotation; a declaration with Dj != Di, a
+        // rotated i axis or two true latitudes would place every point
+        // somewhere the bytes are not.
+        if mercator && (lambert.latin1 != lambert.latin2 || lambert.dx_m != lambert.dy_m
+            || lambert.lov != 0.0 || lambert.latin1.abs() >= 90.0) {
+            return Err(mapping_invalid(
+                "a mercator grid declares its true latitude (GRIB2 LaD) as \
+                 latin1 = latin2 off the poles, one spacing dx_m = dy_m and its \
+                 orientation lov = 0",
+            ));
+        }
         Ok(GridDeclaration {
-            family: GRID_FAMILY_LAMBERT,
+            family: if polar {
+                GRID_FAMILY_POLAR
+            } else if mercator {
+                GRID_FAMILY_MERCATOR
+            } else {
+                GRID_FAMILY_LAMBERT
+            },
             wind_basis: wind_basis.to_owned(),
             parameters: Some(lambert),
             rotated: None,
@@ -481,9 +518,18 @@ impl GridDeclaration {
         self.family == GRID_FAMILY_ROTATED
     }
 
-    /// Lambert or rotated: canonical axes are plane distances, not degrees.
+    pub fn is_polar(&self) -> bool {
+        self.family == GRID_FAMILY_POLAR
+    }
+
+    pub fn is_mercator(&self) -> bool {
+        self.family == GRID_FAMILY_MERCATOR
+    }
+
+    /// Lambert, rotated, polar or Mercator: canonical axes are plane
+    /// distances, not degrees.
     pub fn is_projected(&self) -> bool {
-        self.is_lambert() || self.is_rotated()
+        self.is_lambert() || self.is_rotated() || self.is_polar() || self.is_mercator()
     }
 
     /// `(y_axis, x_axis)` of the declared projected grid, in 100-km units.

@@ -109,15 +109,26 @@ def test_host_impossible_streaming_can_keep_that_domain_resident(tmp_path):
     # 21.5 GiB budget the 21.41 GiB mixed road fits.
     assert st._inbound_stream_tiling(st._config_tree_nodes(exp.domains)[1],
                                      exp.tiles) is None
-    result, rows = _walk(exp, free_gib=22.25)
+    # 3.0.10 (the nest residue): the 63x63 child holds under 2%
+    # of the residency, so the tree prices 21.15 GiB, not 22.00 (read in
+    # 0.05 GiB steps at the fold): the auto walk is inside the margin on
+    # 21.55 and 21.60 GiB cards and fits the budget outright from 21.65.
+    # The same sweep found no card that streams or refuses what 3.0.8 kept
+    # resident (test_auto_admission holds that rule).
+    result, rows = _walk(exp, free_gib=21.55)
     assert not rows[1].stream and not rows[2].stream
     assert "inside the" in rows[2].reason and "redundancy limit" in rows[2].reason
     # The road this test is about -- the host-blocked root resident beside
     # a streamed child -- is the one the explicit knob asks for by name.
+    # With the 63x63 child the whole tree now fits before any mixed road
+    # does (streaming it saves less than its tiles cost), so the road is
+    # read on a 159x159 child (6.7% of the residency, 21.63 GiB resident):
+    # the knob walk takes it from 21.8 to 22.1 GiB (21.30-21.58 mixed).
+    exp = _experiment(tmp_path, 2, root_n=704, child_n=159)
     exp = replace(exp, tiles=replace(exp.tiles, max_redundancy=False))
-    result, rows = _walk(exp, free_gib=22.0)
+    result, rows = _walk(exp, free_gib=21.9)
     assert not rows[1].stream and rows[2].stream
-    assert result.configured_mixed_envelope_bytes <= int(21.5 * GIB)
+    assert result.configured_mixed_envelope_bytes <= int(21.4 * GIB)
     assert result.host_spent_bytes <= exp.tiles.host_budget_bytes
 
 

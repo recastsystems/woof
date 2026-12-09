@@ -247,6 +247,39 @@ def add_bounded_lam(table: dict) -> dict:
     return out
 
 
+
+
+def generator_makes(recipe: str) -> bool:
+    """True for a class this generator makes from a published recipe (the global size classes, the whole and bounded
+    limited-area classes and the exact classes made from them); a class it does not make was written by hand."""
+    known = {c.get("recipe") for c in CLASSES} | {MULTI["recipe"], LAM["recipe"], LAM["exact_recipe"]}
+    return (recipe in known or recipe.endswith(LAM_BOUNDED["suffix"])
+            or recipe.startswith(f"{EXACT_RECIPE} with the sizes of "))
+
+def keep_written_classes(table: dict, out: dict) -> dict:
+    """Every window class of the old table that this generator does not make (a class written into the table by hand,
+    such as 3km-small, the limited-area class for a card smaller than the whole 3 km class needs), kept as it is and
+    in its old place among the classes. THE BREAKAGE THIS PREVENTS: a re-run on the published set dropped the
+    3km-small class the tb2-row line added to the table, so a 12,000-cell limited-area mesh on a 32 GB card fell back
+    to the whole-card 3 km class and was refused by its 93,000 MiB need."""
+    out = json.loads(json.dumps(out))
+    for name, suite in (out.get("suites") or {}).items():
+        old = ((table.get("suites") or {}).get(name) or {}).get("window_classes") or []
+        classes = suite.get("window_classes")
+        if not isinstance(classes, list):
+            continue
+        made = {(c.get("from_recipe"), c.get("mesh_kind")) for c in classes}
+        for i, was in enumerate(old):
+            if (was.get("from_recipe"), was.get("mesh_kind")) in made or generator_makes(str(was.get("from_recipe"))):
+                continue   # a class this generator makes is made from the published set, or left out with it
+            before = [(c.get("from_recipe"), c.get("mesh_kind")) for c in old[:i]]
+            at = 0
+            for j, c in enumerate(classes):
+                if (c.get("from_recipe"), c.get("mesh_kind")) in before:
+                    at = j + 1
+            classes.insert(at, json.loads(json.dumps(was)))
+    return out
+
 LAM_ABOVE = ("a limited-area mesh needs the published limited-area window recipe (3km), which this published set "
              "does not carry")
 ABOVE_ONE = ("a mesh above 50,000 cells does not fit one card's tape: it needs the multi-card window recipe (60 km: "
@@ -544,6 +577,7 @@ def build(manifest: dict, table: dict) -> dict:
     out = dict(table)
     out["rows"], out["suites"] = rows, suites
     out = add_bounded_lam(out)   # the limited-area class sized to the mesh and the card, after the whole 3 km class
+    out = keep_written_classes(table, out)   # a class written into the table by hand (3km-small) is not dropped
     suites = out["suites"]
     own = {c["assets"]["refuse"]: c["refuse_list"] for s in suites.values() for c in s.get("window_classes") or []
            if c.get("whole") and "refuse" in c["assets"]}   # a full-physics class refuses no kind

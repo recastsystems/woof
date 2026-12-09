@@ -147,19 +147,27 @@ def test_public_namelist_import_preserves_106_and_physics(tmp_path):
     assert exp.domains[0].run.dt == 18.0
 
 
-def test_wsm6r_transition_exclusion_is_the_runtime_citation():
+def test_wsm6r_mixed_edges_resolve_as_mass_only_edges():
+    # 3.0.10: WSM6R left MIXED_EDGE_ABSENCES for PORTED_MP_PHYSICS; its
+    # six masses map to WSM6's one for one and its rimed class is graupel.
     from woof.core.microphysics_transition import (
-        MIXED_EDGE_ABSENCES, resolve_microphysics_transition)
+        MIXED_EDGE_ABSENCES, PORTED_MP_PHYSICS,
+        resolve_microphysics_transition)
     from woof.config import RunConfig
     from dataclasses import replace
     base = RunConfig(nx=16, ny=16, nz=4, dx=3000., dy=3000.,
                      ztop=10000., dt=3., run_seconds=9.,
-                     moist=True, mp_physics=106)
+                     moist=True, moist_cq=True, mp_physics=106)
     same = resolve_microphysics_transition(base, replace(base, nested=True))
     assert not same.mixed
-    assert "106" in MIXED_EDGE_ABSENCES[106]
-    with __import__("pytest").raises(ValueError, match="ported selectors"):
-        resolve_microphysics_transition(base, replace(base, mp_physics=6))
+    assert 106 in PORTED_MP_PHYSICS and 106 not in MIXED_EDGE_ABSENCES
+    mixed = resolve_microphysics_transition(
+        base, replace(base, mp_physics=6, nested=True))
+    assert mixed.mixed
+    assert {row["target_field"]: row["source_field"]
+            for row in mixed.species_actions()
+            if row["action"] == "mapped"} == {
+        name: name for name in ("qv", "qc", "qr", "qi", "qs", "qg")}
 
 def test_analyzed_mass_and_source_absent_contract_admit_106():
     from types import SimpleNamespace

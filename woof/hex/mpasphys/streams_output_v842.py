@@ -87,6 +87,20 @@ def _ready_now():
     return None
 
 
+def _download_slabs(shape, itemsize, max_bytes):
+    """Select contiguous host ranges in C order, each fitting the device scratch."""
+    trailing_bytes = itemsize
+    for axis in range(len(shape) - 1, -1, -1):
+        if shape[axis] * trailing_bytes > max_bytes:
+            width = max_bytes // trailing_bytes
+            for prefix in np.ndindex(shape[:axis]):
+                for first in range(0, shape[axis], width):
+                    yield (*prefix, slice(first, min(shape[axis], first + width)))
+            return
+        trailing_bytes *= shape[axis]
+    yield (...,)
+
+
 #: Receipt bookkeeping shared by every writer of the process (tiny critical sections; no file byte depends on it).
 _STAGE_LOCK = threading.Lock()
 _ASSEMBLY_STAGE = threading.local()
@@ -543,6 +557,37 @@ class PhysicsStreams(NativePoolStreams):
     #: the staging block is transient, but it must not take the room a physics slot's peak needs.
     STAGING_RESERVE_BYTES = 2 << 30
     STAGING_RESERVE_FRACTION = 0.10
+    # Slicing off the regional dummy cell leaves a gap between levels.
+    # Pack these fields into one small slab on the step stream, so a
+    # constituent group cannot allocate a second full field during capture.
+    DOWNLOAD_SLAB_BYTES = 16 << 20
+
+    def _queue_ordered_download(self, cp, queued, stream):
+        max_bytes = min(self.DOWNLOAD_SLAB_BYTES, max(
+            (wire.nbytes for wire, _ in queued if not wire.flags.c_contiguous), default=0))
+        scratch = cp.empty(max_bytes, dtype=cp.uint8) if max_bytes else None
+        for wire, target in queued:
+            if not wire.nbytes:
+                continue
+            if wire.flags.c_contiguous:
+                cp.cuda.runtime.memcpyAsync(target.ctypes.data, wire.data.ptr, wire.nbytes,
+                                            cp.cuda.runtime.memcpyDeviceToHost, stream.ptr)
+                continue
+            for selection in _download_slabs(wire.shape, wire.dtype.itemsize, max_bytes):
+                output = target[selection]
+                source = scratch[:output.nbytes].view(wire.dtype).reshape(output.shape)
+                source[...] = wire[selection]
+                cp.cuda.runtime.memcpyAsync(output.ctypes.data, source.data.ptr, output.nbytes,
+                                            cp.cuda.runtime.memcpyDeviceToHost, stream.ptr)
+        done = cp.cuda.Event(disable_timing=True)
+        done.record(stream)
+        held = [scratch]
+
+        def ready():
+            done.synchronize()
+            held.clear()
+
+        return ready
 
     def _queue_download(self, cp, queued):
         """Queue the frame's downloads; return the writer's wait (see ``_capture``)."""
@@ -558,20 +603,15 @@ class PhysicsStreams(NativePoolStreams):
         # its transfer finishes. Compact runs use the existing ordered D2H
         # path into pinned host storage, with no extra device frame. The
         # stream event still fences publication before those words are read.
-        if not shared_card_memory() and free + pool.free_bytes() - total >= reserve:
+        if (os.environ.get('WOOF_HEX_HISTORY_DEVICE_STAGE', '1') != '0'
+                and not shared_card_memory() and free + pool.free_bytes() - total >= reserve):
             try:
                 block = cp.empty(total, dtype=cp.uint8)
             except cp.cuda.memory.OutOfMemoryError:
                 block = None
         if block is None:
-            for wire, target in queued:
-                source = wire if wire.flags.c_contiguous else cp.ascontiguousarray(wire)
-                cp.cuda.runtime.memcpyAsync(target.ctypes.data, source.data.ptr, source.nbytes,
-                                            cp.cuda.runtime.memcpyDeviceToHost, step_stream.ptr)
-            done = cp.cuda.Event(disable_timing=True)
-            done.record(step_stream)
             self.capture_receipt['in_stream_frames'] += 1
-            return done.synchronize
+            return self._queue_ordered_download(cp, queued, step_stream)
         offset, staged = 0, []
         for (wire, target), size in zip(queued, sizes):
             stage = block[offset:offset + wire.nbytes].view(wire.dtype).reshape(wire.shape)

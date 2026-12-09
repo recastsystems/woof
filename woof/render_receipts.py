@@ -327,19 +327,18 @@ def _documents(root: Path, paths=None):
     if directory.is_symlink():
         raise ValueError("Render receipt directory must not be a symlink")
     paths = sorted(directory.glob("*.json")) if paths is None else paths
-    # The aggregate byte bound below is what bounds this read, however many
-    # receipts share it: a folder drawn while a long forecast runs files one
-    # receipt per pass and legitimately holds thousands.
-    total = 0
+    # No aggregate bound: a folder drawn while a long forecast runs files one
+    # receipt per pass and legitimately holds thousands, and an aggregate cap
+    # failed the render command after it had drawn its pictures.  Each receipt
+    # is still read as one bounded regular file.
     for path in paths:
         path = Path(path)
         if path.parent != directory or path.suffix != ".json" or path.is_symlink():
             raise ValueError("Render invocation receipt is not a bounded regular file")
         with path.open("rb") as stream:
-            payload = stream.read(_MAX_RECEIPT_BYTES - total + 1)
-        total += len(payload)
-        if total > _MAX_RECEIPT_BYTES:
-            raise ValueError("Render invocation metadata exceeds its aggregate byte bound")
+            payload = stream.read(_MAX_RECEIPT_BYTES + 1)
+        if len(payload) > _MAX_RECEIPT_BYTES:
+            raise ValueError(f"Render invocation receipt {path.name} exceeds its byte bound")
         raw = json.loads(payload)
         if not isinstance(raw, dict) or raw.get("schema") != INVOCATION_SCHEMA or Path(raw.get("output_root", "")).resolve() != root:
             raise ValueError("Render invocation belongs to another schema or output directory")

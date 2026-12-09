@@ -65,9 +65,9 @@ class NativeDevicePoolViews(Mapping):
     def field(self, pool, name, *, resident=False):
         """Pack solve cells or full storage; reject mixed cached extents.
 
-        mpas_atmphys_interface.F:304-305. Both layouts must be contiguous:
-        slicing a full multidimensional allocation cannot supply the packed
-        solve layout while halo/dummy columns remain in its row stride.
+        mpas_atmphys_interface.F:304-305. Both uploaded layouts must be
+        contiguous. A tendency adopted for Registry output can instead use
+        the physical prefix of a padded dynamics allocation.
         """
         if name in self.session.layout.dimensions:
             return self.session.layout.dimensions[name]
@@ -124,12 +124,15 @@ class NativeDevicePoolViews(Mapping):
             cached = self.buffers.get(key)
         return None if cached is None else cached[1]
 
-    def adopt_tendency(self, name, value):
+    def adopt_tendency(self, name, value, *, padded=False):
         """Publish a resident assembler result without retaining a second copy.
 
         The assembler owns a fresh contiguous solve allocation. Registry
         publication may hold that allocation directly until the next call.
-        Callers that subsequently modify a source must first copy that source.
+        A regional assembler may supply its contiguous dycore allocation
+        with the garbage column. Registry readers then use the physical
+        prefix as a strided view. Callers that subsequently modify a source
+        must first copy that source.
         """
         if not self.resident:
             raise ValueError('adopting a tendency requires resident device authority')
@@ -144,9 +147,13 @@ class NativeDevicePoolViews(Mapping):
             selection = (..., slice(0, self.session.layout.dimensions['nCellsSolve']))
         else:
             host, _, selection = cached
-        if (value.shape != host[selection].shape or value.dtype != host.dtype
+        shape = host[selection].shape
+        expected = (*shape[:-1], shape[-1] + 1) if padded else shape
+        if (value.shape != expected or value.dtype != host.dtype
                 or not value.flags.c_contiguous):
             raise ValueError(f'resident tendency {name} shape/dtype/layout differs')
+        if padded:
+            value = value[..., :-1]
         self.buffers[key] = self.resident_buffers[key] = (host, value, selection)
         return value
 
@@ -325,7 +332,9 @@ class NativeDevicePoolViews(Mapping):
             if key[0] == 'prepared':
                 continue
             if packed.dtype in (self.cp.float32, self.cp.int32):
-                value = packed.view(self.cp.uint32).get(order='F').view(packed.dtype)
+                # Preserve the resident order so downloading a C array
+                # does not first allocate a full Fortran copy on the card.
+                value = packed.view(self.cp.uint32).get(order='A').view(packed.dtype)
             else:
                 value = packed.get()
             host[selection] = value
@@ -333,18 +342,14 @@ class NativeDevicePoolViews(Mapping):
                                   nlevels=self.native._fields[key[0], key[1]][2])
             self.transfers['publication_download_bytes'] += packed.nbytes
 
-    #: GPUWM_HEX_PUBLISH_FAST: the reusable pinned staging block (bytes) of one rank.
+    #: WOOF_HEX_PUBLISH_FAST: the reusable pinned staging block (bytes) of one rank.
     FAST_PUBLISH_BYTES = 64 << 20
 
     def _publish_fast(self):
-        """publish() with the same words: each field made Fortran-ordered on the card (a uint32 view for 4-byte
-        words, as publish() downloads them), copied through one reusable pinned block on a side stream that waits
-        for the step, and assigned into the host pool as publish() assigns its download.
+        """publish() with the same words through a reusable pinned block.
 
-        THE COST THIS REMOVES (8 ranks of the CONUS globe, the audit of 19 Nov 2026): every field's
-        ``.get(order='F')`` is a pageable download plus a host transpose; the step-360 publication took 13.4 s.
-        Fields under the block size share it (64-byte aligned) and are assigned once it is full; a larger field
-        streams through it in whole slabs of its slowest axis.  put_field runs per field in publish()'s order.
+        Keep the resident layout until host assignment. Small transfers share
+        the pinned block. Large transfers reuse it in physical storage order.
         """
         cp = self.cp
         items = [(key, value) for key, value in self.resident_buffers.items() if key[0] != 'prepared']
@@ -361,8 +366,9 @@ class NativeDevicePoolViews(Mapping):
         ready.record(cp.cuda.get_current_stream())
         side.wait_event(ready)
         word_types = (np.dtype(np.float32), np.dtype(np.int32))
-        pending = []   # (key, host, selection, offset, nbytes, shape, device dtype, dtype, keep)
+        pending = []
         offset = 0
+        scratch = None
 
         def put(key, host):
             self.native.put_field(key[0], key[1], host, level=key[2], nlevels=self.native._fields[key[0], key[1]][2])
@@ -376,8 +382,8 @@ class NativeDevicePoolViews(Mapping):
             if not pending:
                 return
             side.synchronize()
-            for key, host, selection, start, nbytes, shape, wire, dtype, _ in pending:
-                words = np.ndarray(shape, dtype=wire, buffer=staged[start:start + nbytes], order='F')
+            for key, host, selection, start, size, shape, wire, dtype, order, _ in pending:
+                words = np.ndarray(shape, dtype=wire, buffer=staged[start:start + size], order=order)
                 assign(host, selection, words, dtype)
                 put(key, host)
             pending.clear()
@@ -394,37 +400,49 @@ class NativeDevicePoolViews(Mapping):
                     continue
                 wire = np.dtype(np.uint32) if dtype in word_types else dtype
                 device = packed.view(cp.uint32) if dtype in word_types else packed
-                device = device if device.flags.f_contiguous else cp.asfortranarray(device)
-                if nbytes <= self.FAST_PUBLISH_BYTES:
+                shape = tuple(packed.shape)
+                order = 'F' if device.flags.f_contiguous else 'C'
+                if not (device.flags.c_contiguous or device.flags.f_contiguous):
+                    from .streams_output_v842 import _download_slabs
+
+                    drain()
+                    if scratch is None:
+                        scratch = cp.empty(self.FAST_PUBLISH_BYTES, dtype=cp.uint8)
+                    target = host[selection]
+                    for indices in _download_slabs(shape, wire.itemsize, self.FAST_PUBLISH_BYTES):
+                        output = target[indices]
+                        size = output.size * wire.itemsize
+                        slab = scratch[:size].view(wire).reshape(output.shape)
+                        slab[...] = device[indices]
+                        cp.cuda.runtime.memcpyAsync(block.ptr, slab.data.ptr, size,
+                                                    cp.cuda.runtime.memcpyDeviceToHost, side.ptr)
+                        side.synchronize()
+                        words = np.ndarray(output.shape, dtype=wire, buffer=staged[:size])
+                        assign(target, indices, words, dtype)
+                    put(key, host)
+                elif nbytes <= self.FAST_PUBLISH_BYTES:
                     start = (offset + 63) & ~63
                     if start + nbytes > self.FAST_PUBLISH_BYTES:
                         drain()
                         start = 0
                     cp.cuda.runtime.memcpyAsync(block.ptr + start, device.data.ptr, nbytes,
                                                 cp.cuda.runtime.memcpyDeviceToHost, side.ptr)
-                    pending.append((key, host, selection, start, nbytes, tuple(packed.shape), wire, dtype, device))
+                    pending.append((key, host, selection, start, nbytes, shape, wire, dtype, order, device))
                     offset = start + nbytes
                 else:
                     drain()
-                    shape = tuple(packed.shape)
-                    slab = nbytes // max(1, shape[-1]) if shape else nbytes
-                    words = np.empty(shape, dtype=wire, order='F')
-                    if shape and slab * shape[-1] == nbytes and slab <= self.FAST_PUBLISH_BYTES:
-                        per = max(1, self.FAST_PUBLISH_BYTES // slab)
-                        for first in range(0, shape[-1], per):
-                            last = min(shape[-1], first + per)
-                            size = (last - first) * slab
-                            cp.cuda.runtime.memcpyAsync(block.ptr, device.data.ptr + first * slab, size,
-                                                        cp.cuda.runtime.memcpyDeviceToHost, side.ptr)
-                            side.synchronize()
-                            words[..., first:last] = np.ndarray((*shape[:-1], last - first), dtype=wire,
-                                                                buffer=staged[:size], order='F')
-                    else:
-                        words = device.get(stream=side, order='F')
+                    words = np.empty(shape, dtype=wire, order=order)
+                    flat = words.ravel(order='K')
+                    capacity = self.FAST_PUBLISH_BYTES // wire.itemsize
+                    for first in range(0, flat.size, capacity):
+                        last = min(flat.size, first + capacity)
+                        size = (last - first) * wire.itemsize
+                        cp.cuda.runtime.memcpyAsync(block.ptr, device.data.ptr + first * wire.itemsize, size,
+                                                    cp.cuda.runtime.memcpyDeviceToHost, side.ptr)
                         side.synchronize()
+                        flat[first:last] = staged[:size].view(wire)
                     assign(host, selection, words, dtype)
                     put(key, host)
-                    del device
                 self.transfers['publication_download_bytes'] += nbytes
             drain()
 
@@ -617,6 +635,10 @@ def register_cuda_slots(registry,config,provider,resources=None):
         # --ocean-mode pwp: the PWP columns take the OML slot's place (woof.hex.mpasphys.ocean_pwp_v842).
         from .ocean_pwp_v842 import register as register_pwp
         pwp = register_pwp(config, provider)
+    coupled = None
+    if getattr(config, 'ocean_coupled', None):
+        from .ocean_coupled_v842 import register as register_coupled
+        coupled = register_coupled(config, provider)
     for slot,scheme in config.selectors.items():
         if not config.active(slot) or config.backends[slot]!=Backend.HEX_CUDA:continue
         from .driver_v842 import slot_cuda_entry
@@ -630,6 +652,8 @@ def register_cuda_slots(registry,config,provider,resources=None):
         callback=getattr(module,descriptor['call'])
         if pwp is not None and slot == 'oml':
             callback=pwp.launch_slot
+        elif coupled is not None and slot == 'oml':
+            callback=coupled.launch_slot
         resource=descriptor.get('resources')
         if resource:
             if resources is None:

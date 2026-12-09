@@ -603,6 +603,8 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
     # Pin the complete set so exclusions cannot drift silently.
     assert {rule for rule in rules if rule.startswith("prune ")} == {
         "prune recast-woof-data", "prune gpuwm-kernels", "prune gpuwm-kernels-startup",
+        # (1.2.3) the WOOF-RDA distribution's folder, for recast-woof-data's reason
+        "prune recast-woof-rda",
         "prune woof/libexec/bridges", "prune tilestream/skeptic",
         # The suite and its data stay in the repository (3.0.0 SIZE-01 for
         # the oracle fixtures; tests without their conftest, 3.0.8).

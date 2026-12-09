@@ -908,8 +908,10 @@ woof fetch-geog
   else.
 - **Size:** ~2.7 GB download, ~34 GB unpacked for the default set.
   `--datasets wrf` stages what the WRF static builder opens (~2.6 GB
-  download, ~28 GB unpacked) and skips the land-use datasets only
-  `woof mesh` reads; `--datasets mesh` narrows the other way. Both
+  download, ~28 GB unpacked) and leaves out the other eight default
+  datasets (~6 GB unpacked): the two land-use archives only `woof mesh`
+  reads, and the lake-depth, BNU soil and orographic-drag sets that a
+  namelist option selects; `--datasets mesh` narrows the other way. Both
   include the `soilgrids` archive (864 MB, ~13 GB unpacked), which
   holds the default soil categories. `--list` previews the per-dataset table (and what is already
   staged) without touching the network; `--datasets NAME,NAME` stages
@@ -1180,7 +1182,7 @@ bridges, the case data and the card locks can be shared.
 
 | item | size | when |
 |---|---|---|
-| WPS_GEOG static tree (`woof fetch-geog`) | ~2.7 GB download, ~34 GB unpacked; `--datasets wrf` skips the mesh-only land use for ~2.6 GB download, ~28 GB unpacked | once |
+| WPS_GEOG static tree (`woof fetch-geog`) | ~2.7 GB download, ~34 GB unpacked; `--datasets wrf` stages ~2.6 GB download, ~28 GB unpacked and leaves out the other eight default datasets (~6 GB unpacked) | once |
 | CGLC-MODIS-LCZ land cover (`[static.highres]`, default) | 2.28 GB | once per `cache_root` |
 | GFS subsets | ~3.3 KB/deg2/h (e.g. ~3 MB/h at 30x30 deg) | per case |
 | HRRR, default whole files | ~1.1 GB/h (~21 GB for f00..f18) -- `wrfnat` 704 MB + `wrfprs` 427 MB, measured | per case |

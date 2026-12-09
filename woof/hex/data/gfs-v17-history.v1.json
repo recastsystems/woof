@@ -2692,6 +2692,7 @@
    "long_name": "sea ice concentration",
    "level": "surface",
    "sources": [
+    "coupled_sea_ice_fraction",
     "xice",
     "frame:xice"
    ],
@@ -2709,7 +2710,9 @@
    "units": "m",
    "long_name": "sea ice thickness",
    "level": "surface",
-   "sources": [],
+   "sources": [
+    "coupled_sea_ice_thickness"
+   ],
    "owner": "sea ice"
   },
   {

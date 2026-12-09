@@ -1259,7 +1259,10 @@ def test_list_products_reports_the_full_catalog(wrfout, tmp_path, capsys):
     # when named (mslp_10m_wind_speed, 500/300/250mb_height_wind_speed,
     # 500mb_cyclonic_vorticity_height_winds, 2m_temperature_mslp_isobars) and
     # the store's cape, cin, nc (grid-scale snow) and olr: 432 + 10 = 442.
-    assert "total=442" in out
+    # The 600 hPa temperature, height and winds map every woof hex global
+    # products view asks for (7bcb652ee8, 600mb_temperature_height_winds):
+    # 442 + 1 = 443.
+    assert "total=443" in out
     for slug in ("uh_0to1km", "uh_0to2km", "uh_0to3km",
                  "composite_reflectivity_uh0to1km",
                  "composite_reflectivity_uh0to2km",
@@ -3192,3 +3195,121 @@ def test_native_compact_750m_store_accepts_inherited_woof_theme_and_explicit_aut
             "fixed_dimensions": [fixed["width"], fixed["height"]],
             "auto_dimensions": [automatic["width"], automatic["height"]],
         }, indent=2) + "\n", encoding="utf-8")
+
+
+# --------------------------------------------------------- idealized planes
+#
+# THE BREAKAGE THESE HOLD (gpuwm 3.0.11 user runs, 4 Dec 2026): ``woof
+# render`` refused every ``woof les-batch`` history ("Read XLAT ... variable
+# not found in WRF file: XLAT"), and ``--series`` could not even group its
+# frames.  An idealized history is a Cartesian model plane (MAP_PROJ = 0,
+# DX by DY metres, no place on the earth): les-batch writes no XLAT/XLONG,
+# WRF's own em_les writes them as zeros.
+
+_PLANE_STAMPS = ("2012-06-02_18:05:00", "2012-06-02_18:10:00")
+
+
+def _write_plane_history(path, stamps, *, coordinates="absent", dx=120.0, winds=False):
+    """A history shaped as ``woof.ensemble.les_batch._write_history`` writes it.
+
+    ``winds`` adds the staggered winds and geopotential a default render's
+    hub-height lane reads (woof.hubwind ``_HUB_FIELDS``).
+    """
+
+    attrs = {"MAP_PROJ": np.int32(0), "MAP_PROJ_CHAR": "Cartesian",
+             "START_DATE": "2012-06-02_18:00:00",
+             "SIMULATION_START_DATE": "2012-06-02_18:00:00",
+             "DT": np.float32(1.0), "GRID_ID": np.int32(1), "PARENT_ID": np.int32(0),
+             "CEN_LAT": np.float32(37.7), "CEN_LON": np.float32(-84.1)}
+
+    def frame(index):
+        fields = _frame(seed=31 + index)
+        if coordinates == "absent":
+            del fields["XLAT"], fields["XLONG"]
+        else:
+            fields["XLAT"] = np.zeros_like(fields["XLAT"])
+            fields["XLONG"] = np.zeros_like(fields["XLONG"])
+        if winds:
+            rng = np.random.default_rng(57 + index)
+            heights = np.array([0.0, 40.0, 90.0, 160.0, 260.0], np.float32)
+            fields["PHB"] = np.broadcast_to(
+                (9.81 * heights)[:, None, None], (_NZ + 1, _NY, _NX)).astype(np.float32)
+            fields["PH"] = np.zeros((_NZ + 1, _NY, _NX), np.float32)
+            fields["U"] = rng.uniform(4.0, 9.0, (_NZ, _NY, _NX + 1)).astype(np.float32)
+            fields["V"] = rng.uniform(-2.0, 2.0, (_NZ, _NY + 1, _NX)).astype(np.float32)
+        return fields
+
+    with WrfoutWriter(path, nx=_NX, ny=_NY, nz=_NZ, dx=dx, dy=dx,
+                      global_attrs=attrs, title="woof les-batch member",
+                      field_schema=frame(0)) as writer:
+        for index, stamp in enumerate(stamps):
+            writer.write_frame(stamp, frame(index))
+    return path
+
+
+@needs_renderer
+@pytest.mark.parametrize("coordinates", ["absent", "zero"])
+def test_an_idealized_plane_history_draws_on_kilometre_axes(tmp_path, capsys, coordinates):
+    import json
+
+    paths = [_write_plane_history(tmp_path / f"wrfout_d01_{stamp}", (stamp,),
+                                  coordinates=coordinates)
+             for stamp in _PLANE_STAMPS]
+    out = tmp_path / "png"
+    rc = cli.main(["render", *map(str, paths), "--engine", "rust", "--series",
+                   "--products", "var:wrf_t2,2m_temperature", "--out", str(out)])
+    printed = capsys.readouterr()
+    assert rc == 0, printed.err
+    assert "XLAT" not in printed.out + printed.err
+    produced = _delivered(out)
+    assert len(produced) == 4, produced
+    assert {_domain_of(name) for name in produced} == {"d01-120m"}, produced
+    # No latitude/longitude transform exists for a plane: every picture
+    # is filed without one, with the reason, and none is faked.
+    (manifest,) = out.rglob("render-georef.json")
+    georef = json.loads(manifest.read_text(encoding="utf-8"))
+    assert georef["panels"] == {}
+    withheld = georef["without_georeference"]
+    assert len(withheld) == 4, withheld
+    assert all("Cartesian model plane" in row["reason"] for row in withheld), withheld
+
+
+def test_series_grouping_reads_an_idealized_plane(tmp_path):
+    from woof.render import group_history_series
+
+    first, last = (_write_plane_history(tmp_path / f"wrfout_d01_{stamp}", (stamp,))
+                   for stamp in _PLANE_STAMPS)
+    # The same folder, grid number and times on another spacing is another plane.
+    coarse = _write_plane_history(tmp_path / "wrfout_d01_coarse", _PLANE_STAMPS[1:], dx=240.0)
+    assert group_history_series([last, first]) == [[first, last]]
+    assert {tuple(group) for group in group_history_series([first, last, coarse])} == {
+        (first, last), (coarse,)}
+
+
+@needs_renderer
+def test_a_plain_render_of_an_idealized_plane_draws_its_hub_and_catalog_maps(tmp_path, capsys):
+    """``woof render FILE``, nothing else: the implicit ``all`` takes the
+    hub-height lane first, which read XLAT on its own and failed the whole
+    render ("variable not found in WRF file: XLAT", 3.0.11)."""
+    import json
+
+    history = _write_plane_history(tmp_path / f"wrfout_d01_{_PLANE_STAMPS[1]}",
+                                   _PLANE_STAMPS[1:], winds=True)
+    out = tmp_path / "png"
+    rc = cli.main(["render", str(history), "--engine", "rust", "--out", str(out)])
+    printed = capsys.readouterr()
+    assert rc == 0, printed.err
+    assert "XLAT" not in printed.out + printed.err
+    produced = _delivered(out)
+    assert any("/hub_speed_" in name for name in produced), produced
+    assert any("/2m_temperature/" in name for name in produced), produced
+    # The hub field file keeps the plane's kilometres, never latitudes.
+    import netCDF4
+    (field,) = out.rglob("hub_fields/*/*.nc")
+    with netCDF4.Dataset(field) as dataset:
+        assert "latitude" not in dataset.variables
+        assert dataset.variables["x_km"].units == "km"
+        assert float(dataset.variables["x_km"][0, 0]) == pytest.approx(0.06)
+    (manifest,) = out.rglob("render-georef.json")
+    georef = json.loads(manifest.read_text(encoding="utf-8"))
+    assert georef["panels"] == {}, sorted(georef["panels"])[:5]

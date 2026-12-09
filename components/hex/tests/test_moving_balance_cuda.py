@@ -8,13 +8,18 @@ import pytest
 pytestmark = pytest.mark.skipif(os.environ.get('HEX_TEST_CUDA') != '1', reason='CUDA lease required')
 
 
-@pytest.mark.parametrize('nl,nc', [(20,7),(55,19),(55,1),(2,3),(55,129),(129,1),(257,1)])
+@pytest.mark.parametrize('nl,nc,tile,order', [(20,7,4096,'C'),(55,19,4096,'C'),(55,1,4096,'C'),(2,3,4096,'C'),
+    (55,129,4096,'C'),(129,1,4096,'C'),(257,1,4096,'C'),(55,4097,4096,'C'),(55,129,7,'C'),(55,37,4096,'F'),
+    (55,37,5,'F')])
 @pytest.mark.parametrize('fmad', ['false','true'])
-def test_newton_words_match_host(nl,nc,fmad,monkeypatch):
+def test_newton_words_match_host(nl,nc,tile,order,fmad,monkeypatch):
+    # tile: the column tile of the L2-resident scratch (4,096 in production; small tiles cross tile edges).
+    # order: the caller's array layout; an F-ordered input must not reuse the C-ordered first budget dot.
     from woof.hex import moving_balance_cuda as cuda
     from woof.hex.moving_balance import project_columns, source_pressure_acceleration
     monkeypatch.setattr(cuda,'NEWTON_OPTIONS',('--fmad='+fmad,))
     cuda._kernel.cache_clear()
+    monkeypatch.setattr(cuda,'_TILE_COLS',tile)
     z=np.arange(nl)[:,None]*400.+200.
     r=np.broadcast_to(1.2*np.exp(-z/8500),(nl,nc)).copy()
     r*=1.+np.arange(nc)[None,:]*0.0001
@@ -33,6 +38,8 @@ def test_newton_words_match_host(nl,nc,fmad,monkeypatch):
     noisy_r*=(v.dzw@r)/(v.dzw@noisy_r)
     noisy_h=h*(1+.002*np.cos(z/2000.))
     noisy_h*=(v.dzw@h)/(v.dzw@noisy_h)
+    if order=='F':
+        noisy_r,noisy_h=np.asfortranarray(noisy_r),np.asfortranarray(noisy_h)
     args=(noisy_r,noisy_h,r*q,acc,v,ref)
     expected=project_columns(*args)
     actual=project_columns(*args,backend='cuda')

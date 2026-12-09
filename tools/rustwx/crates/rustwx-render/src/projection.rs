@@ -56,11 +56,21 @@ pub enum ProjectionSpec {
     Other {
         template: u16,
     },
+    /// A flat model plane (`rustwx_core::GridProjection::Cartesian`): the
+    /// "latitude" and "longitude" arrays are kilometres north and east, and
+    /// the projected plane is the same plane in metres.  No basemap, place
+    /// or georeference exists on it.
+    Cartesian { dx_m: f64, dy_m: f64 },
 }
 
 impl ProjectionSpec {
     pub fn is_projected(&self) -> bool {
         !matches!(self, Self::Geographic)
+    }
+
+    /// A flat model plane with no place on the earth.
+    pub fn is_cartesian(&self) -> bool {
+        matches!(self, Self::Cartesian { .. })
     }
 
     /// Approximate fallback for legacy callers that only have a lat/lon mesh.
@@ -156,6 +166,9 @@ impl ProjectionSpec {
                 central_meridian_deg,
             ))),
             Self::Other { .. } => Err("projection template is not supported by rustwx-render"),
+            Self::Cartesian { dx_m, dy_m } => {
+                Ok(ProjectionProjector::Cartesian(CartesianPlane { dx_m, dy_m }))
+            }
         }
     }
 }
@@ -190,6 +203,7 @@ impl From<core::GridProjection> for ProjectionSpec {
                 central_meridian_deg,
             },
             core::GridProjection::Other { template } => Self::Other { template },
+            core::GridProjection::Cartesian { dx_m, dy_m } => Self::Cartesian { dx_m, dy_m },
         }
     }
 }
@@ -226,6 +240,7 @@ impl From<ProjectionSpec> for core::GridProjection {
                 central_meridian_deg,
             },
             ProjectionSpec::Other { template } => Self::Other { template },
+            ProjectionSpec::Cartesian { dx_m, dy_m } => Self::Cartesian { dx_m, dy_m },
         }
     }
 }
@@ -646,6 +661,28 @@ pub(crate) struct InverseProjectionKernelParams {
     pub(crate) p5: f64,
 }
 
+/// The identity plane of a Cartesian (idealized) grid: kilometres north
+/// and east in, metres out.  The grid spacing rides along so the resolved
+/// projection names the plane it was drawn on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CartesianPlane {
+    pub(crate) dx_m: f64,
+    pub(crate) dy_m: f64,
+}
+
+impl CartesianPlane {
+    const METRES_PER_KM: f64 = 1000.0;
+
+    fn project(self, north_km: f64, east_km: f64) -> (f64, f64) {
+        (east_km * Self::METRES_PER_KM, north_km * Self::METRES_PER_KM)
+    }
+
+    fn unproject(self, x: f64, y: f64) -> Option<(f64, f64)> {
+        (x.is_finite() && y.is_finite())
+            .then(|| (y / Self::METRES_PER_KM, x / Self::METRES_PER_KM))
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ProjectionProjector {
     Geographic(GeographicProjection),
@@ -654,6 +691,7 @@ pub(crate) enum ProjectionProjector {
     LambertConformal(LambertConformal),
     PolarStereographic(PolarStereographic),
     Mercator(MercatorProjection),
+    Cartesian(CartesianPlane),
 }
 
 impl ProjectionProjector {
@@ -665,7 +703,13 @@ impl ProjectionProjector {
             Self::LambertConformal(projector) => projector.project(lat, lon),
             Self::PolarStereographic(projector) => projector.project(lat, lon),
             Self::Mercator(projector) => projector.project(lat, lon),
+            Self::Cartesian(projector) => projector.project(lat, lon),
         }
+    }
+
+    /// A flat model plane: nothing geographic may be projected onto it.
+    pub(crate) fn is_cartesian(self) -> bool {
+        matches!(self, Self::Cartesian(_))
     }
 
     /// The meridian where this projection's plane is cut, `central + 180`,
@@ -681,7 +725,7 @@ impl ProjectionProjector {
             Self::AlbersEqualArea(projector) => projector.central_meridian_deg(),
             Self::LambertConformal(projector) => projector.spec_central_meridian_deg(),
             Self::Mercator(projector) => projector.central_meridian_deg(),
-            Self::PolarStereographic(_) => return None,
+            Self::PolarStereographic(_) | Self::Cartesian(_) => return None,
         };
         central.is_finite().then(|| normalize_longitude_deg(central + 180.0))
     }
@@ -694,6 +738,7 @@ impl ProjectionProjector {
             Self::Mercator(projector) => projector.unproject(x, y),
             Self::Robinson(projector) => projector.unproject(x, y),
             Self::PolarStereographic(_) => None,
+            Self::Cartesian(projector) => projector.unproject(x, y),
         }
     }
 
@@ -746,7 +791,9 @@ impl ProjectionProjector {
                 p4: 0.0,
                 p5: 0.0,
             },
-            Self::PolarStereographic(_) => return None,
+            // The GPU inverse kernel knows earth projections only; a plane
+            // is drawn by the forward raster.
+            Self::PolarStereographic(_) | Self::Cartesian(_) => return None,
         };
         Some(params)
     }

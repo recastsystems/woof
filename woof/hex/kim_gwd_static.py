@@ -57,7 +57,12 @@ def _sha256(path: Path) -> str:
 
 def mesh_digest(mesh_file: str | Path) -> str:
     """The mesh's topology digest (latCell, lonCell, nEdgesOnCell, cellsOnCell): the same for a mesh's grid,
-    static and init, so a door that builds on the grid and a forecast that names only the init share one file."""
+    static and init, so a door that builds on the grid and a forecast that names only the init share one file.
+
+    A file that is not NetCDF is keyed by its bytes.  A NetCDF file whose read fails (a full temp folder or disk, an
+    unreadable file) is refused naming the read error: keyed by its bytes it got another digest than its own mesh, and
+    the drag statistics beside it were then refused as another mesh's ("Move that file away") while the read error
+    was never printed."""
     try:
         import numpy as np
         from woof.netcdf_bridge import open_dataset
@@ -67,8 +72,35 @@ def mesh_digest(mesh_file: str | Path) -> str:
             digest.update(name.encode())
             digest.update(np.ascontiguousarray(np.asarray(dataset.variables[name][:], dtype=dtype)).tobytes())
         return digest.hexdigest()
-    except Exception:  # a file the bridge cannot read is keyed by its bytes instead
+    except Exception as error:  # a file that is not NetCDF is keyed by its bytes instead
+        if _is_netcdf(Path(mesh_file)) and _is_read_failure(error):
+            import tempfile
+            raise KimGwdStaticError(
+                f"reading the mesh {mesh_file} failed ({type(error).__name__}: {str(error).strip() or 'no message'}); "
+                f"the mesh's identity is read from its cells. If the temp folder ({tempfile.gettempdir()}) or the "
+                "disk is full, free space (or point TMPDIR at a folder with room) and run again") from None
         return _sha256(Path(mesh_file))
+
+
+def _is_netcdf(path: Path) -> bool:
+    """True for a NetCDF classic/64-bit/CDF-5 or NetCDF-4 (HDF5) file, by its first bytes."""
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(8)
+    except OSError:
+        return False
+    return head[:3] == b"CDF" or head == b"\x89HDF\r\n\x1a\n"
+
+
+def _is_read_failure(error: BaseException) -> bool:
+    """An OSError or the NetCDF bridge's own decode/file error (not a missing topology variable)."""
+    if isinstance(error, OSError):
+        return True
+    try:
+        from woof.netcdf_bridge import NetcdfDecodeError
+    except ImportError:
+        return False
+    return isinstance(error, NetcdfDecodeError)
 
 
 def default_path(mesh_file: str | Path) -> Path:
@@ -78,8 +110,8 @@ def default_path(mesh_file: str | Path) -> Path:
 
 
 def _cache_path(mesh_file: Path, digest: str) -> Path:
-    root = Path(os.environ.get("WOOF_HEX_CACHE_ROOT") or Path.home() / ".cache" / "woof hex")
-    return root / "kim-gwd" / f"mesh-{digest[:24]}{FILE_SUFFIX}"
+    from .assets import hex_cache_root
+    return hex_cache_root() / "kim-gwd" / f"mesh-{digest[:24]}{FILE_SUFFIX}"
 
 
 def load_manifest(path: str | Path | None = None) -> dict[str, Any]:

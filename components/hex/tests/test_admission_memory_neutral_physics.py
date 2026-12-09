@@ -105,6 +105,7 @@ def test_a_footprint_key_still_takes_the_legacy_row(tmp_path):
     bare, _ = _native_gate(tmp_path, None)
     microp, microp_args = _native_gate(tmp_path, MICROP)
     assert microp is None                       # legacy row, refused on the 16 GB card as before
-    assert _rank_gate(microp_args) is None
+    # 0.7.3: the legacy (unmeasured) row's price is a line at the rank gate, not a refusal
+    assert _rank_gate(microp_args) is not None
     assert ma.qualified_defaults(_arguments(tmp_path, SST)) and not ma.qualified_defaults(_arguments(tmp_path, MICROP))
     assert _request_gate(tmp_path, (("config_microp_scheme", "mp_wsm6"),))[0] != "CompactFootprintModel"

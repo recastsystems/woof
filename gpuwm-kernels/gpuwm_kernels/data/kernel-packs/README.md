@@ -100,14 +100,18 @@ SA-TKE-EDMF with GFS SAS), and `woof go` on 3 km domains with the
 rides the unit-family route above, with the same checks. The 13.2.86 and
 12.8.93 files are in this folder, the 13.4.92 and 12.9.86 files in
 gpuwm-kernels-startup, so each wheel stays under PyPI's 100 MB file limit. The
-four whole packs are 240 MB, so each wheel file holds a share (`--max-bytes`:
-18,700,000 image bytes for 13.2.86 and 12.8.93, 14,150,000 for 13.4.92 and
-15,350,000 for 12.9.86): first every request of the default doors (`--first`,
-their recordings: `woof run --wrfinput` on a real 3 km start and `woof go` on a
-`woof domain` default-suite domain; `tools/firstrun_doors.json` lists them and
+four whole packs are 325 MB, so each wheel file holds a share (`--max-bytes`:
+19,900,000 image bytes for 13.2.86, 19,700,000 for 12.8.93, 14,450,000 for
+13.4.92 and 16,450,000 for 12.9.86, which keeps each wheel under 100,000,000 B):
+first every request of the default door (`--first`, its recording: `woof go` on
+a `woof domain` default-suite domain; `tools/firstrun_doors.json` lists them and
 `tests/test_kernel_pack_fresh_resolve.py` checks the shipped packs hold them
-alone), then the requests with the most build compile seconds per byte. Those
-doors compile nothing on a fresh install without the whole pack; the other doors
+alone), then the requests with the most build compile seconds per byte, among
+them those of `woof run --wrfinput` on a real 3 km start. Since 3.0.13 the two
+doors together need 22 to 31 MB of images per compiler, more than a wheel file can
+carry beside the other packs, so the `woof run --wrfinput` door is served whole
+only by the whole pack. That
+door compiles nothing on a fresh install without the whole pack; the other doors
 fetch it as below, and the run says in one line which it uses. The manifest names the kernel unit of each
 request whose source is a unit's plain source, and the same test fails when the tree's source of a door unit no
 longer makes the listed request: re-record the doors and rebuild every pack that holds the unit (in 3.0.8 the

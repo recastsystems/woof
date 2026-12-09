@@ -44,6 +44,8 @@ class ToyColumns:
             self.ts[ncol:] = 1e30
         self.times = {}
         self._full = None
+        self._override_x0 = None
+        self._last_state_grad = None
 
     # ---- the interface ----------------------------------------------------------------------------------------
     def neighbours(self):
@@ -89,12 +91,57 @@ class ToyColumns:
     def reverse_end(self, g_add=None):
         self._add(g_add)
         out, self._rev = self._rev, None
+        self._last_state_grad = {f_: a.copy() for f_, a in out.items()} if out is not None else None
         return out
+
+    def snapshot_state(self, device="cpu"):
+        """Compact detached copy of the current prognostic state (PROG) for segment checkpointing."""
+        if self._full is None:
+            return None
+        out = {}
+        for f_ in PROG:
+            a = self._full[f_][:, :self.ncol]
+            if device == "cpu" and self.xp is not np and hasattr(a, "get"):
+                out[f_] = a.get().copy()
+            else:
+                out[f_] = a.copy()
+        return out
+
+    def restore_state(self, snapshot):
+        """Load a checkpointed prognostic state as the initial state for the next run_forward."""
+        if snapshot is None:
+            self._override_x0 = None
+            return
+        w = self.ncol + self.pad
+        restored = {}
+        full = {}
+        for f_ in PROG:
+            arr = self.xp.asarray(snapshot[f_], dtype=self.dtype)[:, :self.ncol].copy()
+            restored[f_] = arr
+            buf = self.xp.full((self.nz, w), 1e30 if self.pad else 0.0, dtype=self.dtype)
+            buf[:, :self.ncol] = arr
+            full[f_] = buf
+        self._override_x0 = restored
+        self._full = full
+
+    def step0_state_grad(self):
+        """Prognostic state cotangent at boundary 0 captured by the last reverse_end."""
+        return self._last_state_grad
+
+    def release_tape(self):
+        """Release per-step forward trajectory storage after segment backward completes."""
+        self._store = []
+        self._rev = None
 
     # ---- stepping (also usable directly) ------------------------------------------------------------------------
     def begin(self, window=None, record=True, x0=None):
         if x0 is None:
-            x0 = self.cases.start(window)
+            if self._override_x0 is not None:
+                x0 = self._override_x0
+                self._override_x0 = None
+            else:
+                x0 = self.cases.start(window)
+        self._last_state_grad = None
         w = self.ncol + self.pad
         self._full = {}
         for f_ in PROG:

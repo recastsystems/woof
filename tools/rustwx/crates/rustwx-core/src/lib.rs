@@ -151,12 +151,44 @@ pub enum GridProjection {
     Other {
         template: u16,
     },
+    /// A flat model plane with no place on the earth: WRF's `MAP_PROJ = 0`
+    /// (`MAP_PROJ_CHAR = "Cartesian"`), the idealized cases (em_les,
+    /// em_quarter_ss, ...) and `gpuwm les-batch` histories.
+    ///
+    /// On a grid carrying this projection the coordinate arrays of its
+    /// [`LatLonGrid`] are NOT degrees: `lat_deg` holds kilometres north and
+    /// `lon_deg` kilometres east of the domain's south-west (staggered)
+    /// corner, one value per mass point.  Every consumer that would place
+    /// the grid on the earth (basemap, place names, georeference, great
+    /// circle distances) must branch on [`GridProjection::is_cartesian`]
+    /// first; a map is drawn on x/y kilometre axes.
+    ///
+    /// THE BREAKAGE THIS PREVENTS (gpuwm 3.0.11 user runs, 4 Dec 2026):
+    /// `woof render` refused every `gpuwm les-batch` history ("variable not
+    /// found in WRF file: XLAT"), because the renderer could only draw a grid
+    /// placed in latitude and longitude and an idealized history has none
+    /// (WRF's own em_les writes XLAT = XLONG = 0 everywhere).
+    Cartesian {
+        dx_m: f64,
+        dy_m: f64,
+    },
 }
 
 impl GridProjection {
     pub fn is_projected(&self) -> bool {
         !matches!(self, Self::Geographic)
     }
+
+    /// The grid is a flat model plane: its coordinates are kilometres, not
+    /// degrees (see [`GridProjection::Cartesian`]).
+    pub fn is_cartesian(&self) -> bool {
+        matches!(self, Self::Cartesian { .. })
+    }
+}
+
+/// Whether an optional grid projection is a flat model plane.
+pub fn is_cartesian_projection(projection: Option<&GridProjection>) -> bool {
+    projection.is_some_and(GridProjection::is_cartesian)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

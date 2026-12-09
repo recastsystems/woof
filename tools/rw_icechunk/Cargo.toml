@@ -8,6 +8,7 @@ publish = false
 build = "build.rs"
 
 [workspace]
+members = ["."]
 
 [[bin]]
 name = "rw_icechunk"

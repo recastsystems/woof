@@ -4,6 +4,15 @@ The launch capacity is the grid size, never a device count. Each current land
 cell owns its original row. Inactive rows borrow the first active column for
 safe intermediate arithmetic and never scatter. Thus an in-place land/ice or
 category change takes effect on the next call without a host decision.
+
+A driver whose four identity fields have no step-loop writer
+(``params.static_surface_identity``, set by initialize_physics) takes the
+compacted layout instead (:func:`_compact_layout`): the slab runs over the
+land columns only, built once, and the glacier unit is skipped when no
+glacier column exists.  Every land column is the same column arithmetic
+either way (tests/test_noahmp_surface_device.py, launch capacity cannot change
+a carrier word); only the ocean, sea-ice and glacier rows that never scatter
+are dropped.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -146,6 +155,120 @@ def _classify(params, fields, lookup, nv, ns, urban_on):
 
 
 def layout(params, fields, *, nsoil, sf_urban_physics=0):
+    """The device layout this driver steps on: compacted where its surface
+    identity is static (:func:`compacts`), the full grid otherwise."""
+    if compacts(params):
+        return _compact_layout(params, fields, nsoil=nsoil,
+                               sf_urban_physics=sf_urban_physics)
+    return _dense_layout(params, fields, nsoil=nsoil,
+                         sf_urban_physics=sf_urban_physics)
+
+
+IDENTITY_FIELDS = ("xland", "xice", "ivgtyp", "isltyp")
+_COMPACT_CACHE = "_compact_surface_layout"
+_IDENTITY_CHECKS = {}
+
+
+def compacts(params):
+    """Whether this driver's layout may be compacted once and reused.
+
+    Only a driver whose identity fields have no step-loop writer
+    (``static_surface_identity``: no prognostic ice, no ocean model, no
+    sst_update) and whose buffer is not handed between tile footprints
+    (``surface_footprints_rotate``, set by tilestream's [tiles] road, where
+    one buffer's identity fields are re-gathered for each tile it serves).
+    Anything else keeps the full-grid layout, which follows an in-place
+    identity change on the next call without a host decision."""
+    return (bool(getattr(params, "static_surface_identity", False))
+            and not getattr(params, "surface_footprints_rotate", False))
+
+
+def _identity_changed(arrays, copies):
+    """One device flag: does any identity word differ from the copy taken
+    when the compacted layout was built (bit patterns, so NaN or -0.0 count
+    as the words they are)."""
+    import cupy as cp
+
+    def words(array):
+        return array.view(cp.uint32 if array.dtype.itemsize == 4 else
+                          cp.uint64 if array.dtype.itemsize == 8 else cp.uint8)
+
+    operands = [words(value) for pair in zip(arrays, copies) for value in pair]
+    key = tuple(operand.dtype.str for operand in operands)
+    kernel = _IDENTITY_CHECKS.get(key)
+    if kernel is None:
+        kernel = cp.ReductionKernel(
+            "A x0, A s0, B x1, B s1, C x2, C s2, D x3, D s3", "uint32 y",
+            "(unsigned int)((x0 != s0) | (x1 != s1) | (x2 != s2) | (x3 != s3))",
+            "a | b", "y = a", "0", "noahmp_surface_identity_changed")
+        _IDENTITY_CHECKS[key] = kernel
+    return kernel(*operands).reshape(1)
+
+
+def _compact_layout(params, fields, *, nsoil, sf_urban_physics=0):
+    """The land columns only, built from the full-grid layout once.
+
+    Built on the first call (two host reads: the land count and the glacier
+    count), then returned as the same arrays on every later call, so a step
+    performs no classification and no host read.  ``land_j``/``land_i`` and
+    ``gather_j``/``gather_i`` name the active columns in the full layout's
+    order, ``row`` is their parameter row and ``active`` is all true; every
+    other key is the full layout's.  ``glacier_columns`` is the host count
+    the caller uses to skip the glacier unit when it is zero.
+
+    BREAKAGE THE CHECK PREVENTS: a stale list after an identity word changed
+    in place would leave a new land column unstepped and keep stepping a
+    column that is no longer land.  Each later call compares the four fields
+    with the copies taken at the build, on the device, and refuses through
+    the step's health ledger, the static-identity refusal of the host layout
+    (NoahmpRuntimeParameters.surface_layout).
+    """
+    import cupy as cp
+    from woof.core import health_ledger
+
+    arrays = tuple(fields[name] for name in IDENTITY_FIELDS)
+    key = (cp.cuda.runtime.getDevice(), int(nsoil), bool(int(sf_urban_physics)),
+           np.float32(params.xice_threshold).tobytes(),
+           tuple((int(a.data.ptr), a.shape, a.dtype.str) for a in arrays))
+    held = params.__dict__.get(_COMPACT_CACHE)
+    if held is not None and held[0] == key:
+        _, copies, compact = held
+        changed = _identity_changed(arrays, copies)
+
+        def refuse(bits):
+            if bits:
+                raise RuntimeError(
+                    "Noah-MP static surface identity changed after its compacted "
+                    "layout was built; rebuild the domain physics for the changed "
+                    "footprint")
+        ledger = health_ledger.active()
+        if ledger is None:
+            refuse(int(changed.item()))
+        else:
+            ledger.record("noahmp.surface.static_identity", changed, refuse)
+        return compact
+    if cp.cuda.get_current_stream().is_capturing():
+        # The build reads two counts to the host; a capture cannot.
+        return _dense_layout(params, fields, nsoil=nsoil,
+                             sf_urban_physics=sf_urban_physics)
+    params.__dict__.pop(_COMPACT_CACHE, None)
+    dense = _dense_layout(params, fields, nsoil=nsoil,
+                          sf_urban_physics=sf_urban_physics)
+    columns = cp.flatnonzero(dense["active"])
+    nx = int(dense["glacier"].shape[1])
+    land_j = columns // nx
+    land_i = columns % nx
+    compact = dict(dense)
+    compact.update(land_j=land_j, land_i=land_i, gather_j=land_j, gather_i=land_i,
+                   active=cp.ones(int(columns.size), dtype=cp.bool_),
+                   row=cp.ascontiguousarray(dense["row"][columns]),
+                   glacier_columns=int(dense["census"]["glacier"].item()))
+    copies = tuple(array.copy() for array in arrays)
+    params.__dict__[_COMPACT_CACHE] = (key, copies, compact)
+    return compact
+
+
+def _dense_layout(params, fields, *, nsoil, sf_urban_physics=0):
     import cupy as cp
     from woof.core import health_ledger
 

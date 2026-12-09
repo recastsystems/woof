@@ -1506,6 +1506,17 @@ def shared_math_header() -> str:
     These are reused unchanged; the port introduces no elementary function
     implementation. Header bytes belong to the existing engine pin.
     """
+    from .. import turbo_controls as _tc
+    if _tc.fast_native_math_enabled():
+        # experimental WOOF_HEX_FAST_NATIVE_MATH: CUDA's own binary32 functions, no binary64 steps
+        return (
+            "// WOOF_HEX_FAST_NATIVE_MATH: CUDA binary32 elementary functions\n"
+            "#define ngw_exp(x) expf((x))\n"
+            "#define ngw_log(x) logf((x))\n"
+            "#define ngw_pow(x,y) powf((x),(y))\n"
+            "#define ngw_sin(x) sinf((x))\n"
+            "#define ngw_cos(x) cosf((x))\n"
+        )
     import woof.core.kernels as kernels
 
     root = Path(kernels.__file__).parent

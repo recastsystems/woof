@@ -310,15 +310,16 @@ def test_an_unevaluated_projection_family_is_refused_by_name():
         levels_hpa=np.array([1000.0]),
         latitude=np.arange(5.0), longitude=np.arange(5.0), fields={},
         # rotated_latitude_longitude was this test's example until the
-        # HRDPS/RDPS rows taught the pairing that family (feat/hrdps-source);
-        # polar stereographic is still unevaluated.
-        projection={"family": "polar_stereographic",
+        # HRDPS/RDPS rows taught the pairing that family (feat/hrdps-source),
+        # and polar stereographic until HRRR Alaska (3.0.10); Mercator is
+        # still unevaluated.
+        projection={"family": "mercator",
                     "parameters": {}})
     for reader in (declared_source_projection, source_coordinate_transform,
                    source_axis_space):
         with pytest.raises(SourceProjectionRefusal) as raised:
             reader(snapshot)
-        assert "polar_stereographic" in str(raised.value)
+        assert "mercator" in str(raised.value)
         assert "lambert_conformal" in str(raised.value)
 
 

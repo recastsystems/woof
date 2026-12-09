@@ -7,7 +7,7 @@
     "satmedmf_column.cuh": "67cbf35ff3d5f0f5f5498b98c5f38a81addcccff9afc0c28b2b2dbefd0faffbf",
     "satmedmf_column_gfsv17.cuh": "0cffd4233af593ca6de55126a3d5505003be4edeee6f866e590c4953304eb797"
   },
-  "engine_version_at_generation": "3.0.8",
+  "engine_version_at_generation": "1.2.3",
   "generator": "hexcore.ad.livetape.generate",
   "notice": "Derivative kernels generated from woof's transcription of the CCPP scale-aware TKE moist EDMF\n(satmedmfvdifq, ccpp-physics, Apache-2.0) and woof's maths headers. The engine source text is\nincluded below with its own notices (Apache-2.0; Arm optimized-routines and CORE-MATH under MIT),\nunchanged except that each `double` of the column source is replaced by the derivative type.",
   "schema": "gpuwm-hex.livetape-kernels/v1",
@@ -127,7 +127,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_s2s_f32_column_ad"
       ],
-      "sha256": "82cd62876a753de61abc970d05c74d75f668470cdbef6bf0af7305215c887297",
+      "sha256": "eca2a5344f9b9d98f1d3302c3a9b876ed30a8b4f111f30845a4e92595fbd936f",
       "templates": [
         "satmedmf_df32_core.cuh",
         "satmedmf_gfsv17_tempo_s2s_f32_vocab.cuh",
@@ -147,7 +147,7 @@
       "kernels": [
         "satmedmf_gfsv17_tempo_f32_column_tl"
       ],
-      "sha256": "670f9c087f0c76292dcd5c28538ff765cbec321f2b4b0d497b8809a14ff84c13",
+      "sha256": "2f7b28a9164e06507a611ed0271fba64956fc1b566abbef44a582a925d159b93",
       "templates": [
         "satmedmf_df32_core.cuh",
         "satmedmf_column_f32_tl_vocab.cuh",

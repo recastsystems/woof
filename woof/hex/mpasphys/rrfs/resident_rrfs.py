@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ...device_memory_release import shared_card_memory
 from ..resident_v842 import (native_physics_geometry, regional_physics_geometry,
                              _solved_edges_reference_dummy)
 from ..resident_v842 import ResidentPhysicsGlue as _GlueV842
@@ -236,6 +237,16 @@ class ResidentPhysicsGlue:
             install(p)
         self.invalid = self.cp.zeros(1, dtype=self.cp.int32)
         regional = bool(session.layout.configs.get('config_apply_lbcs', False))
+        # The single-process regional dycore can borrow the assembly outputs.
+        # Ranks widen them first, and optional forcing can modify the scalar
+        # source whose unmodified words also belong to the Registry.
+        self.padded_dynamics_sources = (
+            shared_card_memory() and regional and halo is None
+            and coupling.single_process and coupling.regional is not None
+            and coupling.iau is None and getattr(coupling, 'stochastic', None) is None
+            and getattr(coupling, 'chemistry', None) is None
+            and getattr(coupling.dycore, 'les_dissipation', None) is None
+        )
         # A same-host rank (samehost_v842), as resident_v842's: native's full-extent momentum tendencies (nCells),
         # owned columns from the schemes and halo columns from their owners, before the edge projection reads
         # both cells of every owned edge (tend_toEdges after exchange_halo_group 'physics:blten').
@@ -252,11 +263,17 @@ class ResidentPhysicsGlue:
         geometry = (regional_physics_geometry(p, local_cells=local_cells) if regional or dummy_edges
                     else native_physics_geometry(p, local_cells=local_cells))
         self.options = coupling_selectors(config.execution_options)
+        pbl_edge = p.field('tend_physics', 'rublten_Edge')
+        # The projection and RK kernel read the convection edge buffer only
+        # for these two selectors. Otherwise the inactive argument can use
+        # the existing, correctly shaped PBL buffer.
+        convection_edge = pbl_edge
+        if self.options['config_convection_scheme'] in ('cu_tiedtke', 'cu_ntiedtke'):
+            convection_edge = self.cp.zeros_like(pbl_edge)
         self.assembler = CudaMpasCouplingV842(regional_garbage=regional or dummy_edges,
             selectors=self.options, scalar_names=self.names, geometry=geometry, kernel_cache=self.cache,
             exchange_halo_group=(lambda group: None) if halo is None else self.exchange_group,
-            pbl_edge=p.field('tend_physics', 'rublten_Edge'),
-            convection_edge=self.cp.zeros((self.nlev, d['nEdgesSolve']), dtype=self.cp.float32),
+            pbl_edge=pbl_edge, convection_edge=convection_edge,
             tend_u_phys=p.field('diag', 'tend_u_phys'))
         if session.surface_service is None:
             NativeSurfaceService = service_type(config, 'surface_update',
@@ -343,6 +360,10 @@ class ResidentPhysicsGlue:
         """physics_get_tend, fork mpas_atmphys_todynamics.F:98-493, once per step."""
         helper = getattr(self, '_resident_get_tend', None)
         if helper is not None:
+            # Resident tendency assembly reads Registry fields and rates. Its
+            # outputs may reuse the scratch released by the last physics slot.
+            if shared_card_memory():
+                self.provider.release_prepared()
             return helper(self, call)
         p = self.provider
         p.level = 2

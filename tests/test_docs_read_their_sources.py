@@ -18,12 +18,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 def test_the_adjoint_refusal_table_reads_proven_json() -> None:
     proven = json.loads((REPO_ROOT / "woof/ad/regional/PROVEN.json").read_text(encoding="utf-8"))
     text = (REPO_ROOT / "docs/adjoint.md").read_text(encoding="utf-8")
-    rows = re.findall(r"the `(\w+)` family was not proven on \(`PROVEN\.json`: ([^)]*)\)", text)
-    assert rows, "docs/adjoint.md no longer names a family's PROVEN.json architectures"
-    for family, said in rows:
-        listed = proven["families"][family]["proven_on"]
-        named = re.findall(r"sm_\d+", said)
-        assert sorted(named) == sorted(listed), (family, said, listed)
+    # Since 3.0.11 an unmeasured architecture runs with one line, so the page names the les family's measured
+    # architectures in its card-architecture paragraph instead of a refusal row.
+    said = re.search(r"Today the record lists (.*?)\(no kernel is left out\)", " ".join(text.split()))
+    assert said, "docs/adjoint.md no longer names the les family's PROVEN.json architectures"
+    named = set(re.findall(r"sm_\d+", said.group(1)))
+    assert sorted(named) == sorted(proven["families"]["les"]["proven_on"]), (said.group(1),)
 
 
 def _default_bill() -> tuple[float, float]:

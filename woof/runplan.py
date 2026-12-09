@@ -388,6 +388,11 @@ WARNING_CODES = {
         "process (a head-bound tree whose terrain clock moved runs again "
         "on its sealed preparation); `reason` says why, and the attempt's "
         "outputs are kept beside the new ones",
+    "colour_scales_not_seeded":
+        "a downscaled child run could not copy its parent run's colour "
+        "scales before its first frame (the message carries the file "
+        "error), so its maps keep scales of their own and may not compare "
+        "colour for colour with the parent's",
     "stability_retry":
         "a static nested forecast failed its full-state health check and "
         "bounded checkpoint recovery acted on it: it rewinds to the last "
@@ -1967,13 +1972,24 @@ def _streaming_refusal(exp, chain: str, delivery: str, options, *, root: int,
             "now wires a streamed-domain builder, give it a delivery in "
             "woof.runplan._STREAMING_DELIVERY and a note in "
             "_STREAMING_RESOLUTION_NOTE saying which grid it can stream.")
-    if options.mode != "on" or not nests:
-        return None
-    from woof.core import streaming
+    if options.mode == "on" and nests:
+        from woof.core import streaming
+
+        try:
+            streaming.refuse_streamed_nests(exp, source="this config")
+        except streaming.StreamingRefused as refusal:
+            return str(refusal)
+    # [spectral_numerics] x a streamed domain: both halves are in the TOML,
+    # so plan review answers it before the fetch.  The breakage: the run
+    # loaded, fetched and prepared, then the attach-time raise in
+    # SpectralSeam.validate_domain stopped it.  Every delivery in
+    # _STREAMING_DELIVERY is "tree", so the grids the configuration
+    # declares streamed are the grids this chain streams.
+    from woof.spectral_seam import refuse_streamed_spectral_numerics
 
     try:
-        streaming.refuse_streamed_nests(exp, source="this config")
-    except streaming.StreamingRefused as refusal:
+        refuse_streamed_spectral_numerics(exp)
+    except RuntimeError as refusal:
         return str(refusal)
     return None
 
@@ -3071,6 +3087,11 @@ class RunObserver:
                         if isinstance(valid_time, datetime)
                         else str(valid_time)),
             path=str(path))
+        from woof.progress_log import is_history_frame
+        if not is_history_frame(path):
+            # An auxiliary stream (auxhistN) is announced above and handed
+            # to no frame consumer (progress_log.is_history_frame).
+            return
         export = self._grib2_export
         if export is not None:
             try:
@@ -4152,6 +4173,8 @@ def disk_admission_refusal(plan: RunPlan, exp, *, raw: Mapping[str, Any], data,
                            prep_root: Path | None = None,
                            warn: Callable[[str, str, str | None], None] | None = None,
                            hydro_config=None, hydro_args=None,
+                           prepare_only: bool = False,
+                           say: Callable[[str], None] | None = None,
                            ) -> DiskRefusal | None:
     """The refusal for a run its disks cannot hold, or None: the one disk admission.
 
@@ -4182,6 +4205,16 @@ def disk_admission_refusal(plan: RunPlan, exp, *, raw: Mapping[str, Any], data,
     ``warn`` is told ``(message, detail, folder)`` when a windowed
     source's stream may not fit where its certain part does
     (:func:`woof.disk_budget.disk_warning`); such a run is admitted.
+
+    ``prepare_only`` admits a preparation that stops at its seal
+    (``woof go --prepare-only``) on what it writes: the download, the
+    preparation and its frame stream.  The history, checkpoints and
+    pictures are the forecast's, written later by ``woof go
+    --prepared-root`` into its own run folder and priced by that door
+    (:func:`woof.disk_budget.preparation_only`).  ``say`` is then told,
+    once the preparation is admitted, the one line with both shares and
+    the free space (:func:`woof.disk_budget.preparation_disk_line`), so
+    the whole need is seen before the preparation is spent.
     """
 
     from woof import disk_budget
@@ -4212,6 +4245,9 @@ def disk_admission_refusal(plan: RunPlan, exp, *, raw: Mapping[str, Any], data,
                     folders=(str(hydro_root),))
         else:
             projection["preparation_bytes"] = int(projection.get("preparation_bytes") or 0) + hydro_bytes
+    later = None
+    if prepare_only:
+        projection, later = disk_budget.preparation_only(projection)
     if (projection.get("compose_scratch") or {}).get("composes"):
         from woof.ingest.source_coverage import (COMPOSE_SCRATCH_ENV,
                                                   compose_scratch_override_refusal)
@@ -4233,7 +4269,9 @@ def disk_admission_refusal(plan: RunPlan, exp, *, raw: Mapping[str, Any], data,
     run_free = disk_budget.free_bytes(run_dir)
     refusal = disk_budget.disk_refusal(
         projection, run_free, download_free=download_free,
-        scratch_free=scratch_free, scratch_folder=scratch_folder)
+        scratch_free=scratch_free, scratch_folder=scratch_folder,
+        **({} if later is None else {"subject": "this preparation",
+                                     "remedy": disk_budget.PREPARATION_DISK_REMEDY}))
     stream_basis = (f"Frame stream: {projection['compose_scratch']['basis']}.  "
                     if scratch_folder is not None else "")
     if refusal is not None:
@@ -4256,6 +4294,10 @@ def disk_admission_refusal(plan: RunPlan, exp, *, raw: Mapping[str, Any], data,
     if caution is not None and warn is not None:
         warn(caution[0].upper() + caution[1:] + ".", stream_basis.strip(),
              None if scratch_folder is None else str(scratch_folder))
+    if later is not None and say is not None:
+        say(disk_budget.preparation_disk_line(
+            projection, later, run_free, download_free=download_free,
+            scratch_free=scratch_free))
     return None
 
 

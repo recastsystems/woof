@@ -247,6 +247,66 @@ def pool_writeback(a,pools,call):
             np.int64(sub.strides[0]//4),np.int64(sub.strides[1]//4),sub,target))
 
 
+#: GF-Li's mid-level plume test, MPAS/module_cu_gfl_mpas.F90 `dx_loc(its) < 4.5e3` (cu_gfl_bf6a4b0: the row word).
+MID_LEVEL_DX = 4.5e3
+#: (id of the run's meshDensity, n) -> how many solve columns are finer than MID_LEVEL_DX. The mesh does not
+#: move inside a run (convection_mask caches its cells the same way), so the count is read from the card once.
+_FINE_COUNTS = {}
+
+
+def spacing_groups(dxcell, n, order=None, *, key=None):
+    """Correct mode GL1 (fork_corrections): the launches that give each column the mid-level decision of its own spacing.
+
+    The fork tests the row's first column (`dx_loc(its) < 4.5e3`) and applies the answer to every column of the row;
+    our port passes that first word as the row word, read only at that test. Returns None when every column is on one
+    side of 4.5 km: one launch with the native row word then decides as each column's own spacing would. Otherwise
+    ((count, order, word), (count, order, word)): the finer columns, then the rest, each group in the given order
+    (last call's activity order, else column order), with a row word from its own side (the finest and the coarsest
+    spacing). Nothing here waits for the card except the one count per run.
+    """
+    try:
+        import cupy as cp
+        xp = cp.get_array_module(dxcell)
+    except ImportError:  # host-only tests
+        import numpy as xp
+    dx = dxcell[:n]
+    fine = dx < xp.float32(MID_LEVEL_DX)
+    count = _FINE_COUNTS.get(key) if key is not None else None
+    if count is None:
+        count = int(xp.count_nonzero(fine))
+        if key is not None:
+            _FINE_COUNTS[key] = count
+    if count in (0, n):
+        return None
+    base = order[:n] if order is not None else xp.arange(n, dtype=xp.int32)
+    first = fine[base]
+    position = xp.where(first, xp.cumsum(first, dtype=xp.int32) - 1,
+                        count + xp.cumsum(~first, dtype=xp.int32) - 1).astype(xp.int32)
+    grouped = xp.empty(n, dtype=xp.int32)
+    grouped[position] = base.astype(xp.int32)
+    return ((count, grouped[:count], dx.min().reshape(1)), (n - count, grouped[count:], dx.max().reshape(1)))
+
+
+def launch(args, call, n, nz, order=None):
+    """The scheme over the solve columns: the native single launch, or GL1's two groups in correct mode."""
+    pbl = str(call.options['config_pbl_scheme'])
+    groups = None
+    if 'GL1' in tuple(getattr(call, 'corrections', ()) or ()) and n:
+        try:
+            density = call.pools['mesh']['meshDensity']
+        except (KeyError, TypeError):
+            density = None
+        groups = spacing_groups(args['dxcell'], n, order,
+                                key=None if density is None else (id(density), n))
+    if groups is None:
+        return gfl.launch_columns(args, ncol=n, nz=nz, pbl_scheme=pbl, row_dx_first=args['dxcell'][:1], order=order)
+    result = None
+    for count, members, word in groups:
+        result = gfl.launch_columns(args, ncol=n, nz=nz, pbl_scheme=pbl, row_dx_first=word, order=members,
+                                    positions=count)
+    return result
+
+
 def gfl_device():
     import cupy as cp
     return cp.cuda.runtime.getDevice()
@@ -259,7 +319,7 @@ def run_slot(call):
         # Neighbour spreading reads whole-entity words after a halo exchange: the marshalled path.
         args=from_mpas(pools,call)
         pools['prepared']['cu_act_flag'][:n].fill(False)
-        result=gfl.launch_columns(args,ncol=n,nz=nz,pbl_scheme=str(call.options['config_pbl_scheme']),row_dx_first=args['dxcell'][:1])
+        result=launch(args,call,n,nz)
         to_mpas(args,pools,call)
         return result
     # Before this call's own writes: the activity the scheme left last call.
@@ -267,7 +327,6 @@ def run_slot(call):
     args=pool_fields(pools,call)
     # Native driver clears activity before invoking every convection scheme.
     pools['prepared']['cu_act_flag'][:n].fill(False)
-    result=gfl.launch_columns(args,ncol=n,nz=nz,pbl_scheme=str(call.options['config_pbl_scheme']),
-        row_dx_first=args['dxcell'][:1],order=order)
+    result=launch(args,call,n,nz,order)
     pool_writeback(args,pools,call)
     return result

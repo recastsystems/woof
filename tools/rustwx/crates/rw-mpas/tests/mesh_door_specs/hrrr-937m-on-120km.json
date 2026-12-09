@@ -1,0 +1,18 @@
+{
+  "background_km": 120.0,
+  "name": "ask 937.5m cap at 34.0000N -118.3000E on 120km",
+  "regions": [
+    {
+      "shape": {
+        "center_deg": [
+          34.0,
+          -118.3
+        ],
+        "kind": "cap",
+        "radius_km": 100.0
+      },
+      "spacing_km": 0.9375,
+      "transition_km": 16.875
+    }
+  ]
+}

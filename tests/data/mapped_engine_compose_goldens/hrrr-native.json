@@ -44,11 +44,11 @@
     "schema": "gpuwm-cross-source-binding-v1",
     "source_id": "noaa-hrrr-conus-pressure-grib2-native",
     "status": "PASS",
-    "time_alignment": "source_cycle_analysis_broadcast"
+    "time_alignment": "source_cycle_window_start_broadcast"
   },
   "composition": {
     "name": "rw-wps-hrrr-native-grib2.composition.json",
-    "sha256": "e0b85e8e41c7281ddfbfed42d5b5144411063ad2d76d2970e1df57d914ba2ef8"
+    "sha256": "3197e0372f333489cdfb017246cdf4809647229ffde97c8ec928639ee52daf87"
   },
   "contributing_sources": [
     {
@@ -97,7 +97,7 @@
         "schema": "gpuwm-cross-source-binding-v1",
         "source_id": "noaa-hrrr-conus-pressure-grib2-native",
         "status": "PASS",
-        "time_alignment": "source_cycle_analysis_broadcast"
+        "time_alignment": "source_cycle_window_start_broadcast"
       },
       "binding": "soil_surface",
       "data": [
@@ -113,13 +113,77 @@
       ],
       "mapping": {
         "path": "rw-wps-hrrr-prs-grib2.mapping.json",
-        "sha256": "1bb2dd3f91bb0c645d4256cc23d7827bd7f6ba17eaf8da4d4fa4caa590ac8d61"
+        "sha256": "8e86e27af452391159881059fbaae3ef6451e86538d5caec75f8ca639e12c6eb"
       },
       "provenance": {
         "path": "rw-wps-hrrr-native-grib2.provenance.json",
-        "sha256": "4af5ef7fa316955c00115294518850010d097d8a0ecef5884aeb613fcd477b52"
+        "sha256": "23f05eb17c5d3373c118df6d3ea84a97530f7e9c386bfae9ae37f34fffd44495"
       },
       "source_id": "noaa-hrrr-conus-pressure-grib2-native"
+    },
+    {
+      "alignment": {
+        "binding": "vegetation_surface",
+        "broadcast_primary_valid_times": [],
+        "coordinate_match": "exact_equivalent_contiguous_subset",
+        "donor_member": null,
+        "donor_shape": [
+          1059,
+          1799
+        ],
+        "donor_source_cycles": [
+          "2026-08-16T00:00:00"
+        ],
+        "donor_valid_times": [
+          "2026-08-16T00:00:00"
+        ],
+        "field_subset_sha256": {
+          "vegetation_fraction": "ae6090385c704e092524039c1b805e89f22043d78e26d7da27d03eeb541aea29"
+        },
+        "fields": [
+          "vegetation_fraction"
+        ],
+        "grid_alignment": "exact_coordinate_subset",
+        "latitude_index_range": [
+          0,
+          1058
+        ],
+        "longitude_equivalence": "modulo_360_exact",
+        "longitude_index_range": [
+          0,
+          1798
+        ],
+        "matched_primary_valid_times": [
+          "2026-08-16T00:00:00"
+        ],
+        "primary_shape": [
+          1059,
+          1799
+        ],
+        "schema": "gpuwm-cross-source-binding-v1",
+        "source_id": "noaa-hrrr-conus-surface-vegetation-grib2",
+        "status": "PASS",
+        "time_alignment": "source_cycle_analysis_broadcast"
+      },
+      "binding": "vegetation_surface",
+      "data": [
+        {
+          "path": "hrrr.t00z.wrfsfcf00.grib2",
+          "sha256": "c39c7964969dd2c443db7d166197cc9be6511299bbbdf91e0c384abdb35b9b6d"
+        }
+      ],
+      "fields": [
+        "vegetation_fraction"
+      ],
+      "mapping": {
+        "path": "rw-wps-hrrr-surface-vegetation-grib2.mapping.json",
+        "sha256": "adefc1d166ab4932616d91e206542e527b9c38e9a7e4e72ba8e04a9404049f8a"
+      },
+      "provenance": {
+        "path": "rw-wps-hrrr-surface-vegetation-grib2.provenance.json",
+        "sha256": "af36e1c31cc24813294a9af015b894529f5b9f3beb6103b3ae593b677763f566"
+      },
+      "source_id": "noaa-hrrr-conus-surface-vegetation-grib2"
     }
   ],
   "frame_count": 1,
@@ -373,6 +437,23 @@
           "staggering": "none",
           "units": "m s-1"
         },
+        "pressure_vertical_velocity": {
+          "axes": [
+            "vertical",
+            "y",
+            "x"
+          ],
+          "location": "mass",
+          "missing_count": 0,
+          "sha256": "db1271d79b817de469b2082cafc303b66b9bb26bcce1df0a089791b618e24d19",
+          "shape": [
+            50,
+            1059,
+            1799
+          ],
+          "staggering": "none",
+          "units": "Pa s-1"
+        },
         "rain_number": {
           "axes": [
             "vertical",
@@ -563,6 +644,21 @@
           "staggering": "none",
           "units": "m"
         },
+        "vegetation_fraction": {
+          "axes": [
+            "y",
+            "x"
+          ],
+          "location": "surface",
+          "missing_count": 0,
+          "sha256": "ae6090385c704e092524039c1b805e89f22043d78e26d7da27d03eeb541aea29",
+          "shape": [
+            1059,
+            1799
+          ],
+          "staggering": "none",
+          "units": "percent"
+        },
         "volumetric_soil_moisture": {
           "axes": [
             "soil",
@@ -607,6 +703,10 @@
         {
           "name": "hrrr.t00z.wrfprsf00.grib2",
           "sha256": "fc144fdb297a32a21f6817e830fa1d1d46c8abbf82ba3bb5fad19a535bbedac4"
+        },
+        {
+          "name": "hrrr.t00z.wrfsfcf00.grib2",
+          "sha256": "c39c7964969dd2c443db7d166197cc9be6511299bbbdf91e0c384abdb35b9b6d"
         }
       ],
       "latitude": {
@@ -618,7 +718,7 @@
         "sha256": "37068653cbee282ba7499d6573283cff703ca0d4db03c176682406dba4643f2b"
       },
       "member": null,
-      "portable_header_sha256": "117e88f8bf669a0d2907f9e40b5ba4585922442eae27ec699a5617206f3a87aa",
+      "portable_header_sha256": "70dc70debffaa46d14cd67964ad774ef96f3c97d2f623ce5bd2683ac5b595aef",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T00:00:00",
       "vertical": {
@@ -632,7 +732,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-hrrr-native-grib2.mapping.json",
-    "sha256": "8b6a51db0ef885b23287013f2d6beafd64c738bad46629584195fc384e9ff569"
+    "sha256": "b8227dfb5a30165661f8268bd2b8b45d7040d9f71dd49103054df14f82320a0d"
   },
   "measured_on": {
     "machine": "x86_64",
@@ -983,7 +1083,7 @@
   ],
   "terrain_provenance": {
     "name": "rw-wps-hrrr-native-grib2.provenance.json",
-    "sha256": "4af5ef7fa316955c00115294518850010d097d8a0ecef5884aeb613fcd477b52"
+    "sha256": "23f05eb17c5d3373c118df6d3ea84a97530f7e9c386bfae9ae37f34fffd44495"
   },
   "verdict": "COMPOSED"
 }

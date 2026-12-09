@@ -160,6 +160,9 @@ def _fake_card(monkeypatch, free):
             getDeviceProperties=lambda device: {"major": 12, "minor": 0, "name": b"capacity fixture",
                                                 "multiProcessorCount": 170, "totalGlobalMem": 32_607 * MIB})))
     monkeypatch.setitem(sys.modules, "cupy", cp)
+    # Named cards are read through NVML before any CUDA context (samehost_admission); fake that reading too.
+    monkeypatch.setattr("woof.hex.samehost_admission.cuda_card_memory",
+                        lambda cp, devices: {device: (free, 32_607 * MIB) for device in devices})
     monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
     monkeypatch.delenv("WOOF_HEX_NO_LOCAL_GPU", raising=False)
 

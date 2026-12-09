@@ -28,7 +28,15 @@ pub fn compute_file(
     heights: &[u32],
     pressure: bool,
 ) -> Result<Output> {
-    let mut required = vec!["U", "V", "PH", "PHB", "HGT", "SINALPHA", "COSALPHA"];
+    let mut required = vec!["U", "V", "PH", "PHB", "HGT"];
+    // A MAP_PROJ = 0 grid (an idealized Cartesian plane) is not rotated when
+    // it carries no SINALPHA/COSALPHA: WRF's ideal initialization sets
+    // sina = 0, cosa = 1, and wrf-core's `sinalpha`/`cosalpha` give those
+    // (tools/rustwx/VENDOR.md).  Required here, they withheld every pressure
+    // and 100 m row of a `gpuwm les-batch` history (3.0.11).
+    if !matches!(file.global_attr_i32("MAP_PROJ"), Ok(0)) {
+        required.extend(["SINALPHA", "COSALPHA"]);
+    }
     if pressure {
         required.extend(["P", "PB", "T", "QVAPOR", "W", "PSFC"]);
     }

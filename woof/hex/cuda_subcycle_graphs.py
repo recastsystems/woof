@@ -172,7 +172,7 @@ def _layout(value: Any, cp: Any, *, pointers: bool = False) -> Any:
 
 
 
-_BDY_3STAGE_KERNEL_CACHE: dict[int, Any] = {}
+_BDY_3STAGE_KERNEL_CACHE: dict[tuple[int, bool], Any] = {}
 _BDY_3STAGE_SRC = r"""
 extern "C" __global__ void bdy_state_at_3stage_scatter_f32(
     const int nlev, const int nsup, const int extent,
@@ -192,16 +192,30 @@ extern "C" __global__ void bdy_state_at_3stage_scatter_f32(
     const long long dst_i = (long long)k * (long long)extent + idx[j];
     const float st = state[tid];
     const float td = tend[tid];
+#if HEX_BDY_STRICT
     out1[dst_i] = __fsub_rn(st, __fmul_rn(dt1, td));
     out2[dst_i] = __fsub_rn(st, __fmul_rn(dt2, td));
     out3[dst_i] = __fsub_rn(st, __fmul_rn(dt3, td));
+#else
+    out1[dst_i] = st - dt1 * td;
+    out2[dst_i] = st - dt2 * td;
+    out3[dst_i] = st - dt3 * td;
+#endif
 }
 """
 def _get_bdy_3stage_kernel(cp: Any) -> Any:
+    from . import numerics as _numerics
+    strict = bool(_numerics.is_strict())
     dev = cp.cuda.Device().id
-    k = _BDY_3STAGE_KERNEL_CACHE.get(dev)
+    key = (dev, strict)
+    k = _BDY_3STAGE_KERNEL_CACHE.get(key)
     if k is None:
-        k = _BDY_3STAGE_KERNEL_CACHE[dev] = cp.RawKernel(_BDY_3STAGE_SRC, "bdy_state_at_3stage_scatter_f32", options=("--std=c++17",))
+        opts = (
+            ("--std=c++17", "-DHEX_BDY_STRICT=1", "--fmad=false", "--ftz=false")
+            if strict
+            else ("--std=c++17", "-DHEX_BDY_STRICT=0", "--fmad=true", "--ftz=true")
+        )
+        k = _BDY_3STAGE_KERNEL_CACHE[key] = cp.RawKernel(_BDY_3STAGE_SRC, "bdy_state_at_3stage_scatter_f32", options=opts)
     return k
 
 def _stage(value: Any, cp: Any, previous: Any = None) -> Any:

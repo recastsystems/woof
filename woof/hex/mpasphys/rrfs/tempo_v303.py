@@ -11,6 +11,7 @@ The shared device mathematics header is supplied by the physics driver.
 # https://www.apache.org/licenses/LICENSE-2.0
 # Provided AS IS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND.
 from __future__ import annotations
+from woof.hex import physics_training_smooth as _smooth
 from woof.hex import numerics as _hex_numerics
 from functools import lru_cache
 import numpy as np
@@ -4375,7 +4376,7 @@ def warp_source(device_math_source: str, *, max_levels: int = 100, numerics: str
 # ranks x variants exceed it, and the evicted card reloads its module on every call (thompson_v842._module
 # at maxsize=8 on 8 cards, measured 2026-10-28: 1.28 s/step against 0.25 s unbounded).
 @lru_cache(maxsize=None)
-def _compiled_warp(device: int, device_math_source: str, max_levels: int, corrections: tuple = ()):
+def _compiled_warp(device: int, device_math_source: str, max_levels: int, corrections: tuple = (), training=False, onset=False, snow=False):
     """Compile the warp module (same options as the column module); sizes and resident warps.
 
     Served from the shipped AOT kernel pack when it holds this source (aot_build.physics_inventory's
@@ -4388,10 +4389,20 @@ def _compiled_warp(device: int, device_math_source: str, max_levels: int, correc
     from cupy.cuda import compiler, driver, function, runtime
     from woof.hex.cuda_backend.aot import direct_image
     with cp.cuda.Device(device):
-        image = direct_image(warp_source(device_math_source, max_levels=max_levels, corrections=corrections),
-                             _hex_numerics.options(COMPILE_OPTIONS), compiler._get_arch())
+        source = warp_source(device_math_source, max_levels=max_levels, corrections=corrections)
+        options = _hex_numerics.options(COMPILE_OPTIONS)
         module = function.Module()
-        module.load(image)
+        if training:
+            source = _smooth.tempo_source(source)
+            if onset:
+                from woof.hex.training_cloud_onset import kernel
+                source = kernel(source)
+            if snow:
+                from woof.hex.training_trace_snow import kernel
+                source = kernel(source)
+            _smooth.load_module(module, source, options, compiler._get_arch(), "kern.cu")
+        else:
+            module.load(direct_image(source, options, compiler._get_arch()))
         sizes = cp.empty(3, dtype=cp.uint64)
         module.get_function("tempo_warp_sizes")((1,), (1,), (sizes,))
         kernel = module.get_function("tempo_warp_steps")
@@ -4721,6 +4732,9 @@ def launch_mpas(p, *, dt_dyn, flags, bucket, diagnostics, hourly):
     if type(p["n_microp"]) is not int or p["n_microp"]<1:
         raise ValueError("native manager must supply a positive microphysics substep count")
     phase=_phase_mode()
+    smooth = _smooth.current()
+    if smooth is not None and phase:
+        raise ValueError("training decisions require the TEMPO warp path; select strict numerics")
     # Correct mode's TEMPO fork ids for this run (run_slot); empty in exact mode, whose modules are unchanged.
     corrections=_corrections_key(p.get("corrections",()))
     if phase:
@@ -4735,7 +4749,10 @@ def launch_mpas(p, *, dt_dyn, flags, bucket, diagnostics, hourly):
             raise ValueError("TEMPO table blob has a different layout than the native module")
         _set_scalars(pmod,tables);_set_scalars(module,tables)
     else:
-        module,sizes,resident=_compiled_warp(device,p["device_math_source"],nz,corrections)
+        if smooth is None:
+            module,sizes,resident=_compiled_warp(device,p["device_math_source"],nz,corrections)
+        else:
+            module,sizes,resident=_compiled_warp(device,p["device_math_source"],nz,corrections,training=True,onset=smooth.hold_new_cloud_radius,snow=smooth.hold_trace_snow_donor)
         # Fast: the binary32 blob (the bind converts it once) and the constant-bank parameter block for this launch.
         tables=_device_tables(module,p["tables"],sizes[2])
     for names,values in ((FIELD_ARGUMENTS[:12]+FIELD_ARGUMENTS[17:]+(FIELD_ARGUMENTS[12:15] if flags[0] else ())+(FIELD_ARGUMENTS[15:17] if flags[1] else ()),fields),
@@ -4813,12 +4830,34 @@ def _launch_warp(module,resident,sizes,device,nz,cells,f,pbl,s,profiles,p,flags,
     run("tempo_order_hist",cells,(cost,np.int32(cells),hist))
     module.get_function("tempo_order_scan")((1,),(1,),(hist,))
     run("tempo_order_scatter",cells,(cost,np.int32(cells),hist,order))
+    smooth = _smooth.current()
+    training_args = ()
+    if smooth is not None:
+        rows = p["n_microp"] * (2 if smooth.hold_trace_snow_donor else 1)
+        token = smooth.physics_input(cp, "tempo", (rows, cells, nz), module)
+        training_args = (token[2], np.int32(smooth.mode == "replay"))
+        new_cloud = None
+        if smooth.hold_new_cloud_radius:
+            if p.get("radii", True):
+                new_cloud = cp.empty((nz, cells), dtype=cp.uint8)
+            training_args += (new_cloud if new_cloud is not None else np.uint64(0),)
     module.get_function("tempo_warp_steps")((blocks,),(WARP_BLOCK,),(
         np.int32(nz),np.int32(cells),np.int32(p["n_microp"]),np.float32(p["dt_microp"]),f,
         pbl if pbl is not None else np.uint64(0),s,profiles,tables,
         *(np.int32(bool(v)) for v in flags),
         np.int32(bool(p["first_call_main"]) and (("TP3" in p.get("corrections",())) or bool(p.get("first_column_here",True)))),np.int32(presence),
-        states,work,blwork,order,cost,np.int32(bool(p.get("radii",True)))))
+        states,work,blwork,order,cost,np.int32(bool(p.get("radii",True))),*training_args))
+    if smooth is not None:
+        smooth.physics_output(token)
+        if smooth.hold_trace_snow_donor and smooth.mode == "replay":
+            smooth.events[-1]["snow_donors_suppressed"] = int(cp.count_nonzero(token[2][p["n_microp"]:] & 16))
+        if new_cloud is not None:
+            from woof.hex.training_cloud_onset import apply
+            extinction = None
+            if smooth.hold_extinction_radius and pbl is not None:
+                from woof.hex.training_cloud_onset import extinction_mask, native_liquid_cutoff
+                extinction = extinction_mask(p["fields"]["qc"], pbl, native_liquid_cutoff(tables, TABLE_LAYOUT))
+            apply(smooth, token[0]["call"], cp, new_cloud, p["profiles"]["re_cloud"], extinction=extinction)
 
 
 def _launch_tail(module,p,f,s,profiles,pr,counter,precip_args,m,mesh,d,t,extent,af,c,nz,cells,device,flags,diagnostics,hourly,dt_dyn,bucket,run):

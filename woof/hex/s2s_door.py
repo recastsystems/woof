@@ -25,7 +25,7 @@ STAGES = ("mesh", "static", "init", "surface", "forecast", "export", "products",
 # Products need a complete week (week-1 is days 0-7); verification covers the
 # first ten days, or the whole run when it is shorter. No upper bound.
 MIN_DAYS = 7
-MAX_MEMBERS = 1000
+MAX_MEMBERS = None   # 0.7.3: no upper bound (it was 1000)
 DURATION_HELP = (f"forecast days ({MIN_DAYS} or more); the minimum is the week-1 product window; verification covers "
                  "the first ten days or the whole shorter run; shorter experiments are not seasonal-skill qualification")
 
@@ -94,8 +94,8 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
         # The shortest S2S product window is week-1 (days 0-7); a shorter run
         # has no window to reduce. Shorter forecasts use `woof hex global`.
         raise S2SError(f"--days must be at least {MIN_DAYS}: the shortest S2S product window is week-1 (days 0-7)")
-    if not 1 <= args.members <= MAX_MEMBERS:
-        raise S2SError(f"--members must be in 1..{MAX_MEMBERS}")
+    if args.members < 1:   # 0.7.3: no upper bound (MAX_MEMBERS, 1000, named no breakage)
+        raise S2SError("--members must be at least 1")
     if args.hours is not None or args.history_every_minutes is not None:
         raise S2SError("s2s uses --days and --history-hours; remove --hours/--history-every-minutes")
     if args.member is not None:
@@ -108,6 +108,7 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     base_args.hours = args.days * 24
     base_args.history_every_minutes = args.history_hours * 60
     base_args.member = None
+    base_args.s2s_door = True   # the gfs_v17 default is woof hex global's own: S2S members keep the mesh's suite
     value = global_plan(base_args)
     if args.row not in ("global-60km", "global-120km") and not value["row"].get("s2s"):
         raise S2SError("--row must be global-60km, global-120km or a row declaring s2s=true")
@@ -694,7 +695,7 @@ def _member_count(text: str) -> int:
         return int(text)
     except ValueError:
         raise argparse.ArgumentTypeError(
-            f"s2s takes a total member count COUNT (1 to {MAX_MEMBERS}), not a member list: {text!r}") from None
+            f"s2s takes a total member count COUNT (1 or more), not a member list: {text!r}") from None
 
 
 def add_s2s_parser(commands) -> None:
@@ -706,7 +707,7 @@ def add_s2s_parser(commands) -> None:
     members.type = _member_count
     members.default = 4
     members.metavar = "COUNT"
-    members.help = f"total output member count (1..{MAX_MEMBERS}, default: 4); balanced across --lagged offsets"
+    members.help = "total output member count (1 or more, default: 4); balanced across --lagged offsets"
     for flag in ("--row", "--cycle", "--work-dir"):
         parser._option_string_actions[flag].required = True
     parser.add_argument("--prepared-init", action="append", default=[], metavar="CYCLE[:MEMBER]=PATH",

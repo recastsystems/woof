@@ -820,6 +820,73 @@ def disk_refusal(projection: dict[str, Any], free: int | None, *,
             f"partway when the disk fills.  {remedy}")
 
 
+#: The parts of a projection the forecast writes, as against the download and
+#: the preparation: what a ``woof go --prepare-only`` run never writes itself.
+FORECAST_PARTS = (("history_bytes", "of history"), ("checkpoint_bytes", "of checkpoints"),
+                  ("picture_bytes", "of pictures"), ("radar_bytes", "of simulated radar"))
+
+#: The ways out of :func:`disk_refusal` for a preparation that stops at its seal.
+PREPARATION_DISK_REMEDY = ("Free some disk, or prepare into a folder on a disk with room "
+                           "(--outdir; --data-dir for the download)")
+
+
+def preparation_only(projection: dict[str, Any]) -> tuple[dict[str, Any], dict[str, int]]:
+    """``(what a preparation that stops at its seal writes, what its forecast writes later)``.
+
+    ``woof go --prepare-only`` writes the download and the prepared bundle
+    and stops; the history, checkpoints and pictures are written by the
+    forecast that ``woof go --prepared-root`` runs from that bundle later,
+    into its own run folder, and that door prices them itself
+    (:func:`woof.output_disk.require_output_space`).  THE BREAKAGE: the
+    preparation was refused for the forecast's output too -- a 168 h 6 km
+    CONUS preparation of 37.2 GiB was refused on a disk with 156.3 GiB free
+    for "165.1 GiB ... 116.6 GiB of history, 11.3 GiB of pictures"
+    (2026-12-08), so a long case could not be prepared on a disk that
+    holds its preparation.
+    """
+    later = {key: int(projection.get(key) or 0) for key, _ in FORECAST_PARTS}
+    return dict(projection, **{key: 0 for key in later}), later
+
+
+def preparation_disk_line(projection: dict[str, Any], later: dict[str, int], free: int | None, *,
+                          download_free: int | None = None,
+                          scratch_free: int | None = None) -> str:
+    """The whole disk need of a preparation and of the forecast it is made for, in one line.
+
+    ``projection`` is :func:`preparation_only`'s first half, ``later`` its
+    second; ``free`` is the free space of the disk that holds the run
+    directory.  Said before the download, so a user preparing a long case
+    sees the forecast's share before the preparation is spent, and is told
+    when the two together do not fit on this disk.
+    """
+    stream = int(projection.get("compose_scratch_min_bytes") or 0)
+    prepare, _base, _ = _disk_need(projection, stream, download_free=download_free,
+                                   scratch_free=scratch_free)
+    whole, _base, forecast = _disk_need(dict(projection, **later), stream,
+                                        download_free=download_free, scratch_free=scratch_free)
+    download = int(projection.get("download_bytes") or 0)
+    parts = [(download if download_free is None else 0, "of download"),
+             (int(projection.get("preparation_bytes") or 0), "of preparation"),
+             (stream if scratch_free is None and stream > 0 else 0,
+              "of decoded frame stream while it prepares")]
+    words = ", ".join(f"{value / GIB:.1f} GiB {what}" for value, what in parts if value)
+    later_words = ", ".join(f"{later[key] / GIB:.1f} GiB {what}"
+                            for key, what in FORECAST_PARTS if later.get(key))
+    line = (f"disk: this preparation writes about {prepare / GIB:.1f} GiB"
+            + (f" ({words})" if words else "")
+            + f"; the forecast from it writes about {forecast / GIB:.1f} GiB more"
+            + (f" ({later_words})" if later_words else "")
+            + ", priced again by `woof go --prepared-root` where it runs")
+    if free is None:
+        return line
+    line += f"; the disk that holds the run directory has {free / GIB:.1f} GiB free"
+    if whole > free:
+        line += (f", so the forecast from this preparation would not fit beside it on this "
+                 f"disk (about {whole / GIB:.1f} GiB together): run it with --outdir on a disk "
+                 "with room, free some disk, or write history less often")
+    return line
+
+
 def disk_warning(projection: dict[str, Any], free: int | None, *,
                  download_free: int | None = None, scratch_free: int | None = None,
                  scratch_folder=None) -> str | None:
@@ -848,7 +915,8 @@ def disk_warning(projection: dict[str, Any], free: int | None, *,
                                             shares_run_disk=True)
 
 
-__all__ = ["CHECKPOINT_BYTES_PER_CELL", "GIB", "MEASURED",
+__all__ = ["CHECKPOINT_BYTES_PER_CELL", "FORECAST_PARTS", "GIB", "MEASURED",
+           "PREPARATION_DISK_REMEDY", "preparation_disk_line", "preparation_only",
            "ROOT_CHECKPOINT_BYTES_PER_CELL", "RUN_DISK_REMEDY", "STORED_VARIABLE_PICTURES",
            "PICTURES_MEASURED", "picture_table_path", "projected_picture_bytes",
            "disk_refusal", "disk_warning", "free_bytes", "pictures_per_frame",

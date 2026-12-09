@@ -1,0 +1,20 @@
+{
+ "kind": "gpuwm-hex.mesh-ask/v1",
+ "background_km": 192,
+ "zones": [
+  {
+   "name": "central-us",
+   "fine_dx_m": 3000,
+   "shape": {
+    "kind": "ellipse",
+    "center_deg": [
+     38.0,
+     -97.0
+    ],
+    "semi_major_km": 110.0,
+    "semi_minor_km": 60.0,
+    "azimuth_deg": 90.0
+   }
+  }
+ ]
+}

@@ -92,6 +92,7 @@ from woof.core.physics_inventory import (
     radiation_boundary_flux_names,
     _HMIX_K_DIAG_NAMES,
     hmix_k_diag_names,
+    inactive_les_tendency_components,
     microphysics_scratch_slots,
     physics_driver_required,
     physics_enabled,
@@ -1261,6 +1262,20 @@ def _radiation_theta_total(longwave, shortwave):
     return total
 
 
+def _radiation_driver_total(cfg, rthraten_total, longwave, shortwave, shape):
+    """The RTHRATEN total the driver holds: the scheme's own, where kept.
+
+    A scheme that keeps its pre-subtraction total (rthraten_total) has
+    already replaced shortwave with the rounded residual, so LW plus
+    that residual need not give the total back.  theta_m runs, and strict
+    mode on dry theta too, take the kept total; the default dry-theta path
+    keeps its established sum.
+    """
+    if rthraten_total is not None and (cfg.use_theta_m or WRF_EXACT):
+        return _checked_array(rthraten_total, shape, "radiation total rthraten")
+    return _radiation_theta_total(longwave, shortwave)
+
+
 @dataclass
 class RadiationResult:
     """Uncoupled LW/SW radiation heating plus surface radiative fluxes.
@@ -1516,11 +1531,11 @@ def _validate_native_kf_result(
 def _held_zero_tendency_views(state, components):
     """One backing for structurally zero held components, never active rates.
 
-    Radiation has no momentum or moisture producer; held KF has no momentum
-    producer. Their consumers only read these arrays (expiry may clear zero
-    to zero). Keep the logical arrays for restart/streaming compatibility,
-    with contiguous prefixes of one zero backing. Active/composed tendencies
-    must never borrow this storage.
+    Radiation and held KF have components with no producer, and an inactive
+    LES PBL or cumulus stack has no producer at all. Consumers only read these
+    arrays (expiry may clear zero to zero). Keep the logical restart and
+    streaming arrays as contiguous prefixes of one zero backing. Active and
+    composed tendencies each keep their own storage.
     """
     nz, ny, nx = state.p.shape
     shapes = {name: ((nz, ny, nx + 1) if name == "ru" else
@@ -1564,23 +1579,20 @@ class PhysicsTendencies:
             ) -> "PhysicsTendencies":
         nz, ny, nx = state.p.shape
 
-        def scalar():
-            return cp.zeros((nz, ny, nx), dtype=DTYPE)
-
         unknown = set(optional_components) - {"rqr", "rqi", "rqs", "rw"}
         if unknown:
             raise ValueError(f"unknown optional tendency components {unknown}")
-        if set(shared_zero_components) - {"ru", "rv", "rqv", "rqc"}:
+        if set(shared_zero_components) - {"ru", "rv", "rtheta", "rqv", "rqc"}:
             raise ValueError("only structurally zero held components may share")
         shared = _held_zero_tendency_views(state, shared_zero_components)
         def zero(name, shape):
             return shared[name] if name in shared else cp.zeros(shape, dtype=DTYPE)
         result = cls(zero("ru", (nz, ny, nx + 1)),
-                     zero("rv", (nz, ny + 1, nx)), scalar(),
+                     zero("rv", (nz, ny + 1, nx)), zero("rtheta", (nz, ny, nx)),
                      zero("rqv", (nz, ny, nx)), zero("rqc", (nz, ny, nx)))
         for name in optional_components:
-            setattr(result, name, cp.zeros((nz + 1, ny, nx), dtype=DTYPE)
-                    if name == "rw" else scalar())
+            shape = (nz + 1, ny, nx) if name == "rw" else (nz, ny, nx)
+            setattr(result, name, cp.zeros(shape, dtype=DTYPE))
         return result
 
     def materialize(self, components: tuple[str, ...]) -> None:
@@ -2653,14 +2665,17 @@ class PhysicsDriver:
         pbl_initial_components = (
             composed_components if physics_reuses_pbl_composition(cfg)
             else pbl_components)
+        inactive_components = inactive_les_tendency_components(cfg)
         self.pbl_tendencies = PhysicsTendencies.zeros(
             state, optional_components=pbl_initial_components +
-            (("rw",) if cfg.bl_pbl_physics == SASE_PBL_SCHEME else ()))
+            (("rw",) if cfg.bl_pbl_physics == SASE_PBL_SCHEME else ()),
+            shared_zero_components=inactive_components)
         self.radiation_tendencies = PhysicsTendencies.zeros(
             state, shared_zero_components=("ru", "rv", "rqv", "rqc"))
         self.cumulus_tendencies = PhysicsTendencies.zeros(
             state, optional_components=cumulus_components,
-            shared_zero_components=(("ru", "rv") if cfg.cu_physics == 1 else ()))
+            shared_zero_components=(("ru", "rv") if cfg.cu_physics == 1
+                                    else inactive_components))
         self.shallow_tendencies = None
         # Rebuilt per-driver CUDA scratch; retained CAM state lives in fields.
         self._cam_workspace = None
@@ -3306,8 +3321,19 @@ class PhysicsDriver:
                     self.fields, cp.asarray(cosine).reshape(self.fields["albedo"].shape),
                     initialize=initialize)
             radiation_fields = dict(radiation_fields, albedo=self.fields["albsol"])
-        result = self.radiation_callable(
-            atmosphere=atmosphere, fields=radiation_fields, state=radiation_state, cfg=cfg)
+        # A split run's rank computes its owned columns and takes the halo
+        # from its neighbours (woof.core.radiation_columns); else as called.
+        from woof.core.sparse_radiation import get_controller, sparse_radiation_enabled
+        if sparse_radiation_enabled() and hasattr(self.radiation_callable, "computing_columns"):
+            ctl = get_controller(self)
+            result = ctl.invoke(
+                self.radiation_callable,
+                atmosphere=atmosphere, fields=radiation_fields, state=radiation_state, cfg=cfg)
+        else:
+            from woof.core.radiation_columns import call_radiation
+            result = call_radiation(
+                self.radiation_callable,
+                atmosphere=atmosphere, fields=radiation_fields, state=radiation_state, cfg=cfg)
         if not isinstance(result, RadiationResult):
             raise TypeError("radiation callable must return RadiationResult")
         if cloud_view is not None and int(cfg.icloud) == 3:
@@ -3329,11 +3355,8 @@ class PhysicsDriver:
         swdown = _checked_array(
             result.swdown, (ny, nx), "radiation SWDOWN")
         glw = _checked_array(result.glw, (ny, nx), "radiation GLW")
-        if cfg.use_theta_m and result.rthraten_total is not None:
-            total = _checked_array(
-                result.rthraten_total, shape, "radiation total rthraten")
-        else:
-            total = _radiation_theta_total(self.rthratenlw, self.rthratensw)
+        total = _radiation_driver_total(
+            cfg, result.rthraten_total, self.rthratenlw, self.rthratensw, shape)
         self.rthraten[...] = total
         if getattr(self, "_wrf_rthraten", None) is not None:
             self._wrf_rthraten[...] = total
@@ -7753,10 +7776,24 @@ class PhysicsDriver:
 
         # WRF fixed-dt surface/PBL cadence: the mandatory ITIMESTEP=1 call
         # is followed by calls where MOD(ITIMESTEP, STEPBL) == 0.
-        if (self.surface_enabled
-                and _surface_pbl_step_due(
-                    itimestep, self.stepbl, cfg.bldt,
-                    getattr(self, "surface_pbl_due_override", None))):
+        from woof.core.multirate import (
+            pbl_after_eval as _mr_pbl_after_eval,
+            pbl_apply_extrap as _mr_pbl_apply_extrap,
+            pbl_restore_curr as _mr_pbl_restore_curr,
+            pbl_step_decision as _mr_pbl_decision,
+            pbl_steps as _mr_pbl_steps,
+        )
+        _mr_pbl_active = _mr_pbl_steps() > 1
+        if _mr_pbl_active and self.surface_enabled:
+            _mr_pbl_due, _mr_dtbl = _mr_pbl_decision(self, float(cfg.dt), now, cfg=cfg)
+            if _mr_pbl_due:
+                self.bldt_seconds = _mr_dtbl
+                _mr_pbl_restore_curr(self)
+        else:
+            _mr_pbl_due = _surface_pbl_step_due(
+                itimestep, self.stepbl, cfg.bldt,
+                getattr(self, "surface_pbl_due_override", None))
+        if self.surface_enabled and _mr_pbl_due:
             if atmosphere is None:
                 atmosphere = _prepare_atmosphere(state)
             # WRF surface_driver refreshes PSFC from P8W(kts) before its
@@ -7987,7 +8024,14 @@ class PhysicsDriver:
                 if self.sase_active:
                     self.call_counts["sase"] += 1
             else:
-                self.pbl_tendencies = PhysicsTendencies.zeros(state)
+                self.pbl_tendencies = PhysicsTendencies.zeros(
+                    state, shared_zero_components=inactive_les_tendency_components(cfg))
+
+        if _mr_pbl_active and self.surface_enabled:
+            if _mr_pbl_due:
+                _mr_pbl_after_eval(self, now)
+            else:
+                _mr_pbl_apply_extrap(self, now)
 
         # Ocean time follows each atmosphere step, independently of STEPBL.
         ocean = getattr(self, "ocean", None)

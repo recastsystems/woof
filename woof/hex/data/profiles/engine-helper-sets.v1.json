@@ -198,17 +198,43 @@
       }
     },
     {
-      "id": "recast-woof-1.2.2",
-      "engine_commit": "e62a43d03e4a1bb48d4ba2225fe4cbf660964e32",
+      "id": "engine-3.0.12-source",
+      "engine_commit": "c7b6fb4f6e220affd7fd27ef4c7dc984ac391598",
+      "description": "Exact gpuwm 3.0.12 radiation helpers, measured by the engine repin at c7b6fb4f6. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
       "sources": {
         "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
-        "woof/core/rrtmg_legacy_prep.py": "708df127ad31fb63f34b0f3b3fa9380a1ce7df16531b72fc8af4780c450ac19c",
-        "woof/core/rrtmg_lw.py": "d99151de3ef457f66d04042e816f347b4978d316d6305632e965ea1c6c495f33",
-        "woof/core/rrtmg_mcica.py": "24f03fbd7fea2e88b88e3aa152d091b91c290c4b85dd585b5a66ae702d656dee",
-        "woof/core/rrtmg_sw.py": "fff4c9539f85cadee69c728990810dbcad4c5493f99ff2a99ac2cd84b79f9f4d",
+        "woof/core/rrtmg_legacy_prep.py": "2ab3c53361dcde4947a2a4bd1f181b0f26a6b6174a5223e23272971c3c135c92",
+        "woof/core/rrtmg_lw.py": "7213a676af61ac88f9146b6053657504463bf87fe11eacba94010e449147e057",
+        "woof/core/rrtmg_mcica.py": "0d9d519493c83c82bc1b23c73e5a78e98579e2c1f16ec82738040671860329d5",
+        "woof/core/rrtmg_sw.py": "c7f08eefac6c43732d1b2249c905caeac0898214955343b9105358311d911b4a",
+        "woof/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      }
+    },
+    {
+      "id": "engine-3.0.13-source",
+      "engine_commit": "07d2b8133d828fc2ef1287590cef7432a679a291",
+      "description": "Exact gpuwm 3.0.13 radiation helpers, measured by the engine repin at 07d2b8133. Admission establishes source identity only; it does not claim unchanged forecast numerics.",
+      "sources": {
+        "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "woof/core/rrtmg_legacy_prep.py": "b42b0c19b9df394f357327ec3f3ddb197bb04bfc1cec293141ee1de7f021b805",
+        "woof/core/rrtmg_lw.py": "7213a676af61ac88f9146b6053657504463bf87fe11eacba94010e449147e057",
+        "woof/core/rrtmg_mcica.py": "0d9d519493c83c82bc1b23c73e5a78e98579e2c1f16ec82738040671860329d5",
+        "woof/core/rrtmg_sw.py": "33ffb44a50b8952a2860591999932791c8c93739d6da309a7574c85765cca5c8",
+        "woof/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      }
+    },
+    {
+      "id": "recast-woof-1.2.3",
+      "engine_commit": "ae1e73b498e76010d9d580a6f4b4d1760a9d26eb",
+      "sources": {
+        "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "woof/core/rrtmg_legacy_prep.py": "204c88b50f28048fd29f19b48de5b7e036fe6b0cad95ffafa61235e8b516f0ca",
+        "woof/core/rrtmg_lw.py": "069e7489645e0763afd5886f58f962b8d26c21f51e1f8c8d94990fbe8268696b",
+        "woof/core/rrtmg_mcica.py": "e10565486f485b279c5f9588b2eabbfcb4a7aa4e9933c3a310b45e65366366bd",
+        "woof/core/rrtmg_sw.py": "45d63a4b5b9ac2a19c14547405c8a3da92a2bbb646ec6f533636cb16a895997f",
         "woof/ingest/wrf_ozone.py": "f7a38ba78799f033be3ee1412c46ea6a5df4e7986387ffb54b9cc627ed59296f"
       },
-      "description": "Recast WOOF 1.2.2: the radiation helpers of the engine this distribution was assembled from (e62a43d03e4a) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); the hex row engine-2.9.12-source was measured on an earlier engine of the same minor and differs from it in rrtmg_lw.py, rrtmg_mcica.py, rrtmg_sw.py, wrf_ozone.py. Admission establishes source identity only."
+      "description": "Recast WOOF 1.2.3: the radiation helpers of the engine this distribution was assembled from (ae1e73b498e7) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); byte-equal in source to the hex row engine-3.0.13-source. Admission establishes source identity only."
     }
   ]
 }

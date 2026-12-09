@@ -48,10 +48,14 @@ Classification argument (audit2 restart findings, adjudicated here):
   ``_init_small_steps`` each stage; ``ww_pp`` is checkpoint-only instead),
   and the per-call scratch work buffers (Morrison/Kessler prep, refl,
   advection, diffusion, LBC helpers).  The driver's one-frame
-  ``refl_10cm`` handoff is also rebuilt: normal output consumes it before
-  any same-step restart write, and a resume never rewrites the boundary
-  frame.  The bit-identity gate is the proof of this list: a missed
-  cross-step dependence diverges the trajectory.
+  ``refl_10cm`` handoff POINTER is also rebuilt: normal output consumes it
+  before any same-step restart write, and a resume never rewrites the
+  boundary frame.  The held ``refl_10cm`` VOLUME it points at is not
+  rebuilt: the native NWP REFD_MAX window reads it on every step until the
+  next frame, so every checkpoint carries it
+  (:data:`HELD_OUTPUT_SCRATCH_SLOTS`, which also names its other readers).  The
+  bit-identity gate is the proof of this list: a missed cross-step
+  dependence diverges the trajectory.
   The driver ``microphysics`` dataclass is rebuilt as aliases of the
   serialized ``scratch/mp_*`` arrays; v2 files carrying both historical
   copies are accepted only when those copies compare byte-for-byte equal.
@@ -591,6 +595,12 @@ STATE_INFRA_ATTRS = frozenset({
     # prognostic. Stage entry rebuilds it; a fresh standalone caller seeds
     # the buffer when the marker is absent. Checkpoints are step-boundary.
     "_wrf_acoustic_muts_initialized",
+    # Strict numerics on a streamed (split) domain: whether this domain has
+    # children, set from the tree before every history frame
+    # (woof/core/model.py) and read by that frame alone.  Unclassified, every
+    # strict split forecast ended in RestartManifestError at its final
+    # full-state health check, after its history was written.
+    "_wrf_history_has_children",
     # Cold strict tile allocation does not establish carried acoustic mass.
     # Streamed scalar clocks carry this first-step distinction; every
     # completed-step restart already carries valid acoustic mass arrays.
@@ -973,12 +983,55 @@ CHECKPOINTED_CARRIED_SCRATCH_SLOTS = frozenset({
 #: the model, and the two answering differently is what made this partial.
 CARRIED_SCRATCH_PREFIXES = (_UH_FOLLOW_WINDOW_PREFIX, "trajectory_")
 
-#: Output scratch whose last actual producer value is also lifecycle state.
-#: Ordinary restart and transport inventories retain their existing classes:
-#: streaming may prime a zero transport buffer before any diagnostic exists.
-#: A lifecycle checkpoint explicitly opts in the produced held volume, once,
-#: while the consumed PhysicsDriver handoff pointer remains rebuilt.
-LIFECYCLE_HELD_SCRATCH_SLOTS = frozenset({"refl_10cm"})
+#: Output scratch whose last producer value a later STEP reads, so every
+#: checkpoint carries it whenever the slot exists.
+#:
+#: ``refl_10cm`` is the whole membership.  Microphysics writes it only on
+#: history-due steps, and between two frames the native NWP REFD_MAX window
+#: (kernel ``nwp_window_resident``, which reads its lowest level; it runs
+#: when :func:`woof.core.nwp_diagnostics.active`) reads the volume held from
+#: the last frame on every step.  The GSD fork's REFD_MAX does not: its
+#: ``gsd_columns`` kernel computes the reflectivity from qr/qs/qg on every
+#: step, and ``gsd_diagnostics.update`` reads ``refl_10cm`` only on the
+#: history-due step that has just written it.
+#: Breakage this prevents: a run resumed from a checkpoint written AT a
+#: history frame started with no held volume, so its first step after the
+#: frame -- the step whose window reset makes that frame's reflectivity the
+#: only thing the window holds -- folded zero instead, and the next frame's
+#: REFD_MAX differed from the uninterrupted run's (plain 3 km HRRR-route case,
+#: 3.0.11, checkpoints every 20 minutes, resumed at 14 UTC: 5,055 of 32,000
+#: words at 15 UTC, up to 33.23 dBZ).  A checkpoint written in the middle of
+#: an interval was already exact, because the window had folded the held
+#: volume before it was written.
+#:
+#: The slot keeps its ``rebuild`` class for every other consumer of
+#: :func:`classify_scratch_slot` (the streaming carrier set already carries
+#: it through :func:`woof.core.streaming.refl_inventory`), and the
+#: PhysicsDriver's one-frame handoff pointer stays rebuilt.  A resident state
+#: holds the volume from the moment a producer or a door allocates it (the
+#: prepared forecast doors prime a zero slot at the start, a bare state gets
+#: it at its first history-due microphysics call); before that there is none
+#: to carry and none is made up.  A streamed store primes it at attach.
+#:
+#: The member is written whenever the slot exists, whatever the diagnostic
+#: switches, also in runs no REFD_MAX window reads it in (GSD on, or
+#: ``nwp_diagnostics = 0``).  It is not narrowed to the native window's runs
+#: because the held volume has other readers there: the canonical state
+#: digest hashes it whenever the slot exists (:mod:`woof.state_digest`,
+#: lazy class "REFL_10CM frame stash"), a storm tracker following
+#: reflectivity reads it at each evaluation
+#: (``storm_tracking._plane_from_state``), and
+#: nest feedback averages a child's volume into its parent's
+#: (``nest_physics_feedback``).  Without the member, a run resumed at a
+#: frame would differ from its uninterrupted run in each of them until the
+#: next history-due microphysics call.
+HELD_OUTPUT_SCRATCH_SLOTS = frozenset({"refl_10cm"})
+
+#: The same volume, as the nest-lifecycle writer and reader name it: a
+#: lifecycle checkpoint lists it among its opted-in members, and a lifecycle
+#: resume refuses a file past the parent's first frame that lacks it
+#: (:func:`_require_held_lifecycle_reflectivity`).
+LIFECYCLE_HELD_SCRATCH_SLOTS = HELD_OUTPUT_SCRATCH_SLOTS
 
 #: Driver-manifest members a CHECKPOINT carries and a SWEEP must not.
 #:
@@ -1072,6 +1125,9 @@ REBUILT_SCRATCH_SLOTS = frozenset({
     # mp=8 and mp=28 alike: taken from the entry state at the top of every
     # call and read by that call's terminal apply.  Nothing survives a call.
     "mp_thompson_micro_columns",
+    # WOOF_THOMPSON_F32's binary32 cloud booking (3.0.12): the column water
+    # before the fallout, taken at the top of the booking in every call.
+    "mp_cloud_before_fast",
     # Classic Thompson's per-call working set (woof/core/thompson_classic.py
     # SCRATCH_* lists): the pre-microphysics theta, the plane-stacked
     # tendencies, working fields and column buffers, and the cell and column
@@ -1232,6 +1288,8 @@ REBUILT_SCRATCH_PREFIXES = (
     # tempo_profile gfs_v17 radiation radii (woof.core.tempo, the GFS_rrtmg_pre sequence): work planes
     # rewritten on every radiation step before they are read.
     "gfs_rad_",
+    # WOOF_RK3_GRAPH (woof.core.rk3_graph): stabilized physics-tendency scratch overwritten before every RK3 replay.
+    "rk3g_",
     # BouLac rewrites every work plane each call; its prognostic TKE
     # is explicitly serialized outside this workspace prefix.
     "boulac_",
@@ -3828,7 +3886,43 @@ def _thompson_setup_identity(cfg=None) -> dict:
     }
 
 
-def _thompson_aerosol_setup_identity() -> dict:
+def _thompson_fork_table_identity() -> dict:
+    """Validate and identify the WRF 3.9 fork's process tables.
+
+    The root resolves as the fork adapter resolves it
+    (:func:`woof.physics_compat.thompson_fork_table_root`, which
+    ``initialize_physics`` has already filled through the table admission
+    before any step), so the identity names the bytes the trajectory loads.
+    Like the v4.6.1 identity it only reads: acquisition stays with the
+    adapter's transaction.
+    """
+    from woof.core.thompson_contract import (
+        FORK_REFERENCE_SOURCE,
+        FORK_TABLE_ASSETS,
+        FORK_TABLE_SET_ID,
+        validate_table_assets,
+    )
+    from woof.physics_compat import thompson_fork_table_root
+
+    root = thompson_fork_table_root()
+    try:
+        assets = validate_table_assets(root, FORK_TABLE_ASSETS)
+    except (OSError, TypeError, ValueError) as exc:
+        raise RestartManifestError(
+            f"active Thompson fork table identity is invalid at {root}: {exc}") from exc
+    return {
+        "schema": 1,
+        "table_set": FORK_TABLE_SET_ID,
+        "reference_source": FORK_REFERENCE_SOURCE,
+        "assets": [
+            {"filename": item.filename, "bytes": int(item.bytes),
+             "sha256": item.sha256}
+            for item in assets
+        ],
+    }
+
+
+def _thompson_aerosol_setup_identity(cfg=None) -> dict:
     """Resolved implementation/table identity for ``mp_physics=28``.
 
     mp=8 has carried a ``thompson`` sub-record since it landed, and without
@@ -3862,6 +3956,15 @@ def _thompson_aerosol_setup_identity() -> dict:
     names (woof.config.MP28_AEROSOL_SYNTHETIC_FALLBACK).
     A future WIF metgrid ingest is a different initial condition and must
     move this token rather than resume onto a checkpoint written without it.
+
+    Under ``thompson_version = "wrf_39_noaa"`` (the operational WRF 3.9
+    fork, which the HRRR and RRFS physics rows select) the adapter reads its
+    process tables from the fork's own root
+    (``microphysics_aerosol._wrf39_table_root``) and never the four v4.6.1
+    caches, so ``classic_tables`` names the fork's set there.  Hashing the
+    v4.6.1 caches instead bound bytes the trajectory never read and, on an
+    install that had staged only what the run selects, stopped the first
+    forecast before step 0.
     """
     from woof.core.thompson_aerosol_contract import (
         AEROSOL_TABLE_SET_ID,
@@ -3872,11 +3975,14 @@ def _thompson_aerosol_setup_identity() -> dict:
     from woof.physics_compat import thompson_table_root
 
     root = thompson_table_root()
-    try:
-        classic = _thompson_table_identity(root)
-    except (OSError, TypeError, ValueError) as exc:
-        raise RestartManifestError(
-            f"active Thompson table identity is invalid at {root}") from exc
+    if getattr(cfg, "thompson_version", "wrf_461") == "wrf_39_noaa":
+        classic = _thompson_fork_table_identity()
+    else:
+        try:
+            classic = _thompson_table_identity(root)
+        except (OSError, TypeError, ValueError) as exc:
+            raise RestartManifestError(
+                f"active Thompson table identity is invalid at {root}") from exc
     try:
         # Resolve from the SAME root the adapter used
         # (woof/core/microphysics_aerosol.py:182 takes
@@ -4093,7 +4199,7 @@ def physics_setup_identity(state, cfg) -> dict:
         from woof.core.rcon import table_identity
         microphysics["rcon"] = table_identity()
     if int(cfg.mp_physics) == 28:
-        microphysics["thompson_aerosol"] = _thompson_aerosol_setup_identity()
+        microphysics["thompson_aerosol"] = _thompson_aerosol_setup_identity(cfg)
     if int(cfg.mp_physics) == 18:
         microphysics["restart_contract"] = \
             _nssl2_restart_contract_identity(cfg)
@@ -4477,6 +4583,55 @@ def _scratch_manifest(state) -> dict[str, object]:
                 or slot in CHECKPOINTED_CARRIED_SCRATCH_SLOTS):
             manifest[f"scratch/{slot}"] = pool[slot]
     return manifest
+
+
+def held_output_scratch_manifest(state) -> dict[str, object]:
+    """``{scratch/<slot>: array}`` for the allocated held output volumes.
+
+    :data:`HELD_OUTPUT_SCRATCH_SLOTS` that exist in the live pool, and only
+    those: a volume no producer has written yet is absent, and the reader
+    keeps it absent, exactly as the uninterrupted run has it.  Added by the
+    checkpoint writer beside :func:`_scratch_manifest`, which also feeds the
+    streaming carrier set and the canonical digest and is left unchanged.
+    """
+    pool = getattr(state, "_scratch", {})
+    return {f"scratch/{slot}": pool[slot]
+            for slot in sorted(HELD_OUTPUT_SCRATCH_SLOTS)
+            if pool.get(slot) is not None}
+
+
+def held_reflectivity_absence_note(name, stored_keys, cfg, elapsed,
+                                   start=0.0) -> str | None:
+    """The one line a resume prints when its checkpoint lacks the held volume
+    and that changes the next frame's REFD_MAX; ``None`` otherwise.
+
+    Such a file was written before checkpoints carried ``refl_10cm``.  It
+    still resumes, as it always did: the window reads zero for the volume
+    until the next history-due microphysics call.  That loses something only
+    when the file was written at a history frame and the native NWP REFD_MAX
+    window runs (:func:`woof.core.nwp_diagnostics.active`): in the middle of
+    an interval the window has already folded the frame's reflectivity, and
+    the GSD fork's REFD_MAX never reads the held volume.
+    """
+    from woof.core.streaming import REFL_STORE_KEY
+
+    if REFL_STORE_KEY in stored_keys:
+        return None
+    from woof.core import nwp_diagnostics
+
+    if not nwp_diagnostics.active(cfg):
+        return None
+    interval = float(getattr(cfg, "output_interval_s", 0.0) or 0.0)
+    since = float(elapsed) - float(start or 0.0)
+    if interval <= 0.0 or since <= 0.0:
+        return None
+    if abs(math.remainder(since, interval)) > 1e-6 * max(1.0, interval):
+        return None
+    return (f"note: checkpoint {name} carries no scratch/refl_10cm (written "
+            "before checkpoints held the reflectivity of the last frame) and "
+            "was written at a history frame; REFD_MAX in the first history "
+            "frame after this resume covers only the steps after the resume, "
+            "without that frame's reflectivity")
 
 
 def _opted_in_scratch_manifest(state, slots) -> dict[str, object]:
@@ -4958,7 +5113,8 @@ def write_restart(path, state, cfg, *, run_trackers=None,
                   tree_header: dict | None = None,
                   extra_scratch_slots=(),
                   sealed_forcing_extension: bool = False,
-                  preserved_forcing_prefix: bool = False) -> Path:
+                  preserved_forcing_prefix: bool = False,
+                  reproducible: bool = False) -> Path:
     """Serialize the complete cross-step model state to ``path``.
 
     ``run_trackers`` (optional JSON-able dict) carries the caller's
@@ -4978,7 +5134,8 @@ def write_restart(path, state, cfg, *, run_trackers=None,
             tree_header=tree_header,
             extra_scratch_slots=extra_scratch_slots,
             sealed_forcing_extension=sealed_forcing_extension,
-            preserved_forcing_prefix=preserved_forcing_prefix)
+            preserved_forcing_prefix=preserved_forcing_prefix,
+            reproducible=reproducible)
 
 
 def prepare_restart(path, state, cfg, *, run_trackers=None,
@@ -4986,7 +5143,7 @@ def prepare_restart(path, state, cfg, *, run_trackers=None,
                     extra_scratch_slots=(),
                     sealed_forcing_extension: bool = False,
                     preserved_forcing_prefix: bool = False,
-                    staging=None):
+                    staging=None, reproducible: bool = False):
     """Snapshot what :func:`write_restart` would write; publish it later.
 
     Every validation, the header and the host copy of every array happen
@@ -5013,7 +5170,7 @@ def prepare_restart(path, state, cfg, *, run_trackers=None,
             extra_scratch_slots=extra_scratch_slots,
             sealed_forcing_extension=sealed_forcing_extension,
             preserved_forcing_prefix=preserved_forcing_prefix,
-            owned=True, staging=staging)
+            owned=True, staging=staging, reproducible=reproducible)
     if staging is None:
         return lambda: _publish_restart_payload(path, payload)
     held = [payload]
@@ -5039,12 +5196,14 @@ def _write_restart(path, state, cfg, *, run_trackers=None,
                    tree_header: dict | None = None,
                    extra_scratch_slots=(),
                    sealed_forcing_extension: bool = False,
-                   preserved_forcing_prefix: bool = False) -> Path:
+                   preserved_forcing_prefix: bool = False,
+                   reproducible: bool = False) -> Path:
     path, payload = _restart_payload(
         path, state, cfg, run_trackers=run_trackers,
         tree_header=tree_header, extra_scratch_slots=extra_scratch_slots,
         sealed_forcing_extension=sealed_forcing_extension,
-        preserved_forcing_prefix=preserved_forcing_prefix)
+        preserved_forcing_prefix=preserved_forcing_prefix,
+        reproducible=reproducible)
     return _publish_restart_payload(path, payload)
 
 
@@ -5055,12 +5214,22 @@ def _owned_host(value) -> np.ndarray:
     return np.array(value, copy=True)
 
 
+def restart_header_array(header, *, reproducible=False):
+    """Serialize a restart header with one representation for strict output."""
+    if reproducible:
+        header = dict(header)
+        header.pop("created", None)
+        header.pop(WRITTEN_MODE_HEADER_KEY, None)
+    return np.frombuffer(json.dumps(header, allow_nan=False, sort_keys=reproducible)
+                         .encode("utf-8"), dtype=np.uint8)
+
+
 def _restart_payload(path, state, cfg, *, run_trackers=None,
                      tree_header: dict | None = None,
                      extra_scratch_slots=(),
                      sealed_forcing_extension: bool = False,
                      preserved_forcing_prefix: bool = False,
-                     owned: bool = False, staging=None):
+                     owned: bool = False, staging=None, reproducible: bool = False):
     trajectory = getattr(state, "_trajectory", None)
     trajectory_payload = None if trajectory is None else trajectory.checkpoint_metadata()
     trajectory_header = None if trajectory_payload is None else trajectory_payload[0]
@@ -5097,6 +5266,7 @@ def _restart_payload(path, state, cfg, *, run_trackers=None,
         manifest['trajectory/output_prefix'] = trajectory_payload[1]
     manifest.update(state_manifest(state))
     manifest.update(_scratch_manifest(state))
+    manifest.update(held_output_scratch_manifest(state))
     stochastic_header = None
     stochastic_binding = getattr(state, "_ensemble_stochastic", None)
     if stochastic_binding is not None and stochastic_binding.enabled:
@@ -5135,6 +5305,11 @@ def _restart_payload(path, state, cfg, *, run_trackers=None,
         if ocean is not None:
             from woof.ocean.checkpoint import snapshot as ocean_snapshot
             driver_header["ocean"] = ocean_snapshot(ocean)["metadata"]
+        from woof.core.longstep_checkpoint import checkpoint_payload as _longstep_cp
+        _ls_meta, _ls_arrays = _longstep_cp(state, driver)
+        if _ls_meta is not None:
+            driver_header["longstep"] = _ls_meta
+            manifest.update(_ls_arrays)
     physics_setup = physics_setup_identity(state, cfg)
     physics_setup_sha256 = _json_sha256(physics_setup)
 
@@ -5229,9 +5404,7 @@ def _restart_payload(path, state, cfg, *, run_trackers=None,
     # back.  A header that cannot express a non-finite clock is a header
     # whose clock cannot poison resume arithmetic after every identity
     # check has already passed.
-    payload = {_HEADER_KEY: np.frombuffer(
-        json.dumps(header, allow_nan=False).encode("utf-8"),
-        dtype=np.uint8)}
+    payload = {_HEADER_KEY: restart_header_array(header, reproducible=reproducible)}
     payload.update(arrays)
     return path, payload
 
@@ -5445,6 +5618,31 @@ def resume_hailcast_version(header: Mapping, cfg, path) -> str:
         "is a diagnostic: the forecast state is unchanged.  Start a new "
         f"forecast to use {live!r}.")
     return stored
+
+
+#: Why a checkpoint pins the time step, and what to do instead.  Printed
+#: when a resume changes ``dt`` (3 Dec 2026: a 200 m run could not move
+#: from a 1 s to a 1.25 s step at an hourly checkpoint, and nothing said
+#: why or what to do).
+DT_RESTART_NOTICE = (
+    "Why the time step is pinned: on a fixed step, the resumed run counts "
+    "the steps already taken as (time since start) / (step).  That count "
+    "is what the physics schedule runs on (radiation, cumulus and the "
+    "other every-N-steps calls), so with a different step it would be a "
+    "number of steps that were never taken.  The checkpoint's state was "
+    "also made by the old step's acoustic substeps and boundary timing.  "
+    "No continued run with a changed step has been checked for stability "
+    "and correctness, so it is refused.  What to do instead: (1) keep the "
+    "checkpoint's step and change only what a restart may change (run "
+    "length, history and checkpoint cadence, history fields, history "
+    "windows, output-only diagnostics); (2) start a new run from the "
+    "beginning with the new step; (3) for a nest, run it alone from its "
+    "parent's saved history or checkpoint with the step you want "
+    "(woof downscale, docs/public/DOWNSCALE.md); (4) if a run should be "
+    "free to change its step, choose the adaptive clock "
+    "(use_adaptive_time_step = true) when the run starts: its checkpoints "
+    "store the real step count and resume at whatever step they reached "
+    "(docs/public/RESTARTS.md).")
 
 
 def _require_config_match(stored_config: dict, cfg, path) -> None:
@@ -5935,6 +6133,8 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
         # key is the exact arithmetic every earlier checkpoint ran.
         if _correct_mode_run_flip(stored_config, live_config):
             message += "\n" + CORRECT_MODE_RESTART_BREAK_NOTICE
+        if any(item.startswith("dt:") for item in differences):
+            message += "\n" + DT_RESTART_NOTICE
         raise RestartMismatchError(message)
 
 
@@ -6358,7 +6558,7 @@ RESTART_MEMBER_NAMESPACES = (
     "diag/", "held/", "pbl/", "radiation/",
     # The dedicated stochastic validator checks the exact spectrum inventory,
     # member, recipe and process metadata before this namespace closure.
-    "stochastic/", "fire/", "hydro/", "ocean/", "trajectory/", "feedback_base/", "feedback_geography/",
+    "stochastic/", "fire/", "hydro/", "ocean/", "trajectory/", "feedback_base/", "feedback_geography/", "longstep/",
 )
 
 
@@ -7621,7 +7821,8 @@ class PendingTreeCheckpoint:
 def write_tree_restart(directory, model, valid_time: datetime, *,
                        run_trackers_by_grid_id=None,
                        sealed_forcing_extension: bool = False,
-                       auto_epssm=None, defer_publish: bool = False):
+                       auto_epssm=None, defer_publish: bool = False,
+                       reproducible: bool = False):
     """Publish one immutable generation per domain, with d01 last.
 
     ``defer_publish=True`` takes the same snapshot and returns a
@@ -7631,6 +7832,10 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
     ``auto_epssm`` is the grid_ids whose ``epssm`` the model chose
     (:data:`AUTO_EPSSM_HEADER_KEY`); ``None`` reads them off the tree's
     declared experiment, which a door that publishes none passes itself.
+
+    ``reproducible=True`` gives a single-domain archive a stable header.
+    Its publication path still names a unique generation. The forecast
+    report and file modification time retain writer and wall-time metadata.
 
     Every generation has UUID-qualified member names.  Publishing the root
     last makes it the set's commit marker: a crash while writing children
@@ -7658,6 +7863,8 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
     directory.mkdir(parents=True, exist_ok=True)
     nodes = tuple(model.walk_parent_first())
     ids = sorted(int(node.cfg.grid_id) for node in nodes)
+    if reproducible and len(ids) != 1:
+        raise ValueError("reproducible restart output requires one domain")
     trackers = dict(run_trackers_by_grid_id or {})
     if auto_epssm is None:
         auto_epssm = getattr(getattr(model, "_declared_experiment", None),
@@ -7791,7 +7998,12 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                 node.state, node.cfg.run,
                 path=directory / f"d{int(node.cfg.grid_id):02d}",
                 elapsed=sealed_elapsed)
-    checkpoint_set_id = uuid.uuid4().hex
+    generation = uuid.uuid4().hex
+    # Each singleton still publishes to its own immutable generation path.
+    # Its archived set identity has no sibling generation to disambiguate.
+    checkpoint_set_id = (_json_sha256([model.experiment_fingerprint, ticks, tick_den])
+                         if reproducible else generation)
+    header_options = {"reproducible": True} if reproducible else {}
     published: list[Path] = []
     members: list = []
     lenders: list = []
@@ -7893,7 +8105,7 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                 tree_header[NEST_LIFECYCLE_HEADER_KEY] = nest_lifecycle
             base = Path(restart_filename(valid_time, f"d{gid:02d}"))
             member = base.with_name(
-                f"{base.stem}__{checkpoint_set_id}{base.suffix}")
+                f"{base.stem}__{generation}{base.suffix}")
             path = directory / member
             streamed = getattr(node.state, "_streamed_domain", None)
             if defer_publish:
@@ -7902,7 +8114,8 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                     publish, lends = streamed.prepare_restart(
                         path, node.cfg.run, run_trackers=trackers.get(gid),
                         tree_header=tree_header,
-                        extra_scratch_slots=window_slots_by_gid.get(gid, ()))
+                        extra_scratch_slots=window_slots_by_gid.get(gid, ()),
+                        **header_options)
                     members.append(
                         (gid, lambda publish=publish: publish().path))
                     if lends:
@@ -7916,7 +8129,7 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                         run_trackers=trackers.get(gid), tree_header=tree_header,
                         extra_scratch_slots=window_slots_by_gid.get(gid, ()),
                         sealed_forcing_extension=sealed_forcing_extension,
-                        staging=StagedSnapshot())))
+                        staging=StagedSnapshot(), **header_options)))
                 continue
             if streamed is not None and not sealed_forcing_extension:
                 # Publish the canonical store, without refreshing a full GPU
@@ -7925,7 +8138,8 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                 paths[gid] = streamed.write_restart(
                     path, node.cfg.run, run_trackers=trackers.get(gid),
                     tree_header=tree_header,
-                    extra_scratch_slots=window_slots_by_gid.get(gid, ())).path
+                    extra_scratch_slots=window_slots_by_gid.get(gid, ()),
+                    **header_options).path
             else:
                 # Resident, or streamed under the sealed extension -- where
                 # node.state was refreshed from the store above (ENG-012).
@@ -7933,7 +8147,8 @@ def write_tree_restart(directory, model, valid_time: datetime, *,
                     path, node.state, node.cfg.run,
                     run_trackers=trackers.get(gid), tree_header=tree_header,
                     extra_scratch_slots=window_slots_by_gid.get(gid, ()),
-                    sealed_forcing_extension=sealed_forcing_extension)
+                    sealed_forcing_extension=sealed_forcing_extension,
+                    **header_options)
             published.append(paths[gid])
     except BaseException:
         # These names are unique to this uncommitted generation, so cleanup
@@ -9435,6 +9650,11 @@ def _apply_validated_restart(validated: _ValidatedRestart,
                       "dropped")
                 continue
             state.scratch(host.shape, slot, dtype=host.dtype)[...] = asarray(host)
+    note = held_reflectivity_absence_note(
+        validated.path.name, stored, cfg, elapsed,
+        getattr(state, "domain_start_offset", 0.0))
+    if note is not None:
+        print(note)
     # Old-checkpoint tolerance for accumulators that postdate the file: a
     # live serialized slot with no stored counterpart stays at its
     # zero-initialized allocation.  That is the correct diagnostic restore
@@ -9528,6 +9748,15 @@ def _restore_driver(stored, header, state, driver, elapsed, asarray,
             target[...] = asarray(stored[f"hydro/{key}"])
         hydro.restore_metadata(header["driver"]["hydro"])
 
+    _ls_meta = (header.get("driver") or {}).get("longstep")
+    if _ls_meta is not None:
+        from woof.core.longstep_checkpoint import restore_payload as _longstep_restore
+        _longstep_restore(
+            state, driver, _ls_meta,
+            {key[len("longstep/"):]: value for key, value in stored.items() if key.startswith("longstep/")},
+            asarray,
+        )
+
     # Surface/Noah fields: in place only (never rebind â€” sfclay_result and
     # the Noah launch read these exact device arrays).
     stored_fields = {key[len("fields/"):]: value
@@ -9620,8 +9849,10 @@ def _restore_driver(stored, header, state, driver, elapsed, asarray,
     if extra:
         driver.pbl_tendencies.extra_scalars = extra
     config = header["config"]
+    from woof.core.multirate import pbl_steps as _mr_pbl_steps
     reuse_pbl = bool(config.get("bl_pbl_physics")
                      and config.get("bldt") == 0.0
+                     and _mr_pbl_steps() <= 1
                      and (driver.radiation_active or driver.cu_physics))
     if (getattr(driver, "fire_tendencies", None) is None
             and (not (driver.radiation_active or driver.cu_physics) or reuse_pbl)):

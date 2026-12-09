@@ -7,6 +7,7 @@ the graph-identity gate remain 100% byte-unchanged when ``GPUWM_FWD_SPEED`` is o
 from __future__ import annotations
 
 import os
+import threading
 import types
 from typing import Any
 
@@ -120,15 +121,30 @@ def _get_ring_kernels(reg: Any) -> tuple[Any, Any] | None:
     return pair
 
 
-def _stream_token(cp: Any) -> int:
+#: Per-thread default stream handle (cudaStreamPerThread): one value names a different stream in every host thread.
+_PER_THREAD_STREAM = 2
+#: Scratch buffers kept per owner and attribute: one per (stream, shape, dtype), oldest dropped beyond this.
+_SCRATCH_SLOTS = 4
+
+
+def _stream_token(cp: Any) -> tuple[int, int]:
+    """The current stream, with the host thread added for the per-thread default stream (one handle, many streams)."""
     cuda = getattr(cp, "cuda", None)
     get_stream = getattr(cuda, "get_current_stream", None)
     if callable(get_stream):
         try:
-            return int(get_stream().ptr)
+            ptr = int(get_stream().ptr)
         except Exception:
-            return 0
-    return 0
+            return (0, 0)
+        return (ptr, threading.get_ident() if ptr == _PER_THREAD_STREAM else 0)
+    return (0, 0)
+
+
+def _stream_capturing(cp: Any) -> bool:
+    try:
+        return bool(cp.cuda.get_current_stream().is_capturing())
+    except Exception:
+        return False
 
 
 def _is_c_contiguous_array(arr: Any, *, dtype: Any, ndim: int) -> bool:
@@ -153,47 +169,42 @@ def _can_use_ring_raw_kernels(scalars: Any, plan: dict[str, Any], nnudged: int) 
     return True
 
 
-def _reuse_buffer(owner: Any, attr: str, cp: Any, template: Any) -> Any:
-    """Reuse a stream-scoped persistent uninitialized buffer matching ``template.shape`` and ``template.dtype``."""
-    skey = _stream_token(cp)
+def _scratch_slot(owner: Any, attr: str, cp: Any, shape: tuple[int, ...], dtype: Any, make: Any) -> Any:
+    """One uninitialized scratch buffer per (stream, shape, dtype) on ``owner.attr``, at most ``_SCRATCH_SLOTS``.
+
+    Keyed by shape, so a run that alternates two shapes on one stream reuses two buffers instead of allocating
+    (and keeping) a new one at every change; the oldest slot is dropped when a fifth key arrives. The scalar
+    boundary stage runs outside stream capture, so a dropped buffer is referenced by no captured graph; if a
+    capture is ever active here, the dropped buffer is kept alive on the owner instead (bounded by the slots).
+    """
+    key = (_stream_token(cp), tuple(int(n) for n in shape), np.dtype(dtype))
     store = getattr(owner, attr, None)
     if not isinstance(store, dict):
         store = {}
         setattr(owner, attr, store)
-    buf = store.get(skey)
-    if (
-        buf is None
-        or getattr(buf, "shape", None) != template.shape
-        or getattr(buf, "dtype", None) != template.dtype
-    ):
-        if buf is not None:
-            retained = getattr(owner, "_fast_retained_scratch", None)
-            if retained is None:
-                retained = []
-                owner._fast_retained_scratch = retained
-            retained.append(buf)
-        buf = cp.empty_like(template)
-        store[skey] = buf
+    buf = store.get(key)
+    if buf is None:
+        while len(store) >= _SCRATCH_SLOTS:
+            dropped = store.pop(next(iter(store)))
+            if _stream_capturing(cp):
+                kept = getattr(owner, "_fast_capture_kept_scratch", None)
+                if not isinstance(kept, list):
+                    kept = []
+                    owner._fast_capture_kept_scratch = kept
+                kept.append(dropped)
+                del kept[:-_SCRATCH_SLOTS]
+        buf = make()
+        store[key] = buf
     return buf
+
+
+def _reuse_buffer(owner: Any, attr: str, cp: Any, template: Any) -> Any:
+    """Reuse a stream+shape-scoped uninitialized buffer matching ``template.shape`` and ``template.dtype``."""
+    return _scratch_slot(owner, attr, cp, tuple(template.shape), template.dtype, lambda: cp.empty_like(template))
 
 
 def _reuse_shaped_buffer(owner: Any, attr: str, cp: Any, shape: tuple[int, ...], dtype: Any) -> Any:
-    skey = _stream_token(cp)
-    store = getattr(owner, attr, None)
-    if not isinstance(store, dict):
-        store = {}
-        setattr(owner, attr, store)
-    buf = store.get(skey)
-    if buf is None or getattr(buf, "shape", None) != shape or getattr(buf, "dtype", None) != dtype:
-        if buf is not None:
-            retained = getattr(owner, "_fast_retained_scratch", None)
-            if retained is None:
-                retained = []
-                owner._fast_retained_scratch = retained
-            retained.append(buf)
-        buf = cp.empty(shape, dtype=dtype)
-        store[skey] = buf
-    return buf
+    return _scratch_slot(owner, attr, cp, tuple(shape), dtype, lambda: cp.empty(shape, dtype=dtype))
 
 
 def _bdy_adjust_scalars_fast(self: Any, scalars: Any, rk_step: int) -> None:
@@ -362,10 +373,14 @@ def install_fast_native_dycore(dycore: Any) -> None:
     if horizontal is not None and os.environ.get("WOOF_HEX_FAST_REGIONAL_HORIZ", "1") != "0":
         install_fast_horizontal_methods(horizontal)
     install_fast_regional_methods(dycore)
-    if (
-        getattr(dycore, "halo_exchanger_v841", None) is None
-        and os.environ.get("WOOF_HEX_CUDA_GRAPHS", "auto") != "0"
-    ):
+    _graph_env = os.environ.get("WOOF_HEX_CUDA_GRAPHS", "auto").strip().lower()
+    _ncells = int(getattr(dycore, "ncells", 0) or 0)
+    # On massive single-card domains (>250k cells, e.g. r1100 559k cells), kernels are 100% GPU-bound
+    # while SubcycleGraphs pins ~10+ GiB of capture-stream temporaries; skip in auto mode.
+    _want_graphs = (_graph_env not in ("0", "off", "false", "no")) and not (
+        _graph_env == "auto" and _ncells > 250_000
+    )
+    if getattr(dycore, "halo_exchanger_v841", None) is None and _want_graphs:
         from .cuda_subcycle_graphs import attach_subcycle_graphs
 
         attach_subcycle_graphs(dycore)

@@ -232,8 +232,11 @@ _SOIL_PAIR = ("soil_temperature", "volumetric_soil_moisture")
 #: and carries it: a forecast started at its cycle gets the same analysis
 #: record, a time-lagged member started at lead L gets its own run's state
 #: at L instead of an analysis three to seventeen hours stale.
+#: ``static_broadcast`` takes the ONE record of a donor tied to no cycle
+#: (a reanalysis's fixed fields, NARR's rr-fixed.grb) to every valid time,
+#: an analysis series' many source cycles included.
 _BOUND_TIME_ALIGNMENTS = frozenset({
-    "valid_time_exact", "cycle_invariant_broadcast",
+    "valid_time_exact", "cycle_invariant_broadcast", "static_broadcast",
     "source_cycle_analysis_broadcast", "source_cycle_analysis_select_broadcast",
     "source_cycle_window_start_broadcast",
 })
@@ -260,6 +263,11 @@ _BINDING_KEYS = {
 #: top (a member-only ensemble subset completed by its deterministic run).
 _BINDING_OPTIONAL_KEYS = {"companion"}
 _COMPANION_KEYS = {"vertical_extension", "fields"}
+#: ``lent_columns``: fields the primary does not publish at any level, which
+#: the companion lends whole, level for level, on the composed column (the
+#: deterministic run's condensate under an ensemble member).  Composed by the
+#: Rust mapped engine (compose.rs, join.rs ``apply_companion``).
+_COMPANION_OPTIONAL_KEYS = {"lent_columns"}
 #: The one declared way a companion extends the primary ladder: the
 #: companion's levels strictly above the primary's top are stacked on top
 #: of the primary column, and every primary level stays the primary's.
@@ -601,7 +609,7 @@ def _validate_companion(
 
     spec = _object(
         value, f"{label}.companion",
-        allowed=_COMPANION_KEYS, required=_COMPANION_KEYS,
+        allowed=_COMPANION_KEYS | _COMPANION_OPTIONAL_KEYS, required=_COMPANION_KEYS,
     )
     if spec["vertical_extension"] not in _COMPANION_VERTICAL_EXTENSIONS:
         raise ValueError(
@@ -646,8 +654,22 @@ def _validate_companion(
             "extended fields reach above it, so one frame would carry "
             "columns of two heights"
         )
-    return {"vertical_extension": str(spec["vertical_extension"]),
-            "fields": list(names)}
+    validated = {"vertical_extension": str(spec["vertical_extension"]),
+                 "fields": list(names)}
+    if "lent_columns" in spec:
+        lent = spec["lent_columns"]
+        if not isinstance(lent, list) or not lent:
+            raise ValueError(f"{label}.companion.lent_columns must be a non-empty list when declared")
+        lent_names = [_string(name, f"{label}.companion.lent_columns[]") for name in lent]
+        if len(set(lent_names)) != len(lent_names):
+            raise ValueError(f"{label}.companion.lent_columns repeats a field")
+        for name in lent_names:
+            if name in (mapping.get("fields") or {}):
+                raise ValueError(
+                    f"{label}.companion lends {name!r} whole, but the primary mapping declares it; a lent "
+                    "column is a field the primary does not publish at any level")
+        validated["lent_columns"] = lent_names
+    return validated
 
 
 def _pending_composition_refusal(raw: Mapping[str, object], path: Path) -> str:
@@ -1166,6 +1188,9 @@ def _bind_manifest_member(
     """
 
     encoded = {value.member for value in collection.direct.values()}
+    if encoded == {member}:
+        # Records that already encode exactly the declared member confirm it; nothing is overwritten.
+        return collection
     if encoded != {None}:
         raise ValueError(
             f"the composition input manifest binds explicit member "
@@ -1433,6 +1458,14 @@ def _compose_bound_fields(
                     "initialization state from the SAME cycle's analysis"
                 )
             carrier = supplied[analysis_time]
+        elif alignment == "static_broadcast":
+            if len(supplied) != 1:
+                raise ValueError(
+                    f"contributing source binding {binding_name!r} supplies "
+                    f"{name!r} at {len(supplied)} valid times; a static "
+                    "broadcast takes exactly one record"
+                )
+            carrier = next(iter(supplied.values()))
         else:  # cycle_invariant_broadcast
             if len(primary_cycles) != 1:
                 raise ValueError(
@@ -1523,6 +1556,10 @@ def _compose_bound_fields(
                 _closed_longitude_circle(donor.longitude)),
         })
     vertical_values = primary.vertical_values
+    if companion is not None and companion.get("lent_columns"):
+        raise ValueError(
+            f"contributing source binding {binding_name!r} lends {list(companion['lent_columns'])} whole on the "
+            "composed column, which the Rust mapped engine composes; run without --mapped-engine python")
     if companion is not None:
         vertical_values, receipt["companion"] = _extend_above_top(
             primary, donor, direct,

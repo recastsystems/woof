@@ -58,8 +58,10 @@ def main(args):
     if args.jobs < 1:
         raise ValueError('--jobs must be positive')
     files = [str(Path(line).resolve()) for line in args.input_list.read_text().splitlines() if line.strip()]
+    from woof import rustwx
     result = subprocess.run([str(binary), 'storm-diagnostics', str(args.out.resolve()),
-                             args.heights, str(args.gravity), str(args.jobs), *files], check=False)
+                             args.heights, str(args.gravity), str(args.jobs), *files],
+                            check=False, env=rustwx.renderer_env())
     if result.returncode:
         return result.returncode
     if args.render:

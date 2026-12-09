@@ -853,15 +853,44 @@ pub fn rasterize_projected_coverage_mask(
     img_w: u32,
     img_h: u32,
 ) -> RgbaImage {
+    rasterize_projected_valid_mask(ny, nx, pixel_points, None, img_w, img_h)
+}
+
+/// The projected grid's coverage, limited to the grid cells whose four
+/// corners all hold a value (`valid`, one flag per grid point; `None` is
+/// every point).  A barb layer uses it as its glyph footprint: on a
+/// limited-area render the points off the mesh carry no wind, and a barb
+/// anchored just inside the data drew its shaft and feathers over the
+/// unshaded ground past the domain's rim (hex regional maps, 8 Dec 2026).
+pub fn rasterize_projected_valid_mask(
+    ny: usize,
+    nx: usize,
+    pixel_points: &[Option<(f32, f32)>],
+    valid: Option<&[bool]>,
+    img_w: u32,
+    img_h: u32,
+) -> RgbaImage {
     let mut img = RgbaImage::new(img_w, img_h);
 
     if ny < 2 || nx < 2 || pixel_points.len() != ny * nx {
+        return img;
+    }
+    if valid.is_some_and(|flags| flags.len() != ny * nx) {
         return img;
     }
 
     for j in 0..(ny - 1) {
         for i in 0..(nx - 1) {
             let idx = |jj: usize, ii: usize| jj * nx + ii;
+            if let Some(flags) = valid {
+                if !(flags[idx(j, i)]
+                    && flags[idx(j, i + 1)]
+                    && flags[idx(j + 1, i)]
+                    && flags[idx(j + 1, i + 1)])
+                {
+                    continue;
+                }
+            }
             let p00 = pixel_points[idx(j, i)];
             let p10 = pixel_points[idx(j, i + 1)];
             let p01 = pixel_points[idx(j + 1, i)];
@@ -1171,6 +1200,73 @@ fn edge_fn(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
     (p.0 - a.0) * (b.1 - a.1) - (p.1 - a.1) * (b.0 - a.0)
 }
 
+/// Give a lone grid point that takes a colour a pixel of its own when the grid has more points than the map has
+/// pixels.
+///
+/// WHAT BREAKAGE THIS PREVENTS: each map pixel takes the value at its centre, so on a grid denser than the map a
+/// feature of a few points can fall between pixel centres and draw nothing, while the empty-map note, which reads
+/// the values, stays off. A postage stamp of a 3 km CONUS member (1799 x 1059 points in a 480 x 360 stamp) whose
+/// only echo was three points at 10-12 dBZ came out blank with no "No values to plot" (REFS m001, 8 Dec 2026).
+///
+/// Only a pixel with no coloured pixel in its 3 x 3 neighbourhood is painted, with the colour of the largest
+/// value landing in it, so the edges of every feature the raster drew stay as they were, and a grid with no more
+/// points than pixels is not touched at all.
+pub(crate) fn keep_lone_subpixel_values(
+    img: &mut RgbaImage,
+    data: &[f64],
+    ny: usize,
+    nx: usize,
+    pixel_points: Option<&[Option<(f32, f32)>]>,
+    cmap: &LeveledColormap,
+) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w == 0 || h == 0 || ny == 0 || nx == 0 || data.len() != ny * nx || ny * nx <= w * h {
+        return;
+    }
+    if pixel_points.is_some_and(|points| points.len() != ny * nx) {
+        return;
+    }
+    let alpha: Vec<u8> = img.pixels().map(|pixel| pixel.0[3]).collect();
+    let lone = |x: usize, y: usize| {
+        (y.saturating_sub(1)..=(y + 1).min(h - 1))
+            .all(|yy| (x.saturating_sub(1)..=(x + 1).min(w - 1)).all(|xx| alpha[yy * w + xx] == 0))
+    };
+    let (x_den, y_den) = (w.saturating_sub(1).max(1) as f64, h.saturating_sub(1).max(1) as f64);
+    let (gx_den, gy_den) = (nx.saturating_sub(1).max(1) as f64, ny.saturating_sub(1).max(1) as f64);
+    let mut kept: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+    for (index, &value) in data.iter().enumerate() {
+        if !value.is_finite() || cmap.map(value).a == 0 {
+            continue;
+        }
+        // The pixel whose square holds the point: projected points are in pixel space with pixel centres at
+        // +0.5; the plain grid puts point i at the centre of pixel i / (nx - 1) * (w - 1), row 0 at the bottom.
+        let (x, y) = match pixel_points {
+            Some(points) => match points[index] {
+                Some((x, y)) => (x as f64, y as f64),
+                None => continue,
+            },
+            None => {
+                let (j, i) = (index / nx, index % nx);
+                ((i as f64 / gx_den * x_den).round() + 0.5, (h - 1) as f64 - (j as f64 / gy_den * y_den).round() + 0.5)
+            }
+        };
+        if !(x >= 0.0 && y >= 0.0 && x < w as f64 && y < h as f64) {
+            continue;
+        }
+        let (px, py) = (x.floor() as usize, y.floor() as usize);
+        if !lone(px, py) {
+            continue;
+        }
+        let entry = kept.entry(py * w + px).or_insert(value);
+        if value > *entry {
+            *entry = value;
+        }
+    }
+    for (pixel, value) in kept {
+        img.put_pixel((pixel % w) as u32, (pixel / w) as u32, cmap.map(value).to_image_rgba());
+    }
+}
+
 fn feather_projected_raster_edges(img: &mut RgbaImage) {
     if img.width() < 2 || img.height() < 2 {
         return;
@@ -1227,6 +1323,50 @@ mod tests {
     use crate::color::Rgba;
     use crate::colormap::{Extend, LeveledColormap};
     use crate::request::RasterSampleMode;
+
+    /// A lone point that takes a colour keeps a pixel on a grid denser than the image; a grid no denser than the
+    /// image, and a pixel beside one the raster coloured, are left alone.
+    #[test]
+    fn a_lone_coloured_point_keeps_a_pixel_only_on_a_denser_grid() {
+        let cmap = LeveledColormap {
+            levels: vec![10.0, 20.0, 30.0],
+            colors: vec![Rgba::new(70, 80, 90), Rgba::new(100, 110, 120)],
+            legend_levels: vec![], legend_colors: vec![], under_color: None, over_color: None,
+            mask_below: Some(10.0), categories: false, equal_bands: false,
+        };
+        let coloured = |img: &image::RgbaImage| img.pixels().filter(|p| p.0[3] != 0).count();
+        // 101 x 101 points in a 20 x 20 image: one point at 12, between pixel centres.
+        let (ny, nx) = (101, 101);
+        let mut data = vec![-35.0; ny * nx];
+        data[52 * nx + 52] = 12.0;
+        let mut img = super::rasterize_grid(&data, ny, nx, &cmap, RasterSampleMode::Linear, 20, 20);
+        assert_eq!(coloured(&img), 0, "the sampled raster misses the point (the defect this keeps from showing)");
+        super::keep_lone_subpixel_values(&mut img, &data, ny, nx, None, &cmap);
+        assert_eq!(coloured(&img), 1);
+        let pixel = img.pixels().find(|p| p.0[3] != 0).unwrap();
+        assert_eq!(pixel.0, cmap.map(12.0).to_image_rgba().0);
+        // A projected grid: the point's own pixel, the largest value of the points landing in it.
+        let points: Vec<Option<(f32, f32)>> =
+            (0..ny * nx).map(|k| Some(((k % nx) as f32 * 0.19 + 0.3, (ny - 1 - k / nx) as f32 * 0.19 + 0.3))).collect();
+        data[52 * nx + 53] = 25.0;
+        let mut img = image::RgbaImage::new(20, 20);
+        super::keep_lone_subpixel_values(&mut img, &data, ny, nx, Some(&points), &cmap);
+        assert_eq!(coloured(&img), 1);
+        assert_eq!(img.get_pixel(10, 9).0, cmap.map(25.0).to_image_rgba().0);
+        // A pixel whose neighbour is coloured is an edge of a drawn feature and stays as drawn.
+        let mut img = image::RgbaImage::new(20, 20);
+        img.put_pixel(11, 9, image::Rgba([1, 2, 3, 255]));
+        let before = img.clone();
+        super::keep_lone_subpixel_values(&mut img, &data, ny, nx, Some(&points), &cmap);
+        assert_eq!(img.as_raw(), before.as_raw());
+        // A grid with no more points than the image has pixels is not touched.
+        let (ny, nx) = (20, 20);
+        let mut data = vec![-35.0; ny * nx];
+        data[5 * nx + 5] = 12.0;
+        let mut img = image::RgbaImage::new(20, 20);
+        super::keep_lone_subpixel_values(&mut img, &data, ny, nx, None, &cmap);
+        assert_eq!(coloured(&img), 0);
+    }
 
     #[test]
     fn parallel_stripes_keep_serial_triangle_bytes_across_boundaries() {

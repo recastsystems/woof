@@ -459,6 +459,82 @@ extern "C" __global__ void acoustic_column_post_rt_rrfs(
 }
 """
 
+_FUSED_COLUMN_SOURCE = CUDA_FTZ_HELPERS + r"""
+#define C2(k,c,nc) ((k)*(nc) + (c))
+
+extern "C" __global__ __launch_bounds__(64) void acoustic_column_solve_post_rrfs(
+    const int nlev, const int ncells,
+    const float dts, const float epssm, const int nsolve, const float *spec_cell,
+    const float *zz, const float *rho_zz,
+    const float *fzm, const float *fzp, const float *rdzw,
+    const float *dss, const float *w,
+    const float *rw, const float *rw_save,
+    const float *tend_rw, const float *rs, const float *ts,
+    const float *cofwr, const float *cofwz, const float *coftz,
+    const float *cofwt, const float *cofrz,
+    const float *a_tri, const float *alpha_tri, const float *gamma_tri,
+    float *rw_p, float *rho_pp, float *rtheta_pp, float *ww_avg)
+{
+    const int cell = blockDim.x * blockIdx.x + threadIdx.x;
+    if (cell >= nsolve || spec_cell[cell] != 0.0f) return;
+
+    extern __shared__ float forward[];
+    float previous = rw_p[cell];
+    forward[threadIdx.x] = previous;
+    for (int k = 1; k < nlev; k += 4) {
+        float value[4], lower[4], inverse[4];
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            if (k + j < nlev) {
+                const int i = C2(k + j, cell, ncells);
+                value[j] = rw_p[i];
+                lower[j] = a_tri[i];
+                inverse[j] = alpha_tri[i];
+            }
+        }
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            if (k + j < nlev) {
+                previous = mpas_mul(mpas_sub(value[j],
+                    mpas_mul(lower[j], previous)), inverse[j]);
+                forward[C2(k + j, threadIdx.x, blockDim.x)] = previous;
+            }
+        }
+    }
+
+    // The recurrence reads the undamped value above. The density and
+    // temperature updates use the final damped value on both interfaces.
+    int above = C2(nlev, cell, ncells);
+    previous = rw_p[above];
+    float rw_above = previous;
+    const float positive_weight = mpas_mul(0.5f, mpas_add(1.0f, epssm));
+    for (int k = nlev - 1; k >= 0; --k) {
+        const int i = C2(k, cell, ncells);
+        const float solved = mpas_sub(forward[C2(k, threadIdx.x, blockDim.x)],
+            mpas_mul(gamma_tri[i], previous));
+        previous = solved;
+        float rw_here = solved;
+        if (k != 0) {
+            const int im = C2(k - 1, cell, ncells);
+            const float delta_saved = mpas_sub(rw_save[i], rw[i]);
+            float damping = mpas_mul(dts, dss[i]);
+            damping = mpas_mul(damping, mpas_add(mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im])));
+            damping = mpas_mul(damping, mpas_add(mpas_mul(fzm[k], rho_zz[i]), mpas_mul(fzp[k], rho_zz[im])));
+            damping = mpas_mul(damping, w[i]);
+            rw_here = mpas_sub(mpas_div(mpas_sub(mpas_add(solved, delta_saved), damping),
+                mpas_add(1.0f, mpas_mul(dts, dss[i]))), delta_saved);
+            ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(positive_weight, rw_here));
+        }
+        rw_p[i] = rw_here;
+        rho_pp[i] = mpas_sub(rs[i], mpas_mul(cofrz[k], mpas_sub(rw_above, rw_here)));
+        rtheta_pp[i] = mpas_sub(ts[i], mpas_mul(rdzw[k], mpas_sub(
+            mpas_mul(coftz[above], rw_above), mpas_mul(coftz[i], rw_here))));
+        above = i;
+        rw_above = rw_here;
+    }
+}
+"""
+
 COMPILE_OPTIONS = ("--std=c++17", "--fmad=false", "--ftz=false", "--prec-div=true", "--prec-sqrt=true")
 _MODULES: dict[tuple[int, str], Any] = {}
 
@@ -689,6 +765,7 @@ def advance_acoustic_step_cuda_rrfs(
     cp: float = 1004.5,
     in_place: bool = True,
     kernel_cache: Any | None = None,
+    fused_column: bool = False,
 ) -> CudaAcousticState:
     """Fork mpas_atm_time_integration.F:2646-2984 at 1d6e370e: global/LAM substep."""
 
@@ -833,10 +910,20 @@ def advance_acoustic_step_cuda_rrfs(
         out.rtheta_pp,
         out.ww_avg,
     )
-    # Separate launches supply the inter-level read barriers around the sweep.
     _launch_1d(_kernel("acoustic_column_pre_rrfs", kernel_cache), nlev * ncells, solve_arguments)
-    _launch_1d(_kernel("acoustic_column_solve_rrfs", kernel_cache), ncells, solve_arguments)
-    _launch_1d(_kernel("acoustic_column_post_w_rrfs", kernel_cache), nlev * ncells, solve_arguments)
-    _launch_1d(_kernel("acoustic_column_post_rt_rrfs", kernel_cache), nlev * ncells, solve_arguments)
+    if fused_column and nlev <= 144:
+        from .cuda_compile_rrfs import kernel
+
+        threads = 64
+        kernel(_FUSED_COLUMN_SOURCE, "hexcore.cuda_acoustic_column_fused_rrfs",
+               "acoustic_column_solve_post_rrfs", kernel_cache)(
+            ((ncells + threads - 1) // threads,), (threads,), solve_arguments,
+            shared_mem=threads * nlev * np.dtype(np.float32).itemsize,
+        )
+    else:
+        # Separate launches supply the inter-level read barriers around the sweep.
+        _launch_1d(_kernel("acoustic_column_solve_rrfs", kernel_cache), ncells, solve_arguments)
+        _launch_1d(_kernel("acoustic_column_post_w_rrfs", kernel_cache), nlev * ncells, solve_arguments)
+        _launch_1d(_kernel("acoustic_column_post_rt_rrfs", kernel_cache), nlev * ncells, solve_arguments)
     return out
 

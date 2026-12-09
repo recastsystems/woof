@@ -66,7 +66,21 @@ def _fit(row, restart_interval_s=0.0):
             "restart_interval_s": restart_interval_s, "fetch": None, "chain": None}
 
 
+def _priced_from_the_renderers_catalog(design):
+    """The shipped rows were priced with the renderer's picture catalog (9e9bc2a0ec); without a usable
+    rw_wrfbatch the projection prices pictures from the measured fallback table instead, so a row's saved
+    total cannot match and the comparison would report a disk figure as wrong.  THE BREAKAGE THIS
+    PREVENTS: on the public Windows cpu job (no renderer built) and on a box whose staged renderer failed
+    its contract check, both tests below read 25.5 saved against 16.1 GiB computed for
+    tc-2004086s29318 and named the recipe data, not the missing renderer."""
+    try:
+        design.require_renderer_catalog()
+    except SystemExit as refusal:
+        pytest.fail(f"needs the rw_wrfbatch renderer's picture catalog, which is not usable here: {refusal}")
+
+
 def test_the_designer_projects_every_shipped_row_with_its_pictures(design):
+    _priced_from_the_renderers_catalog(design)
     rows = list(_shipped_rows())
     assert rows
     for name, row in rows:
@@ -106,6 +120,7 @@ def _page_plan(route, run_dir):
 
 def test_saved_recipe_totals_match_the_current_picture_allowance(design):
     """The event-page disk check reads these totals before run-plan starts."""
+    _priced_from_the_renderers_catalog(design)
     for name, row in _shipped_rows():
         out = row["output"]
         p = design.projection(_fit(row, restart_interval_s=3600), row["length_h"] * 3600,

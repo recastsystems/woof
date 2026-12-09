@@ -1,0 +1,20 @@
+Recast WOOF companion distribution "recast-woof-rda" (Python package "woof_rda"):
+WOOF-RDA, rapid data assimilation on GPUs. Experimental; off by default.
+Copyright 2026 Recast WOOF contributors
+
+Licensed under the Apache License, Version 2.0 (LICENSE beside this file).
+
+This distribution ships no third-party code. Its dependencies are installed by pip under
+their own licences (THIRD-PARTY-LICENSES.md). Where each file comes from is recorded in
+PROVENANCE.md.
+
+Published methods and constants are used with the paper named beside them in the code:
+Field et al. (2005) snow moment coefficients; Juang and Hong (2010) semi-Lagrangian
+sedimentation; Gong, Wang and Xu (2003) background-wind velocity dealiasing. The Level II
+reader is written from NOAA Radar Operations Center interface control documents 2620002
+and 2620010.
+
+Data read at run time from public sources: WSR-88D Level II radar (NOAA, through the
+AWS Open Data buckets unidata-nexrad-level2 and unidata-nexrad-level2-chunks), HRRR and
+RRFS (NOAA, AWS Open Data), GOES ABI and GLM (NOAA), and ASOS/METAR surface reports
+through the Iowa Environmental Mesonet. WOOF is not affiliated with or endorsed by NOAA.

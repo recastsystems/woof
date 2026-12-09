@@ -126,7 +126,7 @@ def _blocks(n: int) -> int:
     return (n + THREADS - 1) // THREADS
 
 
-def _module():
+def _module(*, fast_libm: bool | None = None):
     """Compile ``noahmp_libm_slab`` as the three-part unit it is, per card.
 
     ``compile_runtime_unit`` loads the image with ``cupy.cuda.function.Module``
@@ -137,16 +137,22 @@ def _module():
     """
     import cupy as cp
 
-    from woof.core import regional_speed
-    fast_libm = regional_speed.fast_libm_enabled()
+    # The caller's already-resolved mode is used when given: _kernel() read
+    # the switch once for its own key, and a second read here could pair a
+    # handle cached under one mode with a module compiled in the other.
+    if fast_libm is None:
+        from woof.core import regional_speed
+        use_fast = regional_speed.fast_libm_enabled()
+    else:
+        use_fast = bool(fast_libm)
     device = cp.cuda.runtime.getDevice()
-    mkey = (device, fast_libm)
+    mkey = (device, use_fast)
     module = _MODULE_CACHE.get(mkey)
     if module is None:
         module = compile_runtime_unit(
             _MODULE_NAME,
             module_key=f"woof.core.noahmp_slab_libm:{_MODULE_NAME}",
-            fast_libm=fast_libm)
+            fast_libm=use_fast)
         _MODULE_CACHE[mkey] = module
     return module
 
@@ -165,7 +171,7 @@ def _kernel(name: str):
     fast_libm = regional_speed.fast_libm_enabled()
     key = (cp.cuda.runtime.getDevice(), name, fast_libm)
     if key not in _KERNEL_CACHE:
-        _KERNEL_CACHE[key] = _module().get_function(name)
+        _KERNEL_CACHE[key] = _module(fast_libm=fast_libm).get_function(name)
     return _KERNEL_CACHE[key]
 
 
@@ -542,7 +548,13 @@ _WRITE_ARITHMETIC_KERNELS = {}
 
 
 def write_slab_arithmetic(fields, j, i, values, *, nsoil, dt, active=None):
-    """Preserve the separate CuPy roundings while reducing arithmetic launches."""
+    """Preserve the separate CuPy roundings while reducing arithmetic launches.
+
+    ``dt`` is a host scalar, or a float32 device array whose first element is
+    the step: the Noah-MP CUDA graph passes its staged step buffer so a
+    replay reads the current step instead of the one baked in at capture.
+    Either way the kernel multiplies by the same binary32 value.
+    """
     import cupy as cp
 
     outputs = ("qfx", "lh", "smstav", "smstot", "sfcrunoff", "udrunoff",
@@ -564,7 +576,10 @@ def write_slab_arithmetic(fields, j, i, values, *, nsoil, dt, active=None):
     i = cp.ascontiguousarray(i, dtype=cp.int64)
     isnow = cp.ascontiguousarray(values["isnow"], dtype=cp.int32)
     nx = fields["qfx"].shape[1]
-    key = (cp.cuda.runtime.getDevice(), nsoil, active is not None)
+    dt_on_device = isinstance(dt, cp.ndarray)
+    if dt_on_device and (dt.dtype != cp.float32 or dt.size < 1):
+        raise TypeError("a device Noah-MP step must be a non-empty float32 array")
+    key = (cp.cuda.runtime.getDevice(), nsoil, active is not None, dt_on_device)
     kernel = _WRITE_ARITHMETIC_KERNELS.get(key)
     if kernel is None:
         args = (", ".join(f"float* o_{name}" for name in outputs) + ", "
@@ -610,13 +625,20 @@ o_soilenergy[p]=soil;o_snowenergy[p]=snow;
 }'''
         source = (source.replace("ARGS", args).replace("NSOIL", str(nsoil))
                   .replace("NLAY", str(nsoil + 3)))
+        if dt_on_device:
+            # The step is read from the device at run time, so a captured
+            # graph replays with whatever the staged buffer holds now.
+            source = source.replace("float dt,int n,", "const float* dt_step,int n,", 1)
+            source = source.replace("long long p=j[c]*nx+i[c];",
+                                    "const float dt=dt_step[0];long long p=j[c]*nx+i[c];", 1)
         if active is not None:
             source = source.replace("int n,long long nx,", "int n,long long nx,const bool* active,")
             source = source.replace("if(c>=n)return;", "if(c>=n || !active[c])return;", 1)
         kernel = compile_generated_slab_kernel(source, "noahmp_write_arithmetic")
         _WRITE_ARITHMETIC_KERNELS[key] = kernel
     kernel((_blocks(n),), (THREADS,),
-           (j, i, isnow, fields["rainbl"], np.float32(dt), np.int32(n), np.int64(nx),
+           (j, i, isnow, fields["rainbl"], dt if dt_on_device else np.float32(dt),
+            np.int32(n), np.int64(nx),
             *((active,) if active is not None else ()),
             *(fields[name] for name in outputs), *arrays))
     return True

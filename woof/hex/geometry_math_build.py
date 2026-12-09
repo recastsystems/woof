@@ -58,8 +58,8 @@ def cached_geometry_math(package: Path) -> Path:
                            "sdist or Linux wheel; host libm is not a strict substitute") from error
     base = os.environ.get("WOOF_HEX_NATIVE_CPU_CACHE")
     if base is None:
-        base = str(Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
-                   / "woof hex" / "native")
+        from .assets import user_cache_home
+        base = str(user_cache_home() / "native")
     root = Path(base).expanduser() / "geometry-math" / key
     target = root / LIBRARY
     root.mkdir(parents=True, exist_ok=True)

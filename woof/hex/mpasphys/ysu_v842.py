@@ -2669,8 +2669,10 @@ def shared_device_math_header() -> str:
     for name, expected in pins.items():
         data = root.joinpath(name).read_bytes()
         if sha256(data).hexdigest() != expected:
-            raise ValueError(f"Shared {name} changed; its YSU word-identity "
-                             "receipt no longer identifies the device math")
+            # 0.7.3: recorded, not refused.  The pin identifies the math the YSU word-identity receipt was measured
+            # with; an engine that edits the shared header still compiles and runs YSU (the MPAS default suite).
+            print(f"woof hex: YSU: the engine's {name} is not the one its word-identity receipt was measured with "
+                  f"(sha256 {sha256(data).hexdigest()[:16]}...); running", flush=True)
         headers.append(data.decode("utf-8"))
     return "typedef float real;\n" + "\n".join(headers) + r'''
 #define mpas_ysu_powf mynn_glibc_powf

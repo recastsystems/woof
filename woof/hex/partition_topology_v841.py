@@ -71,9 +71,15 @@ Every field-specific byte count still comes from the actual transport.
 """
     devices = tuple(map(int, devices))
     n = len(tables)
-    if n != len(devices) or not 1 <= n <= 8 or len(set(devices)) != n:
-        raise ValueError("topology placement needs 1..8 distinct cards and one table per rank; "
+    if n != len(devices) or n < 1 or len(set(devices)) != n:
+        raise ValueError("topology placement needs distinct cards and one table per rank; "
                          "prevents attaching a halo plan to an absent or duplicate card")
+    if n > 8:
+        # 0.7.3: the exact permutation search is for up to eight cards; above it the ranks keep their order (as when
+        # the topology cannot be read).  Until 0.7.3 more than eight cards were refused.
+        print(f"woof hex: {n} cards: above the eight the placement search covers; ranks keep their order", flush=True)
+        return {"devices": list(devices), "rank_to_slot": list(range(n)), "basis": "rank order (more than 8 cards)",
+                "objective": None, "baseline_objective": None, "qualified_speedup": False}
     basis = "supplied topology"
     if links is None:
         links, basis = discover_topology(devices)

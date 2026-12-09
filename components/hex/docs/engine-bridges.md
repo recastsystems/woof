@@ -46,7 +46,9 @@ The wheel build refuses a file whose bytes differ from the pin.
 `rw_mpas_stream` links netCDF-C 4.9.3 with netCDF-4, HDF5 1.14.6 and zlib
 1.3.1, all static. It reads and writes every `io_type` MPAS names (`netcdf`,
 `pnetcdf`, `pnetcdf,cdf5` and `netcdf4`) and needs nothing beyond the C library
-at run time. The notices are in NOTICE, sections 12 to 14: the C libraries'
+at run time. No NetCDF-4 chunk it writes passes 4 MiB (since engine-bridges-v0.7.4), so
+the memory a compressed history write holds follows the encoder's threads, not the size of the largest field: the
+North America 3 km ozone climatology (38.1 GB) writes in 9.4 GiB. The notices are in NOTICE, sections 12 to 14: the C libraries'
 texts ship in `woof/hex/data/licenses/`, and the texts of the Rust crates the
 bridges link in `licenses/THIRD-PARTY-LICENSES-helper-binaries.txt`, which
 `tools/helper_licences.py` writes from the pinned woof commit.

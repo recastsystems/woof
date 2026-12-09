@@ -7,6 +7,15 @@
 //! `100.0 * exp(k * (1/T - 1/D))` keeps its parenthesisation, and the
 //! Bolton chain keeps its `max(candidate, 1e-6)` floor on the same side of
 //! the validity test.
+//!
+//! Every `exp` and `log` whose Python twin calls `gpuwm.core.portable_math`
+//! (the humidity relations, the surface ladder's log weights and the
+//! hydrostatic log ratio) calls the `libm` crate here, the same pure Rust
+//! musl port that module runs.  `f64::exp`/`f64::ln` take the host C
+//! library, which differs from it in the last bits on glibc: on Linux the
+//! RAP specific humidity came out different from the Python engine's in
+//! both frames while every other field matched.  Sites whose Python twin
+//! calls `math`/`numpy` keep the host library, as that twin does.
 
 use ndarray::{ArrayD, IxDyn};
 
@@ -515,7 +524,7 @@ pub fn surface_relative_humidity(dewpoint: &[f64], temperature: &[f64]) -> Vec<f
     dewpoint
         .iter()
         .zip(temperature.iter())
-        .map(|(d, t)| 100.0 * (xlv_over_rv * (1.0 / t - 1.0 / d)).exp())
+        .map(|(d, t)| 100.0 * libm::exp(xlv_over_rv * (1.0 / t - 1.0 / d)))
         .collect()
 }
 
@@ -532,7 +541,7 @@ pub fn saturation_mixing_ratio(
         .map(|((t, p), rh)| {
             let rh = rh.clamp(0.0, 100.0);
             let es_hpa =
-                (rh * 0.01) * (10.0 * SVP1) * (SVP2 * (t - SVPT0) / (t - SVP3)).exp();
+                (rh * 0.01) * (10.0 * SVP1) * libm::exp(SVP2 * (t - SVPT0) / (t - SVP3));
             let candidate = 0.622 * es_hpa / (p / 100.0 - es_hpa);
             // rh_to_mxrat1's own EPS = 0.622, NOT module ep_2 = 0.62175.
             let valid = *t != 0.0 && es_hpa.is_finite() && es_hpa < p / 100.0;
@@ -976,9 +985,8 @@ pub fn evaluate_derivation(
                     let below = ladder[(level + 1) * plane + cell];
                     let above = ladder[level * plane + cell];
                     let positive_above = above > 0.0;
-                    let log_ratio = (below
-                        / if positive_above { above } else { HYDROSTATIC_TOP_PA })
-                        .ln();
+                    let log_ratio = libm::log(below
+                        / if positive_above { above } else { HYDROSTATIC_TOP_PA });
                     let alpha = if positive_above {
                         1.0 - (above / (below - above)) * log_ratio
                     } else {
@@ -1446,13 +1454,13 @@ pub fn height_at_surface_pressure(
             below_ladder += 1;
             let dewpoint = dewpoints[cell];
             let vapour_hpa =
-                (10.0 * SVP1) * (SVP2 * (dewpoint - SVPT0) / (dewpoint - SVP3)).exp();
+                (10.0 * SVP1) * libm::exp(SVP2 * (dewpoint - SVPT0) / (dewpoint - SVP3));
             let humidity = 0.622 * vapour_hpa / (pressure / 100.0 - 0.378 * vapour_hpa);
             (surface_temperatures[cell], humidity)
         } else {
             let below = order[position - 1];
-            let weight = (pressure.ln() - levels_pa[above].ln())
-                / (levels_pa[below].ln() - levels_pa[above].ln());
+            let weight = (libm::log(pressure) - libm::log(levels_pa[above]))
+                / (libm::log(levels_pa[below]) - libm::log(levels_pa[above]));
             let t_above = at(temperatures, above);
             let q_above = at(humidities, above);
             (
@@ -1464,7 +1472,7 @@ pub fn height_at_surface_pressure(
             at(temperatures, above) * (1.0 + HYDROSTATIC_VIRTUAL * at(humidities, above));
         let virtual_surface = surface_t * (1.0 + HYDROSTATIC_VIRTUAL * surface_q);
         let height = at(heights, above)
-            - scale * (0.5 * (virtual_above + virtual_surface)) * (pressure / levels_pa[above]).ln();
+            - scale * (0.5 * (virtual_above + virtual_surface)) * libm::log(pressure / levels_pa[above]);
         if !height.is_finite() {
             unreadable += 1;
         }

@@ -10,7 +10,6 @@ from __future__ import annotations
 import ast
 import inspect
 import textwrap
-from datetime import datetime
 import os
 
 import numpy as np
@@ -434,16 +433,15 @@ class GfsPhotochemistry(SlotTwin):
             raise NotImplementedError("GFS_photochemistry twin: oz_phys_2006 is not GFS v17's scheme")
         raw_iso = f["date_and_time_at_model_initialization_in_iso_order"]
         raw_arr = cp.asnumpy(raw_iso) if isinstance(raw_iso, cp.ndarray) else np.asarray(raw_iso)
-        iso_full = tuple(int(x) for x in raw_arr[:6])
-        iso_fwd = iso_full[:5]  # match pinned forward GfsV17Bindings.photochemistry
+        start = B.start_time_from_iso(raw_arr)   # the forward's own decoder (GfsV17Bindings.photochemistry)
         lat = B.need(f, "latitude_in_degree", self.slot)
         try:
             dev_id = int(cp.cuda.Device().id)
         except cp.cuda.runtime.CUDARuntimeError:
             dev_id = -1   # no card in this process (host stand-ins in the CPU tests)
-        key = (dev_id, oz_on, h2o_on, iso_full)
+        key = (dev_id, oz_on, h2o_on, start)
         if self._twin is None or self._key != key:
-            pc = G.GfsPhotochemistry(latitude_deg=lat, start_time=datetime(*iso_fwd),
+            pc = G.GfsPhotochemistry(latitude_deg=lat, start_time=start,
                                      ozone=oz_on, h2o=h2o_on, precision="double")
             self._twin = GfsPhotochemTwin(pc)
             self._key = key

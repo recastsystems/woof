@@ -88,7 +88,8 @@ fi
 # its own navy colours and the title in per cent, the view's name and spacing in every `var:` map title, windowed
 # maps (the wind swath) drawn with the hourly maps' overlays (a cyclone's track), a narrow frame and its colour bar
 # centred on the canvas, the simulated IR read from the converter's cell field when the frame carries it (IR_TB),
-# a 600 hPa temperature / height / winds recipe for the models whose files carry the level, southern helicity maps
+# a 600 hPa temperature / height / winds recipe (in the engine itself since woof 3.0.14, so this patch no longer
+# carries it), southern helicity maps
 # saying they are cyclonic positive, and the click-sounding window (sharppyrs) leaving out storm motion and
 # helicity over ground above 3,000 m with no CAPE.
 if ! grep -q mask_land_on_water_only_plane "$out/source/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs"; then
@@ -215,6 +216,13 @@ fi
 # the click sounding's of the same column.
 if ! grep -qs "mod sharppy" "$out/source/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs"; then
   (cd "$out/source" && patch -p1 < "$root/docs/s2s/engine-patches/0025-renderer-one-parcel.patch")
+fi
+# 0026 (hex 0.7.4, applied only when the source lacks it): a mesh cell is outlined only when its smaller side has
+# room for the outline. THE BREAKAGE IT PREVENTS (woof hex 0.7.3): on a whole-globe map of a 60 km global mesh the
+# map stretches each cell east-west by 1/cos(latitude), so poleward of about 35 degrees every cell was outlined and
+# the outline covered its colour; the mesh: maps showed only dark mesh lines outside a band about the equator.
+if ! grep -qs "fn ring_smaller_side" "$out/source/tools/rustwx/crates/rustwx-render/src/mesh_cells.rs"; then
+  (cd "$out/source" && patch -p1 < "$root/docs/s2s/engine-patches/0026-renderer-mesh-outline-room.patch")
 fi
 python3 - "$root" "$out/source" <<'PY'
 from pathlib import Path

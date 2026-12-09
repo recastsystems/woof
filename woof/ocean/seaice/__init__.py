@@ -16,6 +16,11 @@ from contextvars import ContextVar
 #: that slab 0 did not; the manifest is not slab-invariant" (2.9.12, 2026-11-06):
 #: slab 0 (no ice) left the model off, the Arctic slabs turned it on.
 DOMAIN_OCEAN_ICE = ContextVar("seaice_domain_ocean_ice", default=False)
+#: A list while a prepared store is built with DOMAIN_OCEAN_ICE set from its
+#: pre-scan (woof.ingest.prepared_store.store_from_prepared_cache): each
+#: initialize() that finds ocean ice in its own columns appends True, so the
+#: build can tell a pre-scan that saw ice no slab holds.
+OCEAN_ICE_SEEN = ContextVar("seaice_ocean_ice_seen", default=None)
 
 STATE = ("ice_volume", "ice_snow_mass", "ice_skin", "ice_ocean_mask",
          "ice_rain", "ice_snowfall", "ice_growth", "ice_melt",
@@ -76,7 +81,11 @@ def initialize(fields, cfg):
     if not cfg.seaice_prognostic or not cfg.sf_surface_physics:
         return
     mask = ((fields["xice"] > 0) & (fields["lakemask"] < .5))
-    if not bool(cp.any(mask)) and not DOMAIN_OCEAN_ICE.get():
+    has_ocean_ice = bool(cp.any(mask))
+    seen = OCEAN_ICE_SEEN.get()
+    if seen is not None and has_ocean_ice:
+        seen.append(True)
+    if not has_ocean_ice and not DOMAIN_OCEAN_ICE.get():
         return
     for key in STATE:
         fields[key] = cp.zeros_like(fields["tsk"])

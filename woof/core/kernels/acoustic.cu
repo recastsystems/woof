@@ -2409,3 +2409,418 @@ void finish_sumflux(real* __restrict__ ru_m,
         ww_m[tid] = arn_add(mean, ww[tid]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// GPUWM_DYCORE_FAST_ACOUSTIC=1 (experimental, opt-in; gpuwm/core/dycore_fast.py).
+// advance_mu_th_msf_fast: advance_mu_th_msf with the stage-invariant reference
+// divergence (u, v and the stage-start mass do not change across a stage's
+// substeps) formed on the first substep and read back from dmdt_rf_cache on
+// the later ones, one reciprocal of msft, and the th_pp_old / p_pp_old copies
+// in the same pass.  advance_w_phi_msf_fast: advance_w_phi_msf as two column
+// passes in registers.  Both reassociate; they are not the default kernels.
+// ---------------------------------------------------------------------------
+extern "C" __global__
+void advance_mu_th_msf_fast(
+    const real* __restrict__ u_pp,
+    const real* __restrict__ v_pp,
+    const real* __restrict__ u, const real* __restrict__ v,
+    const real* __restrict__ mup,
+    real* __restrict__ mu_pp,
+    real* __restrict__ mu_pp_old,
+    const real* __restrict__ rmu_t,
+    real* __restrict__ mudf, int write_mudf,
+    const real* __restrict__ thp,
+    const real* __restrict__ thb,
+    real* __restrict__ th_pp,
+    real* __restrict__ th_pp_old,
+    const real* __restrict__ rth_t,
+    real* __restrict__ ww_pp,
+    const real* __restrict__ p_pp,
+    real* __restrict__ p_pp_old,
+    const real* __restrict__ dnw,
+    const real* __restrict__ rdnw,
+    const real* __restrict__ fnm,
+    const real* __restrict__ fnp,
+    const real* __restrict__ c1h,
+    const real* __restrict__ c2h,
+    const real* __restrict__ mub2d,
+    const real* __restrict__ msft,
+    const real* __restrict__ msfu,
+    const real* __restrict__ msfv,
+    real* __restrict__ dmdt_rf_cache, int compute_rf,
+    real rdx, real rdy, real dtau,
+    int base3d, int nz, int ny, int nx,
+    int open_x, int open_y, int spec_zone)
+{
+    int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= ny * nx) return;
+    int j = c / nx, i = c - j * nx;
+    size_t st = (size_t)ny * nx;
+
+    real mupp_cur = mu_pp[c];
+    mu_pp_old[c] = mupp_cur;
+
+    if (i < spec_zone || i >= nx - spec_zone
+        || j < spec_zone || j >= ny - spec_zone) {
+        real rmu = rmu_t[c];
+        if (write_mudf) mudf[c] = 0.0f;
+        mu_pp[c] = arn_add(mupp_cur, arn_mul(dtau, rmu));
+        for (int k = 0; k < nz; ++k) {
+            size_t ci = (size_t)k * st + c;
+            real th_cur = th_pp[ci];
+            th_pp_old[ci] = th_cur;
+            p_pp_old[ci] = p_pp[ci];
+            real mt0 = arn_mul(300.0f, c1h[k]);
+            real mt1 = arn_mul(mt0, rmu);
+            real full_tendency = arn_add(rth_t[ci], mt1);
+            th_pp[ci] = arn_add(th_cur, arn_mul(dtau, full_tendency));
+        }
+        return;
+    }
+
+    int ip = open_x ? min(i + 1, nx - 1) : (i + 1 == nx ? 0 : i + 1);
+    int im = open_x ? max(i - 1, 0)      : (i == 0 ? nx - 1 : i - 1);
+    int jp = open_y ? min(j + 1, ny - 1) : (j + 1 == ny ? 0 : j + 1);
+    int jm = open_y ? max(j - 1, 0)      : (j == 0 ? ny - 1 : j - 1);
+    int nxf = nx + 1;
+    size_t bstr = base3d ? st : 1;
+
+    size_t cw = (size_t)j * nx + im, ce = (size_t)j * nx + ip;
+    size_t cs = (size_t)jm * nx + i, cn = (size_t)jp * nx + i;
+    real msft_c = msft[c];
+    real inv_msft = 1.0f / msft_c;
+    real m2 = msft_c * msft_c;
+
+    real dmdt_pp = 0.0f;
+    real dmdt_rf;
+    size_t u_off = (size_t)j * nxf + i;
+    size_t v_off = (size_t)j * nx + i;
+    size_t u_str = (size_t)ny * nxf;
+    size_t v_str = (size_t)(ny + 1) * nx;
+
+    if (compute_rf) {
+        real muc = mub2d[c] + mup[c];
+        real muw = 0.5f * ((mub2d[cw] + mup[cw]) + muc);
+        real mue = 0.5f * (muc + (mub2d[ce] + mup[ce]));
+        real mus = 0.5f * ((mub2d[cs] + mup[cs]) + muc);
+        real mun = 0.5f * (muc + (mub2d[cn] + mup[cn]));
+        real inv_msfu_w = 1.0f / msfu[u_off];
+        real inv_msfu_e = 1.0f / msfu[u_off + 1];
+        real inv_msfv_s = 1.0f / msfv[v_off];
+        real inv_msfv_n = 1.0f / msfv[v_off + nx];
+
+        real rf = 0.0f;
+        for (int k = 0; k < nz; ++k) {
+            size_t uw = (size_t)k * u_str + u_off;
+            size_t vs = (size_t)k * v_str + v_off;
+            real c1k = c1h[k], c2k = c2h[k], dnw_k = dnw[k];
+            real dvp = rdx * (u_pp[uw + 1] - u_pp[uw]) + rdy * (v_pp[vs + nx] - v_pp[vs]);
+            real dvr = rdx * ((c1k * mue + c2k) * u[uw + 1] * inv_msfu_e
+                            - (c1k * muw + c2k) * u[uw] * inv_msfu_w)
+                     + rdy * ((c1k * mun + c2k) * v[vs + nx] * inv_msfv_n
+                            - (c1k * mus + c2k) * v[vs] * inv_msfv_s);
+            dmdt_pp += dnw_k * (m2 * dvp);
+            rf      += dnw_k * (m2 * dvr);
+        }
+        dmdt_rf = rf;
+        dmdt_rf_cache[c] = rf;
+    } else {
+        dmdt_rf = dmdt_rf_cache[c];
+        for (int k = 0; k < nz; ++k) {
+            size_t uw = (size_t)k * u_str + u_off;
+            size_t vs = (size_t)k * v_str + v_off;
+            real dvp = rdx * (u_pp[uw + 1] - u_pp[uw]) + rdy * (v_pp[vs + nx] - v_pp[vs]);
+            dmdt_pp += dnw[k] * (m2 * dvp);
+        }
+    }
+
+    real rmu = rmu_t[c];
+    real mass_tendency = arn_add(arn_add(dmdt_pp, dmdt_rf), rmu);
+    if (write_mudf) mudf[c] = mass_tendency;
+    mu_pp[c] = arn_add(mupp_cur, arn_mul(dtau, mass_tendency));
+
+    ww_pp[c] = 0.0f;
+    real wwk = 0.0f;
+    real wdtn_k = 0.0f;
+    real dmdt_rmu = dmdt_pp + rmu;
+    real dtau_msf = dtau * msft_c;
+    real t_c = thb[base3d ? (size_t)c : 0] + thp[c];
+
+    for (int k = 0; k < nz; ++k) {
+        size_t ci = (size_t)k * st + c;
+        size_t uw = (size_t)k * u_str + u_off;
+        size_t vs = (size_t)k * v_str + v_off;
+        real u_w = u_pp[uw], u_e = u_pp[uw + 1];
+        real v_s = v_pp[vs], v_n = v_pp[vs + nx];
+        real wdtn_kp1 = 0.0f;
+        real t_next = 0.0f;
+        if (k + 1 < nz) {
+            real dvp = rdx * (u_e - u_w) + rdy * (v_n - v_s);
+            real mass_div = __fmaf_rn(c1h[k], dmdt_rmu, arn_mul(m2, dvp));
+            wwk -= (dnw[k] * mass_div) * inv_msft;
+            ww_pp[ci + st] = wwk;
+            t_next = thb[(size_t)(k + 1) * bstr + (base3d ? (size_t)c : 0)]
+                   + thp[ci + st];
+            wdtn_kp1 = wwk * (fnm[k + 1] * t_next + fnp[k + 1] * t_c);
+        }
+        size_t bk = (size_t)k * bstr;
+        real tb_shared = base3d ? 0.0f : thb[bk];
+        real t_ip = (base3d ? thb[bk + ce] : tb_shared) + thp[(size_t)k * st + ce];
+        real t_im = (base3d ? thb[bk + cw] : tb_shared) + thp[(size_t)k * st + cw];
+        real t_jp = (base3d ? thb[bk + cn] : tb_shared) + thp[(size_t)k * st + cn];
+        real t_jm = (base3d ? thb[bk + cs] : tb_shared) + thp[(size_t)k * st + cs];
+        real hx = 0.5f * rdx * (u_e * (t_ip + t_c) - u_w * (t_c + t_im));
+        real hy = 0.5f * rdy * (v_n * (t_jp + t_c) - v_s * (t_c + t_jm));
+        real th_cur = th_pp[ci];
+        th_pp_old[ci] = th_cur;
+        p_pp_old[ci] = p_pp[ci];
+        th_pp[ci] = th_cur + dtau_msf
+                  * (rth_t[ci] - (msft_c * (hx + hy) + rdnw[k] * (wdtn_kp1 - wdtn_k)));
+        wdtn_k = wdtn_kp1;
+        t_c = t_next;
+    }
+    ww_pp[(size_t)nz * st + c] = 0.0f;
+}
+
+extern "C" __global__ __launch_bounds__(128, 6)
+void advance_w_phi_msf_fast(
+    real* __restrict__ w_pp,
+    real* __restrict__ ph_pp,
+    const real* __restrict__ rw_t,
+    const real* __restrict__ rph_t,
+    const real* __restrict__ ww_pp,
+    const real* __restrict__ mu_pp,
+    const real* __restrict__ mu_pp_old,
+    const real* __restrict__ th_pp,
+    const real* __restrict__ th_pp_old,
+    const real* __restrict__ thp,
+    const real* __restrict__ thb,
+    const real* __restrict__ php,
+    const real* __restrict__ phb,
+    const real* __restrict__ alt,
+    const real* __restrict__ c2a,
+    const real* __restrict__ a,
+    const real* __restrict__ alpha,
+    const real* __restrict__ gam,
+    const real* __restrict__ mup,
+    const real* __restrict__ u_pp,
+    const real* __restrict__ v_pp,
+    const real* __restrict__ w_ref,
+    const real* __restrict__ ht,
+    const real* __restrict__ rdn,
+    const real* __restrict__ rdnw,
+    const real* __restrict__ fnm,
+    const real* __restrict__ fnp,
+    const real* __restrict__ c1h,
+    const real* __restrict__ c2h,
+    const real* __restrict__ c1f,
+    const real* __restrict__ c2f,
+    const real* __restrict__ mub2d,
+    const real* __restrict__ cqw,
+    int moist_cq,
+    const real* __restrict__ msft,
+    real* __restrict__ p_pp,
+    real* __restrict__ al_pp,
+    real cf1, real cf2, real cf3,
+    real rdx, real rdy, real dtau,
+    real epssm, real dampmag, real zdamp,
+    int boundary_x, int boundary_y, int spec_zone,
+    int base3d, int top_lid, int nz, int ny, int nx)
+{
+    int c = blockIdx.x * blockDim.x + threadIdx.x;
+    if (c >= ny * nx) return;
+    int j = c / nx, i = c - j * nx;
+    if (i < spec_zone || i >= nx - spec_zone
+        || j < spec_zone || j >= ny - spec_zone) return;
+
+    size_t st = (size_t)ny * nx;
+    size_t bstr = base3d ? st : 1;
+    size_t boff = base3d ? (size_t)c : 0;
+
+    real mut = mub2d[c] + mup[c];
+    real mupp = mu_pp[c];
+    real muts = mut + mupp;
+    real ep1 = 1.0f + epssm;
+    real em1 = 1.0f - epssm;
+    real mu_ave = 0.5f * (ep1 * mupp + em1 * mu_pp_old[c]);
+    real msf_c = msft[c];
+    real msf_i = 1.0f / msf_c;
+
+    real rhs_lo = 0.0f;
+    real ph_lo = phb[boff] + php[c];
+    real ph_hi = phb[bstr + boff] + php[st + c];
+    real ww_cur = ww_pp[st + c];
+    real wd_lo = 0.5f * (ww_cur + ww_pp[c]) * rdnw[0] * (ph_hi - ph_lo);
+
+    real rhs_mid = arn_mul(dtau, rph_t[st + c] + 0.5f * G * em1 * w_pp[st + c]);
+    if (nz > 1) {
+        ph_lo = ph_hi;
+        ph_hi = phb[(size_t)2 * bstr + boff] + php[(size_t)2 * st + c];
+        real ww_nxt = ww_pp[(size_t)2 * st + c];
+        real wd_hi = 0.5f * (ww_nxt + ww_cur) * rdnw[1] * (ph_hi - ph_lo);
+        ww_cur = ww_nxt;
+        rhs_mid -= dtau * (fnm[1] * wd_hi + fnp[1] * wd_lo);
+        wd_lo = wd_hi;
+    }
+    real phpp_0 = ph_pp[c];
+    real phpp_1 = ph_pp[st + c];
+    rhs_mid = phpp_1 + (msf_c * rhs_mid) / (c1f[1] * mut + c2f[1]);
+    if (top_lid && nz == 1) rhs_mid = 0.0f;
+
+    real w_prev;
+    {
+        int ip = boundary_x ? min(i + 1, nx - 1) : (i + 1 == nx ? 0 : i + 1);
+        int im = boundary_x ? max(i - 1, 0)      : (i == 0 ? nx - 1 : i - 1);
+        int jp = boundary_y ? min(j + 1, ny - 1) : (j + 1 == ny ? 0 : j + 1);
+        int jm = boundary_y ? max(j - 1, 0)      : (j == 0 ? ny - 1 : j - 1);
+        int nxf = nx + 1;
+        size_t u_off = (size_t)j * nxf + i;
+        size_t v_off = (size_t)j * nx + i;
+        size_t u_str = (size_t)ny * nxf;
+        size_t v_str = (size_t)(ny + 1) * nx;
+        real ue = cf1 * u_pp[u_off + 1] + cf2 * u_pp[u_str + u_off + 1] + cf3 * u_pp[2 * u_str + u_off + 1];
+        real uw = cf1 * u_pp[u_off]     + cf2 * u_pp[u_str + u_off]     + cf3 * u_pp[2 * u_str + u_off];
+        real vn = cf1 * v_pp[v_off + nx] + cf2 * v_pp[v_str + v_off + nx] + cf3 * v_pp[2 * v_str + v_off + nx];
+        real vs = cf1 * v_pp[v_off]      + cf2 * v_pp[v_str + v_off]      + cf3 * v_pp[2 * v_str + v_off];
+        real htc = ht[c];
+        w_prev = msf_c * (0.5f * rdy * ((ht[(size_t)jp * nx + i] - htc) * vn
+                                      + (htc - ht[(size_t)jm * nx + i]) * vs)
+                        + 0.5f * rdx * ((ht[(size_t)j * nx + ip] - htc) * ue
+                                      + (htc - ht[(size_t)j * nx + im]) * uw));
+        w_pp[c] = w_prev;
+    }
+
+    real c2a_dn = c2a[c];
+    real alt_dn = alt[c];
+    real theta_dn = (0.5f * (ep1 * th_pp[c] + em1 * th_pp_old[c]))
+               / ((c1h[0] * muts + c2h[0]) * (thb[boff] + thp[c]));
+    real cr_dn = (c2a_dn * rdnw[0]) / (c1h[0] * mut + c2h[0]);
+    real cat_dn = c2a_dn * alt_dn * theta_dn;
+
+    real phpp_dn = phpp_0;
+    real phpp_cur = phpp_1;
+    real half_dtau_G = 0.5f * dtau * G;
+    real dtau_G_msfi = dtau * G * msf_i;
+
+    for (int k = 1; k < nz; ++k) {
+        int kr = k + 1;
+        size_t fr = (size_t)kr * st + c;
+        real phpp_up = ph_pp[fr];
+        real rhs_hi = arn_mul(dtau, rph_t[fr] + 0.5f * G * em1 * w_pp[fr]);
+        if (kr < nz) {
+            ph_lo = ph_hi;
+            ph_hi = phb[(size_t)(kr + 1) * bstr + boff] + php[fr + st];
+            real ww_nxt = ww_pp[fr + st];
+            real wd_hi = 0.5f * (ww_nxt + ww_cur) * rdnw[kr] * (ph_hi - ph_lo);
+            ww_cur = ww_nxt;
+            rhs_hi -= dtau * (fnm[kr] * wd_hi + fnp[kr] * wd_lo);
+            wd_lo = wd_hi;
+        }
+        rhs_hi = phpp_up + (msf_c * rhs_hi) / (c1f[kr] * mut + c2f[kr]);
+        if (top_lid && kr == nz) rhs_hi = 0.0f;
+
+        size_t h = (size_t)k * st + c;
+        real c2a_up = c2a[h];
+        real alt_up = alt[h];
+        real theta_up = (0.5f * (ep1 * th_pp[h] + em1 * th_pp_old[h]))
+                   / ((c1h[k] * muts + c2h[k]) * (thb[(size_t)k * bstr + boff] + thp[h]));
+        real cr_up = (c2a_up * rdnw[k]) / (c1h[k] * mut + c2h[k]);
+        real cat_up = c2a_up * alt_up * theta_up;
+
+        real dph_up = ep1 * (rhs_hi - rhs_mid) + em1 * (phpp_up - phpp_cur);
+        real dph_dn = ep1 * (rhs_mid - rhs_lo) + em1 * (phpp_cur - phpp_dn);
+
+        real rdn_k = rdn[k];
+        real cq_fac = moist_cq ? (msf_i * cqw[h]) : msf_i;
+        real w_new = w_pp[h] + dtau * rw_t[h]
+                   + cq_fac * (half_dtau_G * rdn_k * (cr_up * dph_up - cr_dn * dph_dn))
+                   + dtau_G_msfi * (rdn_k * (cat_up - cat_dn) - c1f[k] * mu_ave);
+
+        w_prev = (w_new - a[h] * w_prev) * alpha[h];
+        w_pp[h] = w_prev;
+
+        cr_dn = cr_up;
+        cat_dn = cat_up;
+        theta_dn = theta_up;
+        phpp_dn = phpp_cur;
+        phpp_cur = phpp_up;
+        if (k > 1) ph_pp[(size_t)(k - 1) * st + c] = rhs_lo;
+        rhs_lo = rhs_mid;
+        rhs_mid = rhs_hi;
+    }
+
+    {
+        size_t f = (size_t)nz * st + c;
+        real w_top;
+        if (top_lid) {
+            w_top = 0.0f;
+        } else {
+            real dph_dn = ep1 * (rhs_mid - rhs_lo) + em1 * (phpp_cur - phpp_dn);
+            w_top = w_pp[f] + dtau * rw_t[f]
+                  + msf_i * (-dtau * G * cr_dn * rdnw[nz - 1] * dph_dn
+                             - dtau * G * (2.0f * rdnw[nz - 1] * cat_dn + c1f[nz] * mu_ave));
+        }
+        w_prev = (w_top - a[f] * w_prev) * alpha[f];
+    }
+
+    real ph_bot = 0.0f;
+    real damp_scale = 0.0f;
+    bool in_damp = (dampmag > 0.0f);
+    if (in_damp) {
+        real ph_top = phb[(size_t)nz * bstr + boff] + php[(size_t)nz * st + c];
+        ph_bot = ph_top - zdamp * G;
+        damp_scale = 1.5707963267948966f / (zdamp * G);
+    }
+
+    real w_und_above = 0.0f;
+    real ph_above = 0.0f;
+    real phi_w_fac = msf_c * half_dtau_G * ep1;
+
+    for (int k = nz; k >= 1; --k) {
+        size_t f = (size_t)k * st + c;
+        real w_und = (k == nz) ? w_prev : (w_pp[f] - gam[f] * w_und_above);
+        real w_dam = w_und;
+        if (in_damp) {
+            real phk = phb[(size_t)k * bstr + boff] + php[f];
+            if (phk >= ph_bot) {
+                real sn = sinf((phk - ph_bot) * damp_scale);
+                real dw = dampmag * sn * sn;
+                real cfm = c1f[k] * mut + c2f[k];
+                w_dam = (w_und - dw * cfm * w_ref[f]) / (1.0f + dw);
+            } else {
+                in_damp = false;
+            }
+        }
+        w_pp[f] = w_dam;
+
+        real rhs_k = (k == nz) ? rhs_mid : ((k == nz - 1 && nz > 1) ? rhs_lo : ph_pp[f]);
+        real ph_k = rhs_k + (phi_w_fac * w_dam) / (c1f[k] * muts + c2f[k]);
+        ph_pp[f] = ph_k;
+
+        if (k < nz) {
+            real c1hk = c1h[k];
+            real chm = c1hk * muts + c2h[k];
+            real inv_chm = 1.0f / chm;
+            real th_ref = thb[(size_t)k * bstr + boff] + thp[f];
+            real alt_k = alt[f];
+            real c1m = c1hk * mupp;
+            real al = -(alt_k * c1m + rdnw[k] * (ph_above - ph_k)) * inv_chm;
+            al_pp[f] = al;
+            p_pp[f] = c2a[f] * (alt_k * (th_pp[f] - c1m * th_ref) * (inv_chm / th_ref) - al);
+        }
+        w_und_above = w_und;
+        ph_above = ph_k;
+    }
+
+    {
+        real c1h0 = c1h[0];
+        real chm = c1h0 * muts + c2h[0];
+        real inv_chm = 1.0f / chm;
+        real th_ref = thb[boff] + thp[c];
+        real alt_0 = alt[c];
+        real c1m = c1h0 * mupp;
+        real al = -(alt_0 * c1m + rdnw[0] * (ph_above - phpp_0)) * inv_chm;
+        al_pp[c] = al;
+        p_pp[c] = c2a[c] * (alt_0 * (th_pp[c] - c1m * th_ref) * (inv_chm / th_ref) - al);
+    }
+}

@@ -36,8 +36,18 @@ def test_limited_area_source_keeps_its_own_door_and_lead_zero(tmp_path):
     _, value = plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T18", "--hours", "3")
     assert value["start_time"] == "2026-10-23_18:00:00" and value["lead_hours"] == 0
     assert value["source"]["intermediate_row"] == "hrrr"
-    with pytest.raises(door.RegionalRefusal, match="lead"):
-        plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T18", "--hours", "3", "--lead-hours", "6")
+    # A time-lagged start through the row's own door (the hrrr row declares the leads HRRR posts): the start is the
+    # cycle's lead 6 and the series is read from lead 6, not from 0.
+    _, lagged = plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T18", "--hours", "3", "--lead-hours", "6")
+    assert lagged["start_time"] == "2026-10-24_00:00:00" and lagged["lead_hours"] == 6
+    assert door._series_hours(lagged) == (6, 9) and door._series_words(lagged) == ["--lead-hours", "6"]
+    with pytest.raises(door.RegionalRefusal, match="writes no lead"):   # a 17Z HRRR posts to f018 only
+        plan(tmp_path, "--source", "hrrr", "--cycle", "2026-10-23T17", "--hours", "3", "--lead-hours", "17")
+    # A row whose own door declares no posted leads keeps the refusal (HRDPS).
+    with pytest.raises(door.RegionalRefusal, match="reads one cycle's lead hours from 0"):
+        door.plan(build_parser().parse_args([
+            "regional", "--point", "45.5,-75.7", "--work-dir", str(tmp_path / "hrdps"), "--source", "gem-hrdps",
+            "--cycle", "2026-10-31T12", "--hours", "3", "--lead-hours", "6"]))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="WPS intermediate names carry ':', which NTFS reads as a stream")

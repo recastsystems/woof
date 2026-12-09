@@ -195,7 +195,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 import os
 import time
 from pathlib import Path
@@ -654,6 +653,51 @@ def _store_arrays(store) -> dict[str, np.ndarray]:
     return _physinv.carrier_inventory(store)
 
 
+def _on_card(value) -> bool:
+    """True for an array that lives on a card.
+
+    ``gather.is_device_array`` is ``isinstance(value, cupy.ndarray)``, and
+    where ``cupy`` is bound to NumPy (the CPU legs' stand-in) every NumPy
+    array passes it and carries NumPy's own ``device`` string, so taking
+    ``value.device`` as a CUDA device stopped every streamed checkpoint and
+    restore there ("'str' object does not support the context manager
+    protocol").  A NumPy array is a host array whatever ``cupy`` is.
+    """
+    from tilestream.gather import is_device_array
+
+    return not isinstance(value, np.ndarray) and is_device_array(value)
+
+
+def _host_arrays(arrays) -> dict:
+    """``arrays`` with every device member replaced by a host copy.
+
+    A ``[tiles] store = "device"`` store is the resident state's own device
+    arrays (``woof.core.streaming.attach``), and the checkpoint is assembled
+    by host code: the lightning finalise, the header view's checks and
+    ``np.asarray`` of every member, which raises on a device array and
+    stopped such a run at its first checkpoint.  So a device member is copied
+    off the card first, after every stream on its card has finished: the
+    copy the resident writer makes of each member.  A host store is returned
+    as it is, still with zero copies.
+    """
+    if not any(_on_card(value) for value in arrays.values()):
+        return arrays
+    import cupy as cp
+
+    finished = set()
+    host = {}
+    for key, value in arrays.items():
+        if not _on_card(value):
+            host[key] = value
+            continue
+        with value.device:
+            if value.device.id not in finished:
+                value.device.synchronize()
+                finished.add(value.device.id)
+            host[key] = cp.asnumpy(value)
+    return host
+
+
 def _checkpoint_carriers(arrays, extra_scratch_slots=()):
     """Ordinary restart members plus explicitly opted-in tracker windows."""
     from types import SimpleNamespace
@@ -675,7 +719,8 @@ def write_streamed_restart(path, store, cfg, *, scalars, setup,
                            check_pinned: bool = True,
                            tree_header: dict | None = None,
                            extra_scratch_slots=(), stochastic_binding=None,
-                           archive_state=None, feedback_state=None) -> StreamedRestartInfo:
+                           archive_state=None, feedback_state=None,
+                           reproducible=False, restart_only=None) -> StreamedRestartInfo:
     """Write a woof restart file from a pinned host store now.
 
     :func:`prepare_streamed_restart` followed at once by its publication;
@@ -686,7 +731,9 @@ def write_streamed_restart(path, store, cfg, *, scalars, setup,
         template_state=template_state, run_trackers=run_trackers, drop=drop,
         check_pinned=check_pinned, tree_header=tree_header,
         extra_scratch_slots=extra_scratch_slots,
-        stochastic_binding=stochastic_binding, archive_state=archive_state, feedback_state=feedback_state)()
+        stochastic_binding=stochastic_binding, archive_state=archive_state,
+        feedback_state=feedback_state, reproducible=reproducible,
+        restart_only=restart_only)()
 
 
 def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
@@ -694,7 +741,8 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
                              check_pinned: bool = True,
                              tree_header: dict | None = None,
                              extra_scratch_slots=(), stochastic_binding=None,
-                             archive_state=None, feedback_state=None):
+                             archive_state=None, feedback_state=None, reproducible=False,
+                             restart_only=None):
     """Snapshot a woof restart file of a pinned host store. No device state.
 
     Every refusal, the header and the member list are decided HERE; the
@@ -714,7 +762,9 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
     The file is byte-for-byte a ``woof.io.restart`` v5 archive: same header
     keys, same member names, same atomic ``.tmp`` publish and ``fsync``, and
     ``woof.io.restart.restore_restart`` reads it into an ordinary resident
-    state.  It is written with ZERO device-to-host copies, which is not a
+    state.  From a host store it is written with ZERO device-to-host copies
+    (a ``store = "device"`` store is copied off the card, see
+    :func:`_host_arrays`), which is not a
     micro-optimisation but the reason this function exists: the resident
     writer's first act is to materialise a full host copy of a domain that,
     at the sizes this lane is for, does not fit on the card in the first
@@ -748,7 +798,7 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
     # which must survive a sweep but must not appear in a checkpoint.
     # Unknown scratch names still raise; missing serialized carriers still
     # fail the exact comparison below. The reader uses this same filter.
-    arrays = _checkpoint_carriers(_store_arrays(store), extra_scratch_slots)
+    arrays = _host_arrays(_checkpoint_carriers(_store_arrays(store), extra_scratch_slots))
     template_carriers = _physinv.carrier_manifest(template_state)
     # Lifecycle-held output scratch is intentionally outside the ordinary
     # carrier set, but the template and store must name the same opted-in
@@ -756,6 +806,11 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
     template_carriers.update(restart._opted_in_scratch_manifest(
         template_state, extra_scratch_slots))
     expected = set(_checkpoint_carriers(template_carriers, extra_scratch_slots))
+    # The held output volume is the store's own transport slot (primed at
+    # attach), which the template need not hold: whether it exists is the
+    # store's answer, and the archive carries it whenever it does.
+    held = {f"scratch/{slot}" for slot in restart.HELD_OUTPUT_SCRATCH_SLOTS}
+    expected = (expected - held) | (set(arrays) & held)
     missing = sorted(expected - set(arrays))
     extra = sorted(set(arrays) - expected)
     if missing or extra:
@@ -779,6 +834,18 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
                 "check_pinned=False for a host-array store that was never "
                 "streamed.")
 
+    from woof.core.gsd_diagnostics import finalize_host_lightning_carriers
+    finalize_host_lightning_carriers(arrays)
+
+    # ``restart_only``: restart-only driver members the caller assembled from
+    # its slabs (tilestream.ranks.RankedRun.restart_only_members).  No sweep
+    # carries them, so they are outside the store/template comparison above.
+    for key, value in dict(restart_only or {}).items():
+        if key in arrays:
+            raise RestartRefused(
+                f"{key} is both a store carrier and a restart-only member")
+        arrays[key] = value
+
     from woof.core.nest_accumulation import capture as capture_nest_archive
     # The nest accumulation archive is domain-level: a streamed run holds it
     # on its domain template (``archive_state``), never on a tile buffer.
@@ -790,8 +857,8 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
     feedback_owner = (template_state if archive_state is None else archive_state) if feedback_state is None else feedback_state
     # Domain-level evolving setup is deliberately outside the sweep's
     # ordinary carrier inventory. Never substitute a tile's geography.
-    arrays.update({key: value for key, value in restart._feedback_manifest(feedback_owner).items()
-                   if key.startswith(("feedback_base/", "feedback_geography/"))})
+    arrays.update(_host_arrays({key: value for key, value in restart._feedback_manifest(feedback_owner).items()
+                                if key.startswith(("feedback_base/", "feedback_geography/"))}))
     drop = tuple(drop)
     for name in drop:
         if name not in arrays:
@@ -839,11 +906,8 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
                              else dict(run_trackers)),
             "array_manifest": {},
         }
-        if "scratch/wrf_exact_muts" in arrays:
-            header["strict_mass_carriers"] = {
-                "ready": bool(scalars.get("wrf_mass_carriers_ready", True)),
-                "start_diagnostics_carried": bool(scalars.get(
-                    "wrf_start_diagnostics_carried", False))}
+        from tilestream.checkpoint import strict_mass_header
+        header.update(strict_mass_header(arrays, scalars))
         if cfg.tslist and cfg.max_ts_locs:
             from woof.core.tslist import checkpoint as tslist_checkpoint
             header["tslist"] = tslist_checkpoint(
@@ -897,8 +961,8 @@ def prepare_streamed_restart(path, store, cfg, *, scalars, setup,
             header["array_manifest"][key] = {"shape": list(host.shape), "dtype": str(host.dtype)}
             payload[key] = host
     header_seconds = time.perf_counter() - t0
-    body = {restart._HEADER_KEY: np.frombuffer(
-        json.dumps(header, allow_nan=False).encode("utf-8"), dtype=np.uint8)}
+    body = {restart._HEADER_KEY: restart.restart_header_array(
+        header, reproducible=reproducible)}
     body.update(payload)
 
     def publish() -> StreamedRestartInfo:
@@ -939,7 +1003,8 @@ def _utcnow() -> str:
 def validate_streamed_restart(path, store, cfg, *, setup, template_state,
                           allow_missing: bool = False,
                           scalars: dict | None = None, extra_scratch_slots=(), stochastic_binding=None,
-                          archive_state=None, feedback_state=None) -> ValidatedStreamedRestart:
+                          archive_state=None, feedback_state=None,
+                          restart_only_slots=()) -> ValidatedStreamedRestart:
     """Validate a restart without mutating the pinned host store.
 
     The mirror of :func:`write_streamed_restart`, and the same refusals in the
@@ -1096,6 +1161,32 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
                     if k.startswith('scratch/') and is_archive_slot(k[8:])}
     stored = {k: v for k, v in stored.items()
               if not (k.startswith('scratch/') and is_archive_slot(k[8:]))}
+    # Restart-only driver members the stepper restores itself
+    # (``restart_only_slots``: ``{key: (shape, dtype)}`` from
+    # RankedRun/TiledRun.restart_only_slots; their install_restart_only_members
+    # runs after apply).  Refused HERE, before anything is written, as the
+    # resident reader refuses them (woof.io.restart, "no _o33d_grid slot" and
+    # the shape check beside it): checked only at install, a checkpoint the
+    # stepper could not take half-restored the store and the clock before it
+    # was refused.
+    restart_only = {}
+    for key, (shape, dtype) in dict(restart_only_slots or {}).items():
+        if key not in stored or key in arrays:
+            continue
+        value = stored[key]
+        if tuple(value.shape) != tuple(shape) or value.dtype != np.dtype(dtype):
+            raise RestartRefused(
+                f"restart member {key} is {tuple(value.shape)}/{value.dtype} but this "
+                f"run restores it as {tuple(shape)}/{np.dtype(dtype)}")
+        restart_only[key] = stored.pop(key)
+    from woof.io.restart import RESTART_ONLY_DRIVER_SLOTS
+    unclaimed = sorted(key for key in RESTART_ONLY_DRIVER_SLOTS
+                       if key in stored and key not in arrays)
+    if unclaimed:
+        raise RestartRefused(
+            f"restart file {path} carries {unclaimed} (legacy RRTMG's retained "
+            "ozone field) but this run's radiation keeps no legacy RRTMG ozone "
+            "grid to restore it into")
 
     # The checkpoint-only driver carriers are tolerant both ways, as the
     # resident reader is (physics_inventory.is_absent_tolerant).
@@ -1103,6 +1194,16 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
               if key in arrays or not _physinv.is_absent_tolerant(key)}
     missing = sorted(key for key in set(arrays) - set(stored)
                      if not _physinv.is_absent_tolerant(key))
+    # A held output volume the file lacks restarts zeroed, as every streamed
+    # resume did before checkpoints carried it.
+    held_absent = tuple(sorted(
+        key for key in set(arrays) - set(stored)
+        if key.startswith("scratch/")
+        and key[len("scratch/"):] in restart.HELD_OUTPUT_SCRATCH_SLOTS))
+    notes = tuple(note for note in (restart.held_reflectivity_absence_note(
+        path.name, stored, cfg, elapsed,
+        getattr(template_state, "domain_start_offset", 0.0)),)
+        if note is not None and held_absent)
     extra = sorted(set(stored) - set(arrays))
     if extra:
         raise RestartRefused(
@@ -1157,7 +1258,8 @@ def validate_streamed_restart(path, store, cfg, *, setup, template_state,
         nest_archive=nest_archive,
         nest_archive_owner=template_state if archive_state is None else archive_state,
         feedback_arrays=feedback_arrays, feedback_owner=feedback_owner,
-        hailcast_version=hailcast_version)
+        hailcast_version=hailcast_version, restart_only=restart_only,
+        held_absent=held_absent, notes=notes)
 
 
 @dataclasses.dataclass
@@ -1183,6 +1285,13 @@ class ValidatedStreamedRestart:
     #: The HAILCAST generation the resumed run keeps; the stepper binds it
     #: on its tile buffers (woof.core.streaming StreamedDomain.apply_restart).
     hailcast_version: str | None = None
+    #: Restart-only driver members for the stepper to restore onto its slabs
+    #: (StreamedDomain.apply_restart); not store members.
+    restart_only: object = None
+    #: Held output volumes (restart.HELD_OUTPUT_SCRATCH_SLOTS) the file
+    #: lacks, zeroed on apply, and the line saying what that means.
+    held_absent: tuple = ()
+    notes: tuple = ()
     _stochastic_applied: bool = False
 
     def apply(self) -> StreamedRestartInfo:
@@ -1201,8 +1310,18 @@ class ValidatedStreamedRestart:
                 owner._tslist_output.close()
             owner._tslist_resume = self.header["tslist"]
 
+        written = {}
         for key, host in self.stored.items():
-            np.copyto(self.arrays[key], host)
+            target = self.arrays[key]
+            if _on_card(target):
+                # A device store's member (np.copyto cannot write one),
+                # landed before any tile stream can gather it.
+                import cupy as cp
+                with target.device:
+                    target[...] = cp.asarray(host)
+                written[target.device.id] = target.device
+                continue
+            np.copyto(target, host)
         if self.nest_archive_owner is not None:
             from woof.core.nest_accumulation import install
             install(self.nest_archive_owner, self.nest_archive or {})
@@ -1211,6 +1330,17 @@ class ValidatedStreamedRestart:
         for key, target in _physinv.carried_only_carriers(self.whole_store).items():
             if key not in self.stored:
                 target[...] = 0.0
+                if _on_card(target):
+                    written[target.device.id] = target.device
+        for key in self.held_absent:
+            target = self.arrays[key]
+            target[...] = 0.0
+            if _on_card(target):
+                written[target.device.id] = target.device
+        for device in written.values():
+            device.synchronize()
+        for note in self.notes:
+            print(note)
         if self.scalars is not None:
             self.scalars.update(self.restored_scalars)
         if self.stochastic_metadata is not None:

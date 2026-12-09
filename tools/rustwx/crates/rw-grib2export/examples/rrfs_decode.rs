@@ -1,7 +1,7 @@
 //! Decode GRIB2 files with the in-tree Rust reader (vendored wx-core) and
 //! print one line per message: index, discipline.category.number, product
 //! template, first level type and value, grid nx x ny and template, missing
-//! count, min, max and mean.  The RRFS UPP-set check runs eccodes over the
+//! count, min, max and mean.  The RRFS field-set check runs eccodes over the
 //! same files and compares the two decoders message by message.
 //!
 //! usage: rrfs_decode FILE...

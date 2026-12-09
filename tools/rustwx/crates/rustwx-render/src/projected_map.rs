@@ -14,8 +14,9 @@ use crate::features::{
 use crate::presentation::LineworkRole;
 use crate::projection::{ProjectionProjector, ProjectionSpec};
 use crate::request::{
-    Color, InverseRasterProjection, ProjectedDomain, ProjectedExtent, ProjectedLineOverlay,
-    ProjectedPolygonFill,
+    Color, InverseRasterProjection, ProjectedDomain, ProjectedExtent, ProjectedLabelPlacement,
+    ProjectedLineOverlay, ProjectedPlaceLabel, ProjectedPlaceLabelPriority,
+    ProjectedPlaceLabelStyle, ProjectedPolygonFill,
 };
 
 const DEFAULT_BASEMAP_GRATICULE: bool = false;
@@ -31,6 +32,12 @@ pub struct ProjectedMap {
     pub lines: Vec<ProjectedLineOverlay>,
     pub polygons: Vec<ProjectedPolygonFill>,
     pub inverse_raster_projection: Option<InverseRasterProjection>,
+    /// Text the map itself carries, in projected coordinates: the axis
+    /// values of a Cartesian plane ([`ProjectionSpec::Cartesian`]).  Empty
+    /// on every earth projection, so a geographic panel is unchanged.  A
+    /// caller copies them into `MapRenderRequest::projected_place_labels`
+    /// beside `lines`.
+    pub labels: Vec<ProjectedPlaceLabel>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -94,6 +101,9 @@ impl ProjectedMap {
             for ring in &mut polygon.rings {
                 rotate_points(ring, center, sin, cos);
             }
+        }
+        for label in &mut self.labels {
+            (label.x, label.y) = rotate_point((label.x, label.y), center, sin, cos);
         }
         self.extent = rotated_extent(self.extent, center, sin, cos);
         self.inverse_raster_projection = None;
@@ -411,7 +421,7 @@ pub fn build_projected_domain(
         lat_deg,
         lon_deg,
         projector,
-        options.frame_source,
+        plane_frame_source(projector, options.frame_source),
         options.pad_fraction,
         options.target_aspect_ratio,
         options.fit_to_target_aspect,
@@ -519,6 +529,10 @@ impl ProjectedMapCache {
             bytes = bytes.saturating_add(size_of_val(line))
                 .saturating_add(line.points.len().saturating_mul(size_of::<(f64, f64)>()));
         }
+        for label in &map.labels {
+            bytes = bytes.saturating_add(size_of_val(label))
+                .saturating_add(label.label.as_ref().map_or(0, String::len));
+        }
         for polygon in &map.polygons {
             bytes = bytes.saturating_add(size_of_val(polygon));
             for ring in &polygon.rings {
@@ -569,11 +583,26 @@ fn build_projected_map_uncached(
         lat_deg,
         lon_deg,
         projector,
-        options.domain.frame_source,
+        plane_frame_source(projector, options.domain.frame_source),
         options.domain.pad_fraction,
         options.domain.target_aspect_ratio,
         options.domain.fit_to_target_aspect,
     )?;
+
+    if projector.is_cartesian() {
+        // A model plane has no coastline, border or place on it: the
+        // basemap is replaced by kilometre axes, whatever was asked for.
+        let (lines, labels) = cartesian_plane_axes(&projected_x, &projected_y);
+        return Ok(ProjectedMap {
+            projected_x,
+            projected_y,
+            extent,
+            lines,
+            polygons: Vec::new(),
+            inverse_raster_projection: None,
+            labels,
+        });
+    }
 
     let basemap = options
         .basemap
@@ -591,7 +620,166 @@ fn build_projected_map_uncached(
         lines: basemap.lines,
         polygons: basemap.polygons,
         inverse_raster_projection: None,
+        labels: Vec::new(),
     })
+}
+
+/// A model plane is always framed on its whole grid: a geographic frame
+/// (a lat/lon box) means nothing on it, and testing its kilometre
+/// coordinates against one as if they were degrees would crop a plane by
+/// a made-up place.
+fn plane_frame_source(
+    projector: ProjectionProjector,
+    frame_source: ProjectedFrameSource,
+) -> ProjectedFrameSource {
+    if projector.is_cartesian() {
+        ProjectedFrameSource::FullDomain
+    } else {
+        frame_source
+    }
+}
+
+/// The refusal for placing degree coordinates on a model plane.
+const CARTESIAN_PLACES_REFUSAL: &str = "this grid is a Cartesian model plane (an idealized \
+     case, MAP_PROJ = 0) on x/y kilometre axes; it has no place on the earth, so latitude/\
+     longitude points, rings and overlays cannot be placed on it";
+
+/// The round step, in kilometres, for about six axis values across `span_km`.
+fn cartesian_axis_step_km(span_km: f64) -> f64 {
+    if !(span_km.is_finite() && span_km > 0.0) {
+        return 1.0;
+    }
+    let raw = span_km / 6.0;
+    let magnitude = 10f64.powf(raw.log10().floor());
+    for factor in [1.0, 2.0, 2.5, 5.0, 10.0] {
+        if factor * magnitude >= raw * 0.999 {
+            return factor * magnitude;
+        }
+    }
+    10.0 * magnitude
+}
+
+/// An axis value as the label prints it: `12`, `2.5`, `0.25`.  It keeps
+/// as many decimals as the step itself has, so a 2.5 km step reads 2.5,
+/// 5, 7.5 (not 2, 5, 8).
+fn cartesian_axis_text(value_km: f64, step_km: f64) -> String {
+    let decimals = (0..=6usize)
+        .find(|&places| {
+            let scaled = step_km * 10f64.powi(places as i32);
+            (scaled - scaled.round()).abs() <= 1e-6 * scaled.abs().max(1.0)
+        })
+        .unwrap_or(6);
+    let text = format!("{value_km:.decimals$}");
+    let text = if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    };
+    if text == "-0" { "0".to_string() } else { text }
+}
+
+/// Kilometre axes for a Cartesian model plane: faint lines at round
+/// kilometre values across the grid, the values along its south and west
+/// edges, and the axis names, so a plane map reads as a plot on x/y axes
+/// rather than a map with no place.
+///
+/// THE BREAKAGE THIS PREVENTS (gpuwm 3.0.11 user runs, 4 Dec 2026): a
+/// `gpuwm les-batch` history had no way onto a picture at all; drawn on a
+/// plane with no axes, the 14 km box would have no scale either.
+fn cartesian_plane_axes(
+    projected_x: &[f64],
+    projected_y: &[f64],
+) -> (Vec<ProjectedLineOverlay>, Vec<ProjectedPlaceLabel>) {
+    let mut bounds = ProjectedBounds::default();
+    for (&x, &y) in projected_x.iter().zip(projected_y) {
+        if x.is_finite() && y.is_finite() {
+            bounds.include(x, y);
+        }
+    }
+    if !bounds.is_valid() || bounds.max_x <= bounds.min_x || bounds.max_y <= bounds.min_y {
+        return (Vec::new(), Vec::new());
+    }
+    let (x0, x1) = (bounds.min_x / 1000.0, bounds.max_x / 1000.0);
+    let (y0, y1) = (bounds.min_y / 1000.0, bounds.max_y / 1000.0);
+    let step = cartesian_axis_step_km((x1 - x0).max(y1 - y0));
+    let values = |lo: f64, hi: f64| -> Vec<f64> {
+        let first = (lo / step).ceil() as i64;
+        let last = (hi / step).floor() as i64;
+        (first..=last).map(|k| k as f64 * step).collect()
+    };
+    let line_color = Color::rgba(40, 44, 52, 70);
+    let mut lines = Vec::new();
+    for x in values(x0, x1) {
+        lines.push(ProjectedLineOverlay {
+            points: vec![(x * 1000.0, bounds.min_y), (x * 1000.0, bounds.max_y)],
+            color: line_color,
+            width: 1,
+            role: LineworkRole::Generic,
+        });
+    }
+    for y in values(y0, y1) {
+        lines.push(ProjectedLineOverlay {
+            points: vec![(bounds.min_x, y * 1000.0), (bounds.max_x, y * 1000.0)],
+            color: line_color,
+            width: 1,
+            role: LineworkRole::Generic,
+        });
+    }
+    let style = |placement, offset_x_px, offset_y_px, bold| ProjectedPlaceLabelStyle {
+        marker_radius_px: 0,
+        label_placement: placement,
+        label_offset_x_px: offset_x_px,
+        label_offset_y_px: offset_y_px,
+        label_bold: bold,
+        ..ProjectedPlaceLabelStyle::default()
+    };
+    let label = |x: f64, y: f64, text: String, style: ProjectedPlaceLabelStyle| {
+        ProjectedPlaceLabel::new(x, y)
+            .with_label(text)
+            .with_priority(ProjectedPlaceLabelPriority::Primary)
+            .with_style(style)
+    };
+    let mut labels = Vec::new();
+    // x values sit just inside the south edge, y values just inside the west
+    // edge; the end values are left to the axis names.  Anchored a fiftieth
+    // of the box inside its outermost cells: a label anchored on them falls
+    // outside a panel's coverage mask and is not drawn (the hub-height
+    // panels of a les-batch plane showed no axis values at all).
+    let inset_x = 0.02 * (bounds.max_x - bounds.min_x);
+    let inset_y = 0.02 * (bounds.max_y - bounds.min_y);
+    let (south, west) = (bounds.min_y + inset_y, bounds.min_x + inset_x);
+    let (north, east) = (bounds.max_y - inset_y, bounds.max_x - inset_x);
+    let x_values = values(x0, x1);
+    let y_values = values(y0, y1);
+    for x in x_values.iter().filter(|&&x| x1 - x > 0.4 * step) {
+        labels.push(label(
+            x * 1000.0,
+            south,
+            cartesian_axis_text(*x, step),
+            style(ProjectedLabelPlacement::Above, 0, -2, false),
+        ));
+    }
+    for y in y_values.iter().filter(|&&y| y1 - y > 0.4 * step && y - y0 > 0.4 * step) {
+        labels.push(label(
+            west,
+            y * 1000.0,
+            cartesian_axis_text(*y, step),
+            style(ProjectedLabelPlacement::Right, 2, 0, false),
+        ));
+    }
+    labels.push(label(
+        east,
+        south,
+        "x (km)".to_string(),
+        style(ProjectedLabelPlacement::AboveLeft, -2, -2, true),
+    ));
+    labels.push(label(
+        west,
+        north,
+        "y (km)".to_string(),
+        style(ProjectedLabelPlacement::BelowRight, 2, 2, true),
+    ));
+    (lines, labels)
 }
 
 pub fn build_projected_map(
@@ -628,6 +816,9 @@ pub fn project_geographic_points_with_options(
 ) -> Result<Vec<(f64, f64)>, Box<dyn Error>> {
     validate_lat_lon_mesh(lat_deg, lon_deg)?;
     let projector = resolved_projector(lat_deg, lon_deg, &options.domain)?;
+    if projector.is_cartesian() {
+        return Err(CARTESIAN_PLACES_REFUSAL.into());
+    }
     Ok(points
         .iter()
         .map(|(lat, lon)| projector.project(*lat, *lon))
@@ -646,6 +837,9 @@ pub fn project_geographic_rings_with_options(
 ) -> Result<Vec<(usize, Vec<(f64, f64)>)>, Box<dyn Error>> {
     validate_lat_lon_mesh(lat_deg, lon_deg)?;
     let projector = resolved_projector(lat_deg, lon_deg, &options.domain)?;
+    if projector.is_cartesian() {
+        return Err(CARTESIAN_PLACES_REFUSAL.into());
+    }
     let mut projected = Vec::with_capacity(rings.len());
     for (index, ring) in rings.iter().enumerate() {
         let lonlat: Vec<_> = ring.iter().map(|&(lat, lon)| (lon, lat)).collect();
@@ -1429,7 +1623,59 @@ fn split_lonlat_ring_at_seam(dense: &[(f64, f64)], seam_deg: f64) -> Option<Vec<
     let first = pieces.remove(0);
     let last = pieces.last_mut().expect("at least one crossing");
     last.extend(first.into_iter().skip(1));
+    // A ring goes round a pole when its longitude winds a whole turn; a ring that only touches the cut (a vertex
+    // on 180 W or 180 E, as the basemap's land along the date line has) winds none, whatever its crossings.
+    let winding: f64 = walk.windows(2).map(|pair| wrapped_longitude_delta_deg(pair[0].0, pair[1].0)).sum();
+    if winding.abs() > 180.0 {
+        close_pole_ring_through_its_pole(&mut pieces, dense, central);
+    }
     Some(pieces)
+}
+
+/// A ring whose longitude winds a whole turn goes round a pole (Antarctica on a globe centred away from 0).
+/// Its one piece enters the plane at one edge and leaves it at the other at the same latitude, so the straight
+/// closing segment between them ran across the whole map at that latitude, and the fill between that line and the
+/// pole was lost. The piece is closed through the pole instead: down the cut on the exit edge, along the pole line,
+/// and up the cut on the entry edge. A piece whose two ends already sit at the pole, or that holds the pole line on
+/// the cut, is left as it was.
+///
+/// THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6, 8 Dec 2026, a 60 km gfs_v17 globe drawn about 175 W): the Antarctic
+/// land polygon stopped at a straight line near 76 S, so the sea-ice map's land mask left the interior open and the
+/// fill drawn under the land showed as a streaked band of ice south of it; at the usual centre, 0, the ring is cut at
+/// the pole and nothing changes.
+fn close_pole_ring_through_its_pole(pieces: &mut [Vec<(f64, f64)>], dense: &[(f64, f64)], central: f64) {
+    const AT_POLE_DEG: f64 = 89.999;
+    const STEP_DEG: f64 = 1.0;
+    let mean_lat = dense.iter().map(|p| p.1).sum::<f64>() / dense.len().max(1) as f64;
+    let pole = if mean_lat < 0.0 { -90.0 } else { 90.0 };
+    for piece in pieces.iter_mut() {
+        let (Some(&start), Some(&end)) = (piece.first(), piece.last()) else {
+            continue;
+        };
+        let rel_start = normalize_longitude_deg(start.0 - central);
+        let rel_end = normalize_longitude_deg(end.0 - central);
+        let on_opposite_edges =
+            rel_start.abs() > 179.0 && rel_end.abs() > 179.0 && rel_start.signum() != rel_end.signum();
+        // The basemap's Antarctica holds the pole line itself, as two vertices at 180 W and 180 E: where the cut is
+        // that meridian (the usual centre, 0), the piece already runs along the pole and is left as it was.
+        let holds_pole_on_cut = piece.iter().any(|p| {
+            p.1.abs() >= AT_POLE_DEG && normalize_longitude_deg(p.0 - central).abs() > 180.0 - 1.0e-6
+        });
+        if !on_opposite_edges || holds_pole_on_cut || (start.1.abs() >= AT_POLE_DEG && end.1.abs() >= AT_POLE_DEG) {
+            continue;
+        }
+        let toward = |from: f64| -> Vec<f64> {
+            let span = pole - from;
+            let steps = (span.abs() / STEP_DEG).ceil().max(1.0) as usize;
+            (1..=steps).map(|k| from + span * k as f64 / steps as f64).collect()
+        };
+        let down: Vec<(f64, f64)> = toward(end.1).into_iter().map(|lat| (end.0, lat)).collect();
+        let mut up: Vec<(f64, f64)> = toward(start.1).into_iter().map(|lat| (start.0, lat)).collect();
+        up.reverse();
+        piece.extend(down);
+        // `up` starts at the pole on the entry edge and climbs to just below the piece's first point.
+        piece.extend(up.into_iter().filter(|p| (p.1 - start.1).abs() > 1.0e-12));
+    }
 }
 
 fn point_in_bbox(point: (f64, f64), bbox: (f64, f64, f64, f64)) -> bool {
@@ -1789,6 +2035,48 @@ mod tests {
                 .expect("unchanged off-seam cell"));
     }
 
+    /// gpuwm-hex 0.7.6 (8 Dec 2026): a globe drawn about 175 W cut the Antarctic ring once, and its closing segment ran
+    /// straight across the map near 76 S, so the land mask stopped there and the sea-ice fill under the land showed.
+    #[test]
+    fn a_ring_round_a_pole_cut_once_is_closed_through_the_pole() {
+        let ring: Vec<(f64, f64)> = (0..=72).map(|k| (-180.0 + 5.0 * k as f64, -70.0 - 3.0 * ((k % 7) as f64 / 7.0))).collect();
+        let central = -175.0;
+        let pieces = split_lonlat_ring_at_seam(&ring, central + 180.0).expect("crosses the cut once");
+        assert_eq!(pieces.len(), 1);
+        let piece = &pieces[0];
+        assert!(piece.iter().any(|p| p.1 == -90.0), "closed through the south pole");
+        // every point added south of the ring lies on the cut, never across the map
+        for p in piece.iter().filter(|p| p.1 < -73.0) {
+            assert!(normalize_longitude_deg(p.0 - central).abs() > 179.0, "{p:?} is off the cut");
+        }
+        // the Robinson outline of the piece reaches the pole line
+        let projector = ProjectionSpec::Robinson { central_meridian_deg: central }
+            .build_projector(None, None, &[-80.0, 80.0], &[-180.0, 180.0])
+            .expect("robinson projector");
+        let projected = project_ring_at_seam(projector, &ring);
+        let lowest = projected.iter().flatten().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let pole_y = projector.project(-90.0, central).1;
+        assert!((lowest - pole_y).abs() < 1.0e-6 * pole_y.abs().max(1.0), "{lowest} vs {pole_y}");
+        // a ring that winds no turn is never closed through a pole, though it touches the cut (180 W) on its way
+        let touching: Vec<(f64, f64)> = vec![(-180.0, 66.0), (-170.0, 66.0), (-170.0, 70.0), (-180.0, 70.0), (-180.0, 68.0),
+                                             (179.0, 68.0), (179.0, 67.0), (-180.0, 67.0), (-180.0, 66.0)];
+        for seam in [180.0, 5.0] {
+            if let Some(pieces) = split_lonlat_ring_at_seam(&touching, seam) {
+                assert!(pieces.iter().flatten().all(|p| p.1.abs() < 89.0), "{seam}: {pieces:?}");
+            }
+        }
+        // a ring already cut at the pole (the basemap's Antarctica at the usual centre) gets nothing added
+        let mut at_pole = vec![(-180.0, -90.0)];
+        at_pole.extend((0..=72).map(|k| (-180.0 + 5.0 * k as f64, -70.0)));
+        at_pole.push((180.0, -90.0));
+        let central_zero = split_lonlat_ring_at_seam(&at_pole, 180.0).expect("cut at 180");
+        let pole_points: usize = central_zero.iter().map(|piece| piece.iter().filter(|p| p.1 <= -89.999).count()).sum();
+        assert_eq!(pole_points, 2, "only the ring's own pole vertices: {central_zero:?}");
+        // the same ring drawn about 175 W is closed through the pole on the cut at 5 E
+        let shifted = split_lonlat_ring_at_seam(&at_pole, central + 180.0).expect("cut at 5 E");
+        assert!(shifted.iter().flatten().any(|p| p.1 == -90.0 && normalize_longitude_deg(p.0 - central).abs() > 179.0));
+    }
+
     #[test]
     fn ring_clear_of_the_projection_cut_is_projected_unchanged() {
         let projector = mercator_gulf_projector();
@@ -1963,6 +2251,7 @@ mod tests {
                 role: crate::presentation::PolygonRole::Generic,
             }],
             inverse_raster_projection: None,
+            labels: Vec::new(),
         }
         .rotated_degrees(90.0);
 
@@ -1988,6 +2277,102 @@ mod tests {
         assert!(!subtle_graticule_enabled(BasemapDetail::Regional));
     }
 
+    /// A 14 km les-batch plane, 117 x 117 cells of 120 m: the grid's
+    /// coordinates are km north (lat slot) and km east (lon slot).
+    fn les_plane() -> (Vec<f32>, Vec<f32>) {
+        let n = 117usize;
+        let mut north = Vec::with_capacity(n * n);
+        let mut east = Vec::with_capacity(n * n);
+        for j in 0..n {
+            for i in 0..n {
+                north.push(((j as f64 + 0.5) * 0.12) as f32);
+                east.push(((i as f64 + 0.5) * 0.12) as f32);
+            }
+        }
+        (north, east)
+    }
+
+    fn plane_options() -> ProjectedMapBuildOptions {
+        // What a lane asks for a map with a basemap: the plane must still
+        // come back with no coastline, border or lake.
+        ProjectedMapBuildOptions::from_bounds((-90.0, -80.0, 30.0, 40.0), 1.0).with_projection(
+            ProjectionSpec::Cartesian {
+                dx_m: 120.0,
+                dy_m: 120.0,
+            },
+        )
+    }
+
+    /// THE BREAKAGE THIS HOLDS (gpuwm 3.0.11, 4 Dec 2026): a les-batch
+    /// history could not be drawn at all; drawn on the earth it would be
+    /// a map faked from no coordinates.
+    #[test]
+    fn a_cartesian_plane_draws_on_kilometre_axes_with_no_basemap() {
+        let (north, east) = les_plane();
+        let map = build_projected_map_with_options(&north, &east, &plane_options())
+            .expect("the plane builds");
+
+        // Identity projection, km to metres: mass point (i, j) at
+        // ((i + 1/2) DX, (j + 1/2) DY), and the frame is the grid itself,
+        // whatever geographic bounds the lane asked for.
+        assert!((map.projected_x[0] - 60.0).abs() < 1e-3, "{}", map.projected_x[0]);
+        assert!((map.projected_y[0] - 60.0).abs() < 1e-3, "{}", map.projected_y[0]);
+        assert!((map.projected_x[116] - 13_980.0).abs() < 1e-2);
+        // The grid arrives in f32 kilometres: the frame holds the outermost
+        // mass points to within a centimetre.
+        assert!(map.extent.x_min <= 60.01 && map.extent.x_max >= 13_979.99, "{:?}", map.extent);
+        assert!(map.extent.y_min <= 60.01 && map.extent.y_max >= 13_979.99, "{:?}", map.extent);
+        assert!(map.extent.x_max - map.extent.x_min < 15_000.0, "{:?}", map.extent);
+        assert!(map.inverse_raster_projection.is_none());
+
+        // No geography: only the plane's own grid lines.
+        assert!(map.polygons.is_empty(), "a plane has no land or lakes");
+        assert!(!map.lines.is_empty(), "kilometre grid lines are drawn");
+        assert!(map
+            .lines
+            .iter()
+            .all(|line| line.role == crate::presentation::LineworkRole::Generic));
+
+        let texts: Vec<&str> = map.labels.iter().filter_map(|l| l.label.as_deref()).collect();
+        assert!(texts.contains(&"x (km)") && texts.contains(&"y (km)"), "{texts:?}");
+        // 14 km on about six ticks: a 2.5 km step, printed as it is.
+        for value in ["2.5", "5", "7.5", "10", "12.5"] {
+            assert!(texts.contains(&value), "missing axis value {value}: {texts:?}");
+        }
+        assert!(!texts.contains(&"8"), "2.5 km steps must not round: {texts:?}");
+
+        // Every anchor sits inside the outermost cells, not on them: a
+        // panel's coverage mask drops a label anchored on the data edge.
+        for label in &map.labels {
+            for value in [label.x, label.y] {
+                assert!(value > 60.0 + 100.0 && value < 13_980.0 - 100.0, "{label:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cartesian_plane_refuses_places_given_in_degrees() {
+        let (north, east) = les_plane();
+        let error = project_geographic_points_with_options(
+            &north,
+            &east,
+            &plane_options(),
+            &[(37.7, -84.1)],
+        )
+        .expect_err("a plane has no latitude/longitude to place a city on");
+        assert!(error.to_string().contains("Cartesian"), "{error}");
+    }
+
+    #[test]
+    fn cartesian_axis_values_print_with_the_steps_own_decimals() {
+        assert_eq!(cartesian_axis_step_km(14.04), 2.5);
+        assert_eq!(cartesian_axis_text(7.5, 2.5), "7.5");
+        assert_eq!(cartesian_axis_text(10.0, 2.5), "10");
+        assert_eq!(cartesian_axis_text(0.25, 0.25), "0.25");
+        assert_eq!(cartesian_axis_text(40.0, 20.0), "40");
+        assert_eq!(cartesian_axis_text(-0.0, 1.0), "0");
+    }
+
     #[test]
     fn projected_map_split_preserves_domain_and_basemap_layers() {
         let projected = ProjectedMap {
@@ -2011,6 +2396,7 @@ mod tests {
                 role: crate::presentation::PolygonRole::Generic,
             }],
             inverse_raster_projection: None,
+            labels: Vec::new(),
         };
 
         let (domain, basemap) = projected.split();

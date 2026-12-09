@@ -109,7 +109,7 @@ from pathlib import Path
 
 import numpy as np
 
-from woof import explain, render_georef, render_layout, run_stamp
+from woof import colour_scales, explain, render_georef, render_layout, run_stamp
 from woof.cli_numbers import positive_int
 from woof.io.history_selection import PRODUCT_HISTORY_INPUTS
 from woof.science_core import SCIENCE_CORE_REQUIREMENT
@@ -210,7 +210,7 @@ def default_source_label() -> str:
 #: tapes and ``rw_mpas_convert --model-label`` write it).
 MODEL_LABEL_ATTRIBUTE = "GPUWM_MODEL_LABEL"
 #: Optional beside it: that model's release, appended to the label.
-MODEL_VERSION_ATTRIBUTE = "GPUWM_MODEL_VERSION"
+MODEL_VERSION_ATTRIBUTE = "WOOF_MODEL_VERSION"
 #: The renderer prints at most this many characters of a model label.
 _MODEL_LABEL_MAX_CHARS = 32
 
@@ -218,7 +218,7 @@ _MODEL_LABEL_MAX_CHARS = 32
 def _file_model_label(path) -> str | None:
     """The producing model a file names, as a map's source line, or None.
 
-    ``GPUWM_MODEL_LABEL``, plus ``GPUWM_MODEL_VERSION`` when the file
+    ``GPUWM_MODEL_LABEL``, plus ``WOOF_MODEL_VERSION`` when the file
     carries one.  A label the metadata row could not print (blank, longer
     than 32 characters, holding a control character or ``|``) counts as
     none.
@@ -1270,9 +1270,15 @@ def render_series_rust(paths, *, products: str, timeidx: int | None,
                        fills: list | None = None,
                        context_paths=(),
                        bounds: str | None = None,
+                       scales=None,
+                       scale_hold: Path | None = None,
                        ) -> tuple[list[Path], list[str],
                                   list[tuple[str, str]]]:
     """One store over a whole wrfout SERIES; ``(written, failures, skipped)``.
+
+    ``scales``: ``--scale`` terms (``["2m_temperature=25:55"]``,
+    :mod:`woof.colour_scales`).  ``scale_hold``: where the run holds each
+    map's scale from its first frame (default ``<outdir>/colour-scales``).
 
     :func:`render_wrfouts_rust` renders one file per store, which is the
     campaign convention and the right default for independent inputs.
@@ -1299,6 +1305,8 @@ def render_series_rust(paths, *, products: str, timeidx: int | None,
     series = [Path(item) for item in paths]
     if not series:
         raise ValueError("a render series needs at least one wrfout file")
+    if not colour_scales.canonical(scales):
+        colour_scales.check_environment()
     renderer = require_renderer()
     subject = series[-1]
     if source_label is None:
@@ -1344,7 +1352,9 @@ def render_series_rust(paths, *, products: str, timeidx: int | None,
                 section_size=section_size,
                 section_top_km=section_top_km, fills=fills,
                 from_import=imported if imported.is_file() else None,
-                bounds=bounds)
+                bounds=bounds, scales=scales,
+                scale_hold=(scale_hold if scale_hold is not None
+                            else outdir / colour_scales.HOLD_FOLDER))
             written.extend(batch[0])
             failures.extend(batch[1])
             skipped.extend(batch[2])
@@ -1509,6 +1519,53 @@ def _history_series_record(path: Path) -> tuple[tuple, tuple[datetime.datetime, 
     return key, stamps
 
 
+def _model_plane_coordinates(dataset) -> dict[str, np.ndarray] | None:
+    """The x/y kilometres of a Cartesian model plane's mass points, else None.
+
+    The renderer's own rule (rw_wrfbatch ``wrf_cartesian_plane``): a WRF
+    history with ``MAP_PROJ = 0`` whose XLAT/XLONG are absent (``woof
+    les-batch``) or do not span the grid (WRF em_les leaves them zero) is
+    an idealized plane ``DX`` by ``DY`` metres with no place on the earth.
+    Its mass point ``(i, j)`` sits ``(i + 1/2) DX`` east and ``(j + 1/2) DY``
+    north of the south-west corner.  A ``MAP_PROJ = 0`` grid whose
+    coordinates do span it (WOOF-ArWen's global lat-lon history) is not a plane.
+
+    Without this every ``--series`` / ``--diff`` render of an LES run
+    failed with "Cannot group history series ...: 'XLAT'".
+    """
+
+    try:
+        if int(np.asarray(dataset.getncattr("MAP_PROJ")).ravel()[0]) != 0:
+            return None
+    except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+        return None
+
+    def spans(name: str) -> bool:
+        values = np.asarray(dataset.variables[name][:], dtype=np.float64)
+        values = values[np.isfinite(values)]
+        return values.size > 0 and float(values.max()) > float(values.min())
+
+    if {"XLAT", "XLONG"} <= set(dataset.variables) and spans("XLAT") and spans("XLONG"):
+        return None
+    spacing = {}
+    for name in ("DX", "DY"):
+        try:
+            value = float(np.asarray(dataset.getncattr(name)).ravel()[0])
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError):
+            value = float("nan")
+        if not (np.isfinite(value) and value > 0.0):
+            raise ValueError(f"MAP_PROJ = 0 marks a Cartesian model plane and its {name} "
+                             f"is missing or not positive")
+        spacing[name] = value
+    nx = len(dataset.dimensions["west_east"])
+    ny = len(dataset.dimensions["south_north"])
+    east = (np.arange(nx, dtype=np.float64) + 0.5) * spacing["DX"] / 1000.0
+    north = (np.arange(ny, dtype=np.float64) + 0.5) * spacing["DY"] / 1000.0
+    north_km, east_km = np.meshgrid(north, east, indexing="ij")
+    return {"PLANE_NORTH_KM": north_km.astype(np.float32),
+            "PLANE_EAST_KM": east_km.astype(np.float32)}
+
+
 def _history_series_identity(path: Path
                              ) -> tuple[tuple, tuple, tuple[datetime.datetime, ...]]:
     """``(series key, nest key, valid times)`` of one history file.
@@ -1552,22 +1609,31 @@ def _history_series_identity(path: Path
             digest.update(repr(sorted(dimensions)).encode("utf-8"))
             ground = hashlib.sha256()
             coordinates = {}
-            for name in ("XLAT", "XLONG"):
-                variable = dataset.variables[name]
-                values = np.asarray(variable[:])
-                if variable.dimensions[0] == "Time":
-                    first = values[0]
-                    if not all(np.array_equal(frame, first) for frame in values):
-                        raise ValueError(f"{name} changes within this file")
+            plane = _model_plane_coordinates(dataset)
+            for name, coordinate in (("XLAT", "PLANE_NORTH_KM"), ("XLONG", "PLANE_EAST_KM")):
+                if plane is not None:
+                    # A Cartesian model plane: its x/y kilometres stand
+                    # where the latitude/longitude would (rw_wrfbatch
+                    # ``cartesian_plane_grid``), named apart so a plane
+                    # never shares a series key with an earth grid.
+                    name, first = coordinate, plane[coordinate]
                 else:
-                    first = values
+                    variable = dataset.variables[name]
+                    values = np.asarray(variable[:])
+                    if variable.dimensions[0] == "Time":
+                        first = values[0]
+                        if not all(np.array_equal(frame, first) for frame in values):
+                            raise ValueError(f"{name} changes within this file")
+                    else:
+                        first = values
                 if not np.isfinite(first).all():
                     raise ValueError(f"{name} contains nonfinite coordinates")
                 for hashed in (digest, ground):
                     hashed.update(name.encode("ascii"))
                     hashed.update(str(first.dtype).encode("ascii"))
                     hashed.update(np.ascontiguousarray(first).tobytes())
-                coordinates[name] = np.asarray(first, dtype=np.float64)
+                coordinates["XLAT" if name in ("XLAT", "PLANE_NORTH_KM") else "XLONG"] = (
+                    np.asarray(first, dtype=np.float64))
             stamps =tuple(datetime.datetime.strptime(str(stamp), "%Y-%m-%d_%H:%M:%S")
                            for stamp in netCDF4.chartostring(dataset.variables["Times"][:]))
             if not stamps or any(left >= right for left, right in zip(stamps, stamps[1:])):
@@ -1865,9 +1931,17 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
                         fills: list | None = None,
                         series: bool = False, context_paths=(),
                         bounds: str | None = None,
+                        scales=None,
+                        scale_hold: Path | None = None,
                         ) -> tuple[list[Path], list[str],
                                    list[tuple[str, str]]]:
     """Rusty Weather engine; ``(written, failures, skipped)``.
+
+    ``scales``: ``--scale`` terms (``["2m_temperature=25:55:1"]``,
+    :mod:`woof.colour_scales`), checked here and refused by name.
+    ``scale_hold``: where the run holds each map's scale from the first
+    frame drawn (default ``<outdir>/colour-scales``), so every frame of the
+    run, in this call or a later one, is drawn on one scale.
 
     One renderer invocation per wrfout file, each with its own scratch
     store (two files in one store would merge into one run's timeline;
@@ -1921,7 +1995,7 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
                            isotherms=isotherms, section_across_km=section_across_km,
                            section_size=section_size,
                            section_top_km=section_top_km, fills=fills,
-                           bounds=bounds)
+                           bounds=bounds, scales=scales, scale_hold=scale_hold)
             if len(group) == 1:
                 batch = render_wrfouts_rust(group, **options)
             else:
@@ -1933,6 +2007,9 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
             failures.extend(batch[1])
             skipped.extend(batch[2])
         return written, failures, skipped
+    scales = colour_scales.canonical(scales) or None
+    if scales is None:
+        colour_scales.check_environment()
     renderer = require_renderer()
     # A label the caller gave wins; otherwise each file's own model names
     # its maps (source_label_for).
@@ -1983,7 +2060,9 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
                 isotherms=isotherms, section_across_km=section_across_km,
                 section_size=section_size, section_top_km=section_top_km,
                 fills=fills, from_import=imported if imported.is_file() else None,
-                bounds=bounds)
+                bounds=bounds, scales=scales,
+                scale_hold=(scale_hold if scale_hold is not None
+                            else outdir / colour_scales.HOLD_FOLDER))
         # Filed and recorded in one hold of the manifest's lock: the
         # engine keyed this launch's pictures by the flat names they are
         # about to leave, and the next launch drops any entry whose file
@@ -2568,15 +2647,16 @@ def renderer_refusal(renderer) -> str | None:
     """
 
     from woof import rustwx
-    from woof.provenance_gate import renderer_bridge_refusal
+    from woof.provenance_gate import require_matched_renderer
 
     ok, evidence = rustwx.probe_renderer(renderer)
     if not ok:
         return evidence
-    # The provenance clause carries its own remedies (build here, or
-    # declare the staged binary through the environment), so it is
-    # returned verbatim rather than re-worded.
-    return renderer_bridge_refusal(renderer, env_var=rustwx.RENDERER_ENV)
+    # The ABI handshake above is the contract.  A binary from another tree
+    # that answers it renders, with one line naming it (refusal audit, 3 Dec
+    # 2026: the provenance gate fired on a commit stamp, not on a breakage).
+    require_matched_renderer(renderer, env_var=rustwx.RENDERER_ENV)
+    return None
 
 
 def _unresolvable_renderer_refusal(reason: str) -> str:
@@ -3329,6 +3409,7 @@ def _diff_main(args: argparse.Namespace) -> int:
         os.environ[rustwx.RADAR_COLORS_ENV] = args.radar_colors
     os.environ.update(rustwx.scale_override_env(
         getattr(args, "ranges", None), getattr(args, "ladders", None)))
+    os.environ.update(rustwx.radar_volumes_env(getattr(args, "radar_volumes", None)))
     diff_table = getattr(args, "diff_table", None)
     if diff_table:
         if diff_table not in rustwx.DIFFERENCE_TABLE_CHOICES:
@@ -3875,6 +3956,8 @@ def render_main(args: argparse.Namespace) -> int:
             # the same way.
             os.environ.update(rustwx.scale_override_env(
                 getattr(args, "ranges", None), getattr(args, "ladders", None)))
+            os.environ.update(rustwx.radar_volumes_env(
+                getattr(args, "radar_volumes", None)))
 
             verdict = bridge_tree_match(rustwx.find_renderer(),
                                         env_var=rustwx.RENDERER_ENV)
@@ -3897,7 +3980,11 @@ def render_main(args: argparse.Namespace) -> int:
                     section_top_km=args.section_top_km,
                     series=getattr(args, "series", False),
                     context_paths=getattr(args, "context_wrfout", ()),
-                    bounds=args.cf_bounds)
+                    bounds=args.cf_bounds,
+                    scales=getattr(args, "scale", None),
+                    scale_hold=(Path(args.scale_hold)
+                                if getattr(args, "scale_hold", None)
+                                else colour_scales.hold_folder(args.out)))
             except (RuntimeError, ValueError) as exc:
                 print("render: " + explain.render(
                     str(exc), explain=explain.explain_enabled(args),
@@ -3943,6 +4030,11 @@ def render_main(args: argparse.Namespace) -> int:
             print(explain.render(
                 notice, explain=explain.explain_enabled(args),
                 command="woof render"), file=sys.stderr)
+        # A --scale product name no picture carries is a typo or a
+        # product this render did not draw: said by name, never silent.
+        unused = colour_scales.unused_notice(getattr(args, "scale", None), written)
+        if unused is not None and engine == "rust":
+            print(f"render: note: {unused}", file=sys.stderr)
         print(f"render: {len(written)} file(s) -> {args.out}")
         print(f"render: result receipt -> {render_summary['summary_path']}")
     finally:
@@ -4170,6 +4262,13 @@ def register_cli(subparsers) -> None:
              "rustwx-render/src/theme.rs; RUSTWX_THEME is the "
              "environment spelling).  Omitted, the engine draws its own "
              "look and the PNGs are byte-identical")
+    colour_scales.add_argument(parser)
+    parser.add_argument(
+        "--scale-hold", metavar="DIR", default=None, dest="scale_hold",
+        help="where the run holds each map's colour scale from its first "
+             "frame (default <run folder>/colour-scales).  The doors that "
+             "draw a forecast's frames as they land, each in a scratch "
+             "folder, name the run's own so every frame shares it")
     parser.add_argument(
         "--radar-colors", choices=("standard", "classic"), default=None,
         help="rust engine: the colour tables the reflectivity and radial "
@@ -4195,6 +4294,15 @@ def register_cli(subparsers) -> None:
              "(docs/public/RENDER-OVERLAYS.md).  With --range for the same "
              "product, the ladder is spread over the range.  Repeat for "
              "more products")
+    parser.add_argument(
+        "--radar-volumes", dest="radar_volumes", action="append", default=None,
+        metavar="FILES|FOLDER",
+        help="rust engine: NEXRAD level II volume files or folders (repeat, "
+             "or separate with ';') for the observed-radar products "
+             "var:obs_radar_lowest_tilt and var:obs_radar_composite, drawn on "
+             "the model's own map frame; per radar, the volume nearest each "
+             "frame's valid time (within 10 minutes) is used "
+             "(docs/public/RENDER-LEVELS-AND-RADAR.md)")
     parser.add_argument(
         "--section", metavar="lat,lon,lat,lon|FILE.json", default=None,
         help="rust engine: the line the vertical-section products "

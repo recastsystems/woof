@@ -151,6 +151,9 @@ def install_runtime_registry():
     _INSTALLED = True
 
 
+_OUTSIDE_NOTED: set = set()
+
+
 def parameter_values(values):
     """Translate fractional offsets to physical constants; zero omits a row."""
     from woof import physics_params as pp
@@ -162,8 +165,17 @@ def parameter_values(values):
         row = _row(name)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError(f"{name} must be a finite number")
-        if not math.isfinite(value) or not row["min"] <= value <= row["max"]:
-            raise ValueError(f"{name} outside [{row['min']}, {row['max']}]")
+        if not math.isfinite(value):
+            raise ValueError(f"{name} must be a finite number")
+        if row.get("transform") != "absolute" and value <= -1.0:
+            raise ValueError(f"{name} = {value} would make the constant zero or change its sign")
+        if not row["min"] <= value <= row["max"] and name not in _OUTSIDE_NOTED:
+            # The row bands are not a calibrated prior (the rows say so); a value
+            # past one runs, and the physics-parameter checks still apply.
+            _OUTSIDE_NOTED.add(name)
+            import sys
+            print(f"woof: physics knob {name} = {value} is outside the sampled band "
+                  f"[{row['min']}, {row['max']}]; using it", file=sys.stderr, flush=True)
         if value != 0:
             key = row["parameter"]
             result[key] = (value if row.get("transform") == "absolute" else

@@ -74,11 +74,17 @@ def test_requirement_stops_at_first_unqualified_engine():
                     offline_build_road=offline_build_road)
     rows = [row("2.8.8", ["woof/seam.py"]), row("2.8.7"),
             row("2.8.0", on_pypi=False), row("2.8.9")]
-    # plan call 14: the floor's whole minor, so a moved 2.8.8 no longer caps it
-    assert repin.measured_requirement(rows) == "woof>=2.8.7,<2.9"
+    # the first usable row is the measured floor; the requirement applies engine_pin's rule to it: the release-policy
+    # minimum when that is higher, and the next MAJOR as the ceiling (0.7.3), so a moved 2.8.8 caps nothing
+    import importlib
+    engine_pin = importlib.import_module("woof.hex.engine_pin")
+    minimum = engine_pin.GPUWM_INSTALL_MINIMUM
+    major = int(minimum.split(".")[0])
+    assert repin.measured_requirement(rows) == f"woof>={minimum},<{major + 1}"
     rows[1]["offline_build_road"] = False
-    assert repin.measured_requirement(rows) == "woof>=2.8.9,<2.9"
-    assert repin.measured_requirement([row("2.9.0"), row("2.9.1", ["woof/seam.py"])]) == "woof>=2.9.0,<2.10"
+    assert repin.measured_requirement(rows) == f"woof>={minimum},<{major + 1}"
+    assert repin.measured_requirement([row("9.0.0"), row("9.0.1", ["woof/seam.py"])]) == "woof>=9.0.0,<10"
+    assert repin.measured_requirement([row("9.0.1", ["woof/seam.py"]), row("9.0.2")]) == "woof>=9.0.2,<10"
 
 
 def test_no_unqualified_dependency_is_invented():

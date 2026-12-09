@@ -88,7 +88,8 @@ def generate_rad_solvers(generator: Path, out_path: Path) -> None:
     cmd = [
         str(generator), "--compiled-rev-rrtmgp",
         "--input", str(RAD_SOLVERS_FWD),
-        "--source-label", "woof/core/kernels/gfs_rrtmgp.cu",
+        # (Recast WOOF) the committed header names the engine's own source path, as generate() below does
+        "--source-label", "gpuwm/core/kernels/gfs_rrtmgp.cu",
         "--source-sha256", hashlib.sha256(text).hexdigest(),
         "--out", str(out_path),
     ]

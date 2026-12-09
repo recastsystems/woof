@@ -1,0 +1,601 @@
+"""Regression and contract tests of the 4dvar engine.
+
+Covers:
+  1. Recipe validation and SHA-256 lock check (RRFS and HRRR recipes)
+  2. obs_norm scale_* key lookup (guards against the old silent fallback to 1.0)
+  3. P_diag preconditioning persists past iteration 1 in the L-BFGS solver (block scaling kept)
+  4. +0m u10/v10/t2m/q2 diagnostic writer (interior updated, boundary untouched, no shock at v==0)
+  5. RRFS and HRRR routing, xtime mismatch refused (rc=3), missing file refused (rc=4)
+  6. Warm-chain --restart-from + --da-analysis + --checkpoint-hours command hook and the FP32 environment
+  7. Subprocess isolation (the analysis subprocess finishes before the standalone WOOF-HEX-A forecast)
+  8. Scale-selective >200 km synoptic anchor (domain-mean latitude, MPAS gas constants 461.6/287.0)
+"""
+from __future__ import annotations
+
+import datetime as dt
+import importlib
+import json
+import sys
+import types
+from pathlib import Path
+from unittest import mock
+
+import netCDF4 as nc
+import numpy as np
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SRC_ROOT = REPO_ROOT
+if str(SRC_ROOT) not in sys.path:
+    sys.path.insert(0, str(SRC_ROOT))
+
+from woof_rda.config import load_and_validate_config, resolve_config_path, verify_config_sha256
+from woof_rda.configs import CONFIGS_DIR
+from woof_rda.engines.fourdvar import obs_norm as ON
+from woof_rda.engines.fourdvar import runner as R
+from woof_rda.errors import InsufficientVramError, MissingDataError, RefusedInputError
+
+
+def _make_numpy_cupy_shim():
+    """Minimal NumPy-backed CuPy shim so real lbfgs_solver and diagnostic writer execute on CPU in pytest."""
+
+    class _FakeArray(np.ndarray):
+        def get(self):
+            return np.asarray(self)
+
+        def copy(self, order="C"):
+            return np.ndarray.copy(self, order=order).view(_FakeArray)
+
+    def _wrap(arr):
+        return np.asarray(arr).view(_FakeArray)
+
+    fake_cp = types.ModuleType("cupy")
+    fake_cp.ndarray = _FakeArray
+    fake_cp.float32 = np.float32
+    fake_cp.float64 = np.float64
+    fake_cp.int32 = np.int32
+    fake_cp.zeros = lambda shape, dtype=np.float32: _wrap(np.zeros(shape, dtype=dtype))
+    fake_cp.ones = lambda shape, dtype=np.float32: _wrap(np.ones(shape, dtype=dtype))
+    fake_cp.full = lambda shape, val, dtype=np.float32: _wrap(np.full(shape, val, dtype=dtype))
+    fake_cp.asarray = lambda a, dtype=None: _wrap(np.asarray(a, dtype=dtype))
+    fake_cp.asnumpy = lambda a: np.asarray(a)
+    fake_cp.concatenate = lambda seq, axis=0: _wrap(np.concatenate([np.asarray(x) for x in seq], axis=axis))
+    fake_cp.clip = lambda a, lo, hi: _wrap(np.clip(np.asarray(a), lo, hi))
+    fake_cp.abs = lambda a: _wrap(np.abs(np.asarray(a)))
+    fake_cp.sqrt = lambda a: _wrap(np.sqrt(np.asarray(a)))
+    fake_cp.mean = lambda a, *args, **kw: _wrap(np.mean(np.asarray(a), *args, **kw))
+    fake_cp.sum = lambda a, *args, **kw: _wrap(np.sum(np.asarray(a), *args, **kw))
+    fake_cp.dot = lambda a, b: _wrap(np.dot(np.asarray(a), np.asarray(b)))
+    fake_cp.percentile = lambda a, q: _wrap(np.percentile(np.asarray(a), q))
+    fake_cp.linalg = types.SimpleNamespace(norm=lambda a: _wrap(np.linalg.norm(np.asarray(a))))
+    fake_cp.cuda = types.SimpleNamespace(Stream=types.SimpleNamespace(null=types.SimpleNamespace(synchronize=lambda: None)))
+    fake_cp.get_default_memory_pool = lambda: types.SimpleNamespace(free_all_blocks=lambda: None)
+    return fake_cp, _wrap
+
+
+# 1. Config validation & SHA-256 lock tests
+@pytest.mark.parametrize("init_src", ["rrfs", "hrrr"])
+def test_fourdvar_builtin_configs_locked_and_valid(init_src):
+    cfg, path, digest = load_and_validate_config("4dvar", background=init_src, verify_lock=True)
+    assert path.name == f"4dvar_{init_src}_2026-12-07.yaml"
+    assert len(digest) == 64
+    assert cfg["background"] == init_src
+    assert cfg["inner_window_omitted_physics"] == []
+    assert cfg["observations"]["include_mrms"] is False
+    assert cfg["model"]["update_surface_diagnostics"] is True
+    assert cfg["model"]["precision"] == "f32"
+    assert cfg["model"]["grad_precision"] == "f32"
+
+
+def test_fourdvar_config_sha256_mismatch_refused_rc3():
+    p = CONFIGS_DIR / "4dvar_rrfs_2026-12-07.yaml"
+    with pytest.raises(RefusedInputError) as exc:
+        verify_config_sha256(p, expected_sha256="0" * 64)
+    assert exc.value.exit_code == 3
+    assert "SHA-256 MISMATCH" in str(exc.value)
+
+
+def test_fourdvar_config_rejects_mrms_or_fp64_rc3(tmp_path):
+    base = yaml.safe_load((CONFIGS_DIR / "4dvar_rrfs_2026-12-07.yaml").read_text(encoding="utf-8"))
+    bad_mrms = json.loads(json.dumps(base))
+    bad_mrms["observations"]["include_mrms"] = True
+    p1 = tmp_path / "bad_mrms.yaml"
+    p1.write_text(yaml.safe_dump(bad_mrms), encoding="utf-8")
+    with pytest.raises(RefusedInputError) as e1:
+        load_and_validate_config("4dvar", background="rrfs", config_arg=p1, verify_lock=False)
+    assert e1.value.exit_code == 3
+
+    bad_f64 = json.loads(json.dumps(base))
+    bad_f64["model"]["precision"] = "f64"
+    p2 = tmp_path / "bad_f64.yaml"
+    p2.write_text(yaml.safe_dump(bad_f64), encoding="utf-8")
+    with pytest.raises(RefusedInputError) as e2:
+        load_and_validate_config("4dvar", background="rrfs", config_arg=p2, verify_lock=False)
+    assert e2.value.exit_code == 3
+
+
+# 2. obs_norm scale_* key lookup (guards against the old lookup defect)
+def test_obs_norm_scale_keys_and_legacy_fallback():
+    z_slot = types.SimpleNamespace(n_echo=700_000, n_clear=160_000)
+    vr_slot = types.SimpleNamespace(interp=types.SimpleNamespace(nObs=700_000))
+    nf = ON.compute_obs_count_norm_factors([z_slot], [vr_slot], clamp_min=0.05, clamp_max=4.0)
+    assert nf["scale_z"] == pytest.approx(2.0, abs=1e-4)
+    assert nf["scale_clear"] == pytest.approx(0.25, abs=1e-4)
+    assert nf["scale_vr"] == pytest.approx(2.0, abs=1e-4)
+
+    # The scale_* lookup wins over the default 1.0 (the old defect)
+    sc = ON.resolve_obs_norm_scales(nf)
+    assert sc == {"scale_z": 2.0, "scale_clear": 0.25, "scale_vr": 2.0}
+
+    # Legacy norm_* fallback still works when scale_* absent
+    sc_leg = ON.resolve_obs_norm_scales({"norm_z": 0.75, "norm_clear": 0.5, "norm_vr": 1.25})
+    assert sc_leg == {"scale_z": 0.75, "scale_clear": 0.5, "scale_vr": 1.25}
+
+
+def test_lbfgs_solver_obs_norm_scale_lookup_and_pdiag_persistence():
+    """Executes the real lbfgs_solver.run_preconditioned_lbfgs_window on CPU via numpy CuPy shim:
+    1) Verifies obs_norm={'scale_z': 0.5, 'scale_clear': 0.25, 'scale_vr': 2.0} scales eff_weights.
+    2) Verifies P_diag preconditioning persists across iter >= 2 on a badly-conditioned 2-block problem.
+    """
+    fake_cp, wrap = _make_numpy_cupy_shim()
+
+    # 2 blocks with wildly different curvatures: block 0 (scale 1e4), block 1 (scale 1e-4)
+    n0, n1 = 16, 16
+    target = np.concatenate([np.full(n0, 0.4, dtype=np.float32), np.full(n1, -0.5, dtype=np.float32)])
+    curv = np.concatenate([np.full(n0, 1.0e4, dtype=np.float32), np.full(n1, 1.0e-4, dtype=np.float32)])
+
+    class _DummyXform:
+        total_size = n0 + n1
+        block_slices = [(0, n0), (n0, n0 + n1)]
+        block_scale_rel = (1.0, 1.0)
+        cfg = types.SimpleNamespace(jb_weight=0.0)
+        base = types.SimpleNamespace(n0r_cnz=None, n0g_cnz=None, rhog_cnz=None)
+
+        def forward(self, v_vec):
+            return {"v": v_vec.copy()}, {}
+
+        def adjoint(self, xbar0, cache):
+            return xbar0["v"]
+
+    class _DummyModel:
+        inner_window_differentiated_physics = ["test_physics"]
+        inner_window_omitted_physics = []
+        metrics = {"wengert_hits": 0, "host_snap_spills": 0, "peak_vram_gib": 0.0}
+        prof = {}
+
+        def forward_trajectory(self, x0_pad, n_steps, on_step=None, store_for_adjoint=True):
+            if on_step is not None:
+                on_step(1, x0_pad)
+            return {"endpoint": {"v": x0_pad["v"].copy()}, "pre_snaps": [1] if store_for_adjoint else []}
+
+        def adjoint_trajectory(self, traj, cot_by_step):
+            return {"v": cot_by_step[1]["v"]}
+
+    def _fake_eval_rad(model, st_pad, **kw):
+        v = np.asarray(st_pad["v"], dtype=np.float64)
+        diff = v - target.astype(np.float64)
+        jo = 0.5 * float(np.sum(curv * diff * diff))
+        grad = (curv * diff).astype(np.float32)
+        return {"Jo_nexrad_z": jo, "Jo_nexrad_clear": 0.0, "Jo_nexrad_vr": 0.0, "Jo_nexrad_rh": 0.0}, {"v": wrap(grad)}
+
+    def _fake_eval_ext(*a, **kw):
+        return {"Jo_upper_uv": 0.0, "Jo_upper_tq": 0.0, "Jo_dense_sfc": 0.0, "Jo_abi_wv": 0.0, "Jo_glm": 0.0}
+
+    fake_obs_b = types.ModuleType("woof_rda.engines.fourdvar.obs_and_b_gpu")
+    fake_obs_b.eval_prog_state_obs_and_cotangent = _fake_eval_rad
+    fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
+    fake_all7.eval_all7_extra_obs_and_cotangent = _fake_eval_ext
+    fake_inner_obs = types.ModuleType("woof_rda.engines.fourdvar.inner_physics_control_and_obs")
+    fake_inner_obs.eval_all7_inner_physics_extra_obs = _fake_eval_ext
+
+    # Ensure clean import of lbfgs_solver with shim
+    sys.modules.pop("woof_rda.engines.fourdvar.lbfgs_solver", None)
+    with mock.patch.dict(
+        sys.modules,
+        {
+            "cupy": fake_cp,
+            "woof_rda.engines.fourdvar.obs_and_b_gpu": fake_obs_b,
+            "woof_rda.engines.fourdvar.all7_obs_operators_gpu": fake_all7,
+            "woof_rda.engines.fourdvar.inner_physics_control_and_obs": fake_inner_obs,
+        },
+    ):
+        lbfgs_solver = importlib.import_module("woof_rda.engines.fourdvar.lbfgs_solver")
+        obs_norm_in = {"scale_z": 0.5, "scale_clear": 0.25, "scale_vr": 2.0}
+        ep, v_opt, summary, ep_bg = lbfgs_solver.run_preconditioned_lbfgs_window(
+            _DummyModel(),
+            _DummyXform(),
+            {1: {"z": "dummy"}},
+            n_steps=1,
+            max_iters=6,
+            w_z=0.70,
+            w_clear=32.0,
+            w_vr=1.60,
+            obs_norm=obs_norm_in,
+            init_step_scale=0.15,
+            max_step_rms=1.0,
+            tag="unit_test_fourdvar",
+        )
+    sys.modules.pop("woof_rda.engines.fourdvar.lbfgs_solver", None)
+
+    # scale_* keys multiplied eff_weights.
+    assert summary["eff_weights"]["w_z"] == pytest.approx(0.35, abs=1e-4)
+    assert summary["eff_weights"]["w_clear"] == pytest.approx(8.0, abs=1e-4)
+    assert summary["eff_weights"]["w_vr"] == pytest.approx(3.2, abs=1e-4)
+
+    # P_diag persisted across multiple iters so both ill-conditioned blocks converged.
+    v_np = np.asarray(v_opt)
+    assert summary["iters_completed"] >= 3
+    assert summary["J_reduction_pct"] > 80.0
+    assert np.mean(np.abs(v_np[:n0] - 0.4)) < 0.15
+    assert np.mean(np.abs(v_np[n0:] - (-0.5))) < 0.15
+
+
+# 3. +0m u10/v10/t2m/q2 diagnostic writer fix test
+def test_fourdvar_plus0m_u10_v10_diagnostic_writer_and_zero_shock(tmp_path):
+    """Tests the real InnerPhysicsCompiledHrrrv5Model.write_surface_soil_to_nc with +0m u10/v10 fix."""
+    fake_cp, wrap = _make_numpy_cupy_shim()
+    fake_cupyx = types.ModuleType("cupyx")
+    fake_comp = types.ModuleType("woof_rda.engines.fourdvar.compiled_hrrrv5_model")
+    for k, v in [("CP", 1004.5), ("CV", 717.5), ("GAMMA", 1.4), ("P0", 1e5), ("PROG_KEYS", ()), ("RCP", 287.0 / 1004.5), ("RD", 287.0), ("RVORD", 461.6 / 287.0), ("RV_OVER_RD_F32", np.float32(461.6 / 287.0))]:
+        setattr(fake_comp, k, v)
+    fake_fast = types.ModuleType("woof_rda.engines.fourdvar.fast_compiled_hrrrv5_model")
+    fake_fast.FastCompiledHrrrv5Model = object
+    fake_pbl = types.ModuleType("woof_rda.engines.fourdvar.pbl_sfclay_lsm_rad_ad")
+    for name in ("PblSfclayF32Adjoint", "RadiationF32Adjoint", "RucLsmF32Adjoint", "SmoothTempo325F32Twin", "compute_solar_cosz_gpu", "get_ptx_verification_receipts"):
+        setattr(fake_pbl, name, object)
+
+    sys.modules.pop("woof_rda.engines.fourdvar.inner_physics_model", None)
+    with mock.patch.dict(
+        sys.modules,
+        {
+            "cupy": fake_cp,
+            "cupyx": fake_cupyx,
+            "woof_rda.engines.fourdvar.compiled_hrrrv5_model": fake_comp,
+            "woof_rda.engines.fourdvar.fast_compiled_hrrrv5_model": fake_fast,
+            "woof_rda.engines.fourdvar.pbl_sfclay_lsm_rad_ad": fake_pbl,
+        },
+    ):
+        inner_mod = importlib.import_module("woof_rda.engines.fourdvar.inner_physics_model")
+        write_fn = inner_mod.InnerPhysicsCompiledHrrrv5Model.write_surface_soil_to_nc
+
+        nC = 10
+        keep_mask = np.array([1, 1, 1, 1, 1, 1, 1, 0, 0, 0], dtype=np.float32)  # last 3 cells are boundary.
+        land_mask = np.ones((nC,), dtype=np.float32)
+
+        def _make_nc(path: Path):
+            with nc.Dataset(str(path), "w") as ds:
+                ds.createDimension("Time", 1)
+                ds.createDimension("nCells", nC)
+                ds.createDimension("nSoilLevels", 4)
+                for vn, val in (("skintemp", 290.0), ("t2m", 288.0), ("q2", 0.010), ("u10", 3.0), ("v10", -2.0)):
+                    v = ds.createVariable(vn, "f4", ("Time", "nCells"))
+                    v[0, :] = val
+                tslb = ds.createVariable("tslb", "f4", ("Time", "nCells", "nSoilLevels"))
+                tslb[0, :, :] = 289.0
+
+        class _DummyFPModel:
+            n_cells = nC
+            landmask_d = wrap(land_mask)
+            cell_keep_d = wrap(keep_mask)
+
+            def diagnose_surface_2m10m(self, st_pad):
+                return st_pad["t2m_d"], st_pad["q2_d"], st_pad["u10_d"], st_pad["v10_d"], {}
+
+        mdl = _DummyFPModel()
+        bg_pad = {
+            "tskin": wrap(np.full(nC, 290.0, dtype=np.float32)),
+            "tsoil": wrap(np.full(nC, 289.0, dtype=np.float32)),
+            "t2m_d": wrap(np.full(nC, 288.0, dtype=np.float32)),
+            "q2_d": wrap(np.full(nC, 0.010, dtype=np.float32)),
+            "u10_d": wrap(np.full(nC, 3.0, dtype=np.float32)),
+            "v10_d": wrap(np.full(nC, -2.0, dtype=np.float32)),
+        }
+        opt_pad = {
+            "tskin": wrap(np.full(nC, 291.5, dtype=np.float32)),
+            "tsoil": wrap(np.full(nC, 289.8, dtype=np.float32)),
+            "t2m_d": wrap(np.full(nC, 289.2, dtype=np.float32)),
+            "q2_d": wrap(np.full(nC, 0.011, dtype=np.float32)),
+            "u10_d": wrap(np.full(nC, 5.5, dtype=np.float32)),
+            "v10_d": wrap(np.full(nC, 0.5, dtype=np.float32)),
+        }
+
+        # Case A: Nonzero increment updates interior +0m u10/v10/t2m/q2 and leaves boundary untouched.
+        p_inc = tmp_path / "an_inc.nc"
+        _make_nc(p_inc)
+        stats_inc = write_fn(mdl, p_inc, opt_pad, bg_state_pad=bg_pad, update_diagnostics=True)
+        with nc.Dataset(str(p_inc), "r") as ds:
+            assert np.allclose(ds["u10"][0, :7], 5.5, atol=1e-5)
+            assert np.allclose(ds["v10"][0, :7], 0.5, atol=1e-5)
+            assert np.allclose(ds["t2m"][0, :7], 289.2, atol=1e-5)
+            assert np.allclose(ds["q2"][0, :7], 0.011, atol=1e-6)
+            # Boundary cells (7..9) must remain strictly untouched.
+            assert np.allclose(ds["u10"][0, 7:], 3.0, atol=1e-6)
+            assert np.allclose(ds["v10"][0, 7:], -2.0, atol=1e-6)
+        assert stats_inc["u10_rmse_inc_ms"] == pytest.approx(2.5, abs=1e-4)
+        assert stats_inc["v10_rmse_inc_ms"] == pytest.approx(2.5, abs=1e-4)
+        assert stats_inc["t2m_rmse_inc_K"] == pytest.approx(1.2, abs=1e-4)
+
+        # Case B: Exact zero-shock when state_pad == bg_state_pad.
+        p_zero = tmp_path / "an_zero.nc"
+        _make_nc(p_zero)
+        stats_zero = write_fn(mdl, p_zero, bg_pad, bg_state_pad=bg_pad, update_diagnostics=True)
+        assert stats_zero["u10_rmse_inc_ms"] == 0.0
+        assert stats_zero["v10_rmse_inc_ms"] == 0.0
+        assert stats_zero["t2m_rmse_inc_K"] == 0.0
+        assert stats_zero["skintemp_max_abs_inc_K"] == 0.0
+    sys.modules.pop("woof_rda.engines.fourdvar.inner_physics_model", None)
+
+
+# 4. RRFS vs HRRR init routing + xtime refusal + missing data refusal
+def _make_dummy_mesh_receipt(tmp_path: Path, xtime_str: str = "2026-12-06_18:45:00"):
+    grid = tmp_path / "g.nc"; grid.write_bytes(b"g")
+    stat = tmp_path / "s.nc"; stat.write_bytes(b"s")
+    lbc = tmp_path / "lbc"; lbc.mkdir(); (lbc / "lbc.2026-12-06_18.00.00.nc").write_bytes(b"l")
+    init_nc = tmp_path / "init.nc"
+    bg_beg = tmp_path / "history.2026-12-06_18.45.00.nc"
+    bg_end = tmp_path / "history.2026-12-06_19.00.00.nc"
+    for p, xt in ((init_nc, "2026-12-06_18:00:00"), (bg_beg, xtime_str), (bg_end, "2026-12-06_19:00:00")):
+        with nc.Dataset(str(p), "w") as ds:
+            ds.createDimension("Time", 1)
+            ds.createDimension("StrLen", 64)
+            v = ds.createVariable("xtime", "S1", ("Time", "StrLen"))
+            v[0, :] = np.array(list(xt.ljust(64)), dtype="S1")
+    rec = tmp_path / "mesh_receipt.json"
+    rec.write_text(json.dumps({
+        "mesh_row": "q3.test", "grid_nc": str(grid), "static_nc": str(stat),
+        "init_nc": str(init_nc), "lbc_dir": str(lbc),
+    }), encoding="utf-8")
+    return rec, bg_beg, bg_end
+
+
+@pytest.mark.parametrize("init_src", ["rrfs", "hrrr"])
+def test_rrfs_vs_hrrr_init_routing_and_config_selection(tmp_path, init_src):
+    rec, bg_beg, bg_end = _make_dummy_mesh_receipt(tmp_path)
+    t0 = dt.datetime(2026, 12, 6, 19, 0, tzinfo=dt.timezone.utc)
+    cfg_p = resolve_config_path("4dvar", background=init_src)
+    assert cfg_p.name == f"4dvar_{init_src}_2026-12-07.yaml"
+    rt = R.resolve_init_routing(
+        background=init_src, mesh_receipt_path=rec, t0_dt=t0, window_minutes=15, bg_beg_nc=bg_beg, bg_end_nc=bg_end
+    )
+    assert rt["background"] == init_src
+    assert rt["lbc_source"] == init_src
+    assert rt["label_prefix"] == f"woof_rda_4dvar_{init_src}"
+
+
+def test_init_routing_xtime_mismatch_rc3_and_missing_rc4(tmp_path):
+    rec, bg_beg, bg_end = _make_dummy_mesh_receipt(tmp_path, xtime_str="2026-12-06_17:00:00")
+    t0 = dt.datetime(2026, 12, 6, 19, 0, tzinfo=dt.timezone.utc)
+    with pytest.raises(RefusedInputError) as e_xt:
+        R.resolve_init_routing(
+            background="rrfs", mesh_receipt_path=rec, t0_dt=t0, window_minutes=15, bg_beg_nc=bg_beg, bg_end_nc=bg_end
+        )
+    assert e_xt.value.exit_code == 3
+    assert "XTIME MISMATCH" in str(e_xt.value)
+
+    with pytest.raises(MissingDataError) as e_miss:
+        R.resolve_init_routing(background="rrfs", mesh_receipt_path=tmp_path / "no_such.json", t0_dt=t0)
+    assert e_miss.value.exit_code == 4
+
+
+# 5. Warm-chain --restart-from + --da-analysis hook & Blackwell FP32 env
+def test_warm_chain_forecast_cmd_and_blackwell_fp32_env(tmp_path):
+    cmd = R.build_gpuwm_hex_forecast_cmd(
+        mesh_row="q3.test",
+        grid_nc=tmp_path / "g.nc",
+        static_nc=tmp_path / "s.nc",
+        init_nc=tmp_path / "init.nc",
+        lbc_dir=tmp_path / "lbc",
+        start_time_mpas="2026-12-06_19:00:00",
+        hours=3.0,
+        out_dir=tmp_path / "fc",
+        scratch_dir=tmp_path / "sc",
+        restart_from=tmp_path / "prev_ckpt.pkl",
+        da_analysis=tmp_path / "an_1900.nc",
+        checkpoint_hours=0.25,
+    )
+    assert "--restart-from" in cmd and str(tmp_path / "prev_ckpt.pkl") in cmd
+    assert "--da-analysis" in cmd and str(tmp_path / "an_1900.nc") in cmd
+    assert "--checkpoint-hours" in cmd
+    assert "--radiation-seconds" in cmd and "180" in cmd
+
+    env = R.fp32_forecast_env(0)
+    assert env["WOOF_SATMEDMF_FAST_FLOAT"] == "1"
+    assert env["WOOF_SATMEDMF_SCALAR_PROMOTE"] == "1"
+    assert env["WOOF_SAS_FAST_FLOAT"] == "1"
+    assert env["WOOF_HEX_NUMERICS"] == "fast"
+
+
+# 6. Subprocess isolation contract (DA subprocess completes before forecast starts)
+def test_fourdvar_subprocess_isolation_and_warm_chain_dispatch(tmp_path):
+    rec, bg_beg, bg_end = _make_dummy_mesh_receipt(tmp_path)
+    obs_dir = tmp_path / "obs"; obs_dir.mkdir()
+    ckpt = tmp_path / "prev_restart.pkl"; ckpt.write_bytes(b"ckpt")
+    out_dir = tmp_path / "run_out"
+    t0 = dt.datetime(2026, 12, 6, 19, 0, tzinfo=dt.timezone.utc)
+
+    call_order = []
+
+    def fake_subproc_run(cmd, **kw):
+        call_order.append(("da_subprocess", cmd))
+        assert "--phase" in cmd and "da" in cmd
+        an_p = out_dir / "an_1900.nc"
+        an_p.write_bytes(b"analysis")
+        da_rec = {
+            "background": "rrfs", "lbc_source": "rrfs", "gpu_id": 0, "warm_start": True,
+            "dt_s": 25.0, "n_steps": 36, "n_acoustic_sub_steps": 4, "smooth_switches": True,
+            "write_mode": "direct", "update_surface_diagnostics": True,
+            "inner_window_differentiated_physics": ["MPAS-A", "Smooth TEMPO", "PBL", "LSM", "Rad"],
+            "inner_window_omitted_physics": [],
+            "inner_vs_forecast_physics_note": "Smooth TEMPO inner; unmodified hrrrv5 outer",
+            "ptx_verification": {"fp64_ops": 0}, "wengert_hits": 0, "host_snap_spills": 0,
+            "stage_times_s": {"obs_load_s": 3.0, "stage1_synoptic_s": 0.0, "stage2_storm_s": 370.0},
+            "da_total_wall_s": 373.0,
+            "stage1_summary": None,
+            "stage2_summary": {"degraded": False, "J_reduction_pct": 63.0},
+            "incremental_writeback_stats": {"u10_rmse_inc_ms": 1.2, "v10_rmse_inc_ms": 1.1},
+            "out_an_nc": str(an_p),
+            "lbc_dir": str(tmp_path / "lbc"),
+        }
+        (out_dir / "da_receipt.json").write_text(json.dumps(da_rec), encoding="utf-8")
+        return types.SimpleNamespace(returncode=0)
+
+    def fake_fc(**kw):
+        call_order.append(("forecast", kw))
+        assert kw["restart_from"] == ckpt
+        assert kw["da_analysis"] == out_dir / "an_1900.nc"
+        return 255.0
+
+    class _NoopMon:
+        def __init__(self, *a, **kw): pass
+        def start(self, *a, **kw): pass
+        def stop(self): return {"overall_peak_gib": 64.5}
+
+    with mock.patch.object(R, "check_fourdvar_vram_upfront", return_value=95.0), \
+         mock.patch.object(R, "NvidiaSmiPeakMonitor", _NoopMon), \
+         mock.patch.object(R.subprocess, "run", side_effect=fake_subproc_run), \
+         mock.patch.object(R, "run_gpuwm_hex_forecast", side_effect=fake_fc):
+        receipt = R.run_full_cycle(
+            background="rrfs",
+            config_path=None,
+            mesh_receipt_path=rec,
+            obs_win_dir=obs_dir,
+            t0_dt=t0,
+            gpu_id=0,
+            out_dir=out_dir,
+            bg_beg_nc=bg_beg,
+            bg_end_nc=bg_end,
+            restart_from=ckpt,
+            warm_start=True,
+        )
+
+    assert [c[0] for c in call_order] == ["da_subprocess", "forecast"]
+    assert receipt["da_process_exited_before_forecast"] is True
+    assert receipt["mrms_files_opened"] == []
+    assert receipt["Jo_mrms_z"] == 0.0
+    assert receipt["update_surface_diagnostics"] is True
+    assert receipt["warm_chain_restart_from"] == str(ckpt)
+
+
+def test_fourdvar_vram_gate_refusal_rc5():
+    cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=[{"index": 0, "name": "TestGPU", "total_gib": 32.0, "free_gib": 30.0, "compute_cap": "12.0"}]):
+        with pytest.raises(InsufficientVramError) as exc:
+            R.check_fourdvar_vram_upfront(0, cfg)
+        assert exc.value.exit_code == 5
+
+
+def test_scale_selective_synoptic_anchor_eos_and_boundary(tmp_path):
+    """Verifies >200 km synoptic anchor preserves boundary cells and exact MPAS EOS (Rv/Rd=461.6/287.0)."""
+    nC, nE, nz = 24, 24, 3
+    lats = np.radians(np.linspace(40.0, 44.0, nC))
+    lons = np.radians(np.linspace(-96.0, -92.0, nC))
+    bdy_c = np.zeros(nC, dtype=np.int32)
+    bdy_c[-4:] = 1
+    bdy_e = np.zeros(nE, dtype=np.int32)
+    bdy_e[-4:] = 1
+
+    def _write_state(p: Path, th_val: float, qv_val: float, u_val: float, tsk_val: float):
+        with nc.Dataset(str(p), "w") as ds:
+            ds.createDimension("Time", 1)
+            ds.createDimension("nCells", nC)
+            ds.createDimension("nEdges", nE)
+            ds.createDimension("nVertLevels", nz)
+            ds.createVariable("latCell", "f8", ("nCells",))[:] = lats
+            ds.createVariable("lonCell", "f8", ("nCells",))[:] = lons
+            ds.createVariable("latEdge", "f8", ("nEdges",))[:] = lats
+            ds.createVariable("lonEdge", "f8", ("nEdges",))[:] = lons
+            ds.createVariable("bdyMaskCell", "i4", ("nCells",))[:] = bdy_c
+            ds.createVariable("bdyMaskEdge", "i4", ("nEdges",))[:] = bdy_e
+            ds.createVariable("theta", "f4", ("Time", "nCells", "nVertLevels"))[0] = th_val
+            ds.createVariable("qv", "f4", ("Time", "nCells", "nVertLevels"))[0] = qv_val
+            ds.createVariable("u", "f4", ("Time", "nEdges", "nVertLevels"))[0] = u_val
+            ds.createVariable("rho", "f4", ("Time", "nCells", "nVertLevels"))[0] = 1.15
+            ds.createVariable("skintemp", "f4", ("Time", "nCells"))[0] = tsk_val
+            ds.createVariable("pressure_base", "f4", ("Time", "nCells", "nVertLevels"))[0] = 95000.0
+            ds.createVariable("pressure_p", "f4", ("Time", "nCells", "nVertLevels"))[0] = 0.0
+            ds.createVariable("pressure", "f4", ("Time", "nCells", "nVertLevels"))[0] = 95000.0
+
+    p_ref = tmp_path / "ref.nc"
+    p_bg = tmp_path / "bg.nc"
+    p_hr = tmp_path / "hourly.nc"
+    p_out = tmp_path / "anchored.nc"
+    _write_state(p_ref, 300.0, 0.010, 5.0, 295.0)
+    _write_state(p_bg, 300.0, 0.010, 5.0, 295.0)
+    _write_state(p_hr, 304.0, 0.012, 9.0, 299.0)
+
+    info = R.apply_scale_selective_synoptic_anchor(p_ref, p_bg, p_hr, p_out, scale_km=200.0, weight=0.25)
+    assert info["applied"] is True
+    with nc.Dataset(str(p_out), "r") as ds:
+        # Interior shifted by 0.25 * (+4 K) = +1.0 K, boundary untouched.
+        assert np.allclose(ds["theta"][0, :-4, :], 301.0, atol=1e-3)
+        assert np.allclose(ds["theta"][0, -4:, :], 300.0, atol=1e-5)
+        # Exact MPAS EOS consistency with Rv/Rd = 461.6/287.0
+        th = np.asarray(ds["theta"][0], np.float64)
+        qv = np.asarray(ds["qv"][0], np.float64)
+        rho = np.asarray(ds["rho"][0], np.float64)
+        p_exp = 100000.0 * np.power(287.0 * rho * th * (1.0 + (461.6 / 287.0) * qv) / 100000.0, 1.4)
+        assert np.allclose(ds["pressure"][0], p_exp, rtol=1e-5)
+
+
+def test_fourdvar_terrain_jacobian_uses_mul_zz_not_div():
+    """rho_phys is rho_s * zz, not rho_s / zz."""
+    src = (SRC_ROOT / "woof_rda" / "engines" / "fourdvar" / "inner_physics_model.py").read_text(encoding="utf-8")
+    assert ("rho_phys = rho_s * self.zz_pad_d" in src) or ("rho_phys = rho_s * zz_k" in src)
+    assert "rho_s / self.zz_pad_d" not in src
+    assert "rho_s / zz_k" not in src
+    assert "rho_phys0 = rho_s0 * self.zz_d[0]" in src
+    assert "rho_s / self.zz_pad_d" not in src
+    assert "rho_s0 / self.zz_d[0]" not in src
+
+
+def test_goes_abi_utc_midnight_wraparound_selection(tmp_path):
+    """23:55Z and 00:00Z are 5 minutes apart, not 1435."""
+    abi_p = tmp_path / "goes19_abi_test.npz"
+    ny, nx = 6, 6
+    np.savez(
+        abi_p,
+        slots=np.array(["23:55Z"]),
+        lat=np.full((ny, nx), 35.0, dtype=np.float32),
+        lon=np.full((ny, nx), -90.0, dtype=np.float32),
+        clear_sky_mask=np.ones((1, ny, nx), dtype=np.int8),
+        box_mask=np.ones((ny, nx), dtype=np.int8),
+        tb_C08=np.full((1, ny, nx), 235.0, dtype=np.float32),
+        tb_C09=np.full((1, ny, nx), 245.0, dtype=np.float32),
+        tb_C10=np.full((1, ny, nx), 255.0, dtype=np.float32),
+    )
+    fake_cp, wrap = _make_numpy_cupy_shim()
+    fake_cp.log = lambda a: wrap(np.log(np.asarray(a)))
+    fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
+    fake_all7.GoesAbiClearWvObs = lambda **kw: types.SimpleNamespace(**kw)
+    fake_ob = types.ModuleType("woof_rda.engines.fourdvar.obs_and_b_gpu")
+    fake_ob.compute_qvs_gpu = lambda t, p: wrap(np.full_like(np.asarray(t), 0.01))
+
+    class _FakeTree:
+        def query(self, pts, k=1):
+            n = len(pts)
+            return np.zeros(n), np.zeros(n, dtype=np.int32)
+
+    geom = types.SimpleNamespace(bdyWeight=wrap(np.ones(4, dtype=np.float32)))
+    with mock.patch.dict(
+        sys.modules,
+        {
+            "cupy": fake_cp,
+            "woof_rda.engines.fourdvar.all7_obs_operators_gpu": fake_all7,
+            "woof_rda.engines.fourdvar.obs_and_b_gpu": fake_ob,
+        },
+    ):
+        obs = R._load_goes_abi_closest(
+            tmp_path,
+            geom,
+            _FakeTree(),
+            dt.datetime(2026, 12, 7, 0, 0, tzinfo=dt.timezone.utc),
+            35.0,
+            wrap(np.full((40, 4), 260.0, dtype=np.float32)),
+            wrap(np.full((40, 4), 0.005, dtype=np.float32)),
+            wrap(np.full((40, 4), 50000.0, dtype=np.float32)),
+            stride=1,
+        )
+    assert obs is not None and obs.n_obs == ny * nx
+
+

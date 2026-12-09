@@ -188,11 +188,13 @@ def potential_external_scalar_fields(cfg, *, boundary_species=()):
 def admissible_boundary_inventory(cfg, scalars) -> bool:
     """Whether a sealed boundary table's scalar inventory fits ``cfg``.
 
-    Water vapour always; supplied aerosol fields on mp=28 only; any subset of the masses the scheme carries, each with exactly
-    the number moments the cold start seeds from it.  Order-free: a cache
-    records its fields sorted.
+    Dry dynamics carry no scalars. A moist cache carries water vapour and
+    can carry the scheme's analysed masses with their seeded number moments.
+    The inventory is order-free.
     """
     scalars = tuple(scalars)
+    if not getattr(cfg, "moist", True):
+        return not scalars
     rest = set(scalars)
     if len(rest) != len(scalars) or "qv" not in rest:
         return False

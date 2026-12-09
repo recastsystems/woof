@@ -513,6 +513,19 @@ def _registry():
     }
 
 
+def test_regional_ruc_column_refuses_a_four_soil_row_before_files_are_read(tmp_path, door_seams):
+    lbc = tmp_path / "lbc"
+    lbc.mkdir()
+    (lbc / "lbc.000.nc").write_bytes(b"placeholder")
+    row = door.MeshRow("regional", 40_962, 120.0, n_soil_levels=4, regional=True)
+    with pytest.raises(door.ForecastDoorRefusal, match="mynn_ruc_gsl_column.*9 RUC soil levels"):
+        door.resolve_request(
+            _namespace(tmp_path, "regional", "--physics-backend", "mynn_ruc_gsl_column",
+                       "--lbc-dir", str(lbc)),
+            registry={"regional": row},
+        )
+
+
 def _namespace(tmp_path: Path, mesh: str = "x1.40962", *extra: str) -> argparse.Namespace:
     grid = tmp_path / f"{mesh}.grid.nc"
     static = tmp_path / f"{mesh}.static.nc"

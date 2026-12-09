@@ -100,7 +100,11 @@ WPS_MASKED_CHAIN_ENTRY: Final[str] = "gpuwm_wps_masked_chain_f64"
 WPS_MASKED_REACH_ENTRY: Final[str] = "gpuwm_wps_masked_chain_reach_f64"
 WPS_MASKED_CHAIN_IMPLEMENTATION: Final[str] = "rust-wps-masked-chain-f64-v3"
 WPS_LAND_UNIT_SCAN_ENTRY: Final[str] = "gpuwm_wps_land_unit_scan_f64"
-SURFACE_MATCH_ENTRY: Final[str] = "gpuwm_surface_match_f32"
+#: Coastal surface matching, in its inland-water reach form: every call
+#: goes through it, with no reach unless the caller gives one.  A library
+#: that predates the reach is refused by name, because without it a lake
+#: the source does not resolve takes another basin's 2 m air.
+SURFACE_MATCH_ENTRY: Final[str] = "gpuwm_surface_match_reach_f32"
 SURFACE_MATCH_COUNT_KEYS: Final[tuple[str, ...]] = (
     "mixed_surface", "matched_surface", "no_matching_surface",
     "search", "search_past_unusable", "inactive_surface_fill",
@@ -713,7 +717,7 @@ class CpuPreprocessBackend:
 
         self.surface_match_entry = False
         try:
-            surface_match = library.gpuwm_surface_match_f32
+            surface_match = library.gpuwm_surface_match_reach_f32
         except AttributeError:
             pass
         else:
@@ -721,7 +725,8 @@ class CpuPreprocessBackend:
                 pointer, pointer, pointer, pointer, pointer,
                 pointer, pointer, pointer, pointer, pointer, pointer, size,
                 ctypes.c_int32, ctypes.c_int32, ctypes.c_float, ctypes.c_uint32,
-                pointer, pointer, pointer, size, size, size, size, size,
+                pointer, ctypes.c_double,
+                pointer, pointer, pointer, pointer, size, size, size, size, size,
             ]
             surface_match.restype = ctypes.c_int32
             self.surface_match_entry = True
@@ -1246,7 +1251,7 @@ class CpuPreprocessBackend:
                       chain, *, method="parabolic", land_only=False,
                       fill_value=0.0, closed_edges=15,
                       nearest_y=None, nearest_x=None,
-                      workers: int | None = None):
+                      workers: int | None = None, reach=None):
         """Preserve the original FP32 result outside mixed surface support.
 
         Exact integer donors and FP32 fractions are the original operator's
@@ -1254,6 +1259,14 @@ class CpuPreprocessBackend:
         analysis with no reachable matching donor retains its original value.
         Land-only fields take their declared fill on mixed water support or where
         no matching answer exists. All selection and blending run in Rust.
+
+        ``reach`` is ``(limited, cells)``, the inland-water reach
+        (:data:`woof.ingest.horiz.INLAND_WATER_SOURCE_REACH_M` in source
+        cells): a water target flagged in ``limited`` takes no source water
+        farther than ``cells`` and keeps its original value instead, the
+        air around it rather than another basin's.  With a reach the call
+        returns ``(output, counts, beyond)``, ``beyond`` counting those
+        targets per layer; without one, ``(output, counts)`` as before.
         """
         if not self.surface_match_entry:
             from woof.bridges import cpu_bridge_remedy
@@ -1297,8 +1310,17 @@ class CpuPreprocessBackend:
             _WPS_OPERATOR_CODES.get(op, _WPS_UNKNOWN_OPERATOR) for op in chain
         ], dtype=np.uint8)
         ntarget = targets.size
+        limited = None
+        reach_cells = float("inf")
+        if reach is not None:
+            limited, reach_cells = reach
+            limited = np.ascontiguousarray(limited, dtype=np.bool_)
+            if limited.shape != targets.shape:
+                raise ValueError("inland-water reach mask does not match the target")
+            reach_cells = float(reach_cells)
         output = np.empty(original.shape, dtype=np.float32)
         counts = np.zeros((nlayer, len(SURFACE_MATCH_COUNT_KEYS)), dtype=np.uint64)
+        beyond = np.zeros(nlayer, dtype=np.uint64)
         unknown = ctypes.c_uint64(0)
         count = available_cpu_count() if workers is None else int(workers)
         if count < 1:
@@ -1307,13 +1329,15 @@ class CpuPreprocessBackend:
         def address(array):
             return ctypes.c_void_p(None if array is None else array.ctypes.data)
 
-        code = int(self._library.gpuwm_surface_match_f32(
+        code = int(self._library.gpuwm_surface_match_reach_f32(
             address(source), address(original), address(land.view(np.uint8)),
             *(address(array) for array in arrays),
             *(address(array) for array in nearest), address(targets.view(np.uint8)),
             address(codes if codes.size else None), codes.size,
             {"nearest": 0, "bilinear": 1, "parabolic": 2}[method], int(bool(land_only)),
-            float(fill_value), int(closed_edges), address(output), address(counts),
+            float(fill_value), int(closed_edges),
+            address(None if limited is None else limited.view(np.uint8)), reach_cells,
+            address(output), address(counts), address(beyond),
             ctypes.byref(unknown), nlayer, ny, nx, ntarget, count,
         ))
         if code == 11:
@@ -1326,6 +1350,8 @@ class CpuPreprocessBackend:
                 "so the matching-surface search and interpolation halo "
                 "are fully covered")
         self._raise_native(code, "coastal surface interpolation")
+        if reach is not None:
+            return output, counts, beyond
         return output, counts
 
     def land_unit_scan(self, layers, land, partial, physical_range, *,

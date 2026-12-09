@@ -647,6 +647,17 @@ pub fn curated_style_for_store_variable(
         ("wspd10", "m/s") => {
             canonical(FieldSelector::height_agl(CanonicalField::WindSpeed, 10))
         }
+        // A field cut on a level the user named (`var:W@1500m`,
+        // `var:REFL_10CM@700hPa`) and observed radar gridded onto the frame
+        // (`var:obs_radar_composite`) take the palette of the named product
+        // for the same quantity.
+        (level, "m s-1") if level.starts_with("W@") => canonical(FieldSelector::height_agl(
+            CanonicalField::GeometricVerticalVelocity,
+            1000,
+        )),
+        (level, "dBZ") if level.starts_with("REFL_10CM@") || level.starts_with("obs_radar_") => {
+            canonical(FieldSelector::height_agl(CanonicalField::RadarReflectivity, 1000))
+        }
         _ => None,
     };
     style.map(|mut style| match curated_headline(name) {

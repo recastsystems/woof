@@ -24,7 +24,8 @@ def module(source: str, name: str) -> Any:
             _cc = str(cp.cuda.Device().compute_capability)
             _opts_str = "|".join(str(x) for x in key[3])
             _ckey = hashlib.sha256(f"sm{_cc}|{key[2]}|{_opts_str}".encode()).hexdigest()[:32]
-            _cdir = _Path(_os.environ.get("XDG_CACHE_HOME", str(_Path.home() / ".cache"))) / "woof hex" / "rrfs-nvrtc-cache"
+            from woof.hex.assets import user_cache_home as _uch
+            _cdir = _uch() / "rrfs-nvrtc-cache"
             _cfile = _cdir / f"{_ckey}.cubin"
             if _cfile.exists():
                 try:
@@ -75,7 +76,8 @@ class RRFSKernelCache(KernelCache):
             if _fwd_rrfs_cache():
                 import os as _os
                 from pathlib import Path as _Path
-                _cdir=_Path(_os.environ.get("XDG_CACHE_HOME", str(_Path.home() / ".cache"))) / "woof hex" / "rrfs-nvrtc-cache"
+                from woof.hex.assets import user_cache_home as _uch
+                _cdir=_uch() / "rrfs-nvrtc-cache"
                 _cfile=_cdir / f"{key}.cubin"
                 if _cfile.exists():
                     try:

@@ -120,12 +120,13 @@ def test_forecast_flags_reach_the_door_and_a_named_suite_keeps_the_row_step(tmp_
             "&nhyd_model\n/\n")
         assert float(namelist_option(text, "nhyd_model", "config_dt")) == contract_dt
 
-    # A physics namelist whose config_dt names another step is refused by name before the forecast.
+    # 0.7.3: a physics namelist whose config_dt names another step runs, with one line (bind measures that step).
     namelist = tmp_path / "namelist.atmosphere"
     namelist.write_text("&nhyd_model\n    config_dt = 5.0\n/\n", encoding="utf-8")
     args = arguments(tmp_path, folder, f"--forecast-arg=--physics-namelist={namelist}")
-    with pytest.raises(door.RegionalRefusal, match="config_dt = 5 s"):
-        door._stage_forecast(args, door.plan(args), None)
+    notes = []
+    door._stage_forecast(args, door.plan(args), SimpleNamespace(note=notes.append))
+    assert any("config_dt = 5 s" in line for line in notes)
     namelist.write_text("&nhyd_model\n    config_dt = 4.0\n/\n", encoding="utf-8")
     door._stage_forecast(args, door.plan(args), None)
     assert sent[-1][sent[-1].index("--dt") + 1] == "row"

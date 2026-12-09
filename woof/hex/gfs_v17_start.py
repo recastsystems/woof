@@ -13,6 +13,11 @@ forecast's physics-init file and has the engine's ``woof.gfs_v17_start`` write, 
 
 all into ``<physics-init>.gfs_v17.nc`` beside the forecast's init, which is the ordinary init copied unchanged.
 
+That is the gfs and gfs-rrfs start (their row in ``woof/hex/gfs_v17_rows/gfs.py`` is ``passthrough``).  An init made
+from any other source goes through :mod:`woof.hex.gfs_v17_builder`: its row hands over the source's own surface, soil
+and ozone, the builder makes a surface donor shaped like the GFS surface analysis (with the named substitutes for
+what the source lacks) and an ozone file, and the same engine program reads them in place of the GFS files.
+
 The orographic statistics the drag suite reads are the mesh's own (``*.ugwp_oro_data.nc`` and the init's var2d / con /
 oa / ol, written by the ordinary static step); the ozone and water-vapour photochemistry forcing and the MERRA-2 aerosol
 climatology are latitude/time tables their schemes interpolate on the card, not mesh fields.
@@ -60,9 +65,17 @@ def _sha256_file(path: Path) -> str:
         return h.hexdigest()
 
 
+#: The record of a moving member's analysis, beside its init (``<member>.init.nc`` + this suffix).
+MEMBER_SOURCES_SUFFIX = ".init-source-receipt.json"
+
+
 def analysis_sources(init: Path) -> dict:
     """The pgrb2 and sfcanl the ordinary door fetched for this init, from its init-source-receipt.json."""
-    receipt_path = Path(init).with_name("init-source-receipt.json")
+    # A moving member's init has its own record beside it (several members share one folder, each on its own mesh):
+    # woof.hex.moving_members.write_member_sources.  Every other init reads the init door's receipt in its folder.
+    receipt_path = Path(str(init) + MEMBER_SOURCES_SUFFIX)
+    if not receipt_path.is_file():
+        receipt_path = Path(init).with_name("init-source-receipt.json")
     if not receipt_path.is_file():
         raise ValueError(f"the gfs_v17 start needs the GFS analysis this init was made from; {receipt_path} is absent "
                          "(start with `woof hex init --source gfs`)")
@@ -112,6 +125,38 @@ def orography_files(grid: Path, mesh_name: str | None = None) -> list[Path]:
     return [Path(kim), oro]
 
 
+#: Tries of each analysis-ozone request (the index and every O3MR byte range) before the start stops, and the
+#: first wait between tries in seconds (doubled each try, at most 15 s).
+O3MR_FETCH_ATTEMPTS = 4
+O3MR_RETRY_BASE_S = 1.0
+
+
+class _ShortRange(ValueError):
+    """A byte range answered with fewer bytes than it asked for (a connection cut short): tried again."""
+
+
+def _o3mr_retrying(attempt):
+    """``attempt()``, repeated on a transient network failure: a reset, a timeout, a short read, HTTP 408/425/429/5xx.
+
+    THE BREAKAGE THIS PREVENTS: a plain ``woof hex global --row global-60km`` run from ``--source gfs`` (GFS
+    4 Dec 2026 00Z) stopped at its gfs_v17 start with "<urlopen error [Errno 104] Connection reset by peer>": one of
+    the 41 O3MR range requests was reset by the server, and each request was tried once.  Any other answer (HTTP 404,
+    a server that ignores the range) stops at once, as before."""
+    import http.client
+    import time
+    import urllib.error
+
+    for number in range(O3MR_FETCH_ATTEMPTS):
+        try:
+            return attempt()
+        except (OSError, http.client.HTTPException, _ShortRange) as error:
+            if isinstance(error, urllib.error.HTTPError) and not (error.code in (408, 425, 429) or error.code >= 500):
+                raise
+            if number + 1 == O3MR_FETCH_ATTEMPTS:
+                raise
+            time.sleep(min(O3MR_RETRY_BASE_S * 2 ** number, 15.0))
+
+
 def fetch_o3mr(sources, out: Path) -> Path:
     """The analysis O3MR records (41 isobaric levels), by byte range from the same public pgrb2 the init was decoded
     from.  The ordinary door fetches only the records its Vtable decodes, and O3MR is not one of them.
@@ -122,6 +167,13 @@ def fetch_o3mr(sources, out: Path) -> Path:
     if out.is_file() and out.stat().st_size > 0:
         return out
     url, index_url = sources.get("pgrb_url"), sources.get("pgrb_index_url")
+    local = sources.get("pgrb")
+    if not index_url and local is not None and Path(local).is_file() and Path(local).stat().st_size > 0:
+        # No index recorded means the init door fetched the WHOLE pgrb2 (a record subset needs an index), so its
+        # O3MR records are already on disk; the engine's --pgrb decoder reads O3MR out of a whole pgrb2.
+        # THE BREAKAGE THIS PREVENTS: every plain gfs_v17 run from --source gfs-rrfs (whose object fetches the whole
+        # file) stopped at the start naming no pgrb2 URL (rented box, 4 Dec 2026 00Z, 60 km).
+        return Path(local)
     if os.environ.get("WOOF_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on"):
         raise FileNotFoundError(
             f"gfs_v17 start: the analysis ozone (the O3MR records on isobaric levels, GRIB2) is not at {out} and "
@@ -129,7 +181,7 @@ def fetch_o3mr(sources, out: Path) -> Path:
             "put those records at that path, or run the start once without WOOF_OFFLINE")
     if not url or not index_url:
         raise ValueError("the gfs_v17 start needs the analysis O3MR; the init receipt names no pgrb2 URL to fetch it from")
-    lines = urllib.request.urlopen(index_url, timeout=60).read().decode().splitlines()
+    lines = _o3mr_retrying(lambda: urllib.request.urlopen(index_url, timeout=60).read()).decode().splitlines()
     ranges = []
     for i, line in enumerate(lines):
         parts = line.split(":")
@@ -140,6 +192,9 @@ def fetch_o3mr(sources, out: Path) -> Path:
         raise ValueError(f"{index_url} lists no O3MR on isobaric levels")
 
     def _fetch_one(span: tuple[int, int | str]) -> bytes:
+        return _o3mr_retrying(lambda: _fetch_once(span))
+
+    def _fetch_once(span: tuple[int, int | str]) -> bytes:
         start_b, end_b = span
         request = urllib.request.Request(url, headers={"Range": f"bytes={start_b}-{end_b}"})
         resp = urllib.request.urlopen(request, timeout=120)
@@ -159,9 +214,9 @@ def fetch_o3mr(sources, out: Path) -> Path:
         if isinstance(end_b, int):
             expected = end_b - start_b + 1
             if len(data) != expected:
-                raise ValueError(f"O3MR range bytes={start_b}-{end_b} returned {len(data)} B, expected {expected} B")
+                raise _ShortRange(f"O3MR range bytes={start_b}-{end_b} returned {len(data)} B, expected {expected} B")
         elif not data:
-            raise ValueError(f"O3MR range bytes={start_b}- returned 0 B")
+            raise _ShortRange(f"O3MR range bytes={start_b}- returned 0 B")
         return data
 
     if len(ranges) == 1:
@@ -204,7 +259,8 @@ def soil_color_tiles() -> list[Path]:
     With ``WOOF_OFFLINE=1`` nothing is fetched; a missing or wrong tile stops the start, naming the file, its URL
     and the folder it looked in."""
     import urllib.request
-    root = Path(os.environ.get("WOOF_HEX_CACHE_ROOT") or Path.home() / ".cache" / "woof hex")
+    from .assets import hex_cache_root
+    root = hex_cache_root()
     folder = root / "gfs-fix" / "orog" / "20240917" / "C768" / "sfc"
     folder.mkdir(parents=True, exist_ok=True)
     offline = os.environ.get("WOOF_OFFLINE", "").strip().lower() in ("1", "true", "yes", "on")
@@ -273,7 +329,12 @@ def stage_gfs_v17_fix_files(date_str: str, *, log=None) -> list[Path]:
     n1, n2 = grf.merra2_months_for_date(y, m, d, h)
     say(f"gfs_v17 fix files: ensuring 19 radiation/photochem tables + MERRA-2 months ({n1:02d}, {n2:02d}) "
         f"in {grf.default_gfs_v17_cache_dir()}")
-    staged = grf.stage_gfs_v17_fix_files(months=(n1, n2), year=y, verify=True)
+    # THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 release doors, 8 Dec 2026): a plain `woof hex global --source gfs`
+    # run (gfs_v17, the default) stopped in its static step with "TimeoutError: The read operation timed out" while
+    # the engine fetched the cycle's two MERRA-2 months (2 x 1.02 GB) into an empty cache; each file was tried once.
+    # A transient network failure (reset, timeout, short read, HTTP 408/425/429/5xx) now tries the staging again, as
+    # the O3MR fetch does; the engine keeps the files already verified, and any other error stops at once.
+    staged = _o3mr_retrying(lambda: grf.stage_gfs_v17_fix_files(months=(n1, n2), year=y, verify=True))
     return staged["radiation"] + staged["photochem"] + staged["merra2"]
 
 
@@ -306,7 +367,8 @@ def engine_met_intermediate() -> Path:
 
 
 def _companion_cache_dir() -> Path:
-    root = Path(os.environ.get("WOOF_HEX_CACHE_ROOT") or Path.home() / ".cache" / "woof hex")
+    from .assets import hex_cache_root
+    root = hex_cache_root()
     return root / "gfs-v17-start-cache"
 
 
@@ -431,19 +493,76 @@ def _call_ordinary(ordinary, working: Path, destination: Path, physics, start_ti
     return ordinary(working, destination, physics, start_time, **kwargs)
 
 
+def init_source(init: Path) -> str | None:
+    """The init-source row the init was made from (its receipt's ``source``), or None for an init without one."""
+    receipt_path = Path(init).with_name("init-source-receipt.json")
+    if not receipt_path.is_file():
+        return None
+    return json.loads(receipt_path.read_text()).get("source")
+
+
+def _is_passthrough(source: str | None) -> bool:
+    """The GFS analysis itself (gfs, gfs-rrfs, or an init with no recorded source): the start reads the GFS pgrb2
+    and sfcanl as it always has.  Every other source goes through woof.hex.gfs_v17_builder."""
+    if source is None:
+        return True
+    from .gfs_v17_builder import row_for
+    return row_for(source).passthrough
+
+
+def start_failure_text(returncode: int, stderr: str | None, log: Path) -> str:
+    """The line a failed gfs_v17 start raises: its exit status, the signal that ended it, and its last error line.
+
+    A start killed by a signal (the kernel's out-of-memory killer sends SIGKILL) writes no error line, so the exit
+    status is the only cause there is; before, it read 'the gfs_v17 start failed: (no message)'."""
+    import signal
+
+    lines = [line for line in (stderr or "").strip().splitlines() if line.strip()]
+    cause = next((line for line in reversed(lines) if not line.startswith(" ") and ":" in line
+                  and "exception was" not in line), lines[-1] if lines else None)
+    if returncode < 0:
+        try:
+            name = signal.Signals(-returncode).name
+        except ValueError:
+            name = f"signal {-returncode}"
+        status = f"ended by {name}"
+        if -returncode == int(signal.SIGKILL):
+            status += " (the host may have run out of memory: the kernel's out-of-memory killer sends SIGKILL)"
+    else:
+        status = f"exit status {returncode}"
+    return (f"the gfs_v17 start failed: {status}" + (f": {cause}" if cause else ", no error message")
+            + f" (whole log: {log})")
+
+
 def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_python=None, ordinary=None, mesh=None):
     init, destination = Path(init), Path(destination)
     if destination.exists():
         raise ValueError(f"physics initialization destination already exists: {destination}")
-    sources = analysis_sources(init)
-    date = start_time or sources["cycle"]
+    source = init_source(init)
+    passthrough = _is_passthrough(source)
+    if passthrough:
+        sources = analysis_sources(init)
+        date = start_time or sources["cycle"]
+    else:
+        receipt_in = json.loads(init.with_name("init-source-receipt.json").read_text())
+        argv_in = receipt_in.get("init_argv") or []
+        sources = {"grid": Path(argv_in[argv_in.index("--grid") + 1])} if "--grid" in argv_in else {}
+        date = start_time or receipt_in.get("valid_time") or receipt_in.get("cycle")
     if not date:
         raise ValueError("the gfs_v17 start needs the initial state's valid time")
     import woof
     engine_root = Path(woof.__file__).resolve().parent
     met_intermediate = engine_met_intermediate()
     table = engine_root / "data" / "gfs_v17" / "noahmptable.tbl"
-    o3_grib = fetch_o3mr(sources, sources["pgrb"].with_name(sources["pgrb"].name + ".o3mr.grib2"))
+    if passthrough:
+        o3_grib = fetch_o3mr(sources, sources["pgrb"].with_name(sources["pgrb"].name + ".o3mr.grib2"))
+        sfcanl, ozone_argv, sources_report = sources["sfcanl"], ["--pgrb", str(o3_grib)], None
+        print(f"gfs_v17 start from {source or 'gfs'}: the GFS analysis itself (pgrb2 ozone, sfcanl surface), "
+              "no substitutes", file=sys.stderr, flush=True)
+    else:
+        from .gfs_v17_builder import build_inputs
+        built = build_inputs(source, init, destination, date, receipt=receipt_in)
+        o3_grib, sfcanl, ozone_argv, sources_report = built.ozone_file, built.donor, built.ozone_argv, built.report
     receipt_path = destination.with_name(destination.name + ".gfs_v17_start.json")
     start = companion_path(destination)
     if "grid" not in sources:
@@ -451,7 +570,7 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
     oro_paths = orography_files(sources["grid"], mesh)
     tile_paths = soil_color_tiles()
     argv = [engine_python or sys.executable, "-m", "woof.gfs_v17_start", "--init", str(init), "--out", str(start),
-            "--sfcanl", str(sources["sfcanl"]), "--pgrb", str(o3_grib),
+            "--sfcanl", str(sfcanl), *ozone_argv,
             "--met-intermediate", str(met_intermediate), "--date", date, "--noahmp-table", str(table),
             "--receipt", str(receipt_path)]
     for path in oro_paths:
@@ -465,7 +584,7 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
     if _gfs_v17_cache_enabled() and (engine_python is None or Path(engine_python).resolve() == Path(sys.executable).resolve()):
         try:
             cache_key = _companion_cache_key(
-                init=init, sfcanl=sources["sfcanl"], o3_grib=o3_grib, date=date, table=table,
+                init=init, sfcanl=sfcanl, o3_grib=o3_grib, date=date, table=table,
                 orography=oro_paths, tiles=tile_paths, met_intermediate=met_intermediate, precision="double",
             )
             cache_hit = _try_restore_companion(cache_key, start, receipt_path)
@@ -479,10 +598,7 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
         log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr)
         if completed.returncode:
             start.unlink(missing_ok=True)
-            lines = [line for line in completed.stderr.strip().splitlines() if line.strip()]
-            cause = next((line for line in reversed(lines) if not line.startswith(" ") and ":" in line
-                          and "exception was" not in line), lines[-1] if lines else "(no message)")
-            raise ValueError(f"the gfs_v17 start failed: {cause} (whole log: {log})")
+            raise ValueError(start_failure_text(completed.returncode, completed.stderr, log))
         if cache_key is not None and start.is_file() and receipt_path.is_file():
             try:
                 _store_companion(cache_key, start, json.loads(receipt_path.read_text(encoding="utf-8")))
@@ -523,5 +639,7 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
                    radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit)
     if ordinary_receipt is not None:
         receipt['ordinary_physics_init'] = ordinary_receipt
+    receipt["gfs_v17_sources"] = sources_report if sources_report is not None else {
+        "source": source or "gfs", "passthrough": True, "substitutes": {}}
     destination.with_name(destination.name + ".provenance.json").write_text(json.dumps(receipt, indent=2) + "\n")
     return destination, receipt

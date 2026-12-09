@@ -1255,3 +1255,56 @@ def _no_column_store(monkeypatch):
     naming the hours, when its column store lacks them (woof.hex.column_store), so the store is switched off by its
     own name here; tests/test_column_store.py tests the store and the doors' exit on it."""
     monkeypatch.setenv("WOOF_COLUMNS", "off")
+
+
+def test_renderer_slots_hold_renderer_passes_to_the_count(monkeypatch):
+    """hex 0.7.6 walk (global-options-0): inside renderer_slots(1) two views' renderer calls never overlap."""
+    from woof.hex import render_door
+    import subprocess as _subprocess
+    import threading as _threading
+    import time as _time
+
+    active = {"now": 0, "most": 0}
+    lock = _threading.Lock()
+
+    def fake_run(command, *, log_prefix, env=None):
+        with lock:
+            active["now"] += 1
+            active["most"] = max(active["most"], active["now"])
+        _time.sleep(0.05)
+        with lock:
+            active["now"] -= 1
+        return _subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(render_door, "_run", fake_run)
+    with render_door.renderer_slots(1):
+        threads = [_threading.Thread(target=render_door._run_renderer, args=(["rw_wrfbatch"],),
+                                     kwargs={"log_prefix": "RENDER", "env": None}) for _ in range(3)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    assert active["most"] == 1
+    assert render_door._RENDERER_GATE is None
+
+
+def test_a_renderer_killed_for_memory_is_named(monkeypatch, tmp_path):
+    """hex 0.7.6 walk (global-options-0): an OOM-killed renderer was reported by its last stderr line, a GPU raster
+    message; the failure now names SIGKILL and the host's memory."""
+    from woof.hex import render_door
+    import signal as _signal
+    import subprocess as _subprocess
+
+    def killed(command, *, log_prefix, env=None):
+        return _subprocess.CompletedProcess(
+            command, -_signal.SIGKILL, "RENDERED qpf_1h /x.png\n",
+            "raster fills on selected GPU device 0 (x); RUSTWX_RASTER_DEVICE=cpu keeps them on the CPU\n")
+
+    monkeypatch.setattr(render_door, "_run", killed)
+    rendered, skipped, failed, _ = render_door.render_frame(
+        Path("rw_wrfbatch"), tmp_path / "frame.nc", scratch=tmp_path, index=0, products="qpf_1h", frames="0",
+        width=10, height=10, heavy=False)
+    assert len(failed) == 1
+    assert "SIGKILL" in failed[0] and "out of memory" in failed[0]
+    assert render_door.exit_words(1, "boom\n") == "boom"
+    assert render_door.exit_words(-_signal.SIGTERM, "") == "killed by SIGTERM"

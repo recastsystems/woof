@@ -918,9 +918,14 @@ does a suite added to the shipped list.
 `basis`, and whether this source's route admits it: `admitted` for a
 single domain and `admitted_nested` for a domain with nests, each with
 the route's own sentence (`why_not`, `why_not_nested`) when it does not.
-Today there is one row: below 1 km the default is Thompson with
-MYNN and RUC on both radiation streams, the suite that kept coastal fog
-and stratus. A run the row does not admit keeps `default_profile_id`.
+Today there are two rows, finest first: below 1 km the default is
+Thompson with MYNN and RUC on both radiation streams, the suite that kept
+coastal fog and stratus; below 4 km (the convection-permitting line,
+`storm_scale: true`) it is the source's storm-scale suite, the HRRR
+route's `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1` unless the
+source declares its own. A run no row admits keeps `default_profile_id`.
+`woof cyclone-setup` skips the 4 km row: its tropical-cyclone surface
+flux needs the MM5 surface layer.
 `admitted_nested` equals `admitted` for every source today: the one
 stage that answered differently for a tree, the nested HRRR hierarchy's
 soil pin, now pins the soil column its land surface runs.

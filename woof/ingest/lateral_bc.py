@@ -1480,6 +1480,81 @@ def chem_boundary_rows(state, cfg, names):
     return has, tables, dtbc
 
 
+def _upload_weights_pinned(resident, packed, fcx, gcx) -> bool:
+    """Both Davies rows into ``packed`` with one pinned asynchronous copy.
+
+    Under an adaptive clock dt moves almost every step, so the weights are
+    rebuilt almost every step, on every rank.  The two ``cp.asarray`` uploads
+    and the two row-copy kernels they replace cost a pinned staging
+    allocation, two copies, two event records and two launches per rebuild
+    on the stepping thread.  The bytes are the same: ``_weights`` returns
+    float32 rows, copied as they are.
+
+    Two pinned host buffers per resident and boundary width alternate, and a
+    buffer is rewritten only after the event behind its previous copy has
+    completed: rewriting one whose copy is still queued -- the host runs ahead
+    of the card -- would hand the card the NEXT dt's weights for this step.
+    The buffers of one width are kept when another width is uploaded (one
+    resident serves every width of its boundary fields): dropping them while
+    a copy out of them is still queued would let the pinned pool hand that
+    memory to the next allocation, and the copy would land rows that are not
+    its own.  The copy is queued on
+    the current stream, where the stock row copies ran, so the boundary
+    kernels that read ``packed`` stay ordered after it.
+
+    Returns False, and the caller keeps the stock uploads, when ``packed`` is
+    not a C-contiguous float32 CuPy array (the CPU shims in the tests), when
+    ``cupy`` has no streams (tools/health_field_census.py binds it to NumPy,
+    whose arrays pass the type check) or when the current stream is capturing
+    a CUDA graph: a captured copy would re-read the pinned buffer at every
+    replay, after later dts rewrote it.
+    """
+    import cupy as cp
+
+    ndarray = getattr(cp, "ndarray", None)
+    get_stream = getattr(getattr(cp, "cuda", None), "get_current_stream", None)
+    if (ndarray is None or get_stream is None or not isinstance(packed, ndarray)
+            or packed.dtype != np.float32 or not packed.flags.c_contiguous
+            or packed.ndim != 2 or packed.shape[0] != 2):
+        return False
+    stream = get_stream()
+    try:
+        capturing = bool(stream.is_capturing())
+    except (AttributeError, RuntimeError):
+        capturing = False
+    if capturing:
+        return False
+    width = int(packed.shape[1])
+    stagings = getattr(resident, "_weight_staging", None)
+    if stagings is None:
+        stagings = resident._weight_staging = {}
+    staging = stagings.get(width)
+    if staging is None:
+        buffers = []
+        for _ in range(2):
+            memory = cp.cuda.alloc_pinned_memory(2 * width * 4)
+            buffers.append((memory, np.frombuffer(memory, np.float32, 2 * width)
+                            .reshape(2, width)))
+        staging = {"buffers": buffers, "next": 0, "events": [None, None]}
+        stagings[width] = staging
+    index = staging["next"]
+    staging["next"] = index ^ 1
+    event = staging["events"][index]
+    if event is not None:
+        event.synchronize()
+    host = staging["buffers"][index][1]
+    host[0] = fcx
+    host[1] = gcx
+    cp.cuda.runtime.memcpyAsync(int(packed.data.ptr), int(host.ctypes.data),
+                                int(host.nbytes), cp.cuda.runtime.memcpyHostToDevice,
+                                stream.ptr)
+    if event is None:
+        event = staging["events"][index] = cp.cuda.Event(block=False,
+                                                          disable_timing=True)
+    event.record(stream)
+    return True
+
+
 def _resident_weights(state, width, spec_zone, relax_zone, dt, spec_exp, *,
                       wrf_real=False, timescale_s=0.0):
     import cupy as cp
@@ -1523,8 +1598,9 @@ def _resident_weights(state, width, spec_zone, relax_zone, dt, spec_exp, *,
         # number.
         reused = slot in resident.scratch_slots
         packed = _lbc_scratch(state, (2, int(width)), slot)
-        packed[0] = cp.asarray(fcx, dtype=cp.float32)
-        packed[1] = cp.asarray(gcx, dtype=cp.float32)
+        if not _upload_weights_pinned(resident, packed, fcx, gcx):
+            packed[0] = cp.asarray(fcx, dtype=cp.float32)
+            packed[1] = cp.asarray(gcx, dtype=cp.float32)
         hit = (packed[0], packed[1])
         resident.weights[key] = hit
         resident.scratch_slots.add(slot)
@@ -1691,7 +1767,11 @@ def _launch_state_relaxation(state, field_name, tendency, boundary, *,
     mass_perturbation = state.mup if source_mup is None else source_mup
     kind = {"u": 0, "v": 1, "theta": 2, "phi": 3, "mu": 4,
             "qv": 5, "w": 6}.get(field_name, 7)
-    kernel = get_kernel("lbc_state", "state_specified_relaxation", (nz, ny, nx))
+    if int(clear_specified) == 2:
+        from woof.core import lbc_nest_units
+        kernel = lbc_nest_units.get_kernel("state_specified_relaxation_one_pass")
+    else:
+        kernel = get_kernel("lbc_state", "state_specified_relaxation", (nz, ny, nx))
     kernel(((count + _THREADS - 1) // _THREADS,), (_THREADS,), (
         tendency, held, state.mub2d, mass_perturbation, u, v, w,
         thp, state.thb, php, scalar,
@@ -1705,9 +1785,45 @@ def _launch_state_relaxation(state, field_name, tendency, boundary, *,
         np.int32(state.has_msf), np.int32(state.thb.ndim == 3),
         np.int32(kind), np.int32(nz), np.int32(ny), np.int32(nx),
         np.int32(frame_count), np.int32(relax_sides)))
+    if int(clear_specified) == 2:
+        # The one-pass form (woof/core/lbc_nest_units.py): the apply call's interior took tend + held,
+        # where the held interior was zero (and zero / msft), so it is +0.
+        _add_interior_zero(tendency, active_width)
+        return
     _apply_legacy_held_interior(
         tendency, held, state.msft, active_width,
         divide_msf=divide_msf, add_held=(add_held is not None))
+
+
+def _add_interior_zero(tendency, active_width) -> None:
+    """``tendency += +0`` outside the frame: what adding a zero held interior does.
+
+    It changes no value but a negative zero, which becomes +0 exactly as
+    :func:`_apply_legacy_held_interior`'s ``tendency += held`` leaves it.
+    """
+    import cupy as cp
+
+    ny, nx = tendency.shape[-2:]
+    interior = tendency[:, active_width:ny - active_width,
+                        active_width:nx - active_width]
+    if interior.size:
+        cp.add(interior, cp.float32(0.0), out=interior)
+
+
+def fused_relaxation_enabled() -> bool:
+    """Whether the held relaxation and its application run as one pass.
+
+    The default.  The regional adjoint's tape (a launch observer,
+    :mod:`woof.core.launch_observer`) differentiates the two-call form
+    (a held call into a zeroed buffer, then an apply call), so a run with an
+    observer attached keeps it, and so do the proof modes (strict numerics;
+    WRF-exact takes its own solve-order path before this is asked).
+    """
+    from woof.core import launch_observer
+    if launch_observer.OBSERVER is not None:
+        return False
+    from woof import numerics
+    return not numerics.is_strict()
 
 
 def _coupled_device_fields(state):
@@ -1780,11 +1896,26 @@ def _coupled_device_field_items(state):
         yield name, value if _is_chem_field(name) else chm * value
 
 
-def couple_nest_field(state, field_name: str, *, out, window=None, frame_width=None):
+#: A coupling ring is enumerated only where it is cheaper than the window: each ring
+#: thread walks up to ``ring_width`` rings to find its cell, so the ring is taken when
+#: ``points * ring_width < RING_WORK_FACTOR * window cells``.  Measured on a 24 GB card
+#: of compute capability 8.9 (49 levels, 13 rings): a 240-cell window 0.026 ms whole
+#: against 0.032 ms as a ring, 480 cells 0.113 against 0.052, 960 cells 0.408 against 0.088.
+RING_WORK_FACTOR = 2
+
+
+def couple_nest_field(state, field_name: str, *, out, window=None, frame_width=None,
+                      ring_width=None):
     """Write coupled units into a full-shaped arena, optionally in a window.
 
     ``window`` uses parent mass-cell bounds. Cells outside it are untouched;
     callers must bound every subsequent read to the same padded footprint.
+    ``ring_width`` (with ``window`` only) narrows that to the window's outer
+    ``ring_width`` rings: the cells inside them are left untouched too, so a
+    caller passes it only when it reads nothing there (the FORCE coupler's
+    boundary donors, :meth:`woof.core.nest.NestCoupler._force_ring_width`).
+    A ring as wide as the window, or one that costs more to enumerate than the
+    window (:data:`RING_WORK_FACTOR`), is the window.
     ``frame_width`` instead visits the four boundary strips, counting corner
     cells once so no output cell has competing writers.
 
@@ -1819,16 +1950,24 @@ def couple_nest_field(state, field_name: str, *, out, window=None, frame_width=N
     kernel_name = "couple_nest_field"
     if window is not None and frame_width is not None:
         raise ValueError("coupling cannot enumerate a window and frame together")
+    if ring_width is not None and window is None:
+        raise ValueError("a coupling ring is a window's ring")
     if window is not None:
         from woof.core.streaming import window_slices
 
         _, y, x = window_slices(expected, window)
         if y.stop <= y.start or x.stop <= x.start:
             return out
-        count = nz * (y.stop - y.start) * (x.stop - x.start)
-        bounds = tuple(np.int32(v) for v in (
-            y.start, x.start, y.stop - y.start, x.stop - x.start))
+        nj, ni = y.stop - y.start, x.stop - x.start
+        count = nz * nj * ni
+        bounds = tuple(np.int32(v) for v in (y.start, x.start, nj, ni))
         kernel_name = "couple_nest_field_window"
+        points = (_perimeter_count(nj, ni, int(ring_width))
+                  if ring_width is not None and 1 <= 2 * int(ring_width) < min(nj, ni) else 0)
+        if points and points * int(ring_width) < RING_WORK_FACTOR * nj * ni:
+            count = nz * points
+            bounds += (np.int32(ring_width), np.int32(points))
+            kernel_name = "couple_nest_field_ring"
     elif frame_width is not None:
         width = _frame_rings(ny, nx, int(frame_width))
         if width == 0:
@@ -1837,7 +1976,11 @@ def couple_nest_field(state, field_name: str, *, out, window=None, frame_width=N
         count = nz * points
         bounds = (np.int32(width), np.int32(points))
         kernel_name = "couple_nest_field_frame"
-    kernel = get_kernel("lbc_state", kernel_name)
+    if kernel_name == "couple_nest_field_ring":
+        from woof.core import lbc_nest_units
+        kernel = lbc_nest_units.get_kernel(kernel_name)
+    else:
+        kernel = get_kernel("lbc_state", kernel_name)
     kernel(((count + _THREADS - 1) // _THREADS,), (_THREADS,), (
         target, state.mub2d, state.mup, state.thb,
         state.c1h, state.c2h, state.c1f, state.c2f,
@@ -2993,6 +3136,24 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
                     "for this forcing, or force the domain from parent "
                     "history, which carries W.")
             held_rows = held_rows + [("w", state.rw_t)]
+        time_t = {"u": getattr(state, "u0", None), "v": getattr(state, "v0", None),
+                  "w": getattr(state, "w0", None), "theta": getattr(state, "thp0", None),
+                  "phi": getattr(state, "php0", None)}
+        if (fused_relaxation_enabled() and getattr(state, "mup0", None) is not None
+                and all(time_t[name] is not None for name, _ in held_rows)):
+            # The held increment is the stage-1 relaxation of the time-t
+            # state; the RK time-t copies hold that state on every stage, so
+            # each stage forms it again from them in the same pass that
+            # applies it (clear_specified == 2), with no held buffer.
+            for name, tendency in held_rows:
+                apply_specified_relaxation(
+                    getattr(state, {"theta": "thp", "phi": "php"}.get(
+                        name, name)), tendency, device_interval.fields[name],
+                    **common, apply_relax=True, state=state, field_name=name,
+                    weights=weights, source_field=time_t[name],
+                    source_mup=state.mup0, clear_specified=2,
+                    divide_msf=(state.has_msf and name in ("theta", "phi")))
+            held_rows = []
         for name, tendency in held_rows:
             held = state.scratch(tendency.shape, "lbc_relax_" + name)
             if rk_stage == 0:
@@ -3019,9 +3180,22 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
         sources = {"u": state.u0, "v": state.v0, "w": state.w0,
                    "theta": state.thp0, "phi": state.php0}
         nested_rows = held_rows + [("w", state.rw_t)]
-        relax_capacity = max(int(tendency.size)
-                             for _name, tendency in nested_rows)
-        backing = state.scratch((relax_capacity,), "lbc_nested_relax")
+        if fused_relaxation_enabled():
+            # One pass per row (clear_specified == 2): the same words as the
+            # held call into the zeroed temporary followed by the apply call.
+            for name, tendency in nested_rows:
+                apply_specified_relaxation(
+                    getattr(state, {"theta": "thp", "phi": "php"}.get(
+                        name, name)), tendency, device_interval.fields[name],
+                    **common, apply_relax=True, state=state, field_name=name,
+                    weights=weights, source_field=sources[name],
+                    source_mup=state.mup0, clear_specified=2,
+                    divide_msf=(state.has_msf and name in ("theta", "phi")))
+            nested_rows = []
+        relax_capacity = max((int(tendency.size)
+                              for _name, tendency in nested_rows), default=0)
+        backing = (state.scratch((relax_capacity,), "lbc_nested_relax")
+                   if nested_rows else None)
         for name, tendency in nested_rows:
             count = tendency.size
             if count > backing.size:

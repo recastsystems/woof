@@ -359,11 +359,15 @@ def test_the_sub_km_default_tree_never_damps_the_nest_harder_than_its_parent(
 
 
 def test_a_coarser_grid_keeps_the_sources_own_default(tmp_path):
-    """The control: the same door at 3 km with no nest is unchanged."""
+    """The control: the same door at 4 km with no nest is unchanged.
+
+    4 km is not finer than the storm-scale line, so the source's own default binds; at 3 km the storm-scale suite
+    does (test_cp_child_physics.py).
+    """
 
     from woof.physics_menu import default_profile_for
 
-    text, exp = _door(tmp_path, source="gfs", root_dx="3", chain="")
+    text, exp = _door(tmp_path, source="gfs", root_dx="4", chain="")
     assert f"# PHYSICS: {default_profile_for('gfs')}" in text
     assert default_profile_for("gfs") != THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
     assert exp.root.run.bl_pbl_physics == 1
@@ -410,8 +414,12 @@ def test_a_source_with_the_deep_soil_donor_gets_the_spacing_default_below_1_km()
             THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
         assert default_profile_for(source, 999.0) == \
             THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-        # The bound is exclusive: a 1 km grid is not sub-km.
-        assert default_profile_for(source, 1000.0) == default_profile_for(source)
+        # The bound is exclusive: a 1 km grid is not sub-km; it takes the
+        # convection-permitting suite (below 4 km), not the fog suite.
+        assert default_profile_for(source, 1000.0) != \
+            THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
+        assert default_profile_for(source, 1000.0) == \
+            default_profile_for(source, 3000.0)
         assert "fog" in default_basis(source, 750.0)
 
 
@@ -505,10 +513,15 @@ def test_the_physics_check_names_the_suite_the_run_binds_for_every_source(root_k
             assert verdict["named_suite"] == run, source
         grid_row = spacing_default(source, finest_m, len(ratios) + 1)
         if grid_row is not None:
-            assert run == grid_row["profile_id"] \
-                == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID, source
+            assert run == grid_row["profile_id"], source
+        # The 4 km storm-scale row binds from 4 km down to 1 km.
+        if grid_row is not None and grid_row.get("storm_scale"):
+            assert 1000.0 <= finest_m < 4000.0, source
+            grid_row = None
+        if grid_row is not None:
+            assert run == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID, source
         spacing_selected.append(grid_row is not None)
-    # The spacing row binds below 1 km and nowhere else. A source's
+    # The sub-km row binds below 1 km and nowhere else. A source's
     # separate recommendation may select that same suite at coarser grids.
     assert any(spacing_selected) == (finest_m < 1000.0)
 
@@ -541,6 +554,7 @@ def test_schemes_picked_with_no_suite_change_the_default_the_grid_runs(tmp_path)
     """
 
     from woof import physics_catalog as pc
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
     from woof.physics_menu import default_profile_for
     from woof.runplan import build_plan, manifest_physics
 
@@ -553,8 +567,10 @@ def test_schemes_picked_with_no_suite_change_the_default_the_grid_runs(tmp_path)
     for domain in exp.domains:
         run = domain.run
         assert (run.mp_physics, run.bl_pbl_physics, run.sf_surface_physics) == (18, 5, 3)
+    # Below 1 km the sub-km suite, from 1 to 4 km the storm-scale suite, at 4 km and coarser the source's own.
     for root_dx_km, chain, base in ((2.25, "3", THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID),
-                                    (3, None, default_profile_for("gfs"))):
+                                    (3, None, ROUTE_DEFAULT_PHYSICS_PROFILE),
+                                    (4, None, default_profile_for("gfs"))):
         intent = {"point": "37.62,-122.2", "source": "gfs", "cycle": "2026-09-20T18", "hours": 1,
                   "card": "16gb", "root_dx_km": root_dx_km, "physics_choices": choices,
                   **({"chain": chain} if chain else {})}
@@ -622,8 +638,13 @@ def test_the_assistant_marks_the_suite_the_ladder_runs_unnamed():
     gfs = row_for("gfs")
     assert ladder_default_profile(gfs, "12-3-1-0.5") == \
         THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-    for ladder in ("12", "12-3", "12-3-1", "auto"):
+    for ladder in ("12", "auto"):
         assert ladder_default_profile(gfs, ladder) == gfs["default_profile"]
+    # A ladder whose finest grid is under 4 km takes the convection-permitting
+    # row, as `woof domain` does (Morrison's 3 km reflectivity bias, 25 Nov 2026).
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
+    for ladder in ("12-3", "12-3-1"):
+        assert ladder_default_profile(gfs, ladder) == ROUTE_DEFAULT_PHYSICS_PROFILE
     # A nested hrrr ladder takes it too.
     hrrr = row_for("hrrr")
     assert ladder_default_profile(hrrr, "12-3-1-0.5") == \
@@ -649,10 +670,14 @@ def test_the_assistant_marks_the_default_of_the_ladder_auto_fits():
 
     menu = source_menu("gfs")
     gfs = {"default_profile": menu["default_profile_id"], "spacing_defaults": menu["spacing_defaults"]}
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
     assert ladder_default_profile(gfs, "auto", _AUTO_SUB_KM_FIT) == THOMPSON_MYNN_RUC_RTE_RRTMGP_PROFILE_ID
-    assert ladder_default_profile(gfs, "auto", _AUTO_KM_FIT) == gfs["default_profile"]
+    # A 12 -> 3 km fit is under the 4 km line: the storm-scale suite; a 12 km one keeps the source's own.
+    assert ladder_default_profile(gfs, "auto", _AUTO_KM_FIT) == ROUTE_DEFAULT_PHYSICS_PROFILE
+    assert ladder_default_profile(gfs, "auto", {"domains": [{"dx_km": 12.0}]}) == gfs["default_profile"]
     # A named ladder is its own grid, whatever a fit says.
-    assert ladder_default_profile(gfs, "12-3", _AUTO_SUB_KM_FIT) == gfs["default_profile"]
+    assert ladder_default_profile(gfs, "12", _AUTO_SUB_KM_FIT) == gfs["default_profile"]
+    assert ladder_default_profile(gfs, "12-3", _AUTO_SUB_KM_FIT) == ROUTE_DEFAULT_PHYSICS_PROFILE
 
 
 def test_the_assistant_fits_the_auto_ladder_before_it_marks_the_physics():
@@ -826,3 +851,19 @@ def test_an_auto_ladder_mix_records_the_base_its_fitted_file_carries(tmp_path):
     manifest.write_text(json.dumps({"schema": "m", "physics": pending}), encoding="utf-8")
     refresh_manifest_physics(manifest, plan, text)
     assert json.loads(manifest.read_text(encoding="utf-8")) == {"schema": "m", "physics": recorded}
+
+
+@pytest.mark.parametrize("mp_physics, refused", [(6, False), (10, False), (28, False), (8, True), (38, True)])
+def test_the_fork_generation_is_refused_only_on_a_thompson_scheme_it_was_not_ported_for(mp_physics, refused):
+    """A plain draft finer than 4 km carries thompson_version = "wrf_39_noaa" for the whole tree.  A grid edited to
+    a scheme outside the Thompson family (WSM6, Morrison) runs no Thompson kernel and is admitted; Thompson
+    mp_physics 8 or 38 would run the v4.6.1 kernels under the fork generation's name and is still refused."""
+    from woof.config import RunConfig, validate_run_config
+
+    cfg = RunConfig(nx=12, ny=12, nz=8, dx=3000.0, dy=3000.0, ztop=12000.0, dt=6.0, run_seconds=60.0,
+                    moist=True, mp_physics=mp_physics, thompson_version="wrf_39_noaa")
+    if refused:
+        with pytest.raises(ValueError, match="thompson_version"):
+            validate_run_config(cfg)
+    else:
+        validate_run_config(cfg)

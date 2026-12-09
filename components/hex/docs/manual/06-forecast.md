@@ -229,6 +229,13 @@ ARCHITECTURE sm=sm_86 -> admitted, anchored: the 2026-08-25 anchor (evidence/sm8
 PREFLIGHT mesh=x1.40962 problems=1 status=preflight_refused
 ```
 
+The card's questions never stop the start's: on a host whose card is too small, or that has no card at all, the
+preflight still hands the start to the driver's own preflight (which reads it with CUDA not imported), prints
+`START read` or `START refused`, and writes `preflight_start_read` in its receipt; the card's problems are listed
+beside it and the exit is still 1. Experimental, opt-in: `--preflight --no-card` leaves the card's memory and
+architecture to the host that runs the forecast (`ADMISSION NOT ASKED --no-card`), so a kit on a CPU host can check
+a start before its card is rented, and exits 0 when the start reads. `--no-card` without `--preflight` is refused.
+
 The registered row's TIMESTEP is collected the same way (2026-08-26).  A
 row declaring a timestep that holds no anchor used to end the preflight on
 the spot, so the answer to "will this mesh fit my card?" was never printed

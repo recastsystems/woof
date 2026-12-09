@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import time
 from types import SimpleNamespace
 
@@ -181,6 +182,10 @@ def _cut_history(job):
     return destination
 
 
+class SubsetReachesParentRim(RuntimeError):
+    """The cap around the target, with the cut's own boundary rings, reaches a regional parent's outermost ring."""
+
+
 def parent_subset(args, histories, workdir, jobs):
     """Cut the parent to the target's cap; return (grid, static, analysis, histories, receipt)."""
     import subprocess
@@ -198,7 +203,13 @@ def parent_subset(args, histories, workdir, jobs):
                 '--out', str(cut[role]), '--clobber']
         if role != 'grid':
             argv += ['--cull-provenance-grid', str(grid)]
-        subprocess.run(argv, check=True, stdout=subprocess.DEVNULL)
+        done = subprocess.run(argv, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        if done.stderr:
+            sys.stderr.write(done.stderr)
+        if done.returncode != 0:
+            if role == 'grid' and 'outermost ring' in done.stderr:
+                raise SubsetReachesParentRim(done.stderr.strip().splitlines()[-1])
+            raise subprocess.CalledProcessError(done.returncode, argv, stderr=done.stderr)
     index = _position_index(grid, args.source_grid)
     folder = workdir / 'history'
     folder.mkdir(exist_ok=True)
@@ -232,10 +243,18 @@ def produce(args):
     else:
         if getattr(args, 'parent_subset', 'off') == 'auto':
             # A history frame keeps its clock in xtime, so the cut frames are timed like the originals.
-            grid, static, analysis, histories, subset_receipt = parent_subset(
-                args, args.history, output.with_name(output.name + '.parent-subset'), args.jobs)
-            args.source_grid, args.source_static, args.analysis, args.history = grid, static, analysis, histories
-            print('PARENT SUBSET', json.dumps(subset_receipt), flush=True)
+            # The cut is a speed-up only. A regional parent only a little wider than the target (a 3 km parent
+            # 115 km wider than its 1 km child) leaves no room for the cap's margin and the cut's rings; the
+            # boundaries are then remapped from the whole parent, as with --parent-subset off.
+            try:
+                grid, static, analysis, histories, subset_receipt = parent_subset(
+                    args, args.history, output.with_name(output.name + '.parent-subset'), args.jobs)
+            except SubsetReachesParentRim as reason:
+                subset_receipt = dict(skipped=str(reason), remapped_from='the whole parent')
+                print('PARENT SUBSET skipped (the boundaries are remapped from the whole parent):', reason, flush=True)
+            else:
+                args.source_grid, args.source_static, args.analysis, args.history = grid, static, analysis, histories
+                print('PARENT SUBSET', json.dumps(subset_receipt), flush=True)
         timeline = [(start, args.analysis)] + [(valid_time(path), path) for path in args.history]
     timeline.sort(key=lambda item: item[0])
     if len(timeline) < 2 or timeline[0][0] != start:

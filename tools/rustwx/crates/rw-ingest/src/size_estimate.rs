@@ -1061,6 +1061,11 @@ mod tests {
         "geopotential_height_925hpa",
         "u_wind_925hpa",
         "v_wind_925hpa",
+        // 3.0.14: the planes of the 600 hPa temperature, height and winds map.
+        "temperature_600hpa",
+        "geopotential_height_600hpa",
+        "u_wind_600hpa",
+        "v_wind_600hpa",
     ];
 
     /// Measured HRRR full-profile average plus the priced bytes of the

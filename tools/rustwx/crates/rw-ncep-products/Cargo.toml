@@ -1,0 +1,29 @@
+# NCEP-shaped GRIB2 product files from WOOF forecast output (Apache-2.0).
+#
+# Reads the native-grid GRIB2 the WOOF exporter writes (rw_grib2export) and,
+# for fields only the history carries (WRF running extremes, soil layers,
+# accumulated snow), the forecast's own wrfout.  Each product is DATA: a
+# table names the target grid (an NCEP grid such as 227, a polar
+# stereographic, Mercator or latitude-longitude grid) and the record list in
+# file order, each record with its NOAA identity, its source and its
+# interpolation (bilinear, neighbor or budget, as NCEP's prdgen chose).
+# Writes the GRIB2 file and its wgrib2-style .idx.  No per-model code.
+[package]
+name = "rw-ncep-products"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+rust-version = "1.77"
+
+[[bin]]
+name = "rw_ncep_products"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+netcrust = { path = "../../vendor/netcrust" }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wx-core = { path = "../../vendor/wx-core", version = "0.3.10", default-features = false }

@@ -78,6 +78,14 @@ def object_not_posted(error: BaseException) -> bool:
             and OBJECT_ABSENT_REASON in str(error.reason))
 
 
+#: How long after a lead's late time its absence stops being "late": an
+#: archive that answers "not there" for a cycle whose posting window
+#: ended this long ago does not hold it, and waiting will not change that.
+#: THE BREAKAGE: a 2012-03-02 12Z GFS asked of NCEI's door was reported
+#: as "has not posted by 17:30Z", a time 14 years gone.
+PAST_WINDOW_AFTER = timedelta(days=2)
+
+
 class SourceBehind(RuntimeError):
     """A lead passed its late time, or the window its whole-window cap."""
 
@@ -223,6 +231,9 @@ class PostingLoop:
         #: counted posted, and a transfer of it that fails is asked again
         #: each round until its late time.
         self._tried: dict[int, str] = {}
+        #: The URL that decided each lead's last unheard answer, so a stop
+        #: can say what that host answered (an HTTP 503 is an outage).
+        self._unheard_url: dict[int, str] = {}
         #: Leads a host has answered ``not_posted`` at least once.  A lead
         #: posted when it was first asked (a late launch, a past cycle) was
         #: already up then: its ``first_seen_at`` is the ask, which only
@@ -290,7 +301,8 @@ class PostingLoop:
 
     def _stop(self, lead: int | None, answer: str | None, *,
               cap: bool = False, need: readiness.Need | None = None,
-              error: BaseException | None = None) -> None:
+              error: BaseException | None = None,
+              url: str | None = None) -> None:
         lead_value = None if lead is None else int(lead)
         row = self._rows.get(lead_value, {}) if lead_value is not None else {}
         expected = (need.expected_at if need is not None
@@ -301,16 +313,42 @@ class PostingLoop:
         cycle = f"{self.window.cycle:%Y-%m-%dT%H}"
         heard = answer != readiness.NOT_HEARD
         named = f"{source} f{lead_value:03d}" if lead_value is not None else source
+        said_http = fetch_endpoints.last_answer(url)
+        host = fetch_endpoints.urlsplit(url).netloc if url else None
+        # A cycle whose whole posting window ended long ago is not late:
+        # an archive that answers "not there" for it does not hold it.
+        past_window = (late is not None
+                       and self.now() - late > PAST_WINDOW_AFTER)
+        outage = (isinstance(said_http, int)
+                  and (said_http >= 500 or said_http == 429))
+        kind = "source_behind"
         if cap:
             said = (f"{named} of the {cycle} cycle is not in after the whole "
                     f"window's --wait-timeout-minutes "
                     f"{float(self.wait_timeout_minutes):g}")
+        elif outage:
+            kind = "source_outage"
+            said = (f"{named} of the {cycle} cycle could not be fetched: "
+                    f"{host} answered HTTP {said_http} for {url}.  That is "
+                    "the archive being down or overloaded, not the cycle "
+                    "missing and not the publisher being late")
+        elif heard and answer != "failed_verification" and past_window:
+            kind = "source_missing"
+            answered = (f"HTTP {said_http}" if isinstance(said_http, int)
+                        else "that it does not hold it")
+            said = (f"{named} of the {cycle} cycle is not in this archive: "
+                    f"{host or 'the host'} answered {answered}"
+                    f"{f' for {url}' if url else ''}.  Its posting window "
+                    f"ended {late:%Y-%m-%d %H:%MZ}, so it is missing here, "
+                    "not late")
         elif not heard:
             said = (f"{named} of the {cycle} cycle could not be heard by "
                     f"{_clock(late)}, {self.budget:g} min after its scheduled "
                     f"time ({_clock(expected)}); the host did not answer "
                     "whether it holds it, which is not the publisher being "
                     "late")
+            if said_http is not None:
+                said += f" (its last answer: {said_http})"
             if error is not None:
                 said += f", and its transfer did not succeed either ({error})"
         elif answer == "failed_verification":
@@ -327,12 +365,37 @@ class PostingLoop:
                       if row.get("state") == "ready")
         said += (f".  The fetched leads through f{kept[-1]:03d} are kept"
                  if kept else ".  No lead was fetched")
-        said += ("\n  what to do: launch the same command again once "
-                 f"{'it' if lead_value is None else f'f{lead_value:03d}'} "
-                 "posts (it resumes from the fetched prefix), or raise "
-                 "[fetch] late_after_minutes for this source.")
+        others = fetch_endpoints.alternatives_for(
+            source, self.window.cycle, exclude_host=host)
+        if kind == "source_outage":
+            said += ("\n  what to do: launch the same command again later "
+                     "(it resumes from the fetched prefix)"
+                     + (f", or fetch {cycle} elsewhere: {'; '.join(others)}"
+                        if others else "") + ".")
+        elif kind == "source_missing":
+            said += ("\n  what to do: the same command will not find it "
+                     "here; "
+                     + (f"fetch {cycle} elsewhere: {'; '.join(others)}"
+                        if others else
+                        "no other packaged archive or source covers it")
+                     + ".")
+        else:
+            said += ("\n  what to do: launch the same command again once "
+                     f"{'it' if lead_value is None else f'f{lead_value:03d}'} "
+                     "posts (it resumes from the fetched prefix), or raise "
+                     "[fetch] late_after_minutes for this source.")
         record = {
+            # The code stays source_behind: every reader of failed.json
+            # keys on it.  WHY the lead is not in is the cause.
             "code": "source_behind", "source": source,
+            "cause": ("outage" if kind == "source_outage"
+                      else "missing" if kind == "source_missing"
+                      else "window_cap" if cap
+                      else "not_heard" if not heard
+                      else "failed_verification"
+                      if answer == "failed_verification" else "late"),
+            "http_status": said_http if isinstance(said_http, int) else None,
+            "url": url, "alternatives": list(others),
             "member": self.window.member, "cycle": cycle, "lead": lead_value,
             "valid_time": (None if lead_value is None else rows.instant(
                 self.window.cycle + timedelta(hours=lead_value))),
@@ -429,6 +492,10 @@ class PostingLoop:
             answer = ask()
             self._answered(lead, need, answer["answer"])
             self._heard_absent(lead, need, answer["answer"])
+            if answer["answer"] == readiness.NOT_HEARD and lead is not None:
+                with self._lock:
+                    if answer.get("url"):
+                        self._unheard_url[int(lead)] = str(answer["url"])
             if answer["answer"] in (readiness.POSTED, readiness.NOT_HEARD):
                 # Posted, or the host could not be heard: a host not heard
                 # is never counted absent, so the transfer is let try the
@@ -437,7 +504,7 @@ class PostingLoop:
                 return answer
             last = answer["answer"]
             if late is not None and now >= late:
-                self._stop(lead, last, need=need)
+                self._stop(lead, last, need=need, url=answer.get("url"))
             if not announced:
                 self._announce(lead, expected, late, need)
                 announced = True
@@ -555,7 +622,7 @@ class PostingLoop:
                 if answer["answer"] == readiness.POSTED:
                     self._posted(int(lead), answer)
                 else:
-                    self._unheard(int(lead), answer["answer"])
+                    self._unheard(int(lead), answer["answer"], answer.get("url"))
         self.watch()
 
     # ------------------------------------------------------------------
@@ -674,10 +741,12 @@ class PostingLoop:
                 gate.release()
         return True
 
-    def _unheard(self, lead: int, answer: str) -> None:
+    def _unheard(self, lead: int, answer: str, url: str | None = None) -> None:
         with self._lock:
             if lead not in self._seen:
                 self._tried[lead] = answer
+                if url:
+                    self._unheard_url[lead] = url
 
     def _posted(self, lead: int, answer: Mapping[str, object]) -> None:
         with self._lock:
@@ -712,7 +781,7 @@ class PostingLoop:
                 expected=readiness.parse_instant(row.get("expected_at")),
                 late=readiness.parse_instant(row.get("late_at")))
             if answer["answer"] != readiness.POSTED:
-                self._unheard(lead, answer["answer"])
+                self._unheard(lead, answer["answer"], answer.get("url"))
                 return None
             self._posted(lead, answer)
             return self._seen[lead]
@@ -783,8 +852,10 @@ class PostingLoop:
                     lead, readiness.NOT_POSTED if absent
                     else "failed_verification")
             self._answered(lead, None, said)
+        with self._lock:
+            asked = self._unheard_url.get(named)
         if self.deadline is not None and now >= self.deadline:
-            self._stop(named, answer, cap=True, error=error)
+            self._stop(named, answer, cap=True, error=error, url=asked)
         lates = [readiness.parse_instant(self._rows[lead].get("late_at"))
                  for lead in ([named] if absent else leads)]
         if all(late is not None and now >= late for late in lates):
@@ -800,7 +871,7 @@ class PostingLoop:
                 # run failed "did not verify by 03:30Z, 60 min after its
                 # scheduled time".
                 raise error
-            self._stop(named, answer, error=error)
+            self._stop(named, answer, error=error, url=asked)
         said = ("could not be heard, and its transfer did not succeed"
                 if unheard is not None
                 else "is not fully posted yet" if absent

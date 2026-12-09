@@ -733,6 +733,56 @@ impl KdTree {
         best
     }
 
+    /// Squared chord from stored point `index` to the nearest OTHER stored point (by the same arithmetic as
+    /// [`Self::nearest`]); `f64::INFINITY` for a tree of one point or an index it does not hold.
+    pub fn nearest_other_squared(&self, index: u32) -> f64 {
+        let Some(&target) = self.points.get(index as usize) else {
+            return f64::INFINITY;
+        };
+        let mut best = (u32::MAX, f64::INFINITY);
+        self.search_excluding(0, self.order.len(), target, index, &mut best);
+        best.1
+    }
+
+    fn search_excluding(&self, lo: usize, hi: usize, target: [f64; 3], exclude: u32, best: &mut (u32, f64)) {
+        if hi <= lo {
+            return;
+        }
+        let mid = lo + (hi - lo) / 2;
+        let idx = self.order[mid];
+        let p = self.points[idx as usize];
+        if idx != exclude {
+            let d = (p[0] - target[0]).powi(2) + (p[1] - target[1]).powi(2) + (p[2] - target[2]).powi(2);
+            if d < best.1 {
+                *best = (idx, d);
+            }
+        }
+        let axis = self.axis[mid] as usize;
+        let delta = target[axis] - p[axis];
+        let (near_lo, near_hi, far_lo, far_hi) = if delta < 0.0 {
+            (lo, mid, mid + 1, hi)
+        } else {
+            (mid + 1, hi, lo, mid)
+        };
+        self.search_excluding(near_lo, near_hi, target, exclude, best);
+        if delta * delta < best.1 {
+            self.search_excluding(far_lo, far_hi, target, exclude, best);
+        }
+    }
+
+    /// Whether this tree holds exactly `mesh`'s cell centres, in its cell order, as
+    /// [`Self::build_from_mesh`] converts them (bit for bit).
+    ///
+    /// THE BREAKAGE THIS PREVENTS: a caller-supplied tree was checked by its length only, so a tree of
+    /// another mesh with the same cell count answered "which cell is this point in" for this one.
+    pub fn is_built_from(&self, mesh: &MeshCoordinates) -> bool {
+        self.points.len() == mesh.n_cells()
+            && self.points.par_iter().enumerate().all(|(i, p)| {
+                let q = unit_vector(mesh.latitude_degrees[i], mesh.longitude_degrees[i]);
+                p[0].to_bits() == q[0].to_bits() && p[1].to_bits() == q[1].to_bits() && p[2].to_bits() == q[2].to_bits()
+            })
+    }
+
     fn search(&self, lo: usize, hi: usize, target: [f64; 3], best: &mut (u32, f64)) {
         if hi <= lo {
             return;

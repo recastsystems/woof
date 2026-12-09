@@ -92,13 +92,9 @@ the two files are from different meshes. Get the matching static for the
 grid (or vice versa); chapter 4.2's `mesh-check` digests identify which
 registered bytes you hold.
 
-**`--mesh 'NAME' is not a registered mesh.  Registered meshes are
-conus-x1.2971, r4.75.11020, … x4.163842.`**: the forecast door only binds
-registered meshes. The refusal prints the whole registry (21 rows at this
-release) so a deliberately wrong name is also how you list it (chapter
-4.1). Register the pair (table work in `src/hexcore/drivers/mpas_mesh_binding.py`) or name
-a registered one. The binding layer states the same thing as `unknown mesh
-'NAME'; registered meshes are [...]` when it is called directly.
+**`--mesh 'NAME' is not a registered mesh and no --grid/--static pair was given`**: give the mesh's `--grid`,
+`--static` and `--init` and the door reads its row from them (0.7.4), or name a registered one. The refusal prints
+the whole registry, so a deliberately wrong name is also how you list it (chapter 4.1).
 
 **`cell coordination refused before CUDA allocation. Cell N has 4 edges,
 below the admitted floor 5`**: the mesh carries a cell a Goldberg
@@ -248,7 +244,7 @@ assume 120. The refusal prints the row's timestep and a length that does
 divide.
 
 **`--mesh 'NAME' is not a registered mesh`**: see *Mesh and assets* above;
-register the row or name a registered one.
+give its `--grid`, `--static` and `--init`, or name a registered one.
 
 **`the CUDA lane is not importable`** / **`cupy imported but reports no CUDA
 device`**: no admission decision can be made, so none is guessed. Install

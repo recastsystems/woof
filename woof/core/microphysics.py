@@ -648,6 +648,12 @@ def _apply_thompson(state: DomainState, cfg: RunConfig, dt: float, *,
     """Keep the qualified default adapter; use the scalar port in strict mode."""
     from woof.wrf_exact import ENABLED
     adapter = _apply_thompson_strict if ENABLED else _apply_thompson_default
+    from woof.core import thompson_f32, thompson_fast_pow
+    if thompson_f32.enabled() or thompson_fast_pow.enabled():
+        # WOOF_THOMPSON_F32=1 / WOOF_THOMPSON_FAST_POW=1 (experimental,
+        # opt-in): the default adapter's launches take the binary32 and/or
+        # algebraic-power unit; thompson.py itself is unchanged.
+        thompson_f32.install_launch_router()
     return adapter(state, cfg, dt, refl_10cm_due=refl_10cm_due)
 
 
@@ -1936,6 +1942,17 @@ def _mp_zero_out_kernel(name: str):
             kernel = cp.ElementwiseKernel(
                 "", "float32 x", "if (x < 0.0f) x = 0.0f;",
                 "gpuwm_mp_floor_zero")
+        elif name == "floor_zero_wrf":
+            # WRF's MAX(moist, 0.) as gfortran 13.3 -O2 compiles it in
+            # module_microphysics_zero_out.F (both _outb ring loops and the
+            # _outa vapour floor): maxss with the field word as destination,
+            # so the result is x > 0 ? x : 0, and -0.0 (or NaN) leaves as
+            # +0.0.  The comparison form above keeps -0.0: on the 21 May 2024
+            # 500x400x49 case the north ring row then carries -0.0 where WRF
+            # writes +0.0 from step 2 on (QICE, QSNOW, QRAIN, QNRAIN, ...).
+            kernel = cp.ElementwiseKernel(
+                "", "float32 x", "x = (x > 0.0f) ? x : 0.0f;",
+                "gpuwm_mp_floor_zero_wrf")
         else:
             kernel = cp.ElementwiseKernel(
                 "float32 t", "float32 x", "if (x < t) x = 0.0f;",
@@ -2015,6 +2032,10 @@ def microphysics_zero_out(state: DomainState, cfg: RunConfig) -> None:
                     arrays.append((members, members[0]))
     thresh = np.float32(cfg.mp_zero_out_thresh)
     sz = int(cfg.spec_zone) if _boundary_forced(cfg) else 0
+    # Strict: WRF's MAX(x, 0.) words, signed zero included.  The default
+    # keeps its comparison form, byte for byte as before.
+    from woof.wrf_exact import ENABLED as exact
+    floor = "floor_zero_wrf" if exact else "floor_zero"
     for species, first in arrays:
         for name in species:
             field = getattr(state, name, None)
@@ -2024,12 +2045,12 @@ def microphysics_zero_out(state: DomainState, cfg: RunConfig) -> None:
             # microphysics_zero_outb: the outermost ring.
             for ring in (field[:, 0, :], field[:, ny - 1, :],
                          field[:, :, 0], field[:, :, nx - 1]):
-                _mp_zero_out_kernel("floor_zero")(ring)
+                _mp_zero_out_kernel(floor)(ring)
             # microphysics_zero_outa: the interior inside spec_zone.
             inner = field[:, sz:ny - sz, sz:nx - sz]
             if name == first:
                 if mode == 2:
-                    _mp_zero_out_kernel("floor_zero")(inner)
+                    _mp_zero_out_kernel(floor)(inner)
             else:
                 _mp_zero_out_kernel("zero_below")(thresh, inner)
 

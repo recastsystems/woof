@@ -16,8 +16,8 @@ WRF and MPAS are developed at NCAR; WOOF is not affiliated with or endorsed
 by NCAR or UCAR.
 
 Each engine keeps its own version number. WOOF-ArWen is also released on its
-own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.2
-carries gpuwm 3.0.10 and gpuwm-hex 0.7.3. In one environment install either
+own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.3
+carries gpuwm 3.0.14 and gpuwm-hex 0.7.6. In one environment install either
 `recast-woof`, or the pair `gpuwm` and `gpuwm-hex`, never `recast-woof`
 beside either of them: they install the same top-level packages and the same
 `rw-wps` command.
@@ -28,6 +28,10 @@ The WOOF site's API keeps its own values for the two models:
 | --- | --- |
 | `regional`, `cyclone` (and `kind: arwen` in run lists) | WOOF-ArWen |
 | `hex` | WOOF-HEX-A |
+
+A plain WOOF-ArWen run takes the engine's fast defaults (gpuwm 3.0.13 and
+later). `WOOF_FAST_DEFAULTS=0` restores the 3.0.12 default path: every history
+variable word-identical, the files differing in the `GPUWM_VERSION` attribute.
 
 WOOF-ArWen is the production model: its commands and their config and
 checkpoint formats are covered by the major-version promise. That is not a
@@ -48,9 +52,9 @@ the same `rw-wps` command as `recast-woof`'s.
 
 | Project | Package | Needs |
 | --- | --- | --- |
-| ArWen Global | [`gpuwm-global`](https://pypi.org/project/gpuwm-global/) 0.5.0 | Python 3.11 or newer; its `ocean` extra brings `recast-woof-ocean` |
-| woof-nam | [`recast-woof-nam`](https://pypi.org/project/recast-woof-nam/) 0.3.0 | Python 3.12 or newer and a CUDA 13 driver |
-| recast-woof-ocean | [`recast-woof-ocean`](https://pypi.org/project/recast-woof-ocean/) 0.1.0 | Python 3.11 or newer |
+| ArWen Global | [`gpuwm-global`](https://pypi.org/project/gpuwm-global/) 0.5.2 | Python 3.11 or newer; its `ocean` extra brings `recast-woof-ocean` |
+| woof-nam | [`recast-woof-nam`](https://pypi.org/project/recast-woof-nam/) 0.3.2 | Python 3.12 or newer and a CUDA 13 driver |
+| recast-woof-ocean | [`recast-woof-ocean`](https://pypi.org/project/recast-woof-ocean/) 0.1.2 | Python 3.11 or newer |
 
 One line each, each in a new environment (for woof-nam, `python3` must be
 3.12 or newer). Install recast-woof-ocean on its own only for the ocean and
@@ -96,7 +100,7 @@ The Linux wheel carries the native tools (GRIB and NetCDF decoding, the
 WPS-equivalent preprocessor, the renderer).
 
 `fetch-geog --datasets wrf` downloads the global geography every forecast
-builds its terrain, land use and soil from: about 2.6 GB, about 26 GiB
+builds its terrain, land use and soil from: about 2.6 GB, about 28 GB
 unpacked, once per computer. `fetch-tables` adds two Thompson microphysics tables (about 314 MiB).
 Reference tables and map assets arrive with the `recast-woof-data` package.
 `woof doctor` reports each remedy as a command or a `#` comment explaining
@@ -105,7 +109,9 @@ the manual step.
 For a developer installation from a clone of this repository, use
 `bash install.sh`: it installs the checkout's `recast-woof-data` companion and
 the package with its extras, builds the native tools (this needs Rust, a C
-toolchain and CMake) and ends with `woof doctor`. The explicit `bash install.sh` form
+toolchain and CMake) and ends with `woof doctor`, whose exit status it returns: on a
+computer whose geography is not fetched yet that is 1, with `woof fetch-geog` as
+the remedy, after every install step has completed. The explicit `bash install.sh` form
 also works when an extracted source archive has lost its executable bits; use
 it if `./install.sh` reports `Permission denied`.
 
@@ -171,20 +177,17 @@ fix files the suite reads and two months of the MERRA-2 aerosol climatology
 SHA-256; none of them is inside a wheel. Beside its history the run writes a
 GFS-format stream (`gfs-sfcf.<valid>.nc`) with GFS's names and units.
 
-Card memory, measured on one card per run: 60 km on 55 levels held
-40,923 MiB at its peak, so the default needs a card with more than 32 GB.
-With `WOOF_GFS_V17_FP32_POOL=1` (experimental, fast numerics only) the GFS
-physics state is held in single precision, which changes values. 60 km on
-55 levels ran on a 32 GB card that had 31,642.6 MiB free (four runs, peaks
-26,668 to 30,548 MiB). The run is admitted only with at least 31,642.6 MiB
-free. That is about all a 32 GB card has free, so a 32 GB card with even a
-little less is refused by name: a release check on a 32 GB card that showed
-31,642.6 MiB free was refused, short by less than 0.1 MiB. The command:
-
-```bash
-WOOF_GFS_V17_FP32_POOL=1 woof hex global --row global-60km --cycle 2026-10-11T12 \
-     --work-dir RUN-GFSV17-F32 --forecast-arg=--physics-suite=gfs_v17
-```
+Since gpuwm-hex 0.7.6 a plain `gfs_v17` run holds the GFS physics state in
+binary32 (fast numerics; its first line says "binary32, the gfs_v17
+default"); `GPUWM_HEX_GFS_V17_FAST_DEFAULT=0` runs the binary64 state, which
+held 40,923 MiB at 60 km on 55 levels. Card memory of the binary32 default at
+60 km on 55 levels, measured on one card per run: the runs held 28,847 MiB,
+and one ran out of memory holding 31,940 MiB, so the run is admitted only
+with 35,134 MiB free. A 32 GB card is refused by name before the mesh and
+before any download: on this release's check the card had 31,643 MiB free of
+32,607 MiB and the 60 km command above stopped 0.8 s after it started,
+naming the remedies (more cards with `--devices`, a larger card, or MPAS-A's
+own physics with `--physics-row mpas`).
 
 The runs behind these numbers are global, at 60 km on 55 levels, up to 5
 days long. GFS v17's own 127 levels are opt-in

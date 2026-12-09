@@ -213,7 +213,7 @@ def test_a_level_ladder_with_no_level_refuses_instead_of_guessing(tmp_path, ship
             spec.selector_for("T", level)
 
 
-def test_the_stage_reads_its_limits_from_the_document(tmp_path, shipped):
+def test_more_files_than_the_document_figure_load(tmp_path, shipped):
     document = copy.deepcopy(shipped)
     document["limits"]["max_input_files"] = 2
     spec = norm.load_document(write(tmp_path, document))
@@ -222,7 +222,9 @@ def test_the_stage_reads_its_limits_from_the_document(tmp_path, shipped):
         "icon_global_icosahedral_time-invariant_2026091500_CLON.grib2",
         "icon_global_icosahedral_time-invariant_2026091500_HSURF.grib2",
     ]
-    with pytest.raises(ValueError, match="bounded file count"):
+    # max_input_files named no breakage: more files than the document's figure are
+    # read on to the next check (here: the inventory's own completeness).
+    with pytest.raises(ValueError, match="missing coordinate/invariant objects"):
         norm.validate_inventory(spec, [tmp_path / n for n in names])
 
 

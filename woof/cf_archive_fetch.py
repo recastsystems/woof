@@ -93,6 +93,28 @@ class _OutOfTime(Exception):
     pass
 
 
+# A refused file's retry goes before any new request of this process to the same host. The breakage it prevents
+# (3.0.11 R5, tests/test_cf_archive_polite.py on a loaded node): with one slot per host, the refused file polled the
+# slot once a second while the other worker took it again the moment each of its files ended, so the retry was
+# starved and every remaining file of the acquisition was asked before the refusal was settled.
+_RETRIES_LOCK = threading.Lock()
+_RETRIES: dict[str, int] = {}
+
+
+def _retries(host: str) -> int:
+    with _RETRIES_LOCK:
+        return _RETRIES.get(host, 0)
+
+
+def _retry_pending(host: str, delta: int) -> None:
+    with _RETRIES_LOCK:
+        count = _RETRIES.get(host, 0) + delta
+        if count > 0:
+            _RETRIES[host] = count
+        else:
+            _RETRIES.pop(host, None)
+
+
 def _cooldown_path(host: str) -> Path:
     return _state_root() / f"cf-host-{host}.cooldown.json"
 
@@ -120,9 +142,9 @@ class _HostTurn:
     """One of ``limit`` machine-wide request slots for ``host``, taken after any cooldown has passed."""
 
     def __init__(self, host: str, limit: int, deadline: float, stop: threading.Event | None,
-                 clock=time.time, sleeper=time.sleep) -> None:
+                 clock=time.time, sleeper=time.sleep, retry: bool = False) -> None:
         self.host, self.limit, self.deadline, self.stop = host, max(1, int(limit)), deadline, stop
-        self.clock, self.sleeper, self.stream = clock, sleeper, None
+        self.clock, self.sleeper, self.stream, self.retry = clock, sleeper, None, retry
 
     def _pause(self, seconds: float) -> None:
         end = self.clock() + seconds
@@ -141,6 +163,12 @@ class _HostTurn:
                     raise _OutOfTime()
                 self._pause(wait)
                 continue
+            if not self.retry and _retries(self.host) > 0:
+                # A refused file of this process is waiting to ask again: it goes first (see _RETRIES).
+                if self.clock() > self.deadline:
+                    raise _OutOfTime()
+                self._pause(0.1)
+                continue
             for index in range(self.limit):
                 stream = (_state_root() / f"cf-host-{self.host}.slot{index}.lock").open("a+b")
                 try:
@@ -154,7 +182,7 @@ class _HostTurn:
                 stream.close()
             if self.clock() > self.deadline:
                 raise _OutOfTime()
-            self._pause(1.0)
+            self._pause(0.1 if self.retry else 1.0)
 
     def __exit__(self, *exc) -> None:
         if self.stream is not None:
@@ -313,46 +341,56 @@ def _download(url: str, destination: Path, policy: dict | None = None, *, deadli
     backoff = [float(value) for value in policy["backoff_seconds"]] or [120.0]
     temporary = destination.with_suffix(destination.suffix + ".part")
     last, refusals, transient = None, 0, 0
-    while True:
-        try:
-            with _HostTurn(host, policy["max_concurrent"], deadline, stop, clock, sleeper):
-                request = Request(url, headers={"User-Agent": _user_agent()})
-                with urlopen(request, timeout=180) as response, temporary.open("wb") as stream:
-                    while block := response.read(1024 * 1024):
-                        stream.write(block)
-            temporary.replace(destination)
-            return
-        except _OutOfTime:
-            break
-        except Abandoned:
-            if temporary.exists():
-                fetch_guard.quarantine(temporary, tag="incomplete")
-            raise
-        except HTTPError as error:
-            last = error
-            error.close()
-            if error.code in REFUSED:
-                wait = retry_after_seconds(error) or backoff[min(refusals, len(backoff) - 1)]
-                refusals += 1
-                mark_cooldown(host, wait, error.code, clock)
-                if refusals > len(backoff) or clock() + wait > deadline:
-                    break
-                print(f"fetch: {service} answered HTTP {error.code}; this machine asks it again in "
-                      f"{wait / 60:.1f} min", file=sys.stderr)
-                continue  # the next turn waits out the cooldown, with every other process of this machine
-            if error.code not in TRANSIENT:
+    retrying = False  # True while this file, once refused, holds its place ahead of new requests (_RETRIES)
+    try:
+        while True:
+            try:
+                with _HostTurn(host, policy["max_concurrent"], deadline, stop, clock, sleeper, retry=retrying):
+                    request = Request(url, headers={"User-Agent": _user_agent()})
+                    with urlopen(request, timeout=180) as response, temporary.open("wb") as stream:
+                        while block := response.read(1024 * 1024):
+                            stream.write(block)
+                temporary.replace(destination)
+                return
+            except _OutOfTime:
                 break
-            transient += 1
-        except (URLError, TimeoutError, ConnectionError) as error:
-            last = error
-            transient += 1
-        if transient >= 4 or clock() + 30 * transient > deadline:
-            break
-        sleeper(30 * transient)
-    if temporary.exists():
-        fetch_guard.quarantine(temporary, tag="incomplete")
-    raise RuntimeError(_refusal(url, service, last if last is not None else "no answer within the wait budget",
-                                refusals, clock() - started, budget))
+            except Abandoned:
+                if temporary.exists():
+                    fetch_guard.quarantine(temporary, tag="incomplete")
+                raise
+            except HTTPError as error:
+                last = error
+                error.close()
+                if error.code in REFUSED:
+                    wait = retry_after_seconds(error) or backoff[min(refusals, len(backoff) - 1)]
+                    refusals += 1
+                    mark_cooldown(host, wait, error.code, clock)
+                    if refusals > len(backoff) or clock() + wait > deadline:
+                        break
+                    print(f"fetch: {service} answered HTTP {error.code}; this machine asks it again in "
+                          f"{wait / 60:.1f} min", file=sys.stderr)
+                    if not retrying:
+                        _retry_pending(host, 1)
+                        retrying = True
+                    continue  # the next turn waits out the cooldown, with every other process of this machine
+                if error.code not in TRANSIENT:
+                    break
+                transient += 1
+            except (URLError, TimeoutError, ConnectionError) as error:
+                last = error
+                transient += 1
+            if transient >= 4 or clock() + 30 * transient > deadline:
+                break
+            sleeper(30 * transient)
+        if temporary.exists():
+            fetch_guard.quarantine(temporary, tag="incomplete")
+        if stop is not None:
+            stop.set()  # refused for good: the rest of this acquisition is not asked, set before the place is freed
+        raise RuntimeError(_refusal(url, service, last if last is not None else "no answer within the wait budget",
+                                    refusals, clock() - started, budget))
+    finally:
+        if retrying:
+            _retry_pending(host, -1)
 
 
 def _cache_entry(url: str) -> tuple[Path, Path] | None:
@@ -568,7 +606,9 @@ def cli(args) -> int:
                    "p_top_pa", "forecast_start_hour", "bridge", "wps_namelist", "experiment_config",
                    "static_input", "static_receipt", "manifest_out"]
     supplied = ["--" + key.replace("_", "-") for key in unsupported if getattr(args, key, None) is not None]
-    supplied += ["--" + key.replace("_", "-") for key in ("retrieve", "all_levels", "author_front_door_manifest", "accept_inventory_change") if getattr(args, key, False)]
+    # --accept-inventory-change is on by default since 3.0.11 (woof.fetch) and speaks to a provider
+    # inventory a CF subset does not have, so it is not counted as a request this route cannot serve.
+    supplied += ["--" + key.replace("_", "-") for key in ("retrieve", "all_levels", "author_front_door_manifest") if getattr(args, key, False)]
     if supplied:
         raise ValueError(f"{', '.join(supplied)} does not describe annual CF subset acquisition; use --cycle, --hours, --cadence and --area")
     if args.cycle is None or args.hours is None or args.out is None:

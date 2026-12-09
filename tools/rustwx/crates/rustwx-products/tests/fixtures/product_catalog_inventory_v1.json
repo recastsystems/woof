@@ -91,6 +91,7 @@
       "500mb_temperature_height_winds",
       "500mb_u_wind",
       "500mb_v_wind",
+      "600mb_temperature_height_winds",
       "700mb_absolute_vorticity_height_winds",
       "700mb_dewpoint_height_winds",
       "700mb_height_winds",
@@ -643,14 +644,14 @@
   "summary": {
     "blocked_entries": 58,
     "derived_entries": 48,
-    "direct_entries": 317,
+    "direct_entries": 318,
     "experimental_entries": 15,
     "heavy_entries": 1,
-    "partial_entries": 306,
+    "partial_entries": 307,
     "proof_entries": 1,
     "proxy_entries": 2,
     "supported_entries": 51,
-    "total_entries": 415,
+    "total_entries": 416,
     "windowed_entries": 49
   }
 }

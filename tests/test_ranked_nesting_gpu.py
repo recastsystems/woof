@@ -165,8 +165,11 @@ def test_one_way_ranked_force_matches_resident_without_full_drains(monkeypatch):
 
 
 @pytest.mark.parametrize('periodic', [False, True])
-@pytest.mark.parametrize('grid', [(1, 2), (2, 2)])
-def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
+@pytest.mark.parametrize(('grid', 'path'), [
+    ((1, 2), 'local'), ((2, 2), 'local'), ((1, 2), 'staged'),
+    ((1, 2), 'peer'), ((1, 2), 'host'),
+])
+def test_rank_window_words_match_scatter_with_poisoned_halos(monkeypatch, periodic, grid, path):
     import numpy as np
     import cupy as cp
     from tilestream import gather, multigpu
@@ -176,10 +179,30 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
     run.nz, run.ny, run.nx = 3, 19, 23
     run.specs = multigpu.plan_split(run.nx, run.ny, 2, gx=grid[1], gy=grid[0],
                                     periodic=periodic)
-    run.devices = [int(cp.cuda.Device().id)] * len(run.specs)
-    run.compute_streams = [cp.cuda.Stream(non_blocking=True) for _ in run.specs]
+    card = int(cp.cuda.Device().id)
+    run.devices = [card] * len(run.specs)
+    if path != 'local':
+        if cp.cuda.runtime.getDeviceCount() < 2:
+            pytest.skip('two visible cards are required')
+        run.devices[1] = 1 - card
+    if path == 'peer':
+        for home, peer in (run.devices, run.devices[::-1]):
+            if not cp.cuda.runtime.deviceCanAccessPeer(home, peer):
+                pytest.skip('both cards must support peer access')
+            with cp.cuda.Device(home):
+                try:
+                    cp.cuda.runtime.deviceEnablePeerAccess(peer)
+                except cp.cuda.runtime.CUDARuntimeError as exc:
+                    if exc.status != 704:  # cudaErrorPeerAccessAlreadyEnabled
+                        raise
+    run._paths = {(src, dst): path for src in run.devices for dst in run.devices if src != dst}
+    run.compute_streams = []
+    for dev in run.devices:
+        with cp.cuda.Device(dev):
+            run.compute_streams.append(cp.cuda.Stream(non_blocking=True))
     run._closed, run._ahead, run._exposed = False, True, False
     run.global_keys = ()
+    run._window_geography = {}
     run._home = {}
     run.tiles = []
     run.output_report = dict(window_reads=0, window_read_bytes=0, window_read_seconds=0.,
@@ -191,9 +214,12 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
         key = f'state/{name}'
         run._home[key] = np.zeros(shape, np.float32)
         reference[key] = np.empty(shape, np.float32)
+    run._window_geography['setup/msft'] = np.zeros((19, 23), np.float32)
+    reference['setup/msft'] = np.empty((19, 23), np.float32)
+    home = run._home | run._window_geography
     for rank, spec in enumerate(run.specs):
         tile = {}
-        for key, meta in run._home.items():
+        for key, meta in home.items():
             kind = gather.classify(meta.shape, run.nz, run.ny, run.nx, layers_ok=True)
             shape = gather.tile_shape_for(kind, meta.shape, spec.cny, spec.cnx)
             values = np.full(shape, np.float32(-99999.))
@@ -207,9 +233,14 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
                 values[(..., sy, sx)] = words.view(np.float32)
             for src, dst in gather.segments_for(spec, 'scatter', kind):
                 reference[key][dst] = values[src]
-            tile[key] = cp.asarray(values)
+            with cp.cuda.Device(run.devices[rank]), run.compute_streams[rank]:
+                tile[key] = cp.asarray(values)
         run.tiles.append(tile)
-    run.inventory_fn = lambda tile, names: {key: tile[key] for key in names if key in tile}
+    def inventory(tile, names):
+        return {key: tile[key] for key in names if key in tile}
+
+    run.inventory_fn = inventory
+    monkeypatch.setattr('tilestream.driver.geography_inventory', inventory)
     cp.cuda.get_current_stream().synchronize()
     total = 0
     requests = []
@@ -225,9 +256,9 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
             assert cp.asnumpy(actual).tobytes() == expected[(...,)+window].tobytes()
             total += actual.nbytes
             assert run._ahead and not run._exposed
-            assert not np.any(run._home[key])
+            assert not np.any(home[key])
     assert run.output_report['window_read_bytes'] == total
-    assert run.output_report['window_reads'] == len(shapes)*3
+    assert run.output_report['window_reads'] == len(home)*3
     assert run.output_report['full_drains'] == run.output_report['full_gathers'] == 0
     from tilestream.window_batch import token
     coordinator = cp.cuda.Stream(non_blocking=True)
@@ -237,10 +268,10 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
         if attempt:
             # Physics may replace arrays between intervals. Cached geometry
             # must never retain old inventory pointers.
-            for tile in run.tiles:
-                for key in tile:
-                    tile[key] = tile[key].copy()
-            cp.cuda.get_current_stream().synchronize()
+            for dev, stream, tile in zip(run.devices, run.compute_streams, run.tiles):
+                with cp.cuda.Device(dev), stream:
+                    for key in tile:
+                        tile[key] = tile[key].copy()
         with coordinator:
             batch = run.read_windows(requests + requests)
         coordinator.synchronize()
@@ -248,8 +279,20 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
             assert cp.asnumpy(batch[token(key, window)]).tobytes() == reference[key][(...,)+window].tobytes()
         assert run._ahead and not run._exposed
         assert run.output_report['full_drains'] == run.output_report['full_gathers'] == 0
-    assert run.output_report['window_reads'] == len(shapes)*12
+    assert run.output_report['window_reads'] == len(home)*12
     assert run.output_report['window_read_bytes'] == total*4
+    assert (run.output_report['window_batch_peer_bytes'] > 0) == (path == 'peer')
+    key = 'state/u'
+    expected = reference[key]
+    run._home[key] = gather.pinned_empty(expected.shape, expected.dtype)
+    run._fresh, run._downloads, run._store_guards = set(), [], []
+    run.read_members([key])
+    assert run._home[key].tobytes() == expected.tobytes()
+    assert run._fresh == {key}
+    assert run._ahead and not run._exposed
+    assert run.output_report['member_read_bytes'] == expected.nbytes
+    assert run.output_report['full_drains'] == run.output_report['full_gathers'] == 0
+    assert (run.output_report['window_batch_host_bytes'] > 0) == (path == 'host')
     window = (slice(1, 3), slice(2, 5))
     before = dict(run.output_report)
     run._exposed = True
@@ -265,7 +308,7 @@ def test_rank_window_words_match_scatter_with_poisoned_halos(periodic, grid):
     assert run.read_windows([('state/host_only', window)]) == {}
     assert run.read_window('setup/mub2d', window) is None
     assert run.output_report == before
-    print('RANK WINDOW WORDS ' + json.dumps(dict(periodic=periodic, grid=grid,
+    print('RANK WINDOW WORDS ' + json.dumps(dict(periodic=periodic, grid=grid, path=path,
                                                output_road=run.output_report)), flush=True)
 
 
@@ -288,6 +331,7 @@ def test_ranked_transition_windows_match_resident_words(base3d):
     run.compute_streams = [cp.cuda.Stream(non_blocking=True) for _ in run.specs]
     run._closed, run._ahead, run._exposed = False, True, False
     run.global_keys = ()
+    run._window_geography = {}
     carried = {f'state/{name}': value for name, value in vars(state).items()
                if isinstance(value, cp.ndarray) and value.ndim >= 2
                and name not in ('mub2d', 'thb')}

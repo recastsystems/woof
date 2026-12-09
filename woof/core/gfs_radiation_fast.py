@@ -511,7 +511,7 @@ class GfsRadiationFast(_gr.GfsRadiation):
             )
         import cupy as cp
         self.cp = cp
-        d = self.data_dir or _gr._data_dir()
+        d = _gr._data_dir(self.data_dir)
         self.dir = d
         self.lw = _gr.load_gas_table(_gr._pinned(d, "rrtmgp-data-lw-g128-210809.nc"), "lw")
         self.sw = _gr.load_gas_table(_gr._pinned(d, "rrtmgp-data-sw-g112-210809.nc"), "sw")

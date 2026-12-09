@@ -360,11 +360,24 @@ def _cadence_steps(name: str, seconds: float, dt: float) -> int:
     steps = seconds / dt
     rounded = int(round(steps))
     if rounded < 1 or abs(steps - rounded) > 1.0e-9 * max(steps, 1.0):
-        raise ValueError(
-            f"{name}={seconds} s is not a positive integer multiple of "
-            f"dt={dt} s: the seam owns the sub-cadences and refuses "
-            "incommensurate ones")
+        # Refusal audit, 3 Dec 2026: an incommensurate cadence (MPAS-A's own
+        # dt 720 s with 1800 s radiation) was refused although the engine's
+        # calendar already rounds one: WRF's MAX(NINT(seconds/dt), 1), the
+        # rule woof.core.physics._physics_interval_steps applies to the
+        # RunConfig this seam builds.  It runs at that cadence, said once.
+        rounded = max(int(np.floor(steps + 0.5)), 1)
+        key = (name, float(seconds), float(dt))
+        if key not in _INCOMMENSURATE_NOTED:
+            _INCOMMENSURATE_NOTED.add(key)
+            import sys
+            print(f"woof: {name}={seconds:g} s is not a multiple of dt={dt:g} s; "
+                  f"it runs every {rounded} steps ({rounded * dt:g} s), WRF's "
+                  "NINT rule (native MPAS instead fires at the first step at or "
+                  "past each interval)", file=sys.stderr, flush=True)
     return rounded
+
+
+_INCOMMENSURATE_NOTED: set = set()
 
 
 def resolve_column_batch_cadences(*, dt, radiation_seconds,

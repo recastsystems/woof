@@ -112,8 +112,8 @@ def decode_chunk(payload, info):
         raise S2SError('ERA5 requires C-order unfiltered little-endian numeric Blosc Zarr v2')
     _, decode, codec = _decoder()
     size = math.prod(info['chunks']) * np.dtype(info['dtype']).itemsize
-    if not 0 < size <= 512 * 1024 * 1024:
-        raise S2SError('ERA5 chunk exceeds the 512 MiB per-worker memory limit')
+    if not 0 < size:   # 0.7.3: no 512 MiB per-chunk cap; the buffer is sized to the chunk
+        raise S2SError('ERA5 chunk has no bytes')
     buffer = ctypes.create_string_buffer(size)
     actual = decode(codec, payload, len(payload), buffer, size)
     if actual != size:

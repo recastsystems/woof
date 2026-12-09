@@ -35,8 +35,10 @@ def check_wrfinput(folder) -> dict:
     namelist and the files disagree about, a run longer than the boundaries)
     come first.  Then, each raising :class:`RefusedOption`:
 
-    - more than one domain: the adjoint records the root domain only, and a
-      nest's feedback into it would be a forward step with no derivative;
+    - more than one domain with ``feedback = 1``: the adjoint records the root
+      domain only, and a nest's feedback into it would be a forward step with
+      no derivative.  With ``feedback = 0`` (one-way, the default) d01 does not
+      depend on its nests, so d01 runs alone with one log line;
     - a warm start (``wrfrst``): this door restores the real.exe start, so a
       restart's state would be silently replaced by the cold one;
     - any option outside the supported suite (``suite.check_config``).
@@ -53,8 +55,14 @@ def check_wrfinput(folder) -> dict:
     run = resolve_wrfinput_run(folder, rrtmg_variant="rte-rrtmgp")
     domains = list(run.experiment.domains)
     if len(domains) != 1:
-        raise RefusedOption(f"{folder} has {len(domains)} domains: the regional adjoint records the root domain "
-                            "only, and a nest's feedback into it has no derivative (give a folder with d01 alone)")
+        feedback = int(getattr(run.experiment, "feedback", 0) or 0)
+        if feedback:
+            raise RefusedOption(f"{folder} has {len(domains)} domains with feedback = {feedback}: the regional "
+                                "adjoint records the root domain only, and a nest's feedback into it has no "
+                                "derivative (set feedback = 0, or give a folder with d01 alone)")
+        print(f"woof adjoint: {folder} has {len(domains)} domains with feedback = 0 (one-way nesting): d01 does "
+              f"not depend on its nests, so d01 runs alone and nests d02..d{len(domains):02d} are not run",
+              file=sys.stderr, flush=True)
     if run.restart_paths is not None:
         raise RefusedOption(f"{folder} is a warm start (wrfrst): the adjoint door restores the real.exe start "
                             "(wrfinput_d01) only, so a restart's state would be replaced by the cold one")
@@ -107,7 +115,7 @@ def inert_options(regularisation, cfg) -> list[str]:
 
 def sensitivity(case: str, steps: int, measure: str, *, slots: int | None = None,
                 regularisation=None, held=(), checkpoints: str = "card", allow_unproven_arch: bool = False,
-                **stabilisers) -> dict:
+                held_radiation: str = "allow", **stabilisers) -> dict:
     """dJ/dx at the window start of ``case`` for the measure (see the module text).
 
     ``regularisation``: a :class:`woof.ad.regional.Regularisation` (experimental,
@@ -135,7 +143,7 @@ def sensitivity(case: str, steps: int, measure: str, *, slots: int | None = None
         from woof.ad.regional import les as _les
         _cfg = case_config(CASES[case])
         if measure.split(":")[0] == "qr" and int(getattr(_cfg, "mp_physics", 0)) == 1:
-            _les.refuse_les_seeds({"qr": None}, rain_water="refuse")        # by name, before the case is built
+            _les.note_rain_water()        # one line, before the case is built
         _session.require_proven_families(case_config(CASES[case]), allow_unproven_arch=allow_unproven_arch)
     from woof.ad.regional import session
     from woof.ad.regional.cases import build_case
@@ -157,7 +165,8 @@ def sensitivity(case: str, steps: int, measure: str, *, slots: int | None = None
     w[box] = 1.0
     w /= float(w.sum())
     adj = session.Adjoint(state, cfg, regularisation=regularisation, checkpoints=checkpoints,
-                          allow_unproven_arch=allow_unproven_arch, **{h: "held" for h in held}, **stabilisers)
+                          allow_unproven_arch=allow_unproven_arch, held_radiation=held_radiation,
+                          **{h: "held" for h in held}, **stabilisers)
     grads = adj.gradient(int(steps), {field: w}, slots=slots)
     end = session.get_field(adj.state, field).get().astype(np.float64)
     meta = {"case": case, "steps": int(steps), "measure": measure, "J": float(np.sum(end * w)),

@@ -1,0 +1,142 @@
+--- a/p3.cu
++++ b/p3.cu
+@@ -293,8 +293,12 @@
+ #elif defined(P3_NATIVE_GNU239)
+     return r_log10(x);
+ #else
++#ifdef P3_FAST_F32
++    return log10f(x);
++#else
+     return (float)log10((double)x);
+ #endif
++#endif
+ }
+ 
+ __device__ __forceinline__ float p3_gam(float x)
+@@ -304,8 +308,12 @@
+ #elif defined(P3_NATIVE_GNU239)
+     return p3_native_tgamma(x);
+ #else
++#ifdef P3_FAST_F32
++    return tgammaf(x);
++#else
+     return (float)tgamma((double)x);
+ #endif
++#endif
+ }
+ 
+ // Fortran int(): truncation toward zero, which is what a C float->int cast
+@@ -950,7 +958,11 @@
+     float w = fabsf(x);
+     float t, y;
+     int k;
++#ifdef P3_FAST_F32
++    if (w < 2.2f) {
++#else
+     if ((double)w < 0x1.199999999999ap+1) {             // :6175, 2.2D0
++#endif
+         t = w * w;
+         k = p3_int(t);
+         t = t - (float)k;
+@@ -962,7 +974,11 @@
+               + P3_DERF_A[k + 8]) * t + P3_DERF_A[k + 9]) * t
+               + P3_DERF_A[k + 10]) * t + P3_DERF_A[k + 11]) * t
+               + P3_DERF_A[k + 12]) * w;
++#ifdef P3_FAST_F32
++    } else if (w < 6.9f) {
++#else
+     } else if ((double)w < 0x1.b99999999999ap+2) {      // :6185, 6.9D0
++#endif
+         k = p3_int(w);
+         t = w - (float)k;
+         k = 13 * (k - 2);
+@@ -1918,6 +1934,17 @@
+                     // bare `273.15` here would also be an unsuffixed double
+                     // literal, which tests/test_p3_cuda.py refuses in this
+                     // file on purpose.
++#ifdef P3_FAST_F32
++                    float l_aimm = P3_AIMM * (273.15f - t);
++                    float l_cd = logf(fmaxf(cdist1, 1.0e-37f));
++                    float l_du = logf(fmaxf(dum, 1.0e-37f));
++                    if (!isfinite(Q_nuc)) {
++                        Q_nuc = expf(logf(P3_CONS6 * gam_q) + l_cd + l_aimm + 2.0f * l_du);
++                    }
++                    if (!isfinite(N_nuc)) {
++                        N_nuc = expf(logf(P3_CONS5 * gam_n) + l_cd + l_aimm + l_du);
++                    }
++#else
+                     double exp_aimm =
+                         exp((double)(P3_AIMM * (273.15f - t)));
+                     double dcdist1 = (double)cdist1;
+@@ -1930,6 +1957,7 @@
+                         N_nuc = (float)((double)P3_CONS5 * (double)gam_n
+                                         * dcdist1 * exp_aimm * ddum);
+                     }
++#endif
+                 }
+                 iice_dest = 0;
+                 if (NCAT > 1) {                                      // :3003-3012
+@@ -1948,6 +1976,13 @@
+             // immersion freezing of rain (:3021-3043) -- the authority's
+             // own double excursion, kept double.
+             if (AT(qr, k) * ispf >= P3_QSMALL && t <= 269.15f) {
++#ifdef P3_FAST_F32
++                float l_aimm_r = P3_AIMM * (273.15f - t);
++                float l_cdistr = r_log(cdistr);
++                float l_lamr = r_log(lamr);
++                float Q_nuc = expf(logf(P3_CONS6 * spf) + l_cdistr + r_log(p3_gam(7.0f + mu_r)) - 6.0f * l_lamr + l_aimm_r);
++                float N_nuc = expf(logf(P3_CONS5 * spf) + l_cdistr + r_log(p3_gam(mu_r + 4.0f)) - 3.0f * l_lamr + l_aimm_r);
++#else
+                 double tmpdbl1 = exp((double)(r_log(cdistr)
+                                      + r_log(p3_gam(7.0f + mu_r))
+                                      - 6.0f * r_log(lamr)));
+@@ -1970,6 +2005,7 @@
+                     N_nuc = (float)((double)P3_CONS5 * tmpdbl2 * tmpdbl3
+                                     * (double)spf);
+                 }
++#endif
+                 iice_dest = 0;
+                 if (NCAT > 1) {                                      // :3031-3040
+                     dum1 = 900.0f;
+@@ -2073,12 +2109,24 @@
+             if (AT(qc, k) >= P3_QSMALL) {                            // :3202
+                 qccon = (aaa * epsc * oxx
+                          + (ssat_cld * scf - aaa * oxx) * odt * epsc * oxx
+-                           * (1.0f - (float)exp(-(double)(xx * dt)))) / ab;
++                           * 
++#ifdef P3_FAST_F32
++(1.0f - expf(-(xx * dt)))
++#else
++(1.0f - (float)exp(-(double)(xx * dt)))
++#endif
++) / ab;
+             }
+             if (AT(qr, k) >= P3_QSMALL) {                            // :3204
+                 qrcon = (aaa * epsr * oxx
+                          + (ssat_r * spf - aaa * oxx) * odt * epsr * oxx
+-                           * (1.0f - (float)exp(-(double)(xx * dt)))) / ab;
++                           * 
++#ifdef P3_FAST_F32
++(1.0f - expf(-(xx * dt)))
++#else
++(1.0f - (float)exp(-(double)(xx * dt)))
++#endif
++) / ab;
+             }
+ 
+             if (sup_cld < -0.001f && AT(qc, k) < 1.0e-12f)
+@@ -2103,7 +2151,13 @@
+                 if (qic >= P3_QSMALL && t < 273.15f) {               // :3228
+                     qidep[c] = (aaa * epsi[c] * oxx
+                                 + (ssat_cld * scf - aaa * oxx) * odt * epsi[c] * oxx
+-                                  * (1.0f - (float)exp(-(double)(xx * dt)))) * oabi
++                                  * 
++#ifdef P3_FAST_F32
++(1.0f - expf(-(xx * dt)))
++#else
++(1.0f - (float)exp(-(double)(xx * dt)))
++#endif
++) * oabi
+                                + (qvs - dumqvi) * epsi[c] * oabi;
+                 }
+                 if (supi_cld < -0.001f && qic < 1.0e-12f)

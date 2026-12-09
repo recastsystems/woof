@@ -2,6 +2,7 @@
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
+from pathlib import PurePath
 from types import SimpleNamespace
 
 import pytest
@@ -218,7 +219,8 @@ def test_generated_family_binds_one_batch_before_any_member_preparation(tmp_path
     assert {row['earth2_members'] for row in generated} == {'n0333,n0334,n0335'}
     assert [row['member'] for row in generated] == ['n0333', 'n0334', 'n0335']
     assert all(row['model'] == 'fcn3' for row in generated)
-    assert all(row['out'].endswith('/' + row['member']) for row in generated)
+    # The platform's separator (str(Path)): '\\' on Windows, where '/' + member never matched.
+    assert all(PurePath(row['out']).name == row['member'] for row in generated)
     assert all('earth2_members' not in row for row in fetches[3:])
 
 

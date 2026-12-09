@@ -367,17 +367,29 @@ def made_rows(table: dict, tmp_path: Path, monkeypatch) -> list[tuple[str, dict]
     out = []
     for suite_name, suite in table["suites"].items():
         lower = {"global": 0, "limited-area": 0}
+        seen: list[dict] = []
         for cls in suite.get("window_classes") or []:
             kind = cls.get("mesh_kind", "global")
-            cells = int(cls["max_cells"]) if int(cls["max_cells"]) > lower[kind] else lower[kind] + 1
-            lower[kind] = max(lower[kind], int(cls["max_cells"]))
+            # a class that an earlier class of its kind already holds by size (3km-small under 3km) is chosen by the
+            # card: make its mesh at its own size on a card that holds its need and not the earlier class need
+            shadowed = any(c.get("mesh_kind", "global") == kind and int(c["max_cells"]) >= int(cls["max_cells"])
+                           for c in seen)
+            seen.append(cls)
+            card_mib = None
+            if shadowed and cls.get("memory") is not None:
+                cells = int(cls["max_cells"])
+                card_mib = rows.need_mib(cls["memory"], cells, 59)
+            else:
+                cells = int(cls["max_cells"]) if int(cls["max_cells"]) > lower[kind] else lower[kind] + 1
+                lower[kind] = max(lower[kind], int(cls["max_cells"]))
             name = f"m{len(out)}"
             _mesh(tmp_path, name)
             facts = {"cells": cells, "edges": 3 * cells, "levels": 59,
                      "nominal_dc_m": 3000.0 if kind == "limited-area" else 120000.0,
                      **({"limited_area": True} if kind == "limited-area" else {})}
             monkeypatch.setattr(rows, "mesh_facts", lambda grid, init=None, f=facts: dict(f))
-            _, row = rows.make_row(copy.deepcopy(table), suite_name, rows.find_mesh(name), dt=60.0)
+            _, row = rows.make_row(copy.deepcopy(table), suite_name, rows.find_mesh(name), dt=60.0,
+                                      card_mib=card_mib)
             made = (row.get("generated") or {}).get("window_class") or {}
             assert made.get("from_recipe") == cls.get("from_recipe"), (suite_name, cls.get("from_recipe"), made)
             out.append((f"suite {suite_name} class {cls.get('from_recipe')}", row))
@@ -416,7 +428,7 @@ def check_table(table: dict, tmp_path: Path, monkeypatch) -> tuple[int, int, lis
 def test_every_row_and_window_class_says_what_its_default_route_holds(tmp_path, monkeypatch):
     table = d.load_table()
     n_rows, n_classes, flags = check_table(table, tmp_path, monkeypatch)
-    assert n_rows == 7 and n_classes == 12, (n_rows, n_classes)
+    assert n_rows == 7 and n_classes == 13, (n_rows, n_classes)   # 13: the 3km-small class (tb2-row)
     assert not flags, "\n".join(flags)
 
 

@@ -271,6 +271,42 @@ def test_a_binary32_state_does_not_excuse_a_derivative_outside_the_bar(toy_door,
             f.unlink()
 
 
+def test_a_withheld_map_renames_only_the_map_this_run_rendered(toy_door, capsys, tmp_path, monkeypatch):
+    """The door's map is rendered in a folder of its own and only the PNGs it rendered are listed and withheld.
+    THE BREAKAGE THIS PREVENTS: on a check that did not pass, the door renamed every map-*/**/*.png under its output
+    folder: an earlier run's map and a map another writer made in the same folder while this one rendered became
+    NAME.NOT-JUDGEABLE.png / NAME.FAILED-CHECK.png and were listed in this run's receipt."""
+    from woof.hex import ad_doors as D
+    maps_dir = tmp_path / "map-dJ_dtheta_m"
+    maps_dir.mkdir()
+    earlier = maps_dir / "earlier.FAILED-CHECK.png"
+    earlier.write_bytes(b"earlier run")
+    foreign = maps_dir / "foreign.png"
+
+    def renderer(out, geometry, values, *, variable, title, units, valid):
+        images = Path(out) / f"map-{variable}"
+        images.mkdir(parents=True, exist_ok=True)
+        (images / f"{variable}.png").write_bytes(b"this run")
+        foreign.write_bytes(b"another writer")               # appears in the door's map folder while this one draws
+        (Path(out) / f"{variable}.render.json").write_text(json.dumps({"out_dir": str(images)}))
+        return {"variable": variable, "images": sorted(str(p) for p in images.rglob("*.png")),
+                "render_receipt": str(Path(out) / f"{variable}.render.json")}
+
+    monkeypatch.setattr(D, "render_cell_map", renderer)
+    r = toy_door("sensitivity", switch=1.0)
+    assert g._sensitivity(r, _args(no_map=False)) == 4
+    capsys.readouterr()
+    assert foreign.read_bytes() == b"another writer" and not (maps_dir / "foreign.NOT-JUDGEABLE.png").exists()
+    assert earlier.read_bytes() == b"earlier run"
+    assert (maps_dir / "dJ_dtheta_m.NOT-JUDGEABLE.png").read_bytes() == b"this run"
+    assert not (maps_dir / "dJ_dtheta_m.png").exists()
+    outputs = r.receipts[-1]["outputs"]
+    assert outputs["map_files"] == [str(maps_dir / "dJ_dtheta_m.NOT-JUDGEABLE.png")]
+    assert outputs["map"]["images"] == [str((maps_dir / "dJ_dtheta_m.png").resolve())]
+    assert json.loads((tmp_path / "dJ_dtheta_m.render.json").read_text())["out_dir"] == str(maps_dir)
+    assert not list(tmp_path.glob(".map-render-*"))
+
+
 def test_a_forward_that_is_not_smooth_is_not_judgeable_and_not_offered(toy_door, capsys, tmp_path):
     """The 120 km sensitivity's case: the forward difference itself is not steady over the sizes. The old check
     printed FAIL for it; the house test says it cannot judge, and the door offers nothing."""
@@ -312,6 +348,33 @@ def test_the_dot_is_judged_in_single_precision_roundings(toy_door, capsys):
     worst = max(x["rel"] for x in check["whole_state_transpose"]["directions"])
     assert 4.8e-7 < worst < 2e-5
     assert check["taylor"]["verdict"] == "PASS" and check["parts"]["dot"] == "FAIL"
+
+
+def test_a_squares_pair_that_cannot_be_judged_is_named_not_over_the_bar(toy_door, capsys, monkeypatch):
+    """A squares pair whose two sides are both exactly 0 is NOT JUDGEABLE (the door's _grade_pair), and so is the
+    direction. THE BREAKAGE THIS PREVENTS: the adjoint-test line still said "(over the bar)" for it, which reads as a
+    failed transpose; it now names the pair. A real failure still says "(over the bar)"."""
+    real = g.whole_state_transpose
+
+    def one_unjudged(*a, **k):
+        doc = real(*a, **k)
+        doc["squares"]["rho_w"] = {**doc["squares"]["rho_w"], "lhs": 0.0, "rhs": 0.0, "roundings": 0.0,
+                                   "pass": False, "verdict": g.V.NOT_JUDGEABLE}
+        doc["squares_pass"], doc["squares_verdict"] = False, g.V.NOT_JUDGEABLE
+        doc["verdict"], doc["pass"] = g.V.NOT_JUDGEABLE, False
+        return doc
+
+    monkeypatch.setattr(g, "whole_state_transpose", one_unjudged)
+    r = toy_door("adjoint-test")
+    g._adjoint_test(r, _args(dot_directions=1))
+    line = [s for s in capsys.readouterr().out.splitlines() if "squares pairs worst" in s][-1]
+    assert "(NOT JUDGEABLE: rho_w)" in line and "(over the bar)" not in line
+    assert r.receipts[-1]["check"]["parts"]["dot"] == g.V.NOT_JUDGEABLE
+    monkeypatch.setattr(g, "whole_state_transpose", real)
+    r = toy_door("adjoint-test", ad_w=1e-6)
+    g._adjoint_test(r, _args(dot_directions=1))
+    line = [s for s in capsys.readouterr().out.splitlines() if "squares pairs worst" in s][-1]
+    assert "(over the bar)" in line and "NOT JUDGEABLE" not in line.split("squares pairs worst")[1].split(";")[0]
 
 
 def test_one_field_of_the_adjoint_off_by_one_part_in_a_million_fails_its_squares_pair(toy_door, capsys):
@@ -1228,3 +1291,1224 @@ def test_a_field_inside_the_house_band_that_nothing_resolved_contradicts_is_not_
         for scale in (1.03, 1.0 / 1.03, 0.97, 1.0 / 1.12):
             doc = _judge(run["rho_w_tl"], scale)
             assert doc["verdict"] == V.FAIL, (scale, doc["reason"])
+
+
+# ---- the branch-record judge (param-grad and adjoint-test --branch-judge), rebased from its first base
+
+def _bj_args(**kw):
+    """The door words of the tests below: --branch-judge on (it is off by default)."""
+    return _args(branch_judge=True, **kw)
+
+def test_branch_judge_is_refused_where_it_does_not_reach():
+    """--branch-judge reaches adjoint-test and param-grad; tangent and sensitivity refuse it by name before
+    anything runs (their checks read every field they write on the same forwards, which has no smooth-column
+    form yet), and without the word no door asks a forward for its branch record."""
+    assert g.BRANCH_JUDGE_DOORS == ("adjoint-test", "param-grad")
+    for door in ("tangent", "sensitivity"):
+        with pytest.raises(g.GfsV17DoorError, match="--branch-judge is a word of adjoint-test and param-grad"):
+            g.refuse_words(_args(branch_judge=True), door)
+
+class BranchToy:
+    """100-column toy window that emits discrete forward branch records (+h vs -h) independently of any gradient.
+
+    ``branch_cols`` jump discontinuously when perturbed (emulating samfdeepcnv / mp_tempo switches); ``record_branches``
+    controls whether the forward actually logs those discrete switches (False proves the judge never uses mismatch);
+    ``spoil_smooth`` spoils the tangent/adjoint on smooth columns (e.g. 0.03 = 3% wrong); ``spoil_branch_only`` spoils
+    the tangent ONLY on ``branch_cols`` (proving branch-changing columns are reported as NOT JUDGED, never agreeing)."""
+
+    def __init__(self, *, nc=100, branch_cols=(7, 42), jump=8.0, record_branches=True,
+                 spoil_smooth=0.0, spoil_branch_only=0.0, scheme_map=None, f32=False):
+        self.nc = int(nc)
+        self.branch_cols = tuple(int(c) for c in branch_cols)
+        self.jump = float(jump)
+        self.record_branches = bool(record_branches)
+        self.spoil_smooth = float(spoil_smooth)
+        self.spoil_branch_only = float(spoil_branch_only)
+        self.scheme_map = scheme_map or {}
+        self.f32 = bool(f32)
+        rng = np.random.default_rng(19)
+        rho = 0.9 + 0.2 * rng.random((NZ, self.nc))
+        x0 = {"rho": rho, "rho_theta": rho * (295.0 + 10.0 * rng.random((NZ, self.nc))),
+              "rho_u": rng.standard_normal((NZ, self.nc)), "rho_w": 0.1 * rng.standard_normal((NZ + 1, self.nc)),
+              "scalars": (2e-3 + 8e-3 * rng.random((NZ, self.nc)))[None]}
+        self.x0 = {k: _f32(v) for k, v in x0.items()} if self.f32 else x0
+
+    def _sign_vec(self, x):
+        # 1 where rho_theta moved above x0 in level 0, else 0
+        return (x["rho_theta"][0] > self.x0["rho_theta"][0]).astype(np.int32)
+
+    def forward(self, x, branch_record=None):
+        rt, s = x["rho_theta"], x["scalars"]
+        out = {"rho": x["rho"].copy(), "rho_w": x["rho_w"].copy(),
+               "rho_theta": rt + A * rt * rt / S, "rho_u": x["rho_u"] + B * np.sin(x["rho_u"]),
+               "scalars": s * (1.0 + C * rt / S)[None]}
+        sig = self._sign_vec(x)
+        if self.branch_cols and self.jump:
+            bmask = np.zeros(self.nc, dtype=bool)
+            bmask[list(self.branch_cols)] = True
+            delta = np.where(bmask & (sig > 0), self.jump, np.where(bmask & (x["rho_theta"][0] < self.x0["rho_theta"][0]), -self.jump, 0.0))
+            out["rho_theta"] = out["rho_theta"] + x["rho"] * delta[None, :]
+        if branch_record is not None:
+            ktop = np.full(self.nc, 20, dtype=np.int32)
+            tempo_br = np.full((1, self.nc), 100, dtype=np.uint64)
+            kpbl = np.full(self.nc, 8, dtype=np.int32)
+            fct_tke = np.zeros((NZ, self.nc), dtype=np.bool_)
+            if self.record_branches and self.branch_cols:
+                for c in self.branch_cols:
+                    # Only flip when perturbed away from x0
+                    if x["rho_theta"][0, c] > self.x0["rho_theta"][0, c]:
+                        tag = self.scheme_map.get(c, "samfdeepcnv")
+                        if tag == "mp_tempo":
+                            tempo_br[0, c] = np.uint64(201)
+                        elif tag == "satmedmfvdifq":
+                            kpbl[c] = 11
+                        elif tag == "fct_floor_sgs_tke":
+                            fct_tke[0, c] = True
+                        else:
+                            ktop[c] = 28
+            branch_record.set_array(1, "samfdeepcnv", "ktop", ktop)
+            branch_record.set_array(1, "mp_tempo", "branches", tempo_br)
+            branch_record.set_array(1, "satmedmfvdifq", "kpbl", kpbl)
+            from woof.hex.ad import gfs_v17_branches as BR
+            branch_record.set_array(0, "mpas_dycore", "fct_floor_sgs_tke", BR.pack_level_mask(fct_tke))
+        if self.f32:
+            out = {k: _f32(v) for k, v in out.items()}
+        return out
+
+    def _col_scale(self):
+        sc = np.full(self.nc, 1.0 + self.spoil_smooth, dtype=np.float64)
+        if self.spoil_branch_only and self.branch_cols:
+            sc[list(self.branch_cols)] = 1.0 + self.spoil_branch_only
+        return sc
+
+    def tangent(self, x, d):
+        rt, s = x["rho_theta"], x["scalars"]
+        k = self._col_scale()[None, :]
+        return {"rho": d["rho"].copy(), "rho_w": d["rho_w"].copy(),
+                "rho_theta": k * d["rho_theta"] * (1.0 + 2.0 * A * rt / S),
+                "rho_u": d["rho_u"] * (1.0 + B * np.cos(x["rho_u"])),
+                "scalars": d["scalars"] * (1.0 + C * rt / S)[None] + s * (C * d["rho_theta"] / S)[None]}
+
+    def adjoint(self, x, w):
+        rt, s = x["rho_theta"], x["scalars"]
+        k = self._col_scale()[None, :]
+        return {"rho": w["rho"].copy(), "rho_w": w["rho_w"].copy(),
+                "rho_theta": k * w["rho_theta"] * (1.0 + 2.0 * A * rt / S) + np.sum(w["scalars"] * s, axis=0) * C / S,
+                "rho_u": w["rho_u"] * (1.0 + B * np.cos(x["rho_u"])),
+                "scalars": w["scalars"] * (1.0 + C * rt / S)[None]}
+
+class BranchFakeRun(FakeRun):
+    def __init__(self, toy: BranchToy, door: str, out: Path):
+        self.toy, self.door, self.out = toy, door, out
+        self.x0 = toy.x0
+        self.precision = "f32" if toy.f32 else "f64"
+        self.check_precision = "f32"
+        self.levels, self.steps, self.dt, self.column = NZ, 2, 720.0, None
+        self.cells = toy.nc
+        self.mesh = {"mesh": "branch_toy"}
+        self.geometry = {}
+        self.case = {"start_time": datetime(2024, 5, 21)}
+        self.receipts = []
+        self.forwards = 0
+
+    def nudged(self, d, h, branch_record=None):
+        self.forwards += 1
+        return self.toy.forward(self.start_of(d, h), branch_record=branch_record)
+
+def _run_branch_door(monkeypatch, tmp_path, toy: BranchToy, door: str, **kw):
+    from woof.hex import ad_doors as D
+    w = np.ones(toy.nc, dtype=np.float64)
+    d = {k: np.zeros_like(v, dtype=np.float64) for k, v in toy.x0.items()}
+    d["rho_theta"] = toy.x0["rho"].astype(np.float64) * 1.0
+    monkeypatch.setattr(g, "region_weights", lambda run, args, _door: (w, "branch toy", list(range(NZ))))
+    monkeypatch.setattr(g, "direction_bump", lambda run, args: (d, {"at": "0,0"}))
+    monkeypatch.setattr(D, "write_mesh_fields", lambda path, *a, **k: Path(path).write_text("fields\n"))
+    monkeypatch.setattr(D, "mesh_coordinates", lambda geom: {})
+    Path(tmp_path).mkdir(parents=True, exist_ok=True)
+    r = BranchFakeRun(toy, door, tmp_path)
+    code = {"adjoint-test": g._adjoint_test, "tangent": g._tangent, "sensitivity": g._sensitivity}[door](r, _bj_args(**kw))
+    return code, r.receipts[-1], r
+
+def test_branch_record_capture_phase1_dycore_tempo_and_diff():
+    """Unit test of gfs_v17_branches: Phase-1 switches, dycore fct_floor, TEMPO logs/clamp, diff and suffix select."""
+    from woof.hex.ad import gfs_v17_branches as BR
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    ncol, nlev = 20, 4
+    rp, rm = BR.BranchRecord(ncol), BR.BranchRecord(ncol)
+    # Phase-1 chunk (two chunks of 10)
+    for rec, flip in ((rp, True), (rm, False)):
+        for c0 in (0, 10):
+            sl = slice(c0, c0 + 10)
+            ktop = np.full(10, 15, dtype=np.int32)
+            kbot = np.full(10, 5, dtype=np.int32)
+            cnv = np.zeros(10, dtype=np.int32)
+            kpbl = np.full(10, 6, dtype=np.int32)
+            cldwrk = np.zeros(10, dtype=np.float64)
+            rb = np.ones(10, dtype=np.float64)
+            if flip and c0 == 0:
+                ktop[2] = 22
+                cnv[2] = 1
+                cldwrk[2] = 120.0
+                kpbl[5] = 7
+                rb[8] = -0.1
+            rec.record_phase1_chunk(1, sl, ncol, {
+                "vertical_index_at_cloud_top": ktop,
+                "vertical_index_at_cloud_base": kbot,
+                "flag_deep_convection": cnv,
+                "vertical_index_at_top_of_atmosphere_boundary_layer": kpbl,
+                "cloud_work_function": cldwrk,
+                "bulk_richardson_number_over_land": rb,
+            })
+        sc = np.ones((2, nlev, ncol), dtype=np.float32)
+        if flip:
+            sc[1, 0, 14] = 0.0   # sgs_tke hits zero floor at cell 14
+        rec.record_dycore_step(0, sc, ("qv", "sgs_tke"))
+        br_tile = np.zeros((4, 10), dtype=np.uint32)
+        il_tile = np.zeros((2, 10), dtype=np.int32)
+        br_tile2 = np.zeros((4, 10), dtype=np.uint32)
+        il_tile2 = np.zeros((2, 10), dtype=np.int32)
+        if flip:
+            br_tile2[1, 3] = 1   # cell 13 flips TEMPO branch
+        inside = np.ones((nlev, ncol), dtype=np.bool_)
+        rec.record_tempo_step(1, {
+            "logs": [[{"br": br_tile, "il": il_tile}, {"br": br_tile2, "il": il_tile2}]],
+            "inside": inside,
+        }, ncol, tile=10)
+
+    d = BR.diff_records(rp, rm, np.arange(ncol))
+    assert d["changed_cells"] == [2, 5, 8, 13, 14]
+    assert d["by_scheme"]["samfdeepcnv"]["cells"] == [2]
+    assert set(d["by_scheme"]["samfdeepcnv"]["by_switch"]) == {"ktop", "flag_deep_convection", "cloud_work_function_pos"}
+    assert d["by_scheme"]["satmedmfvdifq"]["cells"] == [5]
+    assert d["by_scheme"]["surface"]["cells"] == [8]
+    assert d["by_scheme"]["mp_tempo"]["cells"] == [13]
+    assert d["by_scheme"]["mpas_dycore"]["by_switch"]["fct_floor_sgs_tke"]["cells"] == [14]
+
+    # Union keeps ALL sizes without discarding leading sizes to sneak under 5%
+    d_big = dict(d, changed_local_mask=np.arange(ncol) < 4, changed_cells=[0, 1, 2, 3], changed_count=4, changed_fraction=0.2)
+    d_sm = dict(d, changed_local_mask=np.arange(ncol) == 2, changed_cells=[2], changed_count=1, changed_fraction=0.05,
+                by_scheme={"samfdeepcnv": {"count": 1, "cells": [2], "by_switch": {"ktop": {"count": 1, "cells": [2], "by_step": {"1": 1}}}}})
+    i0, merged = V.select_branch_set_aside([(0.3, d_big), (0.1, d_sm), (0.03, d_sm)], np.arange(ncol))
+    assert i0 == 0 and merged["changed_cells"] == [0, 1, 2, 3] and merged["changed_fraction"] == pytest.approx(0.2)
+    assert len(merged["by_size"]) == 3
+
+def test_branch_record_only_never_uses_gradient_mismatch(monkeypatch, capsys, tmp_path):
+    """Condition 1 & 2 & 3: columns are set aside ONLY by forward branch records, never by mismatch."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    # (i) Forward records the 2 branch-changing columns (2% <= 5%): AGREES ON 98 OF 100 COLUMNS; 2 COLUMNS CHANGE BRANCH
+    toy = BranchToy(nc=100, branch_cols=(7, 42), jump=5.0, record_branches=True,
+                    scheme_map={7: "samfdeepcnv", 42: "mp_tempo"})
+    code, doc, _ = _run_branch_door(monkeypatch, tmp_path / "rec", toy, "adjoint-test")
+    out = capsys.readouterr().out
+    chk = doc["check"]
+    assert code == 0 and chk["offered"] is True and chk["pass"] is False
+    assert chk["verdict"] == "AGREES ON 98 OF 100 COLUMNS; 2 COLUMNS CHANGE BRANCH"
+    br = chk["taylor"]["branch_record"]
+    assert br["set_aside_cells"] == [7, 42] and br["set_aside_not_judged"] is True
+    assert br["by_scheme"]["samfdeepcnv"]["cells"] == [7]
+    assert br["by_scheme"]["mp_tempo"]["cells"] == [42]
+    assert abs(br["measure_weight_share"] - 0.02) < 1e-12
+    assert "full_mesh" in chk["taylor"] and "smooth_columns" in chk["taylor"]
+    assert "full-mesh vs smooth-columns" in out and "set-aside mesh cells (not judged): [7, 42]" in out
+
+    # (ii) Exact same jump, NOT recorded in forward branch logs -> NEVER excused by mismatch!
+    toy_unrec = BranchToy(nc=100, branch_cols=(7, 42), jump=5.0, record_branches=False)
+    code2, doc2, _ = _run_branch_door(monkeypatch, tmp_path / "unrec", toy_unrec, "adjoint-test")
+    assert code2 in (3, 4) and doc2["check"]["offered"] is False
+    assert doc2["check"]["taylor"]["branch_record"]["set_aside_count"] == 0
+
+@pytest.mark.parametrize("door", ("adjoint-test",))
+@pytest.mark.parametrize("n_branch", (2, 8))
+def test_anti_gaming_3pct_spoiled_tangent_must_still_fail(monkeypatch, tmp_path, door, n_branch):
+    """Condition 4(a): a tangent spoiled by 3% on one path MUST STILL FAIL on the smooth columns, whether
+    branch-changing columns are <= 5% or > 5%."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    bcols = tuple(range(1, 1 + n_branch))
+    toy = BranchToy(nc=100, branch_cols=bcols, jump=5.0, record_branches=True, spoil_smooth=0.03)
+    code, doc, _ = _run_branch_door(monkeypatch, tmp_path, toy, door)
+    assert code == 3 and doc["check"]["verdict"] == V.FAIL and doc["check"]["offered"] is False
+    assert doc["check"]["taylor"]["smooth_columns"]["verdict"] == V.FAIL
+
+def test_anti_gaming_spoiled_tangent_only_on_branch_columns_reported_not_judged(monkeypatch, capsys, tmp_path):
+    """Condition 4(b): a spoiled tangent confined ONLY to branch-changing columns must be reported as NOT JUDGED
+    there (never as agreeing on all M columns)."""
+    bcols = (5, 19, 88)
+    toy = BranchToy(nc=100, branch_cols=bcols, jump=0.0, record_branches=True, spoil_branch_only=4.0)
+    code, doc, _ = _run_branch_door(monkeypatch, tmp_path, toy, "adjoint-test")
+    out = capsys.readouterr().out
+    chk = doc["check"]
+    # Full mesh must NOT agree because the spoiled tangent on [5, 19, 88] shifts the full-mesh derivative by 12%
+    assert chk["taylor"]["full_mesh"]["verdict"] not in ("PASS", "AGREES TO FIRST ORDER")
+    # Smooth columns (97 of 100) agree; the 3 branch-changing columns are explicitly listed and marked NOT JUDGED
+    assert chk["verdict"] == "AGREES ON 97 OF 100 COLUMNS; 3 COLUMNS CHANGE BRANCH"
+    assert code == 0 and chk["offered"] is True
+    br = chk["taylor"]["branch_record"]
+    assert br["set_aside_cells"] == [5, 19, 88]
+    assert br["set_aside_not_judged"] is True
+    assert "NOT judged" in br["not_judged_note"]
+    assert "NOT JUDGED" in out and "[5, 19, 88]" in out
+
+@pytest.mark.parametrize("n_branch,scheme", ((6, "samfdeepcnv"), (50, "fct_floor_sgs_tke")))
+def test_over_5pct_branch_changing_columns_reads_not_judgeable(monkeypatch, tmp_path, n_branch, scheme):
+    """Condition 3 (> 5% rule): > 5% branch-changing columns (including 50% fct_floor_sgs_tke) -> NOT JUDGEABLE."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    bcols = tuple(range(n_branch))
+    smap = {c: scheme for c in bcols}
+    toy = BranchToy(nc=100, branch_cols=bcols, jump=5.0, record_branches=True, scheme_map=smap)
+    code, doc, _ = _run_branch_door(monkeypatch, tmp_path, toy, "adjoint-test")
+    assert code == 4 and doc["check"]["verdict"] == V.NOT_JUDGEABLE and doc["check"]["offered"] is False
+    assert doc["check"]["taylor"]["branch_record"]["set_aside_count"] == n_branch
+
+def test_proof_flag_never_widened_by_branch_set_aside(monkeypatch, tmp_path):
+    """--proof stays strictly PASS-only on full mesh even when <= 5% columns change branch."""
+    toy = BranchToy(nc=100, branch_cols=(7, 42), jump=5.0, record_branches=True)
+    code_def, doc_def, _ = _run_branch_door(monkeypatch, tmp_path / "def", toy, "adjoint-test", proof=False)
+    code_prf, doc_prf, _ = _run_branch_door(monkeypatch, tmp_path / "prf", toy, "adjoint-test", proof=True)
+    assert code_def == 0 and doc_def["check"]["verdict"] == "AGREES ON 98 OF 100 COLUMNS; 2 COLUMNS CHANGE BRANCH"
+    assert code_prf in (3, 4) and doc_prf["check"]["offered"] is False
+    assert "branch_record" in doc_prf["check"]["taylor"] and "smooth_columns" in doc_prf["check"]["taylor"]
+
+def test_param_grad_branch_records_vapour_smooth_agrees_tke_not_judgeable_and_spoiled_fails(monkeypatch, capsys, tmp_path):
+    """End-to-end _param_grad with forward branch records:
+      - alpha_theta: 0% flips -> AGREES TO FIRST ORDER
+      - alpha_qv: 3% samfdeepcnv/mp_tempo flips -> AGREES ON 97 OF 100 COLUMNS; 3 COLUMNS CHANGE BRANCH (offered!)
+      - alpha_sgs_tke: 45% mpas_dycore.fct_floor_sgs_tke flips -> NOT JUDGEABLE (not offered, left out of together!)
+      - Spoiling alpha_qv by 3% on smooth columns -> FAIL (exit 3)!"""
+    from woof.hex.ad import gfs_v17_branches as BR
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    nc = 100
+    w = np.ones(nc, dtype=np.float64)
+    rho = np.ones((NZ, nc), dtype=np.float64)
+    x0 = {"rho": rho, "rho_theta": np.full((NZ, nc), 300.0), "rho_u": np.zeros((NZ, nc)),
+          "rho_w": np.zeros((NZ + 1, nc)), "scalars": np.full((1, NZ, nc), 1e-3)}
+    # Per-column true slopes (sum over 100 cols / 100 = global grad)
+    col_true = {"theta": np.full(nc, -4.0e-2), "qv": np.full(nc, 6.0e-3), "sgs_tke": np.full(nc, 7.4e-3)}
+    qv_flips = (3, 27, 61)
+    tke_flips = tuple(range(45))
+
+    def make_case(spoil_qv_smooth=0.0):
+        class Op:
+            def ad_step(self, k, atend, a_pool, dt):
+                return None
+
+        class Win:
+            physics_op = Op()
+            ext_tables = [{"theta": 1.0, "qv": 1.0, "sgs_tke": 1.0}]
+
+        class R:
+            window, out, steps, dt, column, precision, door, cells = Win(), tmp_path, 2, 720.0, None, "f32", "param-grad", nc
+            check_precision = "f32"
+            receipts = []
+
+            def check_base(self, jf, j0, xN, **kw):
+                return j0, xN
+
+            def forward(self):
+                return x0
+
+            def adjoint(self, seed):
+                # seed["rho_theta"] has weight 1/(NZ*nc) on active columns (0 on masked columns)
+                w_col = np.sum(seed["rho_theta"], axis=0) * nc  # 1.0 on active cols, 0.0 on masked cols
+                atend = {}
+                for f in ("theta", "qv", "sgs_tke"):
+                    scale = (1.0 + spoil_qv_smooth) if f == "qv" else 1.0
+                    atend["d" + f] = float(np.mean(col_true[f] * w_col) * scale)
+                return self.window.physics_op.ad_step(0, atend, None, self.dt)
+
+            def receipt(self, extra):
+                self.receipts.append(json.loads(json.dumps(extra, default=str)))
+
+        def forward_scaled(r, alpha, only=None, branch_record=None):
+            names = list(g.PARAMS) if only is None else ([only] if isinstance(only, str) else list(only))
+            dh = alpha - 1.0
+            dth = np.zeros(nc, dtype=np.float64)
+            for f in ("theta", "qv", "sgs_tke"):
+                if f in names:
+                    dth += col_true[f] * dh
+            if "qv" in names:
+                for c in qv_flips:
+                    dth[c] += 2.0e-3 * (1.0 if dh > 0 else -1.0)
+            if "sgs_tke" in names:
+                for c in tke_flips:
+                    if dh > 0:
+                        dth[c] -= 0.9 * col_true["sgs_tke"][c] * dh
+            if branch_record is not None:
+                ktop = np.full(nc, 18, dtype=np.int32)
+                fct_tke = np.zeros((NZ, nc), dtype=np.bool_)
+                if "qv" in names and dh > 0:
+                    for c in qv_flips:
+                        ktop[c] = 27
+                if "sgs_tke" in names and dh > 0:
+                    for c in tke_flips:
+                        fct_tke[0, c] = True
+                branch_record.set_array(1, "samfdeepcnv", "ktop", ktop)
+                branch_record.set_array(0, "mpas_dycore", "fct_floor_sgs_tke", BR.pack_level_mask(fct_tke))
+            out = {k: v.copy() for k, v in x0.items()}
+            out["rho_theta"] = (300.0 + dth[None, :]) * rho
+            return out
+
+        return R(), forward_scaled
+
+    monkeypatch.setattr(g, "region_weights", lambda run, args, door: (w, "toy 100", list(range(NZ))))
+    monkeypatch.setattr(g, "tendency_dot", lambda a, b: a * b)
+
+    # (a) Right gradient: theta AGREES, qv AGREES ON 97 OF 100 COLUMNS; 3 COLUMNS CHANGE BRANCH, sgs_tke NOT JUDGEABLE
+    r, fsc = make_case(spoil_qv_smooth=0.0)
+    monkeypatch.setattr(g, "_forward_scaled", fsc)
+    code = g._param_grad(r, _bj_args())
+    out = capsys.readouterr().out
+    doc = r.receipts[-1]
+    chk = doc["check"]
+    assert chk["alone"]["theta"]["verdict"] == V.AGREES
+    assert chk["alone"]["qv"]["verdict"] == "AGREES ON 97 OF 100 COLUMNS; 3 COLUMNS CHANGE BRANCH"
+    assert chk["alone"]["qv"]["branch_record"]["set_aside_cells"] == list(qv_flips)
+    assert chk["alone"]["sgs_tke"]["verdict"] == V.NOT_JUDGEABLE
+    assert chk["alone"]["sgs_tke"]["branch_record"]["set_aside_count"] == 45
+    assert chk["not_offered"] == ["sgs_tke"] and "sgs_tke" not in doc["params"]["gradient"]
+    assert "qv" not in doc["params"]["gradient"] and "qv" in doc["params"]["smooth_only_gradient"]
+    assert chk["alone"]["qv"]["pass"] is False and chk["alone"]["qv"]["offered"] is True and chk["alone"]["qv"]["smooth_only"] is True
+    assert json.dumps(doc, allow_nan=False)
+    assert code == 0 and chk["offered"] is True
+    assert "full-mesh vs smooth-columns" in out
+
+    # (b) Spoil qv by 3% on smooth columns -> MUST FAIL (exit 3)!
+    r2, fsc2 = make_case(spoil_qv_smooth=0.03)
+    monkeypatch.setattr(g, "_forward_scaled", fsc2)
+    code2 = g._param_grad(r2, _bj_args())
+    chk2 = r2.receipts[-1]["check"]
+    assert code2 == 3 and chk2["alone"]["qv"]["verdict"] == V.FAIL and chk2["verdict"] == V.FAIL and chk2["offered"] is False
+
+def test_full_mesh_cancellation_cannot_bypass_smooth_fail_or_5pct_cap():
+    """Audit P1 #1: full-mesh agreement via cancellation must NEVER mask a 3% smooth FAIL or >5% cap, and
+    spoilage confined to switched columns must NEVER yield unqualified AGREES TO FIRST ORDER."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    # (a) 10/100 switched (10% > 5%), smooth derivative 3% too large, switched columns cancel in full mean -> FAIL
+    hs = [0.3, 0.1, 0.03]
+    d_full = 1.0
+    d_sm = 0.9
+    full_rows = [{"h": h, "dJ_plus": h * d_full, "dJ_minus": -h * d_full, "centred": d_full, "ratio": 1.0} for h in hs]
+    # Smooth centred = d_sm / 1.03 (smooth derivative is 3% too large) -> steady ratio 0.9709 -> FAIL!
+    cen_s = d_sm / 1.03
+    sm_rows = [{"h": h, "dJ_plus": h * cen_s, "dJ_minus": -h * cen_s, "centred": cen_s, "ratio": cen_s / d_sm} for h in hs]
+    br_10 = {"total_columns": 100, "smooth_count": 90, "changed_count": 10, "changed_fraction": 0.10,
+             "changed_cells": list(range(10)), "by_scheme": {}, "by_size": [{"h": h, "changed_count": 10} for h in hs]}
+    doc = V.branch_judged_multiplier(full_rows, sm_rows, br_10, measure_weight_share=0.10,
+                                     deriv_full=d_full, deriv_smooth=d_sm, floor_smooth=1e-6, bar=1e-2)
+    assert doc["verdict"] == V.FAIL and V.exit_code(doc["verdict"]) == 3 and not V.is_offered(doc["verdict"])
+
+    # (b) 10/100 switched (10% > 5%), smooth exact, full mean cancels to 1.0 -> MUST read NOT JUDGEABLE (>5% cap)
+    sm_exact = [{"h": h, "dJ_plus": h * d_sm, "dJ_minus": -h * d_sm, "centred": d_sm, "ratio": 1.0} for h in hs]
+    doc_cap = V.branch_judged_multiplier(full_rows, sm_exact, br_10, measure_weight_share=0.10,
+                                         deriv_full=d_full, deriv_smooth=d_sm, floor_smooth=1e-6, bar=1e-2)
+    assert doc_cap["verdict"] == V.NOT_JUDGEABLE and V.exit_code(doc_cap["verdict"]) == 4
+
+    # (c) 3/100 switched (3% <= 5%), spoilage confined to switched cols yet full mean stays inside 1% (1.002) ->
+    # MUST return qualified AGREES ON 97 OF 100 COLUMNS (never unqualified AGREES TO FIRST ORDER)!
+    br_3 = {"total_columns": 100, "smooth_count": 97, "changed_count": 3, "changed_fraction": 0.03,
+            "changed_cells": [5, 19, 88], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 3} for h in hs]}
+    full_close = [{"h": h, "dJ_plus": h * 1.002 * d_full, "dJ_minus": -h * 1.002 * d_full,
+                   "centred": 1.002 * d_full, "ratio": 1.002} for h in hs]
+    doc_q = V.branch_judged_multiplier(full_close, sm_exact, br_3, measure_weight_share=0.03,
+                                       deriv_full=d_full, deriv_smooth=d_sm, floor_smooth=1e-6, bar=1e-2)
+    assert doc_q["verdict"] == "AGREES ON 97 OF 100 COLUMNS; 3 COLUMNS CHANGE BRANCH"
+    assert doc_q["branch_record"]["smooth_only"] is True and doc_q["branch_record"]["set_aside_not_judged"] is True
+
+def test_100pct_switched_tke_returns_not_judgeable_and_strict_json():
+    """Audit P1 #2: 596/596 switched TKE (0 smooth columns) must return NOT JUDGEABLE (exit 4), NEVER smooth FAIL
+    (exit 3), and serialize cleanly under strict JSON (allow_nan=False)."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    g_tke = 7.425551e-03
+    hs = [0.3, 0.1, 0.03]
+    rats = [0.05, 0.032137, 0.131003]
+    full_rows = [{"h": h, "dJ_plus": h * r * g_tke, "dJ_minus": -h * r * g_tke,
+                  "centred": r * g_tke, "ratio": r} for h, r in zip(hs, rats)]
+    br_all = {"total_columns": 596, "smooth_count": 0, "changed_count": 596, "changed_fraction": 1.0,
+              "changed_cells": list(range(596)), "by_scheme": {"mpas_dycore": {"count": 596, "cells": list(range(596)),
+              "by_switch": {"fct_floor_tke_edmf": {"count": 596, "cells": list(range(596)), "by_step": {"0": 596}}}}},
+              "by_size": [{"h": h, "changed_count": 596} for h in hs]}
+    doc = V.branch_judged_multiplier(full_rows, [], br_all, measure_weight_share=1.0,
+                                     deriv_full=g_tke, deriv_smooth=0.0, floor_smooth=0.0, bar=1e-2,
+                                     measure_value_share=1.0, measure_value_set_aside=390.4)
+    assert doc["verdict"] == V.NOT_JUDGEABLE and V.exit_code(doc["verdict"]) == 4
+    assert doc["smooth_columns"]["verdict"] == V.NOT_JUDGEABLE
+    # Strict JSON check (allow_nan=False must succeed!)
+    encoded = json.dumps(doc, allow_nan=False)
+    assert "NaN" not in encoded and "Infinity" not in encoded
+
+def test_disjoint_keys_missing_size_crh_0_vs_1_and_exact_tkeh_floor():
+    """Audit P1 #3: disjoint keys and missing sizes must mark all columns changed (never 0 or silent fallback);
+    crh_clamp distinguishes 0 vs 1; tkeh_floor uses exact 1e-9 (no spurious switch above 1e-9)."""
+    from woof.hex.ad import gfs_v17_branches as BR
+
+    cells = np.arange(10)
+    # (a) Disjoint keys between +h and -h -> ALL 10 columns marked changed
+    rp, rm = BR.BranchRecord(10), BR.BranchRecord(10)
+    rp.set_array(0, "samfdeepcnv", "ktop", np.ones(10, dtype=np.int32))
+    rm.set_array(0, "satmedmfvdifq", "kpbl", np.ones(10, dtype=np.int32))
+    d = BR.diff_records(rp, rm, cells)
+    assert d["changed_count"] == 10 and d["changed_fraction"] == 1.0
+
+    # (b) crh_clamp distinguishes 0.0 vs 1.0; tkeh_floor uses exact <= 1e-9
+    rp2, rm2 = BR.BranchRecord(10), BR.BranchRecord(10)
+    crh_p = np.full((2, 10), 0.5)
+    crh_m = np.full((2, 10), 0.5)
+    crh_p[0, 3] = 0.0
+    crh_m[0, 3] = 1.0   # flipped directly from lower clamp to upper clamp!
+    tkeh_p = np.full((2, 10), 1.0e-9 + 0.5e-15)
+    tkeh_m = np.full((2, 10), 1.0e-9 + 2.0e-15)   # BOTH strictly above 1e-9 -> NO floor switch!
+    tkeh_p[0, 7] = 1.0e-9   # exactly on floor
+    tkeh_m[0, 7] = 1.0e-9 + 1e-12   # above floor -> real switch at cell 7
+    rp2.record_phase1_chunk(0, slice(0, 10), 10, {"critical_relative_humidity": crh_p,
+                                                   "vertical_turbulent_kinetic_energy_at_interface": tkeh_p})
+    rm2.record_phase1_chunk(0, slice(0, 10), 10, {"critical_relative_humidity": crh_m,
+                                                   "vertical_turbulent_kinetic_energy_at_interface": tkeh_m})
+    d2 = BR.diff_records(rp2, rm2, cells)
+    assert d2["changed_cells"] == [3, 7]
+    assert d2["by_scheme"]["surface"]["by_switch"]["crh_clamp_lo"]["cells"] == [3]
+    assert d2["by_scheme"]["surface"]["by_switch"]["crh_clamp_hi"]["cells"] == [3]
+    assert d2["by_scheme"]["satmedmfvdifq"]["by_switch"]["tkeh_floor"]["cells"] == [7]
+
+def test_strict_noise_floor_and_nonfinite_full_gap_rejected():
+    """Audit P1 #5: residual >> floor_smooth must NOT be called explained, and NaN in full centred diff must yield
+    gap_explained=False and NEVER exit 0."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    hs = [0.3, 0.1, 0.03]
+    br_2 = {"total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+            "changed_cells": [1, 2], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in hs]}
+    # (a) Smooth ratio 1.005 (inside 1% bar) on f64 floor 1e-14 -> unexplained_J ~ 1e8 x floor -> NOT explained!
+    d_full, d_sm = 1.0, 0.98
+    full_rows = [{"h": h, "dJ_plus": h * 0.95, "dJ_minus": -h * 0.95, "centred": 0.95, "ratio": 0.95} for h in hs]
+    sm_rows = [{"h": h, "dJ_plus": h * 1.005 * d_sm, "dJ_minus": -h * 1.005 * d_sm,
+                "centred": 1.005 * d_sm, "ratio": 1.005} for h in hs]
+    doc_big = V.branch_judged_multiplier(full_rows, sm_rows, br_2, measure_weight_share=0.02,
+                                         deriv_full=d_full, deriv_smooth=d_sm, floor_smooth=1e-14, bar=1e-2)
+    assert doc_big["branch_record"]["gap_explained"] is False
+    assert doc_big["verdict"] == V.NOT_JUDGEABLE and V.exit_code(doc_big["verdict"]) == 4
+
+    # (b) NaN in full-mesh centred diff while smooth rows are exact -> gap_explained=False, NEVER offered, strict JSON!
+    full_nan = [{"h": h, "dJ_plus": float("nan"), "dJ_minus": float("nan"),
+                 "centred": float("nan"), "ratio": float("nan")} for h in hs]
+    sm_exact = [{"h": h, "dJ_plus": h * d_sm, "dJ_minus": -h * d_sm, "centred": d_sm, "ratio": 1.0} for h in hs]
+    doc_nan = V.branch_judged_multiplier(full_nan, sm_exact, br_2, measure_weight_share=0.02,
+                                         deriv_full=d_full, deriv_smooth=d_sm, floor_smooth=1e-6, bar=1e-2)
+    assert doc_nan["branch_record"]["gap_explained"] is False
+    assert doc_nan["verdict"] == V.NOT_JUDGEABLE and not V.is_offered(doc_nan["verdict"])
+    assert json.dumps(doc_nan, allow_nan=False)
+
+def test_recorder_off_and_full_mesh_preserve_exact_metric_value_including_zero_weight_nan(tmp_path):
+    """Audit P1 #6: full-mesh J always uses exact metric_value (never dropping zero-weight NaN)."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    toy = BranchToy(nc=10, branch_cols=(), jump=0.0, record_branches=False)
+    w = np.ones(10, dtype=np.float64)
+    w[9] = 0.0   # zero-weight cell!
+    xN = toy.forward(toy.x0)
+    jf = g._jfun("theta_m", w, list(range(NZ)))
+    j0 = jf(xN)
+    seed = g.metric_seed(xN, "theta_m", w, list(range(NZ)))
+    d = {k: np.zeros_like(v, dtype=np.float64) for k, v in toy.x0.items()}
+    d["rho_theta"] = toy.x0["rho"].astype(np.float64)
+    tl = toy.tangent(toy.x0, d)
+    slope = g.vdot(tl, seed)
+
+    def state_with_zero_w_nan(h, branch_record=None):
+        st = toy.forward(g.axpy(toy.x0, h, d), branch_record=branch_record)
+        st["rho_theta"] = st["rho_theta"].copy()
+        st["rho_theta"][0, 9] = float("nan")   # NaN in zero-weight cell!
+        return st
+
+    r = BranchFakeRun(toy, "tangent", tmp_path)
+    ctx = {"w": w, "metric": "theta_m", "levels": list(range(NZ)), "column": None, "jf": jf,
+           "state_at": state_with_zero_w_nan, "smooth_deriv": lambda s: g.vdot(tl, s)}
+    # (a) Recorder-on: full-mesh J uses exact metric_value (propagates zero-weight NaN), sanitized to None in JSON
+    out = g.ladder(r, _bj_args(), lambda h: jf(state_with_zero_w_nan(h)), j0, slope, seed, xN, 1e-2, 1.0, branch_ctx=ctx)
+    assert out["rows"][0]["J_plus"] is None and not V.is_offered(out["verdict"])
+    assert json.dumps(out, allow_nan=False)
+    # (b) Recorder-off (state_at does not accept branch_record): exact untouched j_at path preserves zero-weight NaN
+    ctx_off = {**ctx, "state_at": lambda h: state_with_zero_w_nan(h)}
+    out_off = g.ladder(r, _bj_args(), lambda h: jf(state_with_zero_w_nan(h)), j0, slope, seed, xN, 1e-2, 1.0, branch_ctx=ctx_off)
+    assert np.isnan(out_off["rows"][0]["J_plus"]) and not V.is_offered(out_off["verdict"])
+    # (c) Missing branch record on ONE size while other sizes recorded: marks all cols changed (never restores full)
+    toy_ok = BranchToy(nc=10, branch_cols=(), jump=0.0, record_branches=True)
+    xN_ok = toy_ok.forward(toy_ok.x0)
+    jf_ok = g._jfun("theta_m", np.ones(10), list(range(NZ)))
+    seed_ok = g.metric_seed(xN_ok, "theta_m", np.ones(10), list(range(NZ)))
+    tl_ok = toy_ok.tangent(toy_ok.x0, d)
+    calls_n = [0]
+    def state_missing_one(h, branch_record=None):
+        calls_n[0] += 1
+        # Drop branch_record on the last size pair only
+        return toy_ok.forward(g.axpy(toy_ok.x0, h, d), branch_record=None if calls_n[0] >= 25 else branch_record)
+    ctx_miss = {"w": np.ones(10), "metric": "theta_m", "levels": list(range(NZ)), "column": None, "jf": jf_ok,
+                "state_at": state_missing_one, "smooth_deriv": lambda s: g.vdot(tl_ok, s)}
+    out_miss = g.ladder(BranchFakeRun(toy_ok, "tangent", tmp_path), _bj_args(), lambda h: jf_ok(state_missing_one(h)),
+                        jf_ok(xN_ok), g.vdot(tl_ok, seed_ok), seed_ok, xN_ok, 1e-2, 1.0, branch_ctx=ctx_miss)
+    assert out_miss["verdict"] == V.NOT_JUDGEABLE and out_miss["branch_record"]["set_aside_count"] == 10
+
+def test_multi_multiplier_disjoint_excluded_sets_use_union_and_cap():
+    """Audit P1 #7: multipliers_overall takes the UNION of excluded columns across offered multipliers."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    def sm_doc(cells, total=100):
+        k = len(cells)
+        return {"verdict": V.agrees_on_smooth(total - k, total, k),
+                "branch_record": {"total_columns": total, "set_aside_cells": list(cells)}}
+
+    # Disjoint 3% + 3% = 6% union (> 5%) -> NOT JUDGEABLE!
+    v_over, _, _ = V.multipliers_overall({"theta": sm_doc([0, 1, 2]), "qv": sm_doc([3, 4, 5])})
+    assert v_over == V.NOT_JUDGEABLE
+
+    # Disjoint 2% + 2% without common-set recheck MUST NOT claim 96/100 unchecked -> NOT JUDGEABLE (v4 P1 #1)!
+    v_disj, offered, _ = V.multipliers_overall({"theta": sm_doc([0, 1]), "qv": sm_doc([2, 3])})
+    assert v_disj == V.NOT_JUDGEABLE and offered == ["theta", "qv"]
+    # Identical 4% set checked on both multipliers cleanly returns AGREES ON 96 OF 100
+    v_same, offered2, _ = V.multipliers_overall({"theta": sm_doc([0, 1, 2, 3]), "qv": sm_doc([0, 1, 2, 3])})
+    assert v_same == "AGREES ON 96 OF 100 COLUMNS; 4 COLUMNS CHANGE BRANCH" and offered2 == ["theta", "qv"]
+
+def test_measure_value_share_realised_slope_and_f64_forward_compat(capsys, tmp_path):
+    """Audit P2 #8 & #9: measure J share printed/recorded, realized central slope used in gap analysis, and a
+    forward_from without branch_record kwarg (f64_comparison style) works without TypeError."""
+    from woof.hex.ad import gfs_v17_branches as BR
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    # (a) Realized slope in _gap_analysis + measure_value_share in print_side_by_side
+    full_rows = [{"h": 0.1, "dJ_plus": 0.105, "dJ_minus": -0.105, "centred": 1.05, "ratio": 1.0,
+                  "central_derivative": 1.05},
+                 {"h": 0.03, "dJ_plus": 0.0315, "dJ_minus": -0.0315, "centred": 1.05, "ratio": 1.0,
+                  "central_derivative": 1.05}]
+    sm_rows = [{"h": 0.1, "dJ_plus": 0.102, "dJ_minus": -0.102, "centred": 1.02, "ratio": 1.0,
+                "central_derivative": 1.02},
+               {"h": 0.03, "dJ_plus": 0.0306, "dJ_minus": -0.0306, "centred": 1.02, "ratio": 1.0,
+                "central_derivative": 1.02}]
+    br = {"total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+          "changed_cells": [1, 2], "by_scheme": {}, "by_size": [{"h": 0.1, "changed_count": 2}, {"h": 0.03, "changed_count": 2}]}
+    doc = V.branch_judged_multiplier(full_rows, sm_rows, br, measure_weight_share=0.02,
+                                     deriv_full=1.0, deriv_smooth=0.98, floor_smooth=1e-6, bar=1e-2,
+                                     measure_value_share=0.021, measure_value_set_aside=6.3)
+    assert all(r["realised_slope"] is True and r["smooth_gap"] == pytest.approx(0.0) for r in doc["branch_record"]["gap_by_size"])
+    assert doc["branch_record"]["measure_value_share"] == pytest.approx(0.021)
+    assert doc["branch_record"]["measure_value_set_aside"] == pytest.approx(6.3)
+    V.print_side_by_side("param-grad", doc, label="alpha_qv")
+    assert "measure J share=2.10%" in capsys.readouterr().out
+
+    # (b) forward_from without branch_record kwarg (matching f64_comparison.py) never raises TypeError
+    class ShadowWin:
+        x0 = {"rho": np.ones((1, 2)), "rho_theta": np.ones((1, 2)), "rho_u": np.ones((1, 2)),
+              "rho_w": np.ones((2, 2)), "scalars": np.ones((1, 1, 2))}
+        def forward_from(self, x_start, nsteps, *, tendency_transform=None, cache_step0_phase1=False):
+            return dict(x_start)
+
+    class Phys:
+        def forward_step(self, k, atm, scal, dt):
+            return {}
+
+    class DummyRun:
+        window, physics, steps = ShadowWin(), Phys(), 2
+        x0 = ShadowWin.x0
+        def start_of(self, d, h):
+            return dict(self.x0)
+        def stage(self, name, t0):
+            pass
+
+    dr = DummyRun()
+    end1 = g.Run.nudged(dr, {}, 0.1, branch_record=BR.BranchRecord())
+    end2 = g._forward_scaled(dr, 1.1, only="qv", branch_record=BR.BranchRecord())
+    assert "rho" in end1 and "rho" in end2
+
+def test_v3_missing_chunk_field_not_treated_as_recorded_zero():
+    """Audit v2 P1 #3: a chunk that omits a field must never look like recorded zeros in diff_records."""
+    from woof.hex.ad import gfs_v17_branches as BR
+
+    nc = 10
+    cells = np.arange(nc, dtype=np.int64)
+    # +h omits ktcon on chunk [0:5] and records [5:10]; -h records legitimate zeros on [0:5] and matching [5:10]
+    rp, rm = BR.BranchRecord(nc), BR.BranchRecord(nc)
+    rp.record_phase1_chunk(1, slice(0, 5), nc, {})
+    rp.record_phase1_chunk(1, slice(5, 10), nc, {"vertical_index_at_cloud_top": np.full(5, 18, dtype=np.int32)})
+    rm.record_phase1_chunk(1, slice(0, 5), nc, {"vertical_index_at_cloud_top": np.zeros(5, dtype=np.int32)})
+    rm.record_phase1_chunk(1, slice(5, 10), nc, {"vertical_index_at_cloud_top": np.full(5, 18, dtype=np.int32)})
+    d = BR.diff_records(rp, rm, cells)
+    assert d["changed_count"] == 5 and d["changed_cells"] == [0, 1, 2, 3, 4]
+
+    # When both sides legitimately record zeros on [0:5], 0 columns changed
+    rp2 = BR.BranchRecord(nc)
+    rp2.record_phase1_chunk(1, slice(0, 5), nc, {"vertical_index_at_cloud_top": np.zeros(5, dtype=np.int32)})
+    rp2.record_phase1_chunk(1, slice(5, 10), nc, {"vertical_index_at_cloud_top": np.full(5, 18, dtype=np.int32)})
+    d2 = BR.diff_records(rp2, rm, cells)
+    assert d2["changed_count"] == 0
+
+def test_v3_single_size_pass_window_cannot_establish_gap_explained():
+    """Audit v2 P1 #5a: a 9-size PASS window ending at the smallest size with residuals 500x, 15.81x, 0.50x must NOT qualify."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    sizes = [10.0 ** (-0.5 * i) for i in range(9)]   # 1.0 down to 1e-4 (9 sizes)
+    floor_sm = 1.0e-9
+    # Smooth J = 1.0 * h + c * h^3 so remainder is c * h^3 (exact slope 3 -> PASS on window ending at 1e-4)
+    # At h=1e-3: 500x floor; at 10^-3.5: 15.81x floor; at 1e-4: 0.50x floor (ONLY ONE size <= floor!)
+    c_one = 500.0
+    sm_one = V.centred_ladder(lambda h: 300.0 + 1.0 * h + c_one * (h ** 3), 300.0, 1.0, sizes, floor_sm, 0.02)
+    assert sm_one["verdict"] == V.PASS
+    full_bad = V.centred_ladder(lambda h: 300.0 + (1.0 * h + 0.05 * (1.0 if h > 0 else -1.0)),
+                                300.0, 1.0, sizes, floor_sm, 0.02)
+    summary = {
+        "total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+        "changed_cells": [3, 4], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in sizes],
+    }
+    doc_one = V.branch_judged_ladder(
+        full_bad, sm_one, summary,
+        measure_weight_share=0.02, deriv_full=1.0, deriv_smooth=1.0, floor_smooth=floor_sm, bar=0.02,
+    )
+    assert doc_one["branch_record"]["gap_explained"] is False
+    assert doc_one["verdict"] == V.NOT_JUDGEABLE and V.exit_code(doc_one["verdict"]) == 4
+
+    # With smaller cubic term where the last sizes are within floor (0.50x, 0.016x, 0.0005x), it cleanly qualifies
+    c_two = 0.5
+    sm_two = V.centred_ladder(lambda h: 300.0 + 1.0 * h + c_two * (h ** 3), 300.0, 1.0, sizes, floor_sm, 0.02)
+    assert sm_two["verdict"] == V.PASS
+    doc_two = V.branch_judged_ladder(
+        full_bad, sm_two, summary,
+        measure_weight_share=0.02, deriv_full=1.0, deriv_smooth=1.0, floor_smooth=floor_sm, bar=0.02,
+    )
+    assert doc_two["branch_record"]["gap_explained"] is True
+    assert doc_two["verdict"] == "AGREES ON 98 OF 100 COLUMNS; 2 COLUMNS CHANGE BRANCH"
+
+def test_v3_overflowed_full_gap_cannot_qualify():
+    """Audit v2 P1 #5b: finite +1e308 and -1e308 overflowing on subtraction to Inf must NOT qualify."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    hs = [0.3, 0.1, 0.03]
+    full_rows = [
+        {"h": h, "dJ_plus": 1e308, "dJ_minus": -1e308, "centred": 1e308, "ratio": 1.0}
+        for h in hs
+    ]
+    smooth_rows = [
+        {"h": h, "dJ_plus": h, "dJ_minus": -h, "centred": 1.0, "ratio": 1.0}
+        for h in hs
+    ]
+    summary = {
+        "total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+        "changed_cells": [1, 2], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in hs],
+    }
+    doc = V.branch_judged_multiplier(
+        full_rows, smooth_rows, summary,
+        measure_weight_share=0.02, deriv_full=-1e308, deriv_smooth=1.0, floor_smooth=1e-6, bar=0.02,
+    )
+    assert all(not r["finite"] for r in doc["branch_record"]["gap_by_size"])
+    assert doc["branch_record"]["gap_explained"] is False
+    assert doc["verdict"] == V.NOT_JUDGEABLE and V.exit_code(doc["verdict"]) == 4
+    assert json.dumps(doc, allow_nan=False)
+
+def test_v3_zero_smooth_signal_returns_not_judgeable_not_fail(monkeypatch, tmp_path):
+    """Audit v2 P1 #6: 2 switched columns carrying 100% of derivative (0/0 on 98 smooth cols) reads NOT JUDGEABLE, not FAIL."""
+    from woof.hex.ad import gfs_v17_branches as BR, gfs_v17_door as g, gfs_v17_verdict as V
+
+    nc = 100
+    w = np.ones(nc, dtype=np.float64)
+    rho = np.ones((NZ, nc), dtype=np.float64)
+    x0 = {"rho": rho, "rho_theta": 300.0 * rho, "rho_u": np.zeros((NZ, nc)),
+          "rho_w": np.zeros((NZ + 1, nc)), "scalars": np.zeros((1, NZ, nc))}
+
+    class ZeroSmoothRun:
+        door = "tangent"
+        precision = "f64"
+        check_precision = "f32"
+        column = None
+
+        def check_base(self, jf, j0, xN, **kw):
+            return j0, xN
+        steps = 2
+        dt = 600.0
+        out = tmp_path
+        mesh = {"mesh": "toy-zero-sm"}
+        geometry = {"areaCell": w, "latCell": np.zeros(nc), "lonCell": np.zeros(nc),
+                    "latEdge": np.zeros(nc), "lonEdge": np.zeros(nc)}
+        cells = nc
+        levels = NZ
+        case = {"start_time": datetime(2025, 1, 1)}
+
+        def __init__(self, *, spoil_smooth_move: float = 0.0):
+            self.x0 = x0
+            self.spoil_smooth_move = spoil_smooth_move
+
+        def nudged(self, d, h, branch_record=None):
+            dth = np.zeros(nc, dtype=np.float64)
+            # Only switched cols [0, 1] move; smooth cols [2..99] have zero response unless spoiled
+            dth[0] = 50.0 * h + (10.0 if h > 0 else -10.0)
+            dth[1] = 50.0 * h + (10.0 if h > 0 else -10.0)
+            if self.spoil_smooth_move:
+                dth[2:] = self.spoil_smooth_move * h
+            if branch_record is not None:
+                ktop = np.full(nc, 15, dtype=np.int32)
+                if h > 0:
+                    ktop[[0, 1]] = 22
+                branch_record.set_array(1, "samfdeepcnv", "ktop", ktop)
+            out = {k: v.copy() for k, v in x0.items()}
+            out["rho_theta"] = (300.0 + dth[None, :]) * rho
+            return out
+
+    jf = g._jfun("theta_m", w, list(range(NZ)))
+    seed = g.metric_seed(x0, "theta_m", w, list(range(NZ)))
+    # Tangent moves ONLY cols 0 and 1 -> smooth_deriv == 0.0
+    tl_dth = np.zeros((NZ, nc), dtype=np.float64)
+    tl_dth[:, [0, 1]] = 50.0
+    tl = {"rho": np.zeros_like(rho), "rho_theta": tl_dth * rho, "rho_u": np.zeros((NZ, nc)),
+          "rho_w": np.zeros((NZ + 1, nc)), "scalars": np.zeros((1, NZ, nc))}
+
+    r0 = ZeroSmoothRun(spoil_smooth_move=0.0)
+    ctx0 = {"w": w, "metric": "theta_m", "levels": list(range(NZ)), "column": None, "jf": jf,
+            "state_at": lambda h, branch_record=None: r0.nudged({}, h, branch_record=branch_record),
+            "smooth_deriv": lambda s_sm: g.vdot(tl, s_sm)}
+    tay0 = g.ladder(r0, _bj_args(), lambda h: jf(r0.nudged({}, h)), jf(x0), g.vdot(tl, seed),
+                    seed, x0, 0.02, 1.0, branch_ctx=ctx0)
+    assert tay0["verdict"] == V.NOT_JUDGEABLE and V.exit_code(tay0["verdict"]) == 4
+    assert json.dumps(tay0, allow_nan=False)
+
+    # Anti-gaming: if smooth cols actually move while adjoint predicts 0.0, MUST FAIL (exit 3)!
+    r_bad = ZeroSmoothRun(spoil_smooth_move=2.0)
+    ctx_bad = {"w": w, "metric": "theta_m", "levels": list(range(NZ)), "column": None, "jf": jf,
+               "state_at": lambda h, branch_record=None: r_bad.nudged({}, h, branch_record=branch_record),
+               "smooth_deriv": lambda s_sm: g.vdot(tl, s_sm)}
+    tay_bad = g.ladder(r_bad, _bj_args(), lambda h: jf(r_bad.nudged({}, h)), jf(x0), g.vdot(tl, seed),
+                       seed, x0, 0.02, 1.0, branch_ctx=ctx_bad)
+    assert tay_bad["verdict"] == V.FAIL and V.exit_code(tay_bad["verdict"]) == 3
+
+    # Multiplier helper too
+    hs = [0.3, 0.1, 0.03]
+    full_r = [{"h": h, "dJ_plus": h + 1.0, "dJ_minus": -h - 1.0, "centred": 1.0 + 1.0 / h, "ratio": 1.0 + 1.0 / h} for h in hs]
+    sm_r = [{"h": h, "dJ_plus": 0.0, "dJ_minus": 0.0, "centred": 0.0, "ratio": float("nan")} for h in hs]
+    summary = {"total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+               "changed_cells": [0, 1], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in hs]}
+    mdoc = V.branch_judged_multiplier(full_r, sm_r, summary, measure_weight_share=0.02,
+                                      deriv_full=1.0, deriv_smooth=0.0, floor_smooth=1e-6, bar=0.02)
+    assert mdoc["verdict"] == V.NOT_JUDGEABLE and V.exit_code(mdoc["verdict"]) == 4
+
+def test_v3_print_side_by_side_nonfinite_zero_baseline_j_and_short_taylor(capsys, tmp_path):
+    """Audit v2 P1 #7 (printing) + P2 #8 (zero baseline J + short --taylor realised slope)."""
+    import math
+    from woof.hex.ad import gfs_v17_door as g, gfs_v17_verdict as V
+
+    # 1. print_side_by_side must NOT raise TypeError when shares are None
+    doc_none = {
+        "verdict": V.NOT_JUDGEABLE,
+        "full_mesh": {"rows": [{"h": 0.1, "ratio": None}]},
+        "smooth_columns": {"rows": [{"h": 0.1, "ratio": None}]},
+        "branch_record": {
+            "total_columns": 100, "smooth_columns": 98, "set_aside_count": 2,
+            "set_aside_fraction": 0.02, "measure_weight_share": 0.02,
+            "measure_value_share": None, "measure_derivative_share": None,
+            "gap_by_size": [{"h": 0.1, "set_aside_gap_share": None, "unexplained_over_floor": None}],
+            "by_size": [{"h": 0.1, "changed_count": 2}],
+            "by_scheme": {},
+        },
+    }
+    V.print_side_by_side("tangent", doc_none)
+    printed = capsys.readouterr().out
+    assert "measure J share=n/a" in printed and "deriv share=n/a" in printed
+
+    # 2. Short --taylor ladder still attaches central_derivative and derivative_along_step before ValueError
+    short_doc = V.centred_ladder(
+        lambda h: 1.0 + 2.0 * h, 1.0, 2.0, [0.1, 0.03], 1e-6, 0.02,
+        realised=lambda h: 1.95 * h,
+    )
+    assert short_doc["verdict"] == V.NOT_JUDGEABLE
+    assert all(math.isclose(r["central_derivative"], 1.95) for r in short_doc["rows"])
+    assert all(math.isclose(r["derivative_along_step"], 1.95) for r in short_doc["rows"])
+
+    # 3. Zero baseline J sets measure_value_share = None (never 0.0)
+    nc = 100
+    w = np.ones(nc, dtype=np.float64)
+    rho = np.ones((NZ, nc), dtype=np.float64)
+    x0 = {"rho": rho, "rho_theta": np.zeros_like(rho), "rho_u": np.zeros((NZ, nc)),
+          "rho_w": np.zeros((NZ + 1, nc)), "scalars": np.zeros((1, NZ, nc))}
+    jf = g._jfun("theta_m", w, list(range(NZ)))
+    assert jf(x0) == 0.0
+
+    class ZeroJRun:
+        door = "tangent"
+        precision = "f64"
+        check_precision = "f32"
+        column = None
+
+        def check_base(self, jf, j0, xN, **kw):
+            return j0, xN
+
+        def nudged(self, d, h, branch_record=None):
+            dth = np.full(nc, 1.0 * h, dtype=np.float64)
+            if h > 0:
+                dth[[0, 1]] += 10.0
+            if branch_record is not None:
+                ktop = np.full(nc, 16, dtype=np.int32)
+                if h > 0:
+                    ktop[[0, 1]] = 22
+                branch_record.set_array(1, "samfdeepcnv", "ktop", ktop)
+            out = {k: v.copy() for k, v in x0.items()}
+            out["rho_theta"] = dth[None, :] * rho
+            return out
+
+    rz = ZeroJRun()
+    seed = g.metric_seed(x0, "theta_m", w, list(range(NZ)))
+    ctx = {"w": w, "metric": "theta_m", "levels": list(range(NZ)), "column": None, "jf": jf,
+           "state_at": lambda h, branch_record=None: rz.nudged({}, h, branch_record=branch_record),
+           "smooth_deriv": lambda s_sm: float(np.sum(s_sm["rho_theta"]))}
+    tay_z = g.ladder(rz, _bj_args(), lambda h: jf(rz.nudged({}, h)), 0.0, 1.0, seed, x0, 0.02, 1.0, branch_ctx=ctx)
+    assert tay_z["branch_record"]["measure_value_share"] is None
+    V.print_side_by_side("tangent", tay_z)
+    assert "measure J share=n/a" in capsys.readouterr().out
+
+def test_v4_tempo_missing_coverage_and_tile_zero_padding_invariance():
+    """Audit v3 P1 #2: (a) supplying 5/10 TEMPO columns marks cols 5..9 unrecorded (5/10 changed, never 0/10);
+    (b) an extra integer event in col 7 enlarging tile zero-padding marks ONLY 1/100 changed, never 100/100."""
+    from woof.hex.ad import gfs_v17_branches as BR
+
+    # (a) 5 of 10 columns supplied on both +h and -h -> cols 5..9 unrecorded -> 5/10 changed
+    rp, rm = BR.BranchRecord(10), BR.BranchRecord(10)
+    br5 = np.array([[1, 2, 3, 4, 5], [6, 7, 8, 9, 10]], dtype=np.int32)
+    il5 = np.array([[1, 1, 1, 1, 1]], dtype=np.int32)
+    rp.record_tempo_step(0, {"logs": [[{"br": br5, "il": il5}]]}, ncol=10, tile=5)
+    rm.record_tempo_step(0, {"logs": [[{"br": br5, "il": il5}]]}, ncol=10, tile=5)
+    d_miss = BR.diff_records(rp, rm, np.arange(10, dtype=np.int64))
+    assert d_miss["changed_count"] == 5 and d_miss["changed_cells"] == [5, 6, 7, 8, 9]
+
+    # (b) 100-col tile: -h has height 4, +h has col 7 gain an extra event enlarging height to 8 (zero-padded)
+    # Test BOTH (n_events, n_tile) and (n_tile, n_events) layouts!
+    for transpose in (False, True):
+        nc = 100
+        br_m = np.zeros((4, nc), dtype=np.int32)
+        br_m[0, :] = np.arange(1, nc + 1, dtype=np.int32)
+        br_m[1, :] = 42
+        br_p = np.zeros((8, nc), dtype=np.int32)
+        br_p[:4, :] = br_m
+        br_p[5, 7] = 99   # extra event ONLY in column 7
+        il_m = np.ones((2, nc), dtype=np.int32)
+        il_p = np.zeros((6, nc), dtype=np.int32)
+        il_p[:2, :] = il_m
+        if transpose:
+            br_m, br_p, il_m, il_p = br_m.T, br_p.T, il_m.T, il_p.T
+        r_plus, r_minus = BR.BranchRecord(nc), BR.BranchRecord(nc)
+        ax = 0 if transpose else -1
+        n_br_m = np.full(nc, 2, dtype=np.int32)
+        n_br_p = n_br_m.copy()
+        n_br_p[7] = 6
+        n_il = np.full(nc, 2, dtype=np.int32)
+        r_plus.record_tempo_step(0, {"logs": [[{"br": br_p, "il": il_p, "n_br": n_br_p, "n_il": n_il}]]}, ncol=nc, tile=nc, col_axis=ax)
+        r_minus.record_tempo_step(0, {"logs": [[{"br": br_m, "il": il_m, "n_br": n_br_m, "n_il": n_il}]]}, ncol=nc, tile=nc, col_axis=ax)
+        d_pad = BR.diff_records(r_plus, r_minus, np.arange(nc, dtype=np.int64))
+        assert d_pad["changed_count"] == 1 and d_pad["changed_cells"] == [7], (transpose, d_pad["changed_count"])
+
+def test_v4_zero_signal_override_preserves_fail_on_nonzero_realised_slope():
+    """Audit v3 P1 #3: nominal deriv_smooth=0 with f32-rounded realized slope=-1 and zero measured change
+    MUST stay FAIL/3 (never overridden to NOT JUDGEABLE/4)."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    sizes = [10.0 ** (-0.5 * i) for i in range(9)]
+    floor_sm = 3.0e-6
+    sm_doc = V.centred_ladder(
+        lambda h: 300.0, 300.0, 0.0, sizes, floor_sm, 0.02,
+        realised=lambda h: -1.0 * h,
+    )
+    assert sm_doc["verdict"] == V.FAIL
+    full_doc = V.centred_ladder(lambda h: 300.0 + 1.0 * h + (10.0 if h > 0 else -10.0), 300.0, 1.0, sizes, floor_sm, 0.02)
+    summary = {"total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+               "changed_cells": [0, 1], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in sizes]}
+    out = V.branch_judged_ladder(
+        full_doc, sm_doc, summary,
+        measure_weight_share=0.02, deriv_full=1.0, deriv_smooth=0.0, floor_smooth=floor_sm, bar=0.02,
+    )
+    assert out["verdict"] == V.FAIL and V.exit_code(out["verdict"]) == 3
+
+def test_v5_tempo_native_10x5_missing_coverage_and_zero_valued_event_with_counts():
+    """Audit v4 P1 #2: (a) native (10 events, 5 cols) with tile=10 must mark only 5 cols recorded (5/10 changed);
+    (b) an appended real zero-valued integer event with per-column counts distinguishes [5,0] from [5] (1/100 changed)
+    while staying invariant to tile zero-padding height growth."""
+    from woof.hex.ad import gfs_v17_branches as BR
+
+    # (a) Native (10 events, 5 cols) with ncol=10, tile=10 -> cols 5..9 unrecorded -> 5/10 changed (never 0/10!)
+    rp, rm = BR.BranchRecord(10), BR.BranchRecord(10)
+    br_10x5 = np.ones((10, 5), dtype=np.uint32)
+    il_10x5 = np.ones((10, 5), dtype=np.int32)
+    rp.record_tempo_step(0, {"logs": [[{"br": br_10x5, "il": il_10x5}]]}, ncol=10, tile=10)
+    rm.record_tempo_step(0, {"logs": [[{"br": br_10x5, "il": il_10x5}]]}, ncol=10, tile=10)
+    d_miss = BR.diff_records(rp, rm, np.arange(10, dtype=np.int64))
+    assert d_miss["changed_count"] == 5 and d_miss["changed_cells"] == [5, 6, 7, 8, 9]
+
+    # (b) Real appended zero-valued integer event in col 7 (count 2 -> 3) AND tile height grows 4 -> 8:
+    # ONLY col 7 changes (1/100), never 0/100 and never 100/100!
+    nc = 100
+    il_m = np.zeros((4, nc), dtype=np.int32)
+    il_m[0, :] = 5
+    il_m[1, :] = 9
+    cnt_m = np.zeros((nc, 6), dtype=np.int32)
+    cnt_m[:, 1] = 16
+    cnt_m[:, 2] = 2
+
+    il_p = np.zeros((8, nc), dtype=np.int32)
+    il_p[:4, :] = il_m
+    il_p[2, 7] = 0   # appended zero-valued integer event at col 7!
+    cnt_p = cnt_m.copy()
+    cnt_p[7, 2] = 3
+
+    br_m = np.zeros((2, nc), dtype=np.uint32)
+    br_p = np.zeros((4, nc), dtype=np.uint32)
+    r_plus, r_minus = BR.BranchRecord(nc), BR.BranchRecord(nc)
+    r_plus.record_tempo_step(0, {"logs": [[{"br": br_p, "il": il_p, "counts": cnt_p}]]}, ncol=nc, tile=nc)
+    r_minus.record_tempo_step(0, {"logs": [[{"br": br_m, "il": il_m, "counts": cnt_m}]]}, ncol=nc, tile=nc)
+    d_zero_ev = BR.diff_records(r_plus, r_minus, np.arange(nc, dtype=np.int64))
+    assert d_zero_ev["changed_count"] == 1 and d_zero_ev["changed_cells"] == [7]
+
+def test_v5_zero_signal_override_rejects_opposite_sign_1p8x_floor_residual():
+    """Audit v4 P1 #3: nominal deriv=0, measured +0.9*floor vs realized -0.9*floor (combined residual 1.8*floor)
+    MUST stay FAIL/3, never overridden to NOT JUDGEABLE/4."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    sizes = [10.0 ** (-0.5 * i) for i in range(9)]
+    fl = 1.0e-6
+    sm_doc = V.centred_ladder(
+        lambda h: 300.0 + (0.9 * fl if h > 0 else -0.9 * fl),
+        300.0, 0.0, sizes, fl, 0.02,
+        realised=lambda h: (-0.9 * fl if h > 0 else 0.9 * fl),
+    )
+    assert sm_doc["verdict"] == V.FAIL
+    assert not V._is_zero_smooth_signal(sm_doc["rows"], 0.0, fl)
+    full_doc = V.centred_ladder(lambda h: 300.0 + h + (10.0 if h > 0 else -10.0), 300.0, 1.0, sizes, fl, 0.02)
+    summary = {"total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+               "changed_cells": [0, 1], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in sizes]}
+    out = V.branch_judged_ladder(
+        full_doc, sm_doc, summary,
+        measure_weight_share=0.02, deriv_full=1.0, deriv_smooth=0.0, floor_smooth=fl, bar=0.02,
+    )
+    assert out["verdict"] == V.FAIL and V.exit_code(out["verdict"]) == 3
+
+def test_v5_real_tempo_phase2_f64_forward_log_branches(monkeypatch):
+    """Audit v4 P1 #5: exercise the REAL TempoPhase2F64.forward(..., log_branches=True) signature & return dict
+    directly into BranchRecord.record_tempo_step (CPU-only via numpy array shim)."""
+    import types
+    from woof.hex.ad import f64_comparison as F64
+    from woof.hex.ad import gfs_v17_branches as BR
+    from woof.ad.tempo_gfs import phase2 as P2, runtime as R
+
+    # Pure-NumPy CPU shim for _cp() inside TempoPhase2F64.forward
+    monkeypatch.setattr(F64, "_cp", lambda: np)
+    nz, nc = 4, 10
+
+    record_calls = []
+    class FakeTwin:
+        def record(self, fields, ctx, cols, **kw):
+            record_calls.append(dict(kw))
+            n = len(cols)
+            nout = len(R.OUT_FIELDS) * nz + len(R.OUT_SURFACE)
+            yout = np.zeros((nout, n), dtype=np.float64)
+            # Echo t back so th stays finite
+            yout[:nz, :] = fields["t"][:, cols]
+            out = {"yout": yout}
+            if kw.get("log_branches"):
+                br = np.zeros((2, n), dtype=np.uint32)
+                il = np.zeros((4, n), dtype=np.int32)
+                cnt = np.zeros((n, 6), dtype=np.int32)
+                cnt[:, 1] = 8
+                cnt[:, 2] = 2
+                il[0, :] = 1
+                if len(record_calls) > 1:
+                    il[1, 3] = 0
+                    cnt[3, 2] = 3   # col 3 gets an extra zero-valued event on second call
+                out.update({"br": br, "il": il, "bcap": 8, "icap": 3, "counts": cnt})
+            return out
+
+    fake_p2_f32 = types.SimpleNamespace(
+        nz=nz, dt=600.0, n_sub=1, sub_dt=600.0, mp_tend_lim=1.0, tile=10,
+        rt=None, tw=FakeTwin(), cfg=None, ctx=None,
+    )
+    tp2 = F64.TempoPhase2F64(fake_p2_f32)
+    th = np.full((nz, nc), 300.0, dtype=np.float64)
+    pres = np.full((nz, nc), 1.0e5, dtype=np.float64)
+    zi = np.linspace(0.0, 4000.0, nz + 1)[:, None] * np.ones((1, nc))
+    wi = np.zeros((nz + 1, nc), dtype=np.float64)
+    sp = {k: np.zeros((nz, nc), dtype=np.float64) for k in P2.SPECIES}
+
+    # (a) Default log_branches=False: untouched fast path
+    rec_off = tp2.forward(th, pres, zi, wi, sp)
+    assert rec_off["logs"] is None and record_calls[-1].get("keep") is False
+
+    # (b) log_branches=True: no TypeError, returns logs + inside + counts, feeds straight into BranchRecord
+    record_calls.clear()
+    rec1 = tp2.forward(th, pres, zi, wi, sp, log_branches=True)
+    rec2 = tp2.forward(th, pres, zi, wi, sp, log_branches=True)
+    assert rec1["logs"] is not None and rec1["inside"] is not None
+    assert record_calls[0].get("log_branches") is True and record_calls[0].get("prune") is False
+    b1, b2 = BR.BranchRecord(nc), BR.BranchRecord(nc)
+    b1.record_tempo_step(0, rec1, nc, tp2.tile)
+    b2.record_tempo_step(0, rec2, nc, tp2.tile)
+    d = BR.diff_records(b1, b2, np.arange(nc, dtype=np.int64))
+    assert d["changed_count"] == 1 and d["changed_cells"] == [3]
+
+def test_v5_gap_share_0over0_none_and_1e308_pct_overflow_na(capsys):
+    """Audit v4 P2 #2: computed 0/0 gap share is None (prints n/a, never +0.0%), and 1e308*100 overflow prints n/a."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    # (a) 0/0 gap share -> None -> "gap_share=n/a"
+    rows = [{"h": 0.1, "dJ_plus": 0.1, "dJ_minus": -0.1, "centred": 1.0, "ratio": 1.0}]
+    gap = V._gap_analysis(rows, rows, 1.0, 1.0, 1e-6)
+    assert gap[0]["set_aside_gap_share"] is None
+
+    # (b) Finite 1e308 overflowing on *100.0 -> prints "n/a", NEVER "+inf%"
+    doc = {
+        "verdict": V.NOT_JUDGEABLE,
+        "full_mesh": {"rows": [{"h": 0.1, "ratio": 1.0}, {"h": 0.03, "ratio": 1.0}]},
+        "smooth_columns": {"rows": [{"h": 0.1, "ratio": 1.0}, {"h": 0.03, "ratio": 1.0}]},
+        "branch_record": {
+            "total_columns": 100, "smooth_columns": 98, "set_aside_count": 2,
+            "set_aside_fraction": 0.02, "measure_weight_share": 0.02,
+            "measure_value_share": 1.0e308, "measure_derivative_share": 1.0e308,
+            "gap_by_size": [
+                {"h": 0.1, "set_aside_gap_share": gap[0]["set_aside_gap_share"], "unexplained_over_floor": 0.0},
+                {"h": 0.03, "set_aside_gap_share": 1.0e308, "unexplained_over_floor": 0.0},
+            ],
+            "by_size": [{"h": 0.1, "changed_count": 2}, {"h": 0.03, "changed_count": 2}],
+            "by_scheme": {},
+        },
+    }
+    V.print_side_by_side("tangent", doc)
+    out = capsys.readouterr().out
+    assert out.count("gap_share=n/a") == 2
+    assert "measure J share=n/a" in out and "deriv share=n/a" in out
+    assert "+inf%" not in out and "+0.0%" not in out
+
+def test_v6_tempo_short_first_tile_keeps_col_ids_and_no_counts_zero_event_not_missed():
+    """Audit v5 P1 #2: (a) short first tile (49 of 50 cols) marks column 49 missing (never shifts tile 1 to mark 99!);
+    (b) without per-column counts, an appended zero-valued event row is NEVER reported as 0/100 changed."""
+    from woof.hex.ad import gfs_v17_branches as BR
+
+    # (a) ncol=100, tile=50: tile 0 has 49 cols (col 49 absent), tile 1 has 50 cols (cols 50..99)
+    nc = 100
+    t0_49 = np.ones((2, 49), dtype=np.int32)
+    t1_50 = np.ones((2, 50), dtype=np.int32)
+    rp, rm = BR.BranchRecord(nc), BR.BranchRecord(nc)
+    rp.record_tempo_step(0, {"logs": [[{"br": t0_49, "il": t0_49}, {"br": t1_50, "il": t1_50}]]}, ncol=nc, tile=50)
+    rm.record_tempo_step(0, {"logs": [[{"br": t0_49, "il": t0_49}, {"br": t1_50, "il": t1_50}]]}, ncol=nc, tile=50)
+    d_short = BR.diff_records(rp, rm, np.arange(nc, dtype=np.int64))
+    assert d_short["changed_cells"] == [49], d_short["changed_cells"]
+
+    # (b) Without counts, appending a zero-valued row (height 2 -> 3) is conservatively flagged (never 0/100!)
+    il_m = np.ones((2, nc), dtype=np.int32)
+    il_p = np.zeros((3, nc), dtype=np.int32)
+    il_p[:2, :] = il_m
+    br_same = np.ones((2, nc), dtype=np.uint32)
+    rp2, rm2 = BR.BranchRecord(nc), BR.BranchRecord(nc)
+    rp2.record_tempo_step(0, {"logs": [[{"br": br_same, "il": il_p}]]}, ncol=nc, tile=nc)
+    rm2.record_tempo_step(0, {"logs": [[{"br": br_same, "il": il_m}]]}, ncol=nc, tile=nc)
+    d_zero_nc = BR.diff_records(rp2, rm2, np.arange(nc, dtype=np.int64))
+    assert d_zero_nc["changed_count"] == nc
+
+def test_v6_zero_signal_override_preserves_fail_on_negative_step_1p8x_floor_residual():
+    """Audit v5 P1 #3: negative-step residual of 1.8*floor (dp=0, rp=0, dm=-0.9*fl, rm=+0.9*fl)
+    MUST stay FAIL/3, never overridden to NOT JUDGEABLE/4."""
+    from woof.hex.ad import gfs_v17_verdict as V
+
+    sizes = [10.0 ** (-0.5 * i) for i in range(9)]
+    fl = 1.0e-6
+    sm_doc = V.centred_ladder(
+        lambda h: 300.0 + (0.0 if h > 0 else -0.9 * fl),
+        300.0, 0.0, sizes, fl, 0.02,
+        realised=lambda h: (0.0 if h > 0 else 0.9 * fl),
+    )
+    assert sm_doc["verdict"] == V.FAIL
+    assert not V._is_zero_smooth_signal(sm_doc["rows"], 0.0, fl)
+    full_doc = V.centred_ladder(lambda h: 300.0 + h + (10.0 if h > 0 else -10.0), 300.0, 1.0, sizes, fl, 0.02)
+    summary = {"total_columns": 100, "smooth_count": 98, "changed_count": 2, "changed_fraction": 0.02,
+               "changed_cells": [0, 1], "by_scheme": {}, "by_size": [{"h": h, "changed_count": 2} for h in sizes]}
+    out = V.branch_judged_ladder(
+        full_doc, sm_doc, summary,
+        measure_weight_share=0.02, deriv_full=1.0, deriv_smooth=0.0, floor_smooth=fl, bar=0.02,
+    )
+    assert out["verdict"] == V.FAIL and V.exit_code(out["verdict"]) == 3
+
+
+def test_param_grad_common_recheck_fails_a_multiplier_that_agreed_only_on_its_own_columns(monkeypatch):
+    """--branch-judge: vapour sets aside column 0 and agrees on the other 99 (its error on columns 2..99 cancels
+    against column 1), theta sets aside column 1 and agrees on its 99; moved together they set aside both. The sets
+    differ; on the 98 common columns vapour reads 98/101 = 0.9703, and the door never offers AGREES ON 98 OF
+    100 COLUMNS."""
+    import types
+    nc = 100
+    w = np.ones(nc, dtype=np.float64)
+    rho = np.ones((NZ, nc), dtype=np.float64)
+    x0 = {"rho": rho, "rho_theta": 300.0 * rho, "rho_u": np.zeros((NZ, nc)),
+          "rho_w": np.zeros((NZ + 1, nc)), "scalars": np.zeros((1, NZ, nc))}
+    true_qv = np.ones(nc)
+    true_qv[1] = 4.0
+    adj_qv = np.full(nc, 101.0 / 98.0)
+    adj_qv[:2] = 1.0
+    true_th = np.full(nc, 20.0)
+    adj_th = np.full(nc, 20.0)
+
+    class R:
+        door, dt, steps, precision, check_precision, column = "param-grad", 600.0, 2, "f32", "f32", None
+
+        def __init__(self):
+            self.x0, self.receipts = x0, []
+            self.window = types.SimpleNamespace(ext_tables=[{f: 1.0 for f in g.PARAMS}],
+                                                physics_op=types.SimpleNamespace(ad_step=lambda k, a, p, dt: None))
+
+        def forward(self):
+            return x0
+
+        def check_base(self, jf, j0, xN, **kw):
+            return j0, xN
+
+        def adjoint(self, seed_in):
+            col_s = np.sum(seed_in["rho_theta"], axis=0)
+            atend = {f"d{f}": 0.0 for f in g.PARAMS}
+            atend["dtheta"] = float(np.sum(col_s * adj_th))
+            atend["dqv"] = float(np.sum(col_s * adj_qv))
+            return self.window.physics_op.ad_step(0, atend, None, self.dt)
+
+        def receipt(self, extra):
+            self.receipts.append(json.loads(json.dumps(extra, allow_nan=False)))
+
+    def forward_scaled(r, alpha, only=None, branch_record=None):
+        names = list(g.PARAMS) if only is None else ([only] if isinstance(only, str) else list(only))
+        dh = float(alpha) - 1.0
+        dth = np.zeros(nc)
+        ktop = np.full(nc, 16, dtype=np.int32)
+        for name, true, flip in (("qv", true_qv, 0), ("theta", true_th, 1)):
+            if name in names:
+                dth += true * dh
+                if dh > 0:
+                    dth[flip] += 20.0
+                    ktop[flip] = 25
+        if branch_record is not None:
+            branch_record.set_array(1, "samfdeepcnv", "ktop", ktop)
+        out = {k: v.copy() for k, v in x0.items()}
+        out["rho_theta"] = (300.0 + dth[None, :]) * rho
+        return out
+
+    monkeypatch.setattr(g, "region_weights", lambda run, args, door: (w, "toy 100", list(range(NZ))))
+    monkeypatch.setattr(g, "tendency_dot", lambda a, b: a * b)
+    monkeypatch.setattr(g, "_forward_scaled", forward_scaled)
+    r = R()
+    code = g._param_grad(r, _bj_args())
+    doc = r.receipts[-1]
+    chk = doc["check"]
+    assert chk["alone"]["qv"]["verdict"].startswith(g.V.AGREES_SMOOTH_PREFIX)
+    assert chk["alone"]["theta"]["verdict"].startswith(g.V.AGREES_SMOOTH_PREFIX)
+    # the 3 per cent shows on the common columns: in the together ladder there (NOT JUDGEABLE) or in vapour's own
+    # re-check (FAIL); either way nothing is offered on 98 of 100 columns and vapour's value is not offered
+    assert code in (3, 4) and chk["verdict"] in (g.V.FAIL, g.V.NOT_JUDGEABLE) and chk["offered"] is False
+    assert not chk["verdict"].startswith(g.V.AGREES_SMOOTH_PREFIX)
+    assert chk["branch_union"]["set_aside_cells"] == [0, 1]
+    if "common_smooth_recheck" in chk:
+        assert chk["common_smooth_recheck"]["alone"]["qv"]["verdict"] == g.V.FAIL
+    assert doc["params"].get("smooth_only_gradient", {}).get("qv") is None or chk["verdict"] == g.V.NOT_JUDGEABLE
+    # without the word the door is 0.7.1's: no branch record is asked for and no union is read
+    asked = []
+    monkeypatch.setattr(g, "_forward_scaled", lambda r_, a, only=None, branch_record=None:
+                        (asked.append(branch_record), forward_scaled(r_, a, only))[1])
+    r0 = R()
+    g._param_grad(r0, _args())
+    assert asked and all(b is None for b in asked)
+    assert "branch_union" not in r0.receipts[-1]["check"] and "common_smooth_recheck" not in r0.receipts[-1]["check"]

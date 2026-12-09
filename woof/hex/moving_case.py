@@ -71,6 +71,10 @@ def load_case(path: str | Path) -> dict[str, Any]:
     # roster, the move hooks and every segment's forecast door decide the same route.
     case["_requested_physics_args"] = list(case.get("physics_args") or [])
     case["physics_args"] = resolve_physics(case)
+    from .gfs_v17_lts import moving_refusal
+    refusal = moving_refusal(case["physics_args"])
+    if refusal is not None:
+        raise MovingCaseError(f"case file {path}: {refusal}")
     case["_path"] = str(path)
     return case
 

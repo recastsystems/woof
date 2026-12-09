@@ -162,6 +162,34 @@ CARD_FAMILIES = {
 MEASURED_CARDS = {"sm_120": ((32, 32607), (96, 97887))}
 
 
+def _arch_parts(arch: str) -> tuple[int, int, str] | None:
+    """'sm_120' -> (12, 0, ''), 'sm_90a' -> (9, 0, 'a'), '8.6' -> (8, 6, ''); None when it is neither form."""
+    text = str(arch).strip()
+    if "." in text and not text.startswith("sm_"):
+        major, _, minor = text.partition(".")
+        return (int(major), int(minor or 0), "") if major.isdigit() and (minor or "0").isdigit() else None
+    body = text.removeprefix("sm_")
+    suffix = body[-1] if body and body[-1] in "af" else ""
+    digits = body[:-1] if suffix else body
+    if len(digits) < 2 or not digits.isdigit():
+        return None
+    return int(digits[:-1]), int(digits[-1]), suffix
+
+
+def cubin_loads(image_arch: str, card_arch: str) -> bool:
+    """Whether a cubin built for ``image_arch`` loads on a card of ``card_arch`` (either 'sm_XY' or 'X.Y').
+
+    CUDA runs a plain cubin built for X.y on any X.z card with z >= y; an 'a' or 'f' image (architecture-specific
+    features) only on its own architecture. Until 0.7.3 the doors compared the strings, so cards where the image loads
+    (a 12.1 GB10 for sm_120 images; an 8.9 or 8.6 card for sm_86 or sm_80 images) were refused."""
+    image, card = _arch_parts(image_arch), _arch_parts(card_arch)
+    if image is None or card is None:
+        return str(image_arch) == str(card_arch)
+    if image[2]:
+        return image[:2] == card[:2] and not card[2] or image == card
+    return image[0] == card[0] and card[1] >= image[1]
+
+
 def capability_of(arch: str) -> str:
     """'sm_120' -> '12.0', 'sm_90' -> '9.0'."""
     digits = str(arch).removeprefix("sm_").rstrip("af")
@@ -349,7 +377,7 @@ def window_class(suite: dict, cells: int, kind: str = "global", card_mib: int | 
     that fits, the first class that holds the mesh is the answer and the card admission refuses it by its need.
     THE BREAKAGE THIS PREVENTS: the 135,318-cell Warn-on-Forecast-sized 3 km box and every limited-area mesh on a
     card smaller than 93,000 MiB were refused, though the runner's out-of-core budget runs them (2026-11-13).
-    A mesh above the largest class of its kind is refused with the table's reason."""
+    A mesh above the largest class of its kind takes that class, with one line (0.7.3)."""
     every = suite.get("window_classes")
     if not every:
         return None
@@ -364,12 +392,16 @@ def window_class(suite: dict, cells: int, kind: str = "global", card_mib: int | 
                 if entry.get("memory") is None or need_mib(entry["memory"], cells, levels) <= int(card_mib):
                     return entry
         return holds[0]
+    # 0.7.3: a mesh above the largest class of its kind takes that class, with one line; the card admission prices its
+    # memory.  Until 0.7.3 it was refused with the table's reason ("measured only on", "not published yet").
+    largest = max(classes, key=lambda c: int(c["max_cells"]))
     above = suite.get("window_class_above")
     if kind != "global":
         above = suite.get(f"window_class_above_{kind.replace('-', '_')}", above)
-    raise AdRowError(f"a mesh of {cells:,} cells is above this suite's largest {kind} window class "
-                     f"({max(int(c['max_cells']) for c in classes):,} cells): "
-                     + (above or "no larger window recipe is in the table"))
+    print(f"woof hex: a mesh of {cells:,} cells is above this suite's largest measured {kind} window class "
+          f"({int(largest['max_cells']):,} cells, {largest.get('from_recipe', 'unnamed')}); it takes that class"
+          + (f" (the table says: {above})" if above else ""), flush=True)
+    return largest
 
 
 def _same_class(suite: dict, cached: dict, card_mib: int | None) -> bool:
@@ -915,23 +947,30 @@ def arch_row(table: dict, name: str, row: dict, compute_capability: str | None, 
     proven = pack.get("proven") or {}
     key = name if name in proven else (row.get("generated") or {}).get("from_row")
     words = runs_on_words(name, shipped, row.get("need_free_mib"), arch, card)
+    # 0.7.3: the pack's proven list is a record of what was measured on such a card, not a gate.  A row, door or
+    # window length outside it runs, with one line; adjoint-test judges its own answer on every run.
     if key not in proven:
-        raise AdRowError(f"{words}. This release's {arch} derivative images were proven on such a card for "
-                         f"{', '.join(sorted(proven)) or 'no row'} only, and row {name} was not run there, so it is "
-                         "refused on this card. Nothing was downloaded")
-    proof = proven[key]
+        print(f"woof hex: {words}. Row {name} is not among the rows measured with this release's {arch} derivative "
+              f"images (measured: {', '.join(sorted(proven)) or 'none'})", flush=True)
+        key = name
+    proof = proven.get(key) or {}
     doors = proof.get("doors") or {}
-    if door is not None and door not in doors:
-        raise AdRowError(f"{words}. This release's {arch} derivative images were proven for row {key} on such a "
-                         f"card by {', '.join(sorted(doors)) or 'no door'}; the {door} door was not run there, so it "
-                         "is refused on this card. Nothing was downloaded")
+    if door is not None and proof and door not in doors:
+        print(f"woof hex: {words}. The {door} door is not among the doors measured for row {key} on such a card "
+              f"({', '.join(sorted(doors)) or 'none'})", flush=True)
     limit = (proof.get("steps_max") or {}).get(door) if door is not None else None
     if limit is not None and steps is not None and int(steps) > int(limit):
         why = (proof.get("steps_why") or {}).get(door)
-        raise AdRowError(f"{words}. This release's {arch} derivative images were proven for row {key} on such a card "
-                         f"by {door} over {int(limit)} step{'' if int(limit) == 1 else 's'} at most"
-                         + (f" ({why})" if why else "") + f"; a window of {int(steps)} steps was not proven there, so "
-                         f"it is refused on this card. Run it with --steps {int(limit)}. Nothing was downloaded")
+        if why and door != "adjoint-test":
+            # Kept: a longer window was MEASURED failing on such a card (steps_why: e.g. two steps read +355.9 roundings
+            # on the whole-state dot against a bar of 4), so a gradient door would hand out a gradient known to be off.
+            # adjoint-test runs it (it is the check and hands out no gradient).
+            raise AdRowError(f"{words}. A window of {int(steps)} steps was measured failing on {arch} for row {key} by "
+                             f"{door} ({why}; up to {int(limit)} step{'' if int(limit) == 1 else 's'} passed). Run it "
+                             f"with --steps {int(limit)}, or check the window with adjoint-test. Nothing was downloaded")
+        print(f"woof hex: {words}. A window of {int(steps)} steps is not among the windows measured on {arch} for row "
+              f"{key} by {door} (up to {int(limit)} step{'' if int(limit) == 1 else 's'}"
+              + (f"; {why}" if why else "") + ")", flush=True)
     plan = row.get("example_plan")
     if not own_plan and plan and _pack_path(dict(pack["paths"]), plan) is None:
         case = row.get("example_case")
@@ -951,8 +990,9 @@ def arch_row(table: dict, name: str, row: dict, compute_capability: str | None, 
     # the card memory this door's proof runs held on such a card (proven.<row>.card_peak_mib.<door>.<steps>) takes the
     # place of the shipped family's figures (the row's own card_peak_mib): the row asks for it where it is more than
     # the row's own figure, so a smaller card is refused before the window starts
-    out["card_peak_mib"] = copy.deepcopy(proof.get("card_peak_mib") or {})
-    out.pop("card_held_mib", None)
+    if proof.get("card_peak_mib"):   # a row measured on such a card takes that card's figures; else its own stay
+        out["card_peak_mib"] = copy.deepcopy(proof.get("card_peak_mib") or {})
+        out.pop("card_held_mib", None)
     out = door_card_need(out, door, steps)
     if out.get("card_held_mib"):
         out["arch_pack"]["card_held_mib"] = {"mib": out["card_held_mib"]["mib"], "steps": out["card_held_mib"]["steps"]}

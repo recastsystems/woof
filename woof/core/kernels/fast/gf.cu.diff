@@ -1,0 +1,28 @@
+--- a/gf.cu
++++ b/gf.cu
+@@ -270,6 +270,17 @@
+     ((lanebase) + (size_t)GFWS_SLOT_COUNT_COL * (size_t)GF_KP \
+      * (size_t)GFWS_LANES)
+ 
++#ifdef GF_FAST_MATH
++#define FADD(a, b) ((a) + (b))
++#define FSUB(a, b) ((a) - (b))
++#define FMUL(a, b) ((a) * (b))
++#define FDIV(a, b) ((a) / (b))
++#define FSQRT(a)   sqrtf(a)
++#define DADD(a, b) ((double)((float)(a) + (float)(b)))
++#define DSUB(a, b) ((double)((float)(a) - (float)(b)))
++#define DMUL(a, b) ((double)((float)(a) * (float)(b)))
++#define DDIV(a, b) ((double)((float)(a) / (float)(b)))
++#else
+ #define FADD(a, b) __fadd_rn((a), (b))
+ #define FSUB(a, b) __fsub_rn((a), (b))
+ #define FMUL(a, b) __fmul_rn((a), (b))
+@@ -279,6 +290,7 @@
+ #define DSUB(a, b) __dsub_rn((a), (b))
+ #define DMUL(a, b) __dmul_rn((a), (b))
+ #define DDIV(a, b) __ddiv_rn((a), (b))
++#endif
+ 
+ // Python max/min semantics, as the reference spells them: max(a, b) returns
+ // b only when b > a, so NaN in the SECOND slot never wins and +0/-0 keep

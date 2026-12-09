@@ -1,0 +1,806 @@
+--- a/mynn_pbl.cu
++++ b/mynn_pbl.cu
+@@ -41,6 +41,16 @@
+ // wrong way when it folds.  A `const real` built from literals is exactly
+ // that expression, so it belongs in these helpers too, wherever the value
+ // feeds arithmetic that has to match the oracle bit for bit.
++#if defined(MYNN_FAST_MATH)
++__device__ __forceinline__ real mynn_add(real a, real b) { return a + b; }
++__device__ __forceinline__ real mynn_sub(real a, real b) { return a - b; }
++__device__ __forceinline__ real mynn_mul(real a, real b) { return a * b; }
++__device__ __forceinline__ real mynn_div(real a, real b) { return a / b; }
++#define MYNN_ADD(x, y) ((x) + (y))
++#define MYNN_SUB(x, y) ((x) - (y))
++#define MYNN_MUL(x, y) ((x) * (y))
++#define MYNN_DIV(x, y) ((x) / (y))
++#else
+ __device__ __forceinline__ real mynn_add(real a, real b)
+ {
+     real r;
+@@ -73,6 +83,7 @@
+ #define MYNN_SUB(x, y) mynn_sub((x), (y))
+ #define MYNN_MUL(x, y) mynn_mul((x), (y))
+ #define MYNN_DIV(x, y) mynn_div((x), (y))
++#endif
+ 
+ // FP64 has no `.ftz` form, so the intrinsics are enough there; they are still
+ // spelled out because their only job is to make NVRTC's contraction pass a
+@@ -90,6 +101,11 @@
+ // would return 0 where gfortran returns tiny.  `fminf`/`fmaxf` have the same
+ // defect -- ptxas emits their `.ftz` form -- so they must not be used for a
+ // Fortran MIN/MAX whose result feeds oracle-gated arithmetic.
++#if defined(MYNN_FAST_MATH)
++__device__ __forceinline__ bool mynn_gt(real a, real b) { return a > b; }
++__device__ __forceinline__ real mynn_max2(real a, real b) { return fmaxf(a, b); }
++__device__ __forceinline__ real mynn_min2(real a, real b) { return fminf(a, b); }
++#else
+ __device__ __forceinline__ bool mynn_gt(real a, real b)
+ {
+     unsigned int p;
+@@ -107,6 +123,7 @@
+ {
+     return mynn_gt(a, b) ? b : a;
+ }
++#endif
+ 
+ // ===========================================================================
+ // glibc 2.39 FP32 elementary functions, on the device.
+@@ -256,6 +273,9 @@
+ // glibc 2.39 logf -- sysdeps/ieee754/flt-32/e_logf.c, FMA variant
+ __device__ real mynn_glibc_logf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return logf(x);
++#endif
+     unsigned int ix = __float_as_uint(x);
+     if (ix == 0x3F800000u) return 0.0f;              // log(1) is +0 exactly
+     if ((ix - 0x00800000u) >= (0x7F800000u - 0x00800000u)) {
+@@ -350,6 +370,9 @@
+ 
+ __device__ real mynn_glibc_expf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return expf(x);
++#endif
+     unsigned int ix = __float_as_uint(x);
+     unsigned int abstop = (ix >> 20) & 0x7FFu;
+     if (abstop >= 0x42Bu) {                       // |x| >= 88 or NaN/inf
+@@ -400,6 +423,9 @@
+ // cases are transcribed rather than refused.
+ __device__ real mynn_glibc_powf(real x, real y)
+ {
++#if defined(MYNN_FAST_MATH)
++    return powf(x, y);
++#endif
+     unsigned int ix = __float_as_uint(x);
+     unsigned int iy = __float_as_uint(y);
+     unsigned long long bias = 0ULL;
+@@ -455,6 +481,9 @@
+ // every operation is a plain FP32 multiply or add and none may be contracted.
+ __device__ real mynn_glibc_atanf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return atanf(x);
++#endif
+     unsigned int hx = __float_as_uint(x);
+     unsigned int ix = hx & 0x7FFFFFFFu;
+     int signed_hx = (int) hx;
+@@ -522,6 +551,9 @@
+ // function (up to 2 ULP), and mym_condensation's rh_hack reads it.
+ __device__ real mynn_glibc_log10f(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return log10f(x);
++#endif
+     const real ivln10 = __int_as_float(0x3ede5bd9);
+     const real log10_2hi = __int_as_float(0x3e9a2080);
+     const real log10_2lo = __int_as_float(0x355427db);
+@@ -1205,6 +1237,137 @@
+     int zbase = 0;
+     real step = delt[column];
+ 
++#if defined(MYNN_FAST_MATH) && !defined(MYNN_GSD41)
++    {
++        const real dz0 = dz[base];
++        const real rho0 = rho[base];
++        qkw[base] = sqrtf(fmaxf(qke_in[base], 0.0f));
++        rhoinv[base] = 1.0f / rho0;
++        real rhoz = rho0;
++        const real dfq0 = dfq[base];
++        kqdz[base] = rhoz * (3.0f * dfq0);
++        kmdz[base] = rhoz * dfq0;
++        real prev_rho = rho0, prev_dz = dz0;
++        for (int k = 1; k < nz; ++k) {
++            const int idx = base + k;
++            const real rk = rho[idx];
++            const real dzk = dz[idx];
++            qkw[idx] = sqrtf(fmaxf(qke_in[idx], 0.0f));
++            rhoinv[idx] = 1.0f / fmaxf(rk, 1.0e-4f);
++            rhoz = fmaxf((rk * prev_dz + prev_rho * dzk) / (prev_dz + dzk), 1.0e-4f);
++            const real dfqk = dfq[idx];
++            kqdz[idx] = rhoz * (3.0f * dfqk);
++            kmdz[idx] = rhoz * dfqk;
++            prev_rho = rk; prev_dz = dzk;
++        }
++        const real kqdz_top = rhoz * (3.0f * dfq[base + nz - 1]);
++        const real kmdz_top = rhoz * dfq[base + nz - 1];
++        for (int k = 1; k < nz - 1; ++k) {
++            const int idx = base + k;
++            const real saw_k = s_aw[zbase + k];
++            const real saw_kp1 = s_aw[zbase + k + 1];
++            const real floor_v = fmaxf(0.5f * saw_k, -0.5f * (saw_k - saw_kp1));
++            kqdz[idx] = fmaxf(kqdz[idx], floor_v);
++            kmdz[idx] = fmaxf(kmdz[idx], floor_v);
++        }
++
++        // QKE tridiagonal solve (0 B local memory; writes ONLY cp & dp to coalesced global scratch!)
++        const real u0 = ust[column];
++        const real vkz = 0.2f * dz0;
++        const real pdk1 = 2.0f * (u0 * u0 * u0) * pmz[column] / vkz;
++        real pdk_curr = pdk1 - pdk[base + 1];
++        real el_curr = el[base];
++        real cp_prev = 0.0f, dp_prev = 0.0f;
++        for (int k = 0; k < nz - 1; ++k) {
++            const int idx = base + k;
++            const real el_next = el[idx + 1];
++            const real pdk_next = pdk[idx + 1];
++            const real kq_k = kqdz[idx];
++            const real next_kq = (k == nz - 2) ? kqdz_top : kqdz[idx + 1];
++            const real bp = 2.0f * qkw[idx] / (12.0f * (el_next + el_curr));
++            const real rp = pdk_next + pdk_curr;
++            const real dtz_r = (step / dz[idx]) * rhoinv[idx];
++            const real ak = -dtz_r * kq_k;
++            const real bk = 1.0f + dtz_r * (kq_k + next_kq) + bp * step;
++            const real ck = -dtz_r * next_kq;
++            const real dk = rp * step + qke_in[idx];
++            const real inv = (k == 0) ? (1.0f / bk) : (1.0f / (bk - cp_prev * ak));
++            cp_prev = ck * inv;
++            dp_prev = (k == 0) ? (dk * inv) : ((dk - dp_prev * ak) * inv);
++            cp[idx] = cp_prev;
++            dp[idx] = dp_prev;
++            el_curr = el_next;
++            pdk_curr = pdk_next;
++        }
++        const int top = base + nz - 1;
++        real x_next = qke_in[top];
++        qke_out[top] = fminf(fmaxf(x_next, 1.0e-3f), 150.0f);
++        for (int k = nz - 2; k >= 0; --k) {
++            const int idx = base + k;
++            x_next = dp[idx] - cp[idx] * x_next;
++            qke_out[idx] = fminf(fmaxf(x_next, 1.0e-3f), 150.0f);
++        }
++
++        // QSQ tridiagonal solve (0 B local memory)
++        el_curr = el[base];
++        real pdq_curr = pdq[base + 1];
++        cp_prev = 0.0f; dp_prev = 0.0f;
++        for (int k = 0; k < nz - 1; ++k) {
++            const int idx = base + k;
++            const real el_next = el[idx + 1];
++            const real pdq_next = pdq[idx + 1];
++            const real km_k = kmdz[idx];
++            const real next_km = (k == nz - 2) ? kmdz_top : kmdz[idx + 1];
++            const real bp = 2.0f * qkw[idx] / (7.5f * (el_next + el_curr));
++            const real rp = pdq_next + pdq_curr;
++            const real dtz_r = (step / dz[idx]) * rhoinv[idx];
++            const real ak = -dtz_r * km_k;
++            const real bk = 1.0f + dtz_r * (km_k + next_km) + bp * step;
++            const real ck = -dtz_r * next_km;
++            const real dk = rp * step + qsq_in[idx];
++            const real inv = (k == 0) ? (1.0f / bk) : (1.0f / (bk - cp_prev * ak));
++            cp_prev = ck * inv;
++            dp_prev = (k == 0) ? (dk * inv) : ((dk - dp_prev * ak) * inv);
++            cp[idx] = cp_prev;
++            dp[idx] = dp_prev;
++            el_curr = el_next;
++            pdq_curr = pdq_next;
++        }
++        x_next = dp_prev / (1.0f + cp_prev);
++        qsq_out[top] = fmaxf(x_next, 1.0e-17f);
++        for (int k = nz - 2; k >= 0; --k) {
++            const int idx = base + k;
++            x_next = dp[idx] - cp[idx] * x_next;
++            qsq_out[idx] = fmaxf(x_next, 1.0e-17f);
++        }
++
++        // TSQ and COV diagnostic
++        el_curr = el[base];
++        real pdt_curr = pdt[base + 1];
++        real pdc_curr = pdc[base + 1];
++        real last_tsq = 0.0f, last_cov = 0.0f;
++        for (int k = 0; k < nz - 1; ++k) {
++            const int idx = base + k;
++            const real el_next = el[idx + 1];
++            const real pdt_next = pdt[idx + 1];
++            const real pdc_next = pdc[idx + 1];
++            const real qk = qkw[idx];
++            const real b2l = (qk <= 0.0f) ? 0.0f : (3.75f * (el_next + el_curr) / qk);
++            last_tsq = b2l * (pdt_next + pdt_curr);
++            last_cov = b2l * (pdc_next + pdc_curr);
++            tsq_out[idx] = last_tsq;
++            cov_out[idx] = last_cov;
++            el_curr = el_next;
++            pdt_curr = pdt_next;
++            pdc_curr = pdc_next;
++        }
++        tsq_out[top] = last_tsq;
++        cov_out[top] = last_cov;
++        (void)phh;
++        return;
++    }
++#endif
++
+ #if defined(MYNN_GSD41)
+     // Fork mym_predict :2044-2114: diffusion is not density weighted and
+     // has no EDMF minimum diffusivity.
+@@ -1933,6 +2096,251 @@
+     const real flqv = flqv_col[column];
+     const real flqc = flqc_col[column];
+ 
++#if defined(MYNN_FAST_MATH) && !defined(MYNN_GSD41)
++    {
++        const bool have_sub = (sub_u_raw != sub_v_raw);
++        const bool have_sd = (sd_aw_raw != sd_awu_raw);
++        const real inv_delt = 1.0f / delt;
++        const real dz0 = dz[base];
++        const real rho0 = rho[base];
++#if defined(MYNN_V61_FIXES)
++        const real rhosfc = psfc / (RD * tk[base] * (1.0f + p608 * qv[base]));
++#else
++        const real rhosfc = psfc / (RD * (tk[base] + p608 * qv[base]));
++#endif
++        const real dtz0 = delt / dz0;
++        const real rhoinv0 = 1.0f / rho0;
++        khdz[zbase] = rho0 * dfh[base];
++        kmdz[zbase] = rho0 * dfm[base];
++        real p_prev = p[base], dz_prev = dz0, rho_prev = rho0;
++        real p_curr = p[base + 1], dz_curr = dz[base + 1];
++        real p_int_prev = (p_curr * dz_prev + p_prev * dz_curr) / (dz_prev + dz_curr);
++        delp[base] = psfc - p_int_prev;
++        real rhoz = rho0;
++        for (int k = 1; k < nz; ++k) {
++            const int idx = base + k;
++            const real dzk = dz[idx];
++            const real rhok = rho[idx];
++            rhoz = fmaxf((rhok * dz_prev + rho_prev * dzk) / (dz_prev + dzk), 1.0e-4f);
++            real khk = rhoz * dfh[idx];
++            real kmk = rhoz * dfm[idx];
++            if (k < nz - 1) {
++                const real saw_k = s_aw[zbase + k];
++                const real saw_kp1 = s_aw[zbase + k + 1];
++                const real fl = fmaxf(0.5f * saw_k, -0.5f * (saw_k - saw_kp1));
++                khk = fmaxf(khk, fl);
++                kmk = fmaxf(kmk, fl);
++                const real p_next = p[idx + 1];
++                const real dz_next = dz[idx + 1];
++                const real p_int_next = (p_next * dzk + p_curr * dz_next) / (dzk + dz_next);
++                delp[idx] = p_int_prev - p_int_next;
++                p_int_prev = p_int_next;
++                p_curr = p_next;
++            }
++            khdz[zbase + k] = khk;
++            kmdz[zbase + k] = kmk;
++            dz_prev = dzk;
++            rho_prev = rhok;
++        }
++        delp[top] = delp[top - 1];
++        khdz[zbase + nz] = rhoz * dfh[top];
++        kmdz[zbase + nz] = rhoz * dfm[top];
++
++        const real dzinv0 = dtz0 * rhoinv0;
++        const real hdz0 = 0.5f * dzinv0;
++        const real ust2_wspd = (ust * ust) / wspd;
++
++        // --- Momentum (u, v) sharing ONE factorization ---
++        {
++            const real km1 = kmdz[zbase + 1];
++            const real drag = rhosfc * ust2_wspd;
++            const real saw1 = (have_sd ? (s_aw[zbase + 1] + sd_aw[zbase + 1]) : s_aw[zbase + 1]) * onoff;
++            const real b0 = 1.0f + dzinv0 * (km1 + drag) - hdz0 * saw1;
++            const real c0 = -dzinv0 * km1 - hdz0 * saw1;
++            const real inv0 = 1.0f / b0;
++            real su_curr = (have_sd ? (s_awu[zbase + 1] - sd_awu[zbase + 1]) : s_awu[zbase + 1]) * onoff;
++            real sv_curr = (have_sd ? (s_awv[zbase + 1] - sd_awv[zbase + 1]) : s_awv[zbase + 1]) * onoff;
++            real cp_p = c0 * inv0;
++            real dp0_p = (u[base] + dtz0 * uoce * ust2_wspd - dzinv0 * su_curr
++                + (have_sub ? (sub_u[base] + det_u[base]) * delt : 0.0f)) * inv0;
++            real dp1_p = (v[base] + dtz0 * voce * ust2_wspd - dzinv0 * sv_curr
++                + (have_sub ? (sub_v[base] + det_v[base]) * delt : 0.0f)) * inv0;
++            cpw[base] = cp_p;
++            dpw[base] = dp0_p;
++            a[base] = dp1_p;
++            real km_curr = km1;
++            real s_curr = saw1;
++            for (int k = 1; k < nz - 1; ++k) {
++                const int idx = base + k, zk = zbase + k;
++                const real dzinv = delt / (dz[idx] * fmaxf(rho[idx], 1.0e-4f));
++                const real hdz = 0.5f * dzinv;
++                const real km_next = kmdz[zk + 1];
++                const real s_next = (have_sd ? (s_aw[zk + 1] + sd_aw[zk + 1]) : s_aw[zk + 1]) * onoff;
++                const real ak = -dzinv * km_curr + hdz * s_curr;
++                const real bk = 1.0f + dzinv * (km_curr + km_next) + hdz * (s_curr - s_next);
++                const real ck = -dzinv * km_next - hdz * s_next;
++                const real invk = 1.0f / (bk - ak * cp_p);
++                const real su_next = (have_sd ? (s_awu[zk + 1] - sd_awu[zk + 1]) : s_awu[zk + 1]) * onoff;
++                const real sv_next = (have_sd ? (s_awv[zk + 1] - sd_awv[zk + 1]) : s_awv[zk + 1]) * onoff;
++                const real rk_u = u[idx] + dzinv * (su_curr - su_next)
++                    + (have_sub ? (sub_u[idx] + det_u[idx]) * delt : 0.0f);
++                const real rk_v = v[idx] + dzinv * (sv_curr - sv_next)
++                    + (have_sub ? (sub_v[idx] + det_v[idx]) * delt : 0.0f);
++                cp_p = ck * invk;
++                dp0_p = (rk_u - ak * dp0_p) * invk;
++                dp1_p = (rk_v - ak * dp1_p) * invk;
++                cpw[idx] = cp_p;
++                dpw[idx] = dp0_p;
++                a[idx] = dp1_p;
++                km_curr = km_next; s_curr = s_next; su_curr = su_next; sv_curr = sv_next;
++            }
++            real ux = u[top], vx = v[top];
++            du[top] = 0.0f;
++            dv[top] = 0.0f;
++            for (int k = nz - 2; k >= 0; --k) {
++                const int idx = base + k;
++                const real cpk = cpw[idx];
++                ux = dpw[idx] - cpk * ux;
++                vx = a[idx] - cpk * vx;
++                du[idx] = (ux - u[idx]) * inv_delt;
++                dv[idx] = (vx - v[idx]) * inv_delt;
++            }
++        }
++
++        // --- Heat & moisture (thl, sqc, sqv) sharing ONE factorization ---
++        {
++            const real kh0 = khdz[zbase];
++            const real kh1 = khdz[zbase + 1];
++            const real s1 = have_sd ? (s_aw[zbase + 1] + sd_aw[zbase + 1]) : s_aw[zbase + 1];
++            const real b0 = 1.0f + dzinv0 * (kh1 + kh0) - hdz0 * s1;
++            const real c0 = -dzinv0 * kh1 - hdz0 * s1;
++            const real inv0 = 1.0f / b0;
++            real qvflux = flqv;
++            if (qvflux < 0.0f) {
++#if defined(MYNN_V61_FIXES)
++                qvflux = fmaxf(qvflux, fminf(1.0e-8f - 0.9f * sqv[base], 0.0f) / (dtz0 * rhosfc * rhoinv0));
++#else
++                qvflux = fmaxf(qvflux, fminf(0.9f * sqv[base] - 1.0e-8f, 0.0f) / dtz0);
++#endif
++            }
++            real sthl_curr = have_sd ? (s_awthl[zbase + 1] + sd_awthl[zbase + 1]) : s_awthl[zbase + 1];
++            real sqc_curr = have_sd ? (s_awqc[zbase + 1] + sd_awqc[zbase + 1]) : s_awqc[zbase + 1];
++            real sqv_curr = have_sd ? (s_awqv[zbase + 1] + sd_awqv[zbase + 1]) : s_awqv[zbase + 1];
++            real cp_p = c0 * inv0;
++            real dp0_p = (thl_in[base] + dzinv0 * rhosfc * flt + (tcd[base] + diss_heat[base]) * delt
++                - dzinv0 * sthl_curr + (have_sub ? (sub_thl[base] + det_thl[base]) * delt : 0.0f)) * inv0;
++            real dp1_p = (sqc[base] + dzinv0 * rhosfc * flqc + qcd[base] * delt
++                - dzinv0 * sqc_curr + (have_sub ? det_sqc[base] * delt : 0.0f)) * inv0;
++            real dp2_p = (sqv[base] + dzinv0 * rhosfc * qvflux + qcd[base] * delt
++                - dzinv0 * sqv_curr + (have_sub ? (sub_sqv[base] + det_sqv[base]) * delt : 0.0f)) * inv0;
++            cpw[base] = cp_p;
++            dpw[base] = dp0_p;
++            a[base] = dp1_p;
++            b[base] = dp2_p;
++            real kh_curr = kh1;
++            real s_curr = s1;
++            for (int k = 1; k < nz - 1; ++k) {
++                const int idx = base + k, zk = zbase + k;
++                const real dzinv = delt / (dz[idx] * fmaxf(rho[idx], 1.0e-4f));
++                const real hdz = 0.5f * dzinv;
++                const real kh_next = khdz[zk + 1];
++                const real s_next = have_sd ? (s_aw[zk + 1] + sd_aw[zk + 1]) : s_aw[zk + 1];
++                const real ak = -dzinv * kh_curr + hdz * s_curr;
++                const real bk = 1.0f + dzinv * (kh_curr + kh_next) + hdz * (s_curr - s_next);
++                const real ck = -dzinv * kh_next - hdz * s_next;
++                const real invk = 1.0f / (bk - ak * cp_p);
++                const real sthl_next = have_sd ? (s_awthl[zk + 1] + sd_awthl[zk + 1]) : s_awthl[zk + 1];
++                const real sqc_next = have_sd ? (s_awqc[zk + 1] + sd_awqc[zk + 1]) : s_awqc[zk + 1];
++                const real sqv_next = have_sd ? (s_awqv[zk + 1] + sd_awqv[zk + 1]) : s_awqv[zk + 1];
++                const real rk_thl = thl_in[idx] + (tcd[idx] + diss_heat[idx]) * delt
++                    + dzinv * (sthl_curr - sthl_next)
++                    + (have_sub ? (sub_thl[idx] + det_thl[idx]) * delt : 0.0f);
++                const real rk_sqc = sqc[idx] + qcd[idx] * delt + dzinv * (sqc_curr - sqc_next)
++                    + (have_sub ? det_sqc[idx] * delt : 0.0f);
++                const real rk_sqv = sqv[idx] + qcd[idx] * delt + dzinv * (sqv_curr - sqv_next)
++                    + (have_sub ? (sub_sqv[idx] + det_sqv[idx]) * delt : 0.0f);
++                cp_p = ck * invk;
++                dp0_p = (rk_thl - ak * dp0_p) * invk;
++                dp1_p = (rk_sqc - ak * dp1_p) * invk;
++                dp2_p = (rk_sqv - ak * dp2_p) * invk;
++                cpw[idx] = cp_p;
++                dpw[idx] = dp0_p;
++                a[idx] = dp1_p;
++                b[idx] = dp2_p;
++                kh_curr = kh_next; s_curr = s_next;
++                sthl_curr = sthl_next; sqc_curr = sqc_next; sqv_curr = sqv_next;
++            }
++            real tx = thl_in[top], cx = sqc[top], vx = sqv[top];
++            thl[top] = tx; sqc2[top] = cx; sqv2[top] = vx;
++            for (int k = nz - 2; k >= 0; --k) {
++                const int idx = base + k;
++                const real cpk = cpw[idx];
++                tx = dpw[idx] - cpk * tx;
++                cx = a[idx] - cpk * cx;
++                vx = b[idx] - cpk * vx;
++                thl[idx] = tx;
++                sqc2[idx] = cx;
++                sqv2[idx] = vx;
++            }
++        }
++
++        // --- Cloud ice: pure diffusion ---
++        {
++            const real kh0 = khdz[zbase];
++            const real kh1 = khdz[zbase + 1];
++            const real inv0 = 1.0f / (1.0f + dzinv0 * (kh1 + kh0));
++            real cp_p = (-dzinv0 * kh1) * inv0;
++            real dp0_p = sqi[base] * inv0;
++            cpw[base] = cp_p;
++            dpw[base] = dp0_p;
++            real kh_curr = kh1;
++            for (int k = 1; k < nz - 1; ++k) {
++                const int idx = base + k, zk = zbase + k;
++                const real dzinv = delt / (dz[idx] * fmaxf(rho[idx], 1.0e-4f));
++                const real kh_next = khdz[zk + 1];
++                const real ak = -dzinv * kh_curr;
++                const real bk = 1.0f + dzinv * (kh_curr + kh_next);
++                const real ck = -dzinv * kh_next;
++                const real invk = 1.0f / (bk - ak * cp_p);
++                cp_p = ck * invk;
++                dp0_p = (sqi[idx] - ak * dp0_p) * invk;
++                cpw[idx] = cp_p;
++                dpw[idx] = dp0_p;
++                kh_curr = kh_next;
++            }
++            real ix = sqi[top];
++            sqi2[top] = ix;
++            for (int k = nz - 2; k >= 0; --k) {
++                const int idx = base + k;
++                ix = dpw[idx] - cpw[idx] * ix;
++                sqi2[idx] = ix;
++            }
++        }
++
++        for (int k = 0; k < nz; ++k) {
++            const int idx = base + k;
++            sqs2[idx] = sqs[idx];
++            dqv[idx] = (sqv2[idx] - sqv[idx]) * inv_delt;
++            dqc[idx] = (sqc2[idx] - sqc[idx]) * inv_delt;
++            dqi[idx] = (sqi2[idx] - sqi[idx]) * inv_delt;
++            dqs[idx] = 0.0f;
++            dth[idx] = 0.0f;
++        }
++        mynn_moisture_check_column(
++            delt, delp + base, exner + base, sqv2 + base, sqc2 + base,
++            sqi2 + base, sqs2 + base, thl + base, dqv + base, dqc + base,
++            dqi + base, dqs + base, dth + base, nz);
++        for (int k = 0; k < nz; ++k) {
++            const int idx = base + k;
++            const real oz = ozone[idx];
++            dozone[idx] = (oz < 0.0f) ? (-0.99f * oz * inv_delt) : 0.0f;
++            const real inv_ex = 1.0f / exner[idx];
++            dth[idx] = (thl[idx] + (xlvcp * inv_ex) * sqc2[idx] + (xlscp * inv_ex) * sqi2[idx] - th[idx]) * inv_delt;
++        }
++        return;
++    }
++#endif
++
+     // ---- module_bl_mynn.F:4136-4163 diffusion "constants" ----------------
+ #if defined(MYNN_GSD41)
+     // Fork mynn_tendencies :2835-3108 uses DFm/DFh directly, including
+@@ -2393,6 +2801,9 @@
+ 
+ __device__ real mynn_expm1f(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return expm1f(x);
++#endif
+     const real ln2_hi = __uint_as_float(0x3F317180u);
+     const real ln2_lo = __uint_as_float(0x3717F7D1u);
+     const real invln2 = __uint_as_float(0x3FB8AA3Bu);
+@@ -2477,6 +2888,9 @@
+ // saturated at 22.
+ __device__ real mynn_tanhf(real x)
+ {
++#if defined(MYNN_FAST_MATH)
++    return tanhf(x);
++#endif
+     const real tiny = 1.0e-30f;
+     unsigned word = __float_as_uint(x);
+     unsigned magnitude = word & 0x7FFFFFFFu;
+@@ -3950,6 +4364,298 @@
+     real landsea = landsea_a[column], ts = ts_a[column];
+     real psig_shcu = psig_shcu_a[column];
+ 
++#if defined(MYNN_FAST_MATH) && !defined(MYNN_EXPORT_PLUME_EDGE) && !defined(MYNN_GSD41)
++    {
++        for (int k = 0; k < nz; ++k) {
++            edmf_a_o[base + k] = 0.0f;
++            edmf_w_o[base + k] = 0.0f;
++            edmf_qt_o[base + k] = 0.0f;
++            edmf_thl_o[base + k] = 0.0f;
++            edmf_ent_o[base + k] = 0.0f;
++            edmf_qc_o[base + k] = 0.0f;
++            qc_bl_o[base + k] = qc_bl_in[base + k];
++            cldfra_bl_o[base + k] = cldfra_bl_in[base + k];
++            vt_o[base + k] = vt_in[base + k];
++            vq_o[base + k] = vq_in[base + k];
++        }
++        for (int k = 0; k <= nz; ++k) {
++            s_aw_o[ibase + k] = 0.0f;
++            s_awthl_o[ibase + k] = 0.0f;
++            s_awqt_o[ibase + k] = 0.0f;
++            s_awqv_o[ibase + k] = 0.0f;
++            s_awqc_o[ibase + k] = 0.0f;
++            s_awu_o[ibase + k] = 0.0f;
++            s_awv_o[ibase + k] = 0.0f;
++        }
++        real maxw = 0.0f, cloud_base = 9000.0f;
++        int k50 = 1;
++        for (int k = 0; k < nz - 1; ++k) {
++            if (zw[zbase + k] > pblh + 500.0f) break;
++            real wpbl = w[base + k];
++            if (wpbl < 0.0f) wpbl = 2.0f * wpbl;
++            maxw = fmaxf(maxw, fabsf(wpbl));
++            if (zw[zbase + k] <= 50.0f) k50 = k + 1;
++            real qc_sgs = fmaxf(qc[base + k], qc_bl_o[base + k]);
++            if (qc_sgs > 1.0e-5f && cldfra_bl_o[base + k] >= 0.5f && cloud_base == 9000.0f)
++                cloud_base = 0.5f * (zw[zbase + k] + zw[zbase + k + 1]);
++        }
++        maxw = fmaxf(0.0f, maxw - 1.0f);
++        real psig_w = fminf(fmaxf(0.0f, 1.0f - maxw), psig_shcu);
++        real fltv2 = (psig_w == 0.0f && fltv > 0.0f) ? (-fltv) : fltv;
++
++        int superadiabatic = 0;
++        real hux = (landsea - 1.5f >= 0.0f) ? -0.001f : -0.005f;
++        real tvs = ts * (1.0f + p608 * qv[base]);
++        int nsuper = (k50 - 1 > 1) ? (k50 - 1) : 1;
++        for (int k = 0; k < nsuper; ++k) {
++            real gradient = (k == 0)
++                ? ((thv[base] - tvs) / (0.5f * dz[base]))
++                : ((thv[base + k] - thv[base + k - 1]) / (0.5f * (dz[base + k] + dz[base + k - 1])));
++            if (gradient < hux) { superadiabatic = 1; }
++            else { superadiabatic = 0; break; }
++        }
++
++        real maxwidth = fminf(fminf(dx * dcut, lmax), 1.1f * pblh);
++        maxwidth = fminf(maxwidth, ((landsea - 1.5f < 0.0f) ? 0.5f : 0.9f) * cloud_base);
++        real wspd_pbl = sqrtf(fmaxf(u[base] * u[base] + v[base] * v[base], 0.01f));
++        real width_flx = (landsea - 1.5f < 0.0f)
++            ? fmaxf(fminf(1000.0f * (0.6f * tanhf((fltv - 0.040f) / 0.04f) + 0.5f), 1000.0f), 0.0f)
++            : fmaxf(fminf(1000.0f * (0.6f * tanhf((fltv - 0.007f) / 0.02f) + 0.5f), 1000.0f), 0.0f);
++        maxwidth = fminf(maxwidth, width_flx);
++        real minwidth = lmin;
++        if (maxwidth >= lmax - 1.0f && fltv > 0.2f)
++            minwidth = lmin + dlmin * fminf((fltv - 0.2f) / 0.3f, 1.0f);
++        real nup2 = (real)nup;
++        if (maxwidth <= minwidth) { nup2 = 0.0f; maxwidth = 0.0f; }
++
++        int ktop = 0;
++        real ztop = 0.0f, maxmf = 0.0f;
++        if (fltv2 > 0.002f && maxwidth > minwidth && superadiabatic) {
++            real dl = (maxwidth - minwidth) / (real)(nup - 1);
++            real cn = 0.0f;
++            const real inv_dx2 = 1.0f / (dx * dx);
++            for (int i = 0; i < nup; ++i) {
++                real len = minwidth + dl * (real)i;
++                cn += powf(len, dpow) * (len * len) * inv_dx2 * dl;
++            }
++            real c_norm = atot / cn;
++            real acfac = 0.5f * tanhf((fltv2 - 0.02f) / 0.05f) + 0.5f;
++            real ac_wsp = (wspd_pbl <= 10.0f) ? 1.0f : (1.0f - fminf((wspd_pbl - 10.0f) / 15.0f, 1.0f));
++            acfac *= ac_wsp;
++            const real z0 = 50.0f, pwmin = 0.1f, pwmax = 0.4f, csigma = 1.34f;
++            real wstar = fmaxf(1.0e-2f, powf(gtr * fltv2 * pblh, onethird));
++            real qstar = fmaxf(flq, 1.0e-5f) / wstar;
++            real thstar = flt / wstar;
++            real exc_fac = ((landsea - 1.5f >= 0.0f) ? (0.58f * 4.0f) : 0.58f) * ac_wsp;
++            real zratio = powf(z0 / pblh, onethird);
++            real sigma_w = csigma * wstar * zratio * (1.0f - 0.8f * z0 / pblh);
++            real sigma_qt = csigma * qstar * zratio;
++            real sigma_th = csigma * thstar * zratio;
++            real wmin = fminf(sigma_w * pwmin, 0.1f);
++            real wmax = fminf(sigma_w * pwmax, 0.5f);
++            real dz0 = dz[base], dz1 = dz[base + 1];
++            real u0i = mynn_up(u[base], u[base + 1], dz0, dz1);
++            real v0i = mynn_up(v[base], v[base + 1], dz0, dz1);
++            real thl0i = mynn_up(thl[base], thl[base + 1], dz0, dz1);
++            real qt0i = mynn_up(qt[base], qt[base + 1], dz0, dz1);
++            real rhoz0 = mynn_up(rho[base], rho[base + 1], dz0, dz1);
++            real inv_sigw = 1.0f / sigma_w;
++            real ramp = fminf(pblh + 1500.0f, 4000.0f);
++
++            for (int i = 0; i < nup; ++i) {
++                real len = minwidth + dl * (real)i;
++                real pa = c_norm * powf(len, dpow) * (len * len) * inv_dx2 * dl * acfac;
++                real pw = wmin + ((real)(i + 1) / (real)nup) * (wmax - wmin);
++                real pu = u0i, pv = v0i, pqc = 0.0f;
++                real exc_heat = (exc_fac * pw * sigma_th) * inv_sigw;
++                real pthl = thl0i + exc_heat;
++                real exc_moist = (exc_fac * pw * sigma_qt) * inv_sigw;
++                real pqt = qt0i + exc_moist;
++
++                {
++                    real aw = rhoz0 * pa * pw * psig_w;
++                    s_aw_o[ibase + 1] += aw;
++                    s_awthl_o[ibase + 1] += aw * pthl;
++                    s_awqt_o[ibase + 1] += aw * pqt;
++                    s_awqc_o[ibase + 1] += aw * pqc;
++                    s_awu_o[ibase + 1] += aw * pu;
++                    s_awv_o[ibase + 1] += aw * pv;
++                    edmf_a_o[base] += pa;
++                    edmf_w_o[base] += pa * pw;
++                    edmf_qt_o[base] += pa * pqt;
++                    edmf_thl_o[base] += pa * pthl;
++                    edmf_ent_o[base] += pa * 0.001f;
++                    edmf_qc_o[base] += pa * pqc;
++                }
++
++                real plume_qc = 0.0f;
++                for (int k = 1; k < nz - 1; ++k) {
++                    real ent_wmin = 0.3f + len * 0.0005f;
++                    real e = 0.33f / (fminf(fmaxf(pw, ent_wmin), 0.9f) * len);
++                    e = fmaxf(e, 0.0003f);
++                    if (zw[zbase + k] >= ramp) e += (zw[zbase + k] - ramp) * 5.0e-6f;
++                    e *= (1.0f - rstoch[base + k]);
++                    real dzk_z = zw[zbase + k + 1] - zw[zbase + k];
++                    e = fminf(e, 0.9f / dzk_z);
++
++                    real ent_exp = e * dzk_z;
++                    real ent_exm = ent_exp * 0.3333f;
++                    real qtn = pqt * (1.0f - ent_exp) + qt[base + k] * ent_exp;
++                    real thln = pthl * (1.0f - ent_exp) + thl[base + k] * ent_exp;
++                    real un = pu * (1.0f - ent_exm) + u[base + k] * ent_exm;
++                    real vn = pv * (1.0f - ent_exm) + v[base + k] * ent_exm;
++
++                    real dzk = dz[base + k], dzkp1 = dz[base + k + 1];
++                    real pk = mynn_up(p[base + k], p[base + k + 1], dzk, dzkp1);
++                    real thvn;
++                    mynn_condensation_edmf(qtn, thln, pk, zw[zbase + k + 1], &plume_qc, &thvn);
++                    real thvk = mynn_up(thv[base + k], thv[base + k + 1], dzk, dzkp1);
++                    real buoyancy = grav * (thvn / thvk - 1.0f);
++                    real bcoeff = (buoyancy > 0.0f) ? 0.15f : 0.2f;
++                    real step = fminf(zw[zbase + k] - zw[zbase + k - 1], 250.0f);
++                    real divisor = (pw < 0.2f) ? fmaxf(pw, 0.2f) : pw;
++                    real wn = pw + (-2.0f * e * pw + (bcoeff * buoyancy) / divisor) * step;
++                    real limit = fminf(1.25f * (zw[zbase + k] - zw[zbase + k - 1]) / 200.0f, 2.0f);
++                    wn = fminf(fmaxf(wn, pw - limit), pw + limit);
++                    wn = fminf(fmaxf(wn, 0.0f), 3.0f);
++                    if (k == 1 && wn == 0.0f) {
++                        nup2 = 0.0f;
++                        break;
++                    }
++                    if (wn > 0.0f) {
++                        pw = wn; pthl = thln; pqt = qtn; pqc = plume_qc; pu = un; pv = vn;
++                        if (k + 1 > ktop) ktop = k + 1;
++                        real rhozk = mynn_up(rho[base + k], rho[base + k + 1], dzk, dzkp1);
++                        real aw = rhozk * pa * pw * psig_w;
++                        s_aw_o[ibase + k + 1] += aw;
++                        s_awthl_o[ibase + k + 1] += aw * pthl;
++                        s_awqt_o[ibase + k + 1] += aw * pqt;
++                        s_awqc_o[ibase + k + 1] += aw * pqc;
++                        s_awu_o[ibase + k + 1] += aw * pu;
++                        s_awv_o[ibase + k + 1] += aw * pv;
++                        edmf_a_o[base + k] += pa;
++                        edmf_w_o[base + k] += pa * pw;
++                        edmf_qt_o[base + k] += pa * pqt;
++                        edmf_thl_o[base + k] += pa * pthl;
++                        edmf_ent_o[base + k] += pa * e;
++                        edmf_qc_o[base + k] += pa * pqc;
++                    } else {
++                        break;
++                    }
++                }
++            }
++        } else {
++            nup2 = 0.0f;
++        }
++        if (ktop > nz - 1) ktop = nz - 1;
++        ztop = (ktop == 0) ? 0.0f : zw[zbase + ktop - 1];
++
++        if (nup2 == 0.0f) {
++            int kclr = (ktop > 0) ? ktop : 1;
++            for (int k = 0; k < kclr; ++k) {
++                edmf_a_o[base + k] = 0.0f;
++                edmf_w_o[base + k] = 0.0f;
++                edmf_qt_o[base + k] = 0.0f;
++                edmf_thl_o[base + k] = 0.0f;
++                edmf_ent_o[base + k] = 0.0f;
++                edmf_qc_o[base + k] = 0.0f;
++            }
++            for (int k = 1; k <= kclr; ++k) {
++                s_aw_o[ibase + k] = 0.0f;
++                s_awthl_o[ibase + k] = 0.0f;
++                s_awqt_o[ibase + k] = 0.0f;
++                s_awqv_o[ibase + k] = 0.0f;
++                s_awqc_o[ibase + k] = 0.0f;
++                s_awu_o[ibase + k] = 0.0f;
++                s_awv_o[ibase + k] = 0.0f;
++            }
++        } else {
++            int klim = (ktop > 0) ? ktop : 1;
++            for (int k = 0; k < klim; ++k) {
++                s_awqv_o[ibase + k + 1] = s_awqt_o[ibase + k + 1] - s_awqc_o[ibase + k + 1];
++            }
++            real flx1 = 0.0f;
++            if (s_aw_o[ibase + 1] != 0.0f) {
++                real dzi0 = 0.5f * (dz[base] + dz[base + 1]);
++                flx1 = fmaxf(s_aw_o[ibase + 1] * (th[base] - th[base + 1]) / dzi0, 1.0e-5f);
++            }
++            real adjustment = 1.0f;
++            real threshold = fluxportion * fmaxf(flt, 0.0f) / dz[base];
++            if (flx1 > threshold && flx1 > 0.0f) {
++                adjustment = threshold / flx1;
++                for (int k = 1; k <= klim; ++k) {
++                    s_aw_o[ibase + k] *= adjustment;
++                    s_awthl_o[ibase + k] *= adjustment;
++                    s_awqt_o[ibase + k] *= adjustment;
++                    s_awqc_o[ibase + k] *= adjustment;
++                    s_awqv_o[ibase + k] *= adjustment;
++                    s_awu_o[ibase + k] *= adjustment;
++                    s_awv_o[ibase + k] *= adjustment;
++                }
++            }
++            for (int k = 0; k < klim; ++k) {
++                real asum = edmf_a_o[base + k];
++                if (asum > 0.0f) {
++                    real inv_a = 1.0f / asum;
++                    edmf_w_o[base + k] *= inv_a;
++                    edmf_qt_o[base + k] *= inv_a;
++                    edmf_thl_o[base + k] *= inv_a;
++                    edmf_ent_o[base + k] *= inv_a;
++                    edmf_qc_o[base + k] *= inv_a;
++                    edmf_a_o[base + k] = asum * adjustment * psig_w;
++                    real product = edmf_a_o[base + k] * edmf_w_o[base + k];
++                    if (product > maxmf) maxmf = product;
++                }
++            }
++            for (int k = 1; k < nz - 2; ++k) {
++                if (k + 1 > ktop) break;
++                if (!(0.5f * (edmf_qc_o[base + k] + edmf_qc_o[base + k - 1]) > 0.0f
++                      && cldfra_bl_o[base + k] < cf_thresh))
++                    continue;
++                real dzik = 0.5f * (dz[base + k] + dz[base + k + 1]);
++                real dzikm1 = 0.5f * (dz[base + k - 1] + dz[base + k]);
++                real aup = mynn_up(edmf_a_o[base + k], edmf_a_o[base + k - 1], dzik, dzikm1);
++                real qtp = mynn_up(edmf_qt_o[base + k], edmf_qt_o[base + k - 1], dzik, dzikm1);
++                real qcp = (edmf_qc_o[base + k] > 0.0f && edmf_qc_o[base + k - 1] > 0.0f)
++                    ? mynn_up(edmf_qc_o[base + k], edmf_qc_o[base + k - 1], dzik, dzikm1)
++                    : fmaxf(edmf_qc_o[base + k], edmf_qc_o[base + k - 1]);
++                real xl = mynn_xl_blend_rn(tk[base + k]);
++                real qsat_tk = mynn_qsat_blend_rn(tk[base + k], p[base + k]);
++                real rsl = (xl * qsat_tk) / (RV * tk[base + k] * tk[base + k]);
++                real cpm = CP + qt[base + k] * cpv;
++                real a_cb = 1.0f / (1.0f + (xl * rsl) / cpm);
++                real b9 = a_cb * rsl;
++                real q2p = xlvcp / exner[base + k];
++                real pt = thl[base + k] + q2p * qcp * aup;
++                real bb = (b9 * tk[base + k]) / pt;
++                real qww = 1.0f + 0.61f * qt[base + k];
++                real alpha = 0.61f * pt;
++                real beta = (pt * xl) / (tk[base + k] * CP) - 1.61f * pt;
++                real sigq = fminf(fmaxf(10.0f * aup * (qtp - qt[base + k]), qsat_tk * 0.02f), qsat_tk * 0.25f);
++                real qmq = a_cb * (qt[base + k] - qsat_tk);
++                real q1 = qmq / sigq;
++                real mf_cf = fminf(fmaxf(0.5f + 0.36f * atanf(1.55f * q1), 0.01f), 0.6f);
++                mf_cf = fminf(fmaxf(mf_cf, ((landsea - 1.5f >= 0.0f) ? 1.2f : 1.8f) * aup), 5.0f * aup);
++                qc_bl_o[base + k] = (qcp * aup > 5.0e-5f) ? (1.86f * qcp * aup - 2.2e-5f) : (1.18f * qcp * aup);
++                cldfra_bl_o[base + k] = mf_cf;
++                q1 = fmaxf(q1, -2.25f);
++                real fng;
++                if (q1 >= 1.0f) fng = 1.0f;
++                else if (q1 >= -1.7f) fng = expf(-0.4f * (q1 - 1.0f));
++                else if (q1 >= -2.5f) fng = 3.0f + expf(-3.8f * (q1 + 1.7f));
++                else fng = fminf(23.9f + expf(-1.6f * (q1 + 2.5f)), 60.0f);
++                real cw = fminf(0.4f, cldfra_bl_o[base + k]);
++                vt_o[base + k] = qww - cw * beta * bb * fng - 1.0f;
++                vq_o[base + k] = alpha + cw * beta * a_cb * fng - tv0;
++            }
++        }
++        maxwidth_o[column] = maxwidth;
++        ktop_o[column] = ktop;
++        ztop_o[column] = ztop;
++        maxmf_o[column] = maxmf;
++        return;
++    }
++#endif
+     for (int k = 0; k < nz; ++k) {
+         edmf_a_o[base + k] = 0.0f;
+         edmf_w_o[base + k] = 0.0f;

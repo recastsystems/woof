@@ -60,9 +60,10 @@ def test_global_meshes_have_co_tenancy_rows_and_the_floor_sum_still_binds():
         device_admission.admit_co_tenancy(mesh_kind="global", cells=40_962, levels=55, members=3,
                                           card_bytes=int(31.8 * gib), free_bytes=30 * gib,
                                           solo_required_bytes=12 * gib)
-    with pytest.raises(MemoryError, match="table limit 1"):
-        device_admission.admit_co_tenancy(mesh_kind="global", cells=2_621_442, levels=55, members=2,
-                                          card_bytes=96 * gib, free_bytes=90 * gib, solo_required_bytes=gib)
+    # 0.7.3: a mesh past the table's rows is admitted when the priced memory holds it, with one line
+    assert device_admission.admit_co_tenancy(mesh_kind="global", cells=2_621_442, levels=55, members=2,
+                                             card_bytes=96 * gib, free_bytes=90 * gib,
+                                             solo_required_bytes=gib)["members"] == 2
 
 
 def _plan(tmp_path, **extra):
@@ -499,3 +500,51 @@ def test_a_30km_mpas_member_runs_over_several_32gb_cards(tmp_path, monkeypatch):
     small, small_args = _plan(tmp_path / "small", source="gefs", members="1-2", devices="0,1")
     monkeypatch.setattr(global_ensemble, "_probe_cards", lambda devices: [dict(_RTX_5090) for _ in range(2)])
     assert global_ensemble.cards_per_member(small, small_args) == 1
+
+
+
+class TestArwenRouteOneMemberACard:
+    """--members-per-card auto packs one ArWen-route member a card (7 Dec 2026: resident groups stopped at
+    step 0 about half the time); a number given still packs that many; the MPAS route is unchanged."""
+
+    @staticmethod
+    def _value(suite):
+        return {"commands": {"forecast": ["forecast", "--physics-suite", suite]},
+                "mesh": {"cells": 30120}, "vertical": {"n_vert_levels": 59}}
+
+    def test_auto_on_the_arwen_route_is_one(self, capsys):
+        import argparse
+        from woof.hex import global_ensemble as ge
+        args = argparse.Namespace(members_per_card="auto")
+        assert ge.group_limit(self._value("arwen_mpas_column"), args, "point-cull") == 1
+        assert "one a card" in capsys.readouterr().out
+
+    def test_a_number_given_still_packs_that_many(self):
+        import argparse
+        from woof.hex import global_ensemble as ge
+        args = argparse.Namespace(members_per_card="3")
+        assert ge.group_limit(self._value("arwen_mpas_column"), args, "point-cull") == 3
+
+    def test_the_mpas_route_is_not_the_arwen_route(self):
+        from woof.hex import global_ensemble as ge
+        assert ge.arwen_route_resident_race(self._value("arwen_mpas_column")) is True
+        assert ge.arwen_route_resident_race(self._value("hrrrv5")) is False
+        assert ge.arwen_route_resident_race({"commands": {}}) is False
+
+    def test_a_global_arwen_group_keeps_its_price(self, monkeypatch):
+        import argparse
+        from woof.hex import global_ensemble as ge
+        from woof.hex import global_door
+        monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
+        args = argparse.Namespace(members_per_card="auto")
+        assert ge.group_limit(self._value("arwen_mpas_column"), args, "global") == 1  # no card visible: 1, not the race
+        monkeypatch.setattr(ge, "arwen_route_resident_race", lambda value: (_ for _ in ()).throw(AssertionError))
+        ge.group_limit(self._value("arwen_mpas_column"), args, "global")
+
+
+@pytest.mark.parametrize("value", ["off", "[1, 2]"])
+def test_stochastic_that_is_not_a_json_object_is_refused_at_plan(tmp_path, value):
+    """global --members 1-2 --stochastic off printed only 'Expecting value: line 1 column 1 (char 0)'."""
+    with pytest.raises(global_door.GlobalDoorError, match="--stochastic .* is not a JSON object") as caught:
+        _plan(tmp_path / "run", source="gefs", members="1-2", stochastic=value)
+    assert '"member"' not in str(caught.value)

@@ -2644,6 +2644,7 @@ def prepare_gfs_wrf(
                     relative_humidity_convention="gfs_mixed",
                     backend=preprocess,
                     inland_water_search=lake_skin_search,
+                    target_lake=lake_mask,
                 )
             else:
                 met = physical_input.read(index)

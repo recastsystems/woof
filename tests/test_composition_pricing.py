@@ -211,14 +211,50 @@ def _price_batch(keys) -> tuple[list, list, list]:
     return ok, refused, rebuild_refused
 
 
+def _composition_workers(available: int | None = None) -> int:
+    """Bounded worker count for the pricing walk.
+
+    Honors ``WOOF_TEST_SERIAL=1`` (forces 1) and explicit
+    ``WOOF_COMPOSITION_WORKERS``. When running inside a parallel Stage 1 slot
+    (``PYTEST_XDIST_WORKER`` or ``STAGE1_SLOT``), caps inner workers cleanly so
+    parallel slots do not oversubscribe the host.
+    """
+    import os
+
+    if available is None:
+        available = (
+            len(os.sched_getaffinity(0))
+            if hasattr(os, "sched_getaffinity")
+            else (os.cpu_count() or 1)
+        )
+    available = max(1, int(available))
+    if os.environ.get("WOOF_TEST_SERIAL", "").strip().lower() in ("1", "true", "yes"):
+        return 1
+    raw = os.environ.get("WOOF_COMPOSITION_WORKERS", "").strip()
+    if raw:
+        requested = int(raw)
+        if requested < 1:
+            raise ValueError("WOOF_COMPOSITION_WORKERS must be >= 1")
+        return max(1, min(requested, available))
+    if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("STAGE1_SLOT"):
+        slots_raw = (
+            os.environ.get("STAGE1_SLOTS")
+            or os.environ.get("PYTEST_XDIST_WORKER_COUNT")
+            or ""
+        ).strip()
+        if slots_raw.isdigit() and int(slots_raw) > 0:
+            return max(1, min(4, available // int(slots_raw)))
+        return min(2, available)
+    return min(16, max(1, available // 2)) if available >= 4 else available
+
+
 @pytest.fixture(scope="module")
 def priced(accepted_keys) -> dict[str, object]:
     """Build and price every accepted composition, once, for the file,
     on :data:`PRICING_PROFILE` -- no device is read.
 
-    The 71,068 compositions are priced in bounded batches across the walk's
-    own worker count (``WOOF_COMPOSITION_WORKERS``, default 8, capped at the
-    cores this process may use), and joined in receipt order, so the verdict
+    The 71,068 compositions are priced in bounded batches across
+    :func:`_composition_workers`, and joined in receipt order, so the verdict
     is the one a single process gives.  Breakage (seal3 stage1, 2026-11-03):
     priced on one core this fixture took 1,671 s, the tail every other stage1
     worker sat idle behind; a single test past the 1,500 s pytest-timeout
@@ -227,11 +263,10 @@ def priced(accepted_keys) -> dict[str, object]:
     """
 
     import itertools
-    import os
     keys = list(accepted_keys)
-    available = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-    jobs = max(1, min(int(os.environ.get("WOOF_COMPOSITION_WORKERS", "8")), available))
-    batches = [keys[start:start + 256] for start in range(0, len(keys), 256)]
+    jobs = _composition_workers()
+    batch_size = max(64, min(256, max(1, (len(keys) + jobs * 4 - 1) // (jobs * 4))))
+    batches = [keys[start:start + batch_size] for start in range(0, len(keys), batch_size)]
     if jobs == 1:
         parts = [_price_batch(batch) for batch in batches]
     else:

@@ -30,6 +30,20 @@ DONOR_AREA_RTOL = 2e-14
 RECIPIENT_AREA_RTOL = min(1e-10, np.finfo(np.float32).eps / 1024)
 
 
+def declared_metric_tolerance(*meshes) -> float:
+    """How far a declared cell area may sit from its polygon's spherical area.
+
+    FP32 rounding of the declared metric, or the double-precision area of the smallest polygon, whichever is larger:
+    the spherical area of a cell of solid angle w is computed with a relative error of about eps64 / w, which passes
+    FP32's eps below about 400 m. A 180 m nest (cells of 17,500 m2, w = 4.3e-10) measured 9.77e-7 against the
+    1.19e-7 FP32 bound and its start was refused (3 Dec 2026, 2 March 2012 Kentucky 1 km -> 180 m). The bound still
+    refuses a metric in the wrong unit or left stale by a cull, which is off by percent, not by parts per million.
+    """
+    floor = float(np.finfo(np.float32).eps)
+    smallest = min(float(np.min(mesh.area)) / float(mesh.radius_m) ** 2 for mesh in meshes)
+    return max(floor, 8.0 * float(np.finfo(np.float64).eps) / smallest)
+
+
 def _accelerator():
     path = os.environ.get('WOOF_HEX_SPHERICAL_OVERLAP_LIB')
     if not path:
@@ -379,6 +393,26 @@ def reconcile_area_marginals(matrix, source_area, target_area, *, limit=16384):
         reconciliation_seconds=time.perf_counter()-began, **diagnostics)
 
 
+#: The most overlap workers a build starts, and the target cells each must have. THE BREAKAGE THIS PREVENTS (published
+#: 0.7.5 on a 512-core host): the build started one process per core, 512 at once, and the spawn storm failed with
+#: BlockingIOError / "Too many open files" on a 175,170-cell 3 km moving-region shift. 64 workers built it in 8.4 s; each
+#: block's overlaps are the same rows in the same order whatever the worker count, so the operator is the same bytes.
+OVERLAP_MAX_WORKERS = 64
+OVERLAP_CELLS_PER_WORKER = 512
+#: Below this many target cells the build runs serially unless WOOF_HEX_OVERLAP_THREADS names a count: process
+#: start-up costs more than the overlaps (the same operator either way).
+OVERLAP_SERIAL_BELOW = 4096
+
+
+def overlap_workers(n_target: int) -> int:
+    """Workers for an overlap build of ``n_target`` target cells: ``WOOF_HEX_OVERLAP_THREADS`` when set, else the
+    cores this process may use, at most :data:`OVERLAP_MAX_WORKERS` and one per :data:`OVERLAP_CELLS_PER_WORKER`."""
+    explicit = int(os.environ.get('WOOF_HEX_OVERLAP_THREADS', '0') or 0)
+    workers = explicit or min(len(os.sched_getaffinity(0)), OVERLAP_MAX_WORKERS,
+                              max(1, int(n_target) // OVERLAP_CELLS_PER_WORKER))
+    return max(1, min(workers, int(n_target)))
+
+
 @dataclass
 class ConservativeMap:
     overlap: csr_matrix   # target rows, source columns, m2
@@ -402,8 +436,7 @@ class ConservativeMap:
         # Radius buckets avoid querying every fine cell against the largest
         # coarse cell's bound. Each bucket still has a complete cap bound.
         n_target = len(target.area)
-        workers = int(os.environ.get('WOOF_HEX_OVERLAP_THREADS', '0')) or len(os.sched_getaffinity(0))
-        workers = max(1, min(workers, n_target))
+        workers = overlap_workers(n_target)
         gil_enabled = getattr(sys, '_is_gil_enabled', lambda: True)()
         backend = os.environ.get('WOOF_HEX_OVERLAP_EXECUTOR', 'auto')
         if backend not in ('auto', 'serial', 'thread', 'process'):
@@ -411,7 +444,9 @@ class ConservativeMap:
         if backend == 'auto':
             # Small operators do not amortize interpreter startup. Real moving
             # meshes use processes on GIL builds, threads on free-threaded builds.
-            backend = 'serial' if n_target < 64 or workers == 1 else ('process' if gil_enabled else 'thread')
+            explicit = bool(int(os.environ.get('WOOF_HEX_OVERLAP_THREADS', '0') or 0))
+            small = n_target < (64 if explicit else OVERLAP_SERIAL_BELOW)
+            backend = 'serial' if small or workers == 1 else ('process' if gil_enabled else 'thread')
         if backend == 'serial':
             workers = 1
         bounds = np.linspace(0, n_target, min(n_target, workers * 8) + 1).astype(int)
@@ -450,8 +485,9 @@ class ConservativeMap:
                                          for v,n in zip(target.vertices,target.counts)])
             metric_error = max(float(np.max(abs(source_geometric/source.area-1))),
                                float(np.max(abs(target_geometric/target.area-1))))
-            if metric_error > np.finfo(np.float32).eps:
-                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}')
+            if metric_error > declared_metric_tolerance(source, target):
+                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}'
+                                 f' (bound {declared_metric_tolerance(source, target):.3g})')
             geometric_coverage = float(np.max(abs(raw_rows/target_geometric-1)))
             geometric_excess = float(np.max(np.maximum(raw_cols/source_geometric-1,0)))
             if (not np.all(raw_rows > 0) or
@@ -487,8 +523,9 @@ class ConservativeMap:
                                          for v,n in zip(target.vertices,target.counts)])
             metric_error = max(float(np.max(abs(source_geometric/source.area-1))),
                                float(np.max(abs(target_geometric/target.area-1))))
-            if not np.isfinite(metric_error) or metric_error > np.finfo(np.float32).eps:
-                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}')
+            if not np.isfinite(metric_error) or metric_error > declared_metric_tolerance(source, target):
+                raise ValueError(f'declared spherical areas differ beyond FP32 metric rounding: {metric_error}'
+                                 f' (bound {declared_metric_tolerance(source, target):.3g})')
             coverage_error = max(float(np.max(abs(raw_rows/target_geometric-1))),
                                  float(np.max(abs(raw_cols/source_geometric-1))))
             geometry_receipt = dict(geometric_coverage_relative_max=coverage_error,

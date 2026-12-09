@@ -219,6 +219,18 @@ STDOUT_SENTINEL = "-"
 # ---------------------------------------------------------------------------
 
 
+
+def is_history_frame(path) -> bool:
+    """A committed file is a history frame when WRF names it ``wrfout_*``.
+
+    Breakage it prevents: a WRF namelist's auxiliary stream (NCEP HiresW's
+    ``auxhist3_interval = 60``) commits files that carry a subset of
+    variables; handed to the frame consumers as frames, the GRIB2 exporter
+    refused every one ("missing U"), the first picture rendered nothing and
+    the column store failed (HiresW HI row on 2.9.12, 2026-11-06).
+    """
+    return os.path.basename(str(path)).startswith("wrfout")
+
 def format_model_time(value) -> str:
     """One model instant, spelled the way WRF and every wrfout name do.
 

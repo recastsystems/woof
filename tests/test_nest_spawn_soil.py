@@ -138,6 +138,21 @@ def test_mask_field_is_bitwise_bilinear_where_the_classes_agree():
         assert manual.view(np.uint32) == out[j, i].view(np.uint32)
 
 
+def test_spawn_soil_window_keeps_full_nest_donors():
+    rng = np.random.default_rng(14)
+    parent = rng.uniform(280.0, 300.0, (4, _PNY, _PNX)).astype(np.float32)
+    landuse = _parent_landuse(coast_col=7)
+    child_landuse = _child_landuse()
+    child_landuse[:, :2] = ISWATER
+    common = dict(nri=_RATIO, nrj=_RATIO, i_parent_start=6, j_parent_start=4,
+                  child_landuse=child_landuse, parent_landuse=landuse,
+                  flag_category=ISWATER)
+    whole, _ = interp_mask_field(parent, **common)
+    window = (slice(1, 8), slice(3, 9))
+    cropped, _ = interp_mask_field(parent, window=window, **common)
+    np.testing.assert_array_equal(cropped, whole[(...,) + window])
+
+
 def test_mask_field_never_pulls_land_state_across_a_coast():
     """Branch 2 (:4266-4290), and the whole reason the mask exists.
 

@@ -116,7 +116,7 @@ def make_ranked(bundle, cfg, decision, options, clock, mode, *, short=False):
 
 def integrate(cfg, grid=(1, 2), mode="sequential", nsteps=12, devices=None,
               control=None, timing=False, wind=None, change_live=True,
-              prepare=None, restart_path=None, ledger_tolerance=None):
+              prepare=None, restart_path=None, ledger_tolerance=None, shares=None):
     import cupy as cp
     from woof.core import dycore
     from woof.state_digest import canonical_state_digest, canonical_store_digest
@@ -140,10 +140,12 @@ def integrate(cfg, grid=(1, 2), mode="sequential", nsteps=12, devices=None,
     transport = ("staged" if control == "wrong_card" and len(set(ids)) > 1
                  else "auto")
     options = (_SingleCardGateOptions(cards[0]) if count == 1 else
-               DeviceOptions(count=count, grid=grid, ids=ids, transport=transport))
+               DeviceOptions(count=count, grid=grid, ids=ids, transport=transport,
+                             shares=None if shares is None else tuple(float(w) for w in shares)))
     decision = streaming.ranked_decision(cfg, options,
         max_map_factor=streaming.StreamedDomain.maximum_map_factor(
-            SimpleNamespace(_state=None, _geography=bundle.geography)))
+            SimpleNamespace(_state=None, _geography=bundle.geography)),
+        stage_exchange=(mode == "threads"))
     streamed = make_ranked(bundle, cfg, decision, options, ranked_clock, mode,
                            short=control == "short")
     run = streamed.tiled_run

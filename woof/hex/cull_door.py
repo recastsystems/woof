@@ -152,9 +152,18 @@ def cull_one(
     ]
     if graph is not None:
         argv += ["--graph", str(graph)]
-    if provenance_grid is not None or mark_parent is not None:
+    from .file_digest import lookup as cached_digest
+
+    # A parent this host has already hashed (the start's producer hashes its init for the provenance) is not read
+    # again for the cull's receipt: an engine that takes --cull-parent-sha256 gets the cached digest of this exact
+    # file version.  THE COST THIS REMOVES (North America 3 km blend, 30 Nov 2026): one SHA-256 stream over the
+    # 190 GB start, about 100 s on one core, for a digest the cache held.
+    known_parent = cached_digest(parent)
+    if provenance_grid is not None or mark_parent is not None or known_parent is not None:
         help_result = subprocess.run([str(engine), "--help"], capture_output=True, text=True)
         engine_help = help_result.stdout + help_result.stderr
+        if known_parent is not None and "--cull-parent-sha256" in engine_help:
+            argv += ["--cull-parent-sha256", known_parent]
         if provenance_grid is not None and "--cull-provenance-grid" in engine_help:
             from .restart_v842 import inspect_stream
             header = inspect_stream(parent, scratch=out.parent / 'cull-header')

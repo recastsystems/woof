@@ -14,6 +14,8 @@ v6.1.0 ("What each row differentiates", below). On the 3 km storm row the defaul
 
 What each physics suite's adjoint differentiates, holds and refuses is one table: [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md).
 
+Training a correction through the native forecast (experimental): [TRAINING.md](TRAINING.md).
+
 New here: [FIRST-HOUR.md](FIRST-HOUR.md) (which cards, what each example needs, the first command's output line
 by line), [GUIDE.md](GUIDE.md) (your own measure, the checks, recordings, the C library, exact and fast mode, the
 bit-for-bit claims) and [LIMITS.md](LIMITS.md) (every measured limit).
@@ -23,11 +25,13 @@ bit-for-bit claims) and [LIMITS.md](LIMITS.md) (every measured limit).
 The engine is built for labs and agencies with large NVIDIA cards, 48 to 96 GB, one to eight of them. What runs in
 this release is narrower, and you should know it before you start:
 
-- **One card.** A gradient runs on one card. Splitting one gradient over several cards (`--cards 0,1` on `adjoint-test` and `sensitivity`) is experimental: a split gradient has not yet been shown equal to the one-card gradient, nor faster than it, and the command says so before it runs and in its receipt.
+- **One card.** A gradient runs on one card. Splitting one gradient over several cards (`sensitivity --cards 0,1 --rank-plans PREFIX`) is experimental: on the 5,548-cell 30 km made mesh two ranks gave the one-card sensitivity (every stored start field within 4.3e-06, 2 steps), but a split is not yet shown faster than one card, nor on a mesh larger than one card, and the command says so before it runs and in its receipt. `adjoint-test` runs on one card only. A start field's gradient is every copy of it summed (the physics keeps its own copies of the start state), and on one card the physics' start cell winds folded into dJ/du: `python -m woof.hex.ad.start_gradient compare` reads a one-card and a split window that way.
 - **The newest card family only.** The derivative images and the example plan are built for compute capability 12.0.
   The 12 km example has run on a 32 GB GeForce RTX 5090; the 120 km and 3 km examples on a 96 GB RTX PRO 6000
-  Blackwell. On an A100, H100, L40S, RTX
-  A6000 or RTX 6000 Ada the commands stop before they download anything and name the family they have no images for.
+  Blackwell. On a 9.0 card with about 140 GB (an H200) the 3 km storm box runs, experimental, from a plan
+  recorded on that card, with the release's 9.0 images (a separate pinned download); every other row stops there.
+  On an A100, L40S, RTX A6000 or RTX 6000 Ada the commands stop before they download anything and name the family
+  they have no images for.
 - **Free card memory, 120 km example: 73,156 MiB** for the default row, **80,000 MiB** for the full-physics row. A
   card with less free is refused before any download: every 48 GB card, and an 80 GB card for the full row.
   `--wait-card SECONDS` waits for memory another job is holding. The 12 km example needs 28,700 MiB and the 3 km
@@ -114,7 +118,7 @@ is in [LIMITS.md](LIMITS.md)).
 
 ## Larger meshes: what box to bring, and how long a gradient takes
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 These were measured with the engine on one 96 GB RTX PRO 6000 Blackwell card. The 60 km mesh and the larger 3 km box are not commands of this release. The 3 km storm box (38,278 cells) ships as a second example: `--row hrrrv5-q3.96.38278.n40.60w91.30` downloads its mesh and a one-hour plan of the HRRR 2023-03-31 18Z start (about 2.4 GB more; 3 steps when `--steps` is not given, up to 239; the README's commands give `--steps 59`), and `--init example` records a plan of its own from that start (not yet run through to a gradient on a card in this release; [GUIDE.md](GUIDE.md), section 4). It needs one 96 GB card with 96,600 MiB free on the default route of `sensitivity` and of `adjoint-test` (93,000 MiB on the exact route, and for `tangent` and `param-grad`). A 59-step `sensitivity` is admitted on 258,057 MiB of host memory for a first call (the answer check; it held 241,895 MiB) and on 249,661 MiB as a later command, which keeps its forward for the next gradient (it held 233,216 MiB; 158,617 MiB with `--keep-forward off`), and the command states its need and stops on a host with less; the three-step windows need 110,592 MiB. On this row the boundary layer's backward runs without its tape by default (the tape-free route). From this build it is a different linear model from the exact route: it differentiates the boundary layer's turbulence closure, the plume's transport with the plume's own coefficients held, and the boundary-layer height the column returns, which the exact route holds at the forecast's values, so its answer differs from the exact route's by design; the size of that difference was not measured on this build. `--boundary-layer taped` runs the exact route. Through the command on one 96 GB card, `sensitivity` and the 59-step `adjoint-test` (PASS on the default route: the number cloud route and the live transport limiter; [LIMITS.md](LIMITS.md)) have run on this row.
 
@@ -316,7 +320,7 @@ table and reruns the window's forward with the constants it moves; `param-grad` 
 
 ## Options the four commands share
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 A card reading on this page names the command it came from; an option below that is not in that command was not
 part of the reading, and this page claims no reading for it.
@@ -371,7 +375,7 @@ longer windows, the edge-wind fields. The command refuses a target outside the s
 
 ## Other meshes and other card families
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 The rows in `data/ad-doors.v1.json` are a seed, not a whitelist. `--mesh NAME|GRID|DIR` makes the row for that mesh
 from the suite template (`--suite`, default hrrrv5): cells, edges and levels from the mesh files, the timestep from
@@ -390,7 +394,7 @@ caches the result; with none named it refuses before it downloads anything. No c
 
 ## Limits
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Consistency is not accuracy.** See "How far the gradient can be trusted".
 - **Reflectivity.** A composite-reflectivity measure does not pass the gradient check on any setup tried, because the

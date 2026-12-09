@@ -92,7 +92,8 @@ def levels_per_thread(name: str, owners: int, rows: int, launch, cp) -> int:
         from pathlib import Path as _Path
         _cc = str(cp.cuda.Device().compute_capability)
         _disk_key = f"{name}|{int(owners)}|{rows}|sm{_cc}"
-        _disk_cache_path = _Path(os.environ.get("XDG_CACHE_HOME", str(_Path.home() / ".cache"))) / "woof hex" / "hoist-lpt-cache.json"
+        from woof.hex.assets import user_cache_home as _uch
+        _disk_cache_path = _uch() / "hoist-lpt-cache.json"
         try:
             if _disk_cache_path.exists():
                 _cached_map = json.loads(_disk_cache_path.read_text())

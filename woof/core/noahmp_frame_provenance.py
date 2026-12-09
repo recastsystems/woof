@@ -38,6 +38,15 @@ Three rules:
   widest frame any module has been recorded at, and the basis says the
   number is an assumed bound and names the tool that takes a reading.
   Nothing here refuses a run for a missing reading.
+* A row describes the images it read.  ``WOOF_REGIONAL_FAST_LIBM`` (and so
+  ``GPUWM_FWD_SPEED`` / ``WOOF_FWD_SPEED_ALL``) compiles other sources for
+  the same units, so a run with it is priced from the rows read from those
+  images
+  (:data:`woof.core.kernel_frame_recordings.NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS`,
+  taken with ``tools/measure_noahmp_frames.py measure --fast-libm``) by the
+  same three rules, and a run without it from the ordinary rows exactly as
+  before.  Until 3.0.14 the fast images had no rows, so every such run was
+  priced at the assumed bound: about 15 GiB more than it used on a 24 GB card.
   ``tests/test_noahmp_frame_provenance.py`` turns a stale row into a red
   CPU test the day the sources move.
 
@@ -74,11 +83,42 @@ ASSUMED_BOUND_WAY_OUT = (
     f"{RECORDINGS_MODULE}")
 
 
-def unit_identities() -> dict[str, str]:
+def unit_identities(*, fast_libm: bool | None = None) -> dict[str, str]:
     """Pricing key -> ``identity_sha256`` of the unit as the tree composes
-    it right now.  What a recording row must match to be used."""
-    return {runtime_unit(name).key: runtime_unit(name).identity()["identity_sha256"]
-            for name in NOAHMP_TRANSLATION_UNITS}
+    it right now.  What a recording row must match to be used.
+
+    ``fast_libm=None`` follows the process's arithmetic (WOOF_REGIONAL_FAST_LIBM,
+    which compiles the fast-libm source): a recording read from the ordinary
+    image is then stale and the frame is priced at the assumed bound, instead of
+    being called measured for an image it was never read from.  With the switch
+    off this is the ordinary identity, as before.
+    """
+    use_fast = _fast_libm_selected(fast_libm)
+    return {
+        runtime_unit(name, fast_libm=use_fast).key:
+            runtime_unit(name, fast_libm=use_fast).identity()["identity_sha256"]
+        for name in NOAHMP_TRANSLATION_UNITS
+    }
+
+
+def _fast_libm_selected(fast_libm: bool | None = None) -> bool:
+    """The arithmetic the Noah-MP units compile with: ``fast_libm`` when
+    given, else the process's ``WOOF_REGIONAL_FAST_LIBM``."""
+    if fast_libm is None:
+        from woof.core import regional_speed
+        return bool(regional_speed.fast_libm_enabled())
+    return bool(fast_libm)
+
+
+def recordings_for(fast_libm: bool | None = None
+                   ) -> tuple[_kfr.ComposedUnitFrameRecording, ...]:
+    """The table whose rows were read from the images this arithmetic
+    compiles: the fast-libm rows under ``WOOF_REGIONAL_FAST_LIBM``, the
+    ordinary rows otherwise.  A row of the other table can never match the
+    tree's identities, so it is not consulted at all."""
+    if _fast_libm_selected(fast_libm):
+        return _kfr.NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS
+    return _kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS
 
 
 def platform_fingerprint(profile) -> dict[str, str] | None:
@@ -114,8 +154,9 @@ def usable_recordings() -> tuple[_kfr.ComposedUnitFrameRecording, ...]:
     order.  A stale row is withdrawn from pricing entirely: it is a
     reading of some other source, and neither an exact match nor the
     ceiling may lean on it."""
-    current = unit_identities()
-    return tuple(row for row in _kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS
+    use_fast = _fast_libm_selected()
+    current = unit_identities(fast_libm=use_fast)
+    return tuple(row for row in recordings_for(use_fast)
                  if not stale_units(row, current))
 
 
@@ -153,6 +194,9 @@ class NoahMPFrameBasis:
     #: True when no usable row existed and the frames are the tree's
     #: assumed bound rather than a ceiling over readings.
     assumed_bound: bool = False
+    #: True when the frames price the images WOOF_REGIONAL_FAST_LIBM
+    #: compiles (read from the fast-libm table).
+    fast_libm: bool = False
 
     @property
     def measured(self) -> bool:
@@ -163,21 +207,29 @@ class NoahMPFrameBasis:
         return tuple(platform_label(row) for row in self.ceiling_over)
 
     def sentence(self) -> str:
+        subject = ("Noah-MP local frames of the fast libm images" if self.fast_libm
+                   else "Noah-MP local frames")
+        command = (f"{MEASURE_COMMAND} --fast-libm" if self.fast_libm
+                   else MEASURE_COMMAND)
         if self.recording is not None:
             row = self.recording
-            return (f"Noah-MP local frames measured on this card's compile "
+            return (f"{subject} measured on this card's compile "
                     f"platform {platform_label(row)} ({row.device}, "
                     f"read {row.measured})")
         if self.assumed_bound:
             frame = max(self.frames.values(), default=0)
-            return (f"Noah-MP local frames priced at the assumed bound "
+            way_out = (ASSUMED_BOUND_WAY_OUT if not self.fast_libm else
+                       f"take a reading with `{command}` on any card and add "
+                       "its row to NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS in "
+                       f"{RECORDINGS_MODULE}")
+            return (f"{subject} priced at the assumed bound "
                     f"{frame} B per thread ({_kfr.ASSUMED_BOUND_PHRASE}): "
                     f"{self.reason}; to price from a reading instead, "
-                    f"{ASSUMED_BOUND_WAY_OUT}")
-        return (f"Noah-MP local frames priced from the ceiling over the "
+                    f"{way_out}")
+        return (f"{subject} priced from the ceiling over the "
                 f"recorded platforms {', '.join(self.recorded_platforms)}; not "
                 f"measured on this card ({self.reason}; a reading of this "
-                f"card's own platform is `{MEASURE_COMMAND}` run on it)")
+                f"card's own platform is `{command}` run on it)")
 
 
 def frame_basis_for_profile(profile) -> NoahMPFrameBasis:
@@ -188,9 +240,14 @@ def frame_basis_for_profile(profile) -> NoahMPFrameBasis:
     usable row; otherwise the ceiling over every usable row, with the
     reason this card had none.  With no usable row anywhere the frames
     are the tree's assumed bound, stated as one.  Never refuses.
+
+    The rows are those read from the images the process compiles
+    (:func:`recordings_for`): under ``WOOF_REGIONAL_FAST_LIBM`` the
+    fast-libm rows, otherwise the ordinary rows.
     """
-    current = unit_identities()
-    rows = _kfr.NOAHMP_COMPOSED_FRAME_RECORDINGS
+    use_fast = _fast_libm_selected()
+    current = unit_identities(fast_libm=use_fast)
+    rows = recordings_for(use_fast)
     usable = tuple(row for row in rows if not stale_units(row, current))
     if not usable:
         # No reading anywhere: priced at the assumed bound rather than
@@ -210,7 +267,7 @@ def frame_basis_for_profile(profile) -> NoahMPFrameBasis:
         return NoahMPFrameBasis(
             frames={key: bound for key in NOAHMP_PRICING_MODULES},
             platform=None, recording=None, ceiling_over=(), reason=reason,
-            assumed_bound=True)
+            assumed_bound=True, fast_libm=use_fast)
     fingerprint = platform_fingerprint(profile)
     platform: tuple[str, str] | None = None
     if fingerprint is None:
@@ -224,11 +281,12 @@ def frame_basis_for_profile(profile) -> NoahMPFrameBasis:
     else:
         platform = (fingerprint["device_compute_capability"],
                     fingerprint["nvrtc_build"])
-        recording = _kfr.noahmp_composed_recording_for(fingerprint)
+        recording = _kfr.noahmp_composed_recording_for(fingerprint, recordings=rows)
         if recording is not None and recording in usable:
             return NoahMPFrameBasis(
                 frames=dict(recording.frames), platform=platform,
-                recording=recording, ceiling_over=usable, reason="")
+                recording=recording, ceiling_over=usable, reason="",
+                fast_libm=use_fast)
         where = f"sm_{platform[0]} / NVRTC {platform[1]}"
         if recording is None:
             reason = f"no reading exists for its compile platform {where}"
@@ -241,7 +299,7 @@ def frame_basis_for_profile(profile) -> NoahMPFrameBasis:
                       "row is withdrawn until the platform is re-read")
     return NoahMPFrameBasis(
         frames=composed_frame_ceiling(usable), platform=platform,
-        recording=None, ceiling_over=usable, reason=reason)
+        recording=None, ceiling_over=usable, reason=reason, fast_libm=use_fast)
 
 
 def noahmp_frame_basis(modules: Iterable[str], profile) -> NoahMPFrameBasis | None:
@@ -273,9 +331,15 @@ ATTRIBUTES = ("local_size_bytes", "num_regs", "shared_size_bytes",
               "binary_version")
 
 
-def measure_live(*, log=None) -> dict:
+def measure_live(*, log=None, fast_libm: bool = False) -> dict:
     """Compile every Noah-MP runtime unit through the production factory
     and read every export's function attributes.  Zero launches.
+
+    ``fast_libm=True`` reads the images ``WOOF_REGIONAL_FAST_LIBM`` (and
+    so ``GPUWM_FWD_SPEED`` / ``WOOF_FWD_SPEED_ALL``) compiles: the row it
+    becomes belongs in
+    :data:`woof.core.kernel_frame_recordings.NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS`,
+    and both identity reads name the fast sources.
 
     Must run in a FRESH process: the first fatter-framed module a process
     loads raises ``cudaLimitStackSize`` for the life of the process, and
@@ -309,14 +373,18 @@ def measure_live(*, log=None) -> dict:
         multiprocessor_count=int(props["multiProcessorCount"]),
         max_threads_per_multiprocessor=int(props["maxThreadsPerMultiProcessor"]),
         default_stack_limit_bytes=(0 if cp.cuda.runtime.is_hip else int(cp.cuda.runtime.deviceGetLimit(0))))
-    identities_before = unit_identities()
+    # The reading compiles the images ``fast_libm`` names (the ordinary ones
+    # unless asked), so both identity reads name the same sources, whatever
+    # the process's switch says (Track 6 audit R3, P1-10).
+    fast_libm = bool(fast_libm)
+    identities_before = unit_identities(fast_libm=fast_libm)
     frames: dict[str, int] = {}
     functions: dict[str, dict[str, dict[str, int]]] = {}
     for unit_name in NOAHMP_TRANSLATION_UNITS:
-        unit = runtime_unit(unit_name, fast_libm=False)
+        unit = runtime_unit(unit_name, fast_libm=fast_libm)
         module = compile_runtime_unit(
             unit_name, module_key=f"noahmp_frame_measurement:{unit_name}",
-            log_stream=log, fast_libm=False)
+            log_stream=log, fast_libm=fast_libm)
         rows = {}
         for symbol in unit.exports:
             # Attribute inspection only; this never launches the kernel.
@@ -324,7 +392,7 @@ def measure_live(*, log=None) -> dict:
             rows[symbol] = {key: int(attributes[key]) for key in ATTRIBUTES}
         functions[unit.key] = rows
         frames[unit.key] = max(row["local_size_bytes"] for row in rows.values())
-    if unit_identities() != identities_before:
+    if unit_identities(fast_libm=fast_libm) != identities_before:
         raise RuntimeError("the Noah-MP sources changed during the measurement")
     return {
         "method": ("compile_runtime_unit for every NOAHMP_TRANSLATION_UNITS "
@@ -335,6 +403,7 @@ def measure_live(*, log=None) -> dict:
         "frames": frames,
         "unit_identity": identities_before,
         "functions": functions,
+        "fast_libm": fast_libm,
     }
 
 
@@ -368,11 +437,15 @@ def render_row(measurement: Mapping, *, box: str, platform_family: str,
 def compare_with_tree(measurement: Mapping) -> list[str]:
     """Differences between the live reading and the tree's row for its
     platform; empty means the row is exactly what this card compiles to."""
-    recording = _kfr.noahmp_composed_recording_for(measurement["platform"])
+    fast_libm = bool(measurement.get("fast_libm", False))
+    recording = _kfr.noahmp_composed_recording_for(
+        measurement["platform"], recordings=recordings_for(fast_libm))
     platform = measurement["platform"]
     if recording is None:
+        table = (" (NOAHMP_FAST_LIBM_COMPOSED_FRAME_RECORDINGS)" if fast_libm
+                 else "")
         return [f"no row for sm_{platform['device_compute_capability']} / "
-                f"NVRTC {platform['nvrtc_build']} in {RECORDINGS_MODULE}"]
+                f"NVRTC {platform['nvrtc_build']} in {RECORDINGS_MODULE}{table}"]
     problems = []
     for key in sorted(set(recording.frames) | set(measurement["frames"])):
         shipped = recording.frames.get(key)
@@ -392,6 +465,7 @@ __all__ = [
     "RECORDINGS_MODULE", "compare_with_tree",
     "composed_frame_ceiling", "frame_basis_for_profile", "measure_live",
     "noahmp_frame_basis", "noahmp_frames", "platform_fingerprint",
-    "platform_label", "render_row", "stale_units", "unit_identities",
+    "platform_label", "recordings_for", "render_row", "stale_units",
+    "unit_identities",
     "usable_recordings",
 ]

@@ -15,13 +15,14 @@ engine is and is not is in [GUIDE.md](GUIDE.md); every current limit is in [LIMI
 |---|---|---|
 | NVIDIA Blackwell, compute capability 12.0 (GeForce RTX 50 series, RTX PRO Blackwell) | run; the strict-numerics proofs were measured on this family | run. The 12 km example has run on a 32 GB RTX 5090; the 3 km and 120 km examples on a 96 GB RTX PRO 6000 Blackwell |
 | NVIDIA Ada (compute capability 8.9: RTX 40 series, L4, L40S, RTX 6000 Ada) and Ampere 8.6 (RTX 30 series, RTX A6000) | run; this release's numerical contract was measured again on 8.6 and 8.9 (README, *Requirements*) | stop before any download and say why. Run on a real RTX 4090: the command names the cards that run the row and exits 2 |
-| NVIDIA A100 (8.0), H100 and H200 (9.0), Turing (7.5) | run; the receipt says the card is not anchored | stop before any download and say why (checked with a stand-in for an H100, not on a real one) |
+| NVIDIA H100 and H200 (9.0) | run; the receipt says the card is not anchored | run on the 3 km storm box (`--row hrrrv5-q3.96.38278.n40.60w91.30`), experimental, from a plan recorded on such a card, with the 9.0 images (a separate pinned download the command fetches); proven on one 140 GB card (`adjoint-test`, `tangent` and `sensitivity` up to 15 steps, `param-grad` up to 2). A card with less memory than that run held (up to 141,818 MiB: an 80 GB H100) is refused before the window starts; every other row stops before any download and says why ([hrrrv5-reference.md](hrrrv5-reference.md), the Hopper row) |
+| NVIDIA A100 (8.0), Turing (7.5) | run; the receipt says the card is not anchored | stop before any download and say why |
 | AMD | experimental, opt-in (`--backend amd`) | not available |
 
-Why only one family runs the adjoint: the derivative images and the example recordings are compiled for compute
-capability 12.0. A recording replays only on the card family it was recorded on, and part of the kernel set carries
-code for that family alone. Building them for other families is planned work; nothing in this release has run an
-adjoint command on another family.
+Why Blackwell runs every row and Hopper one: the derivative images and the example recordings are compiled for
+compute capability 12.0, and a recording replays only on the card family it was recorded on. For 9.0 the release
+carries a second set of images for the 3 km storm box only (`ad-arch-sm90-images-v1.tar.gz`), run there from a plan
+recorded on that card; no other family has images.
 
 What else to bring:
 

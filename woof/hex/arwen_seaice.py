@@ -129,7 +129,8 @@ def _surface_layer(driver, a, cfg, backend, original):
     if service is not None:
         f[_PREFIX + "sst"][...] = service.owned["sstsk"].reshape(f["tsk"].shape)
     sst = cp.maximum(f[_PREFIX + "sst"], np.float32(271.4))
-    prognostic = service is not None and getattr(service, "ocean", None) is not None
+    prognostic = (service is not None and getattr(service, "ocean", None) is not None
+                  and getattr(service.ocean, "owns_ice", True))
     if prognostic:
         sst = service.owned["sstsk"].reshape(f["tsk"].shape)
     blended = f["tsk"].copy()

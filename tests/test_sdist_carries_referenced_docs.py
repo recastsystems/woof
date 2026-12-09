@@ -348,7 +348,11 @@ def test_each_page_left_out_is_left_out_for_its_stated_reason(monkeypatch: pytes
             if citers != INTERNAL_CITERS.get(path, frozenset()):
                 wrong.append(f"{path}: named by {sorted(citers)}, declared {sorted(INTERNAL_CITERS.get(path, ()))}")
         elif reason == "private":
-            if not _released_away(path):
+            if not (REPO_ROOT / "RELEASE-EXCLUDE.txt").is_file():
+                # A public snapshot: the export already kept the page out, so it must be absent.
+                if page.exists():
+                    wrong.append(f"{path}: a private page is in this public tree")
+            elif not _released_away(path):
                 wrong.append(f"{path}: RELEASE-EXCLUDE.txt does not keep it out of the public tree")
             citers = sorted({w.split(":")[0] for p, w in code if p == path} - PRIVATE_CITERS)
             others = [w for p, w, _n in changelog if p == path] + (["README.md"] if path in readme else [])

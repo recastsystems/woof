@@ -340,8 +340,9 @@ ra_sw_physics = 4
 ```
 
 or pick a profile whose two radiation streams are both on;
-`morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1` is the wizard's default
-and is one of them. The full table of shipped profiles, with a column
+`morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1` (the wizard's default at
+4 km and coarser) and `thompson-mp28-mynn-gsd41-mynn-ruc-rrtmg-legacy-v1`
+(its default from 1 km to 4 km) are two of them. The full table of shipped profiles, with a column
 saying which are valid overnight, is in
 [PHYSICS.md](PHYSICS.md#nocturnal-validity).
 

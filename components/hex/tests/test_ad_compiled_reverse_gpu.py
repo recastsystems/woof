@@ -54,7 +54,8 @@ def test_nothing_of_the_engine_outlives_it():
     mpas_dycore_ad._MOD_CACHE["x"] = object()
     eng.close()
     assert getattr(fg._MESH_CACHE, "active_cells_on_edge", None) is None
-    assert not mpas_dycore_ad._MOD_CACHE and fg._FAST_MOD is None and E._OPEN_ENGINE is None
+    assert not mpas_dycore_ad._MOD_CACHE and E._OPEN_ENGINE is None
+    assert not (fg._FAST_MODS or fg._FAST_MODS2 or fg._FAST_MODS3 or fg._FAST_MODS4)   # the modules are per card and type
     assert eng.registry == {}
     E.NativeCompiledAdjointEngine().close()   # a second engine opens once the first is closed
 
@@ -347,3 +348,13 @@ def test_the_true_double_whole_step_transpose_on_the_real_start():
     lhs = sum(float(np.sum(dy[k] * cot[k])) for k in keys)
     rhs = sum(float(np.sum(g[k] * dx[k])) for k in keys)
     assert abs(lhs - rhs) / max(abs(lhs), abs(rhs)) <= 1e-10
+
+
+def test_a_gradient_destination_for_a_host_offloaded_token():
+    """The gather reverses' destination check takes an engine token (host offload) as well as an array: before the
+    fix, buf() of a token raised AttributeError ('_BufToken' object has no attribute 'device')."""
+    tok = E._BufToken(bid=1, elem_off=0, shape=(4, 3), dtype=cp.dtype(cp.float32), strides=(12, 4), root_size=12,
+                      size=12)
+    dest = cp.zeros((4, 3), dtype=cp.float64)
+    ctx = fg._DirectGradCtx(lambda arr, create=False: dest, lambda arr, g: None, cp.float64)
+    assert ctx.buf(tok) is dest

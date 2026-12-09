@@ -646,3 +646,22 @@ cpu  tools/rw_wps  wrf-surface  3
 # The generator of woof.ad's tangent-linear and adjoint kernels (a developer
 # and CI tool, never shipped): refusals, provenance banner, golden files.
 cpu  tools/ad/cuda-ad-gen  cuda-ad-gen  15
+
+# ------------------------------------------------------ tools/rw_icechunk
+# The Icechunk native history writer (--output-format icechunk).  A NetCDF-4
+# history stores NC_CHAR as a one-byte HDF5 string; refusing that type stopped
+# every woof hex frame (NETCDF4_CLASSIC, xtime).  Floor is its first green
+# run, 3.0.12: 2 unit tests on a NETCDF4_CLASSIC fixture.
+cpu  tools/rw_icechunk  rw-icechunk  2
+
+# rw-href: THIS project's crate, the HREF v3-style CONUS and SREF grid 212
+# ensemble products (opt-in, 3.0.10; back in 3.0.14).  The suite checks the
+# localized probability-matched mean written from Ebert (2001), Clark (2017)
+# and Snook et al. (2019): patch layout, rank matching, zero below the mean
+# threshold, smoothing.  Floor is its green run of 2026-12-08.
+cpu  tools/rustwx  rw-href  17
+
+# rw-ncep-products: THIS project's crate, the HiresW ARW product-file writer
+# behind python -m woof.ncep_suite.hiresw post (opt-in, 3.0.10; back in
+# 3.0.14).  Floor is its green run of 2026-12-08.
+cpu  tools/rustwx  rw-ncep-products  3

@@ -484,8 +484,11 @@ FROZEN_MODULE_DIGESTS = {
         # tests/test_acoustic.py pass; a 1 h HRRR-suite 3 km forecast (HRRR 21 May 2024 18Z,
         # 200x160x49) writes 0 of 203,576,523 history words different from 3.0.4 in fast numerics.
         # Previously f77019d6/116d49b6.
-        'f77019d65f9d8e37b4e57a234e9d0dba5618586891a38b3bc24e31fa31a3d39b',
-        'ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5'),
+        # 3.0.12: advance_mu_th_msf_fast and advance_w_phi_msf_fast appended for the experimental
+        # GPUWM_DYCORE_FAST_ACOUSTIC=1 (off by default); no existing kernel edited, so the default
+        # and strict routes compile the same kernel text.  Previously f77019d6/ff7d292e.
+        '0b3db7972296e83963b0291f35b3b74e0633b16711a67267a4b2d826f2a5729a',
+        'd4c1442ae180397e26e7573c3e2405a9191b2f36f335f2c4bf3b0cd3714dbe85'),
     'advection': (
         # Re-pinned for A146 (a98f2482e): every float division by a compile-time
         # constant is spelled __fdiv_rn, because NVRTC compiles x / C as a
@@ -540,8 +543,12 @@ FROZEN_MODULE_DIGESTS = {
         # 40ee6058c WRFV3.9) holds the four explicit routines bitwise under
         # the exact-C build (tests/test_advect_wrf_legacy_parity.py).
         # Previously 85062bec/e3fa6135.
-        '451a4be171fc9af494509290bdbca5e1396327e68be3f242eb2cd42035e466b9',
-        'f7f458502a7c9c4f687ebc147351f913afd47d02369656e1c280ea4c2e216ae3'),
+        # 3.0.12: the stencils' quotients by 60 and 12 are spelled ADV_DIV60/ADV_DIV12, which are the
+        # same __fdiv_rn quotients unless the experimental GPUWM_DYCORE_FAST_ADVECTION=1 compiles the
+        # unit with GPUWM_ADVECTION_RECIPROCAL; flux_div_scalar_shfl appended for that switch.  With the
+        # switch unset the preprocessed stencils are the same quotients.  Previously 451a4be1/f7f45850.
+        'e75cb67c79847158c5c1d93da9e18fa7d6bdf8d6018ae5f76471e76ad2c09b5e',
+        'abd7a37273c7a2148737165f1d514ef30b1af9b847a1a360095d604f33b96d0b'),
     'coriolis_map': (
         # Re-pinned for the opt-in strict WRF arithmetic (development branch,
         # merged 1efb5a415): d1252eb2a (feat(verify): restore WRF big-step and
@@ -1606,8 +1613,12 @@ FROZEN_MODULE_DIGESTS = {
         # the exact-C build on the HRRR-fork fixture's cases
         # (tests/test_advect_wrf_legacy_parity.py).
         # Previously 20a2dd79/b4832282.
-        '50dea4bb4d588e0943fd313b0533fd2dba7d3c4834922251c1af2a2d2b805c7f',
-        '59139c1b2c592a4f3b098976ef11d5a749d93f7ec29f2cd7b2c7332db5767766'),
+        # 3.0.12: pd_scale_field and pd_renorm_apply_scaled, appended outside the strict advection build,
+        # store each cell's renormalisation factor once and read the donors' factors back; pd_renorm_apply
+        # is unchanged.  Reading: every word equal to pd_renorm_apply on an RTX 4090
+        # (tests/test_pd_two_pass_apply_gpu.py).  Previously 50dea4bb/59139c1b.
+        '1061f61f52d7e3b6167a0ac4e56d0ad8a9a59b0b13a42afa568a0e1bd9f76520',
+        '77e8dc18afe3c9d7cf9fc07f2c960e24d447e75238a36565327a758cf031c67b'),
     'refl': (
         # Re-pinned for A146 (a98f2482e): every float division by a compile-time
         # constant is spelled __fdiv_rn, because NVRTC compiles x / C as a

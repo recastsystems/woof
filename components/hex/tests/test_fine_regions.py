@@ -171,3 +171,56 @@ def test_the_spec_beside_the_grid_orders_the_mesh_regions(monkeypatch, tmp_path)
         {"spacing_km": 3.0, "shape": {"kind": "cap", "center_deg": [-33.4, 19.1], "radius_km": 150}},
         {"spacing_km": 3.0, "shape": {"kind": "cap", "center_deg": [-41.1, 18.5], "radius_km": 150}}]}))
     assert [r["cells"] for r in fine_regions.mesh_regions(grid)] == [4476, 6046]
+
+
+def test_the_components_are_the_neighbour_passes_labels():
+    """The C connected components give the labels the neighbour passes gave (each region named by its lowest cell),
+    on a grid with refined patches, holes, a ring, single stray cells and padding slots (fine_regions._components
+    names the cost the passes had at 13.4 M cells)."""
+    import numpy as np
+
+    from woof.hex.fine_regions import _components, _components_by_passes
+
+    rng = np.random.default_rng(7)
+    ny, nx = 90, 120
+    count = ny * nx
+    index = np.arange(count).reshape(ny, nx)
+    cells_on_cell = np.zeros((count, 8), dtype=np.int32)
+    n_edges = np.zeros(count, dtype=np.int32)
+    for j in range(ny):
+        for i in range(nx):
+            near = [index[j + dj, i + di] + 1 for dj, di in ((0, 1), (1, 0), (0, -1), (-1, 0), (1, 1), (-1, -1))
+                    if 0 <= j + dj < ny and 0 <= i + di < nx]
+            cells_on_cell[index[j, i], :len(near)] = near
+            n_edges[index[j, i]] = len(near)
+            cells_on_cell[index[j, i], len(near):] = rng.integers(0, count + 1, 8 - len(near))  # padding is ignored
+    for trial in range(6):
+        refined = rng.random(count) < (0.35 + 0.1 * trial)
+        refined[index[10:30, 10:40].ravel()] = True
+        refined[index[50:80, 60:110].ravel()] = True
+        refined[index[60:70, 75:95].ravel()] = trial % 2 == 0
+        np.testing.assert_array_equal(_components(refined, cells_on_cell, n_edges),
+                                      _components_by_passes(refined, cells_on_cell, n_edges))
+
+
+def test_a_quasi_uniform_globe_has_no_fine_regions(monkeypatch, tmp_path):
+    """hex 0.7.6 (8 Dec 2026, gfs_v17 at 60 km): the 60 km x1.163842 globe, 48.2 to 60.9 km, was split near its 12
+    pentagons into 12 fine regions, so a plain render (window mesh) rendered a North Pacific box and whole-globe maps were
+    centred on 175 W. A quasi-uniform mesh is one region, the converter's mesh window, centred on 0."""
+    from woof.hex import render_door
+
+    lat, lon, cells, edges = lattice(-60.0, 60.0, -180.0, 179.0, 1.0)
+    # 12 patches 1.26 times finer than the rest, as the pentagons of an x1 mesh are
+    spacing = np.full(lat.size, 60.9)
+    dlat, dlon = np.degrees(lat), np.degrees(lon)
+    for k in range(12):
+        centre_lat, centre_lon = (-45.0 if k % 2 else 45.0), -165.0 + 30.0 * k
+        spacing[(np.abs(dlat - centre_lat) < 6.0) & (np.abs(dlon - centre_lon) < 6.0)] = 48.2
+    regions = fine_regions.regions_from_arrays(lat, lon, spacing, cells, edges)
+    assert len(regions) == 1 and regions[0]["cells"] == lat.size and regions[0]["share"] == 1.0
+    monkeypatch.setattr(fine_regions, "mesh_regions", lambda mesh: regions)
+    assert fine_regions.mesh_window(tmp_path / "x1.163842.grid.nc") == ("mesh", None)
+    assert render_door.globe_central_meridian("x1.163842.grid.nc") is None
+    # a refined mesh (twice finer and more) keeps its regions: the same patches at 30 km are 12 regions again
+    refined = np.where(spacing < 50.0, 30.0, 60.9)
+    assert len(fine_regions.regions_from_arrays(lat, lon, refined, cells, edges)) == 12

@@ -1,0 +1,1987 @@
+{
+ "_doc": "Member sources for rw-href (data rows: adding a source is a new entry here, not code). Each key names a member field; 'time' is inst ({fh} hour fcst), acc1 ({fh-1}-{fh} hour acc fcst) or max1 ({fh-1}-{fh} hour max fcst). Levels for {P} rows expand over 'levels'.",
+ "levels": {
+  "iso": [
+   1000,
+   975,
+   950,
+   925,
+   900,
+   875,
+   850,
+   825,
+   800,
+   775,
+   750,
+   725,
+   700,
+   675,
+   650,
+   625,
+   600,
+   575,
+   550,
+   525,
+   500,
+   450,
+   400,
+   350,
+   300,
+   250
+  ],
+  "hgt": [
+   1000,
+   975,
+   950,
+   925,
+   900,
+   875,
+   850,
+   825,
+   800,
+   775,
+   750,
+   725,
+   700,
+   675,
+   650,
+   625,
+   600,
+   500,
+   250
+  ],
+  "vvel": [
+   700,
+   675,
+   650,
+   625,
+   600,
+   575,
+   550,
+   525,
+   500
+  ],
+  "tmp": [
+   925,
+   850,
+   700,
+   500,
+   250
+  ],
+  "dpt": [
+   925,
+   850,
+   700,
+   500
+  ],
+  "rh": [
+   700
+  ],
+  "tmpw": [
+   675,
+   650,
+   625,
+   600,
+   575,
+   550,
+   525
+  ]
+ },
+ "keys": {
+  "_interp": "neighbor for categorical, extreme and precipitation fields (NCEP's preprocess_hrrr_1h nearest-neighbour list); bilinear otherwise. fill: value where the member covers the point but the field is missing.",
+  "neighbor": [
+   "refd1km",
+   "maxref_1h",
+   "refc",
+   "retop",
+   "apcp_1h",
+   "weasd_1h",
+   "crain",
+   "cfrzr",
+   "cicep",
+   "csnow",
+   "hgt_ceil",
+   "tcdc",
+   "ltng",
+   "soilw",
+   "tsoil"
+  ],
+  "fill": {
+   "hgt_ceil": 20000.0,
+   "hgt_cbase": 20000.0,
+   "retop": 0.0,
+   "refd1km": -10.0,
+   "refc": -10.0,
+   "maxref_1h": -10.0
+  }
+ },
+ "sources": {
+  "hrrr": {
+   "label": "NOAA HRRR (operational, CONUS 3 km)",
+   "winds": "grid",
+   "max_fh": 48,
+   "files": {
+    "prs": "https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{ymd}/conus/hrrr.t{hh}z.wrfprsf{fh2}.grib2"
+   },
+   "rate_per_min": 0,
+   "fields": [
+    [
+     "refd1km",
+     "prs",
+     "REFD",
+     "1000 m above ground",
+     "inst"
+    ],
+    [
+     "maxref_1h",
+     "prs",
+     "MAXREF",
+     "1000 m above ground",
+     "max1"
+    ],
+    [
+     "refc",
+     "prs",
+     "REFC",
+     "entire atmosphere",
+     "inst"
+    ],
+    [
+     "retop",
+     "prs",
+     "RETOP",
+     "cloud top",
+     "inst"
+    ],
+    [
+     "mxuphl_1h",
+     "prs",
+     "MXUPHL",
+     "5000-2000 m above ground",
+     "max1"
+    ],
+    [
+     "maxuvv_1h",
+     "prs",
+     "MAXUVV",
+     "100-1000 mb above ground",
+     "max1"
+    ],
+    [
+     "cape_sfc",
+     "prs",
+     "CAPE",
+     "surface",
+     "inst"
+    ],
+    [
+     "cape_180",
+     "prs",
+     "CAPE",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cape_90",
+     "prs",
+     "CAPE",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "prs",
+     "CIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cin_180",
+     "prs",
+     "CIN",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_90",
+     "prs",
+     "CIN",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "prs",
+     "HLCY",
+     "3000-0 m above ground",
+     "inst"
+    ],
+    [
+     "mslp",
+     "prs",
+     "MSLMA",
+     "mean sea level",
+     "inst"
+    ],
+    [
+     "hgt_cbase",
+     "prs",
+     "HGT",
+     "cloud base",
+     "inst"
+    ],
+    [
+     "hgt_ceil",
+     "prs",
+     "HGT",
+     "cloud ceiling",
+     "inst"
+    ],
+    [
+     "hgt_sfc",
+     "prs",
+     "HGT",
+     "surface",
+     "inst"
+    ],
+    [
+     "soilw",
+     "prs",
+     "SOILW",
+     "0.1-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "tsoil",
+     "prs",
+     "TSOIL",
+     "0.1-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "pwat",
+     "prs",
+     "PWAT",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "vis",
+     "prs",
+     "VIS",
+     "surface",
+     "inst"
+    ],
+    [
+     "lcdc",
+     "prs",
+     "LCDC",
+     "low cloud layer",
+     "inst"
+    ],
+    [
+     "mcdc",
+     "prs",
+     "MCDC",
+     "middle cloud layer",
+     "inst"
+    ],
+    [
+     "hcdc",
+     "prs",
+     "HCDC",
+     "high cloud layer",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "prs",
+     "TCDC",
+     "entire atmosphere",
+     "inst"
+    ],
+    [
+     "apcp_1h",
+     "prs",
+     "APCP",
+     "surface",
+     "acc1"
+    ],
+    [
+     "weasd_1h",
+     "prs",
+     "WEASD",
+     "surface",
+     "acc1"
+    ],
+    [
+     "crain",
+     "prs",
+     "CRAIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cfrzr",
+     "prs",
+     "CFRZR",
+     "surface",
+     "inst"
+    ],
+    [
+     "cicep",
+     "prs",
+     "CICEP",
+     "surface",
+     "inst"
+    ],
+    [
+     "csnow",
+     "prs",
+     "CSNOW",
+     "surface",
+     "inst"
+    ],
+    [
+     "u10",
+     "prs",
+     "UGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "v10",
+     "prs",
+     "VGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "u80",
+     "prs",
+     "UGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "v80",
+     "prs",
+     "VGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "ushr6",
+     "prs",
+     "VUCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "vshr6",
+     "prs",
+     "VVCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "ltng",
+     "prs",
+     "LTNG",
+     "entire atmosphere",
+     "inst"
+    ],
+    [
+     "t2",
+     "prs",
+     "TMP",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "d2",
+     "prs",
+     "DPT",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "rh2",
+     "prs",
+     "RH",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "tsfc",
+     "prs",
+     "TMP",
+     "surface",
+     "inst"
+    ],
+    [
+     "ugrd_{P}",
+     "prs",
+     "UGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "vgrd_{P}",
+     "prs",
+     "VGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "hgt_{P}",
+     "prs",
+     "HGT",
+     "{P} mb",
+     "inst",
+     "hgt"
+    ],
+    [
+     "vvel_{P}",
+     "prs",
+     "VVEL",
+     "{P} mb",
+     "inst",
+     "vvel"
+    ],
+    [
+     "tmp_{P}",
+     "prs",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tmp"
+    ],
+    [
+     "dpt_{P}",
+     "prs",
+     "DPT",
+     "{P} mb",
+     "inst",
+     "dpt"
+    ],
+    [
+     "rh_{P}",
+     "prs",
+     "RH",
+     "{P} mb",
+     "inst",
+     "rh"
+    ]
+   ]
+  },
+  "rrfs": {
+   "label": "NOAA RRFS v1 (operational FV3-LAM, CONUS 3 km)",
+   "winds": "grid",
+   "max_fh": 84,
+   "files": {
+    "2d": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod/rrfs.{ymd}/{hh}/rrfs.t{hh}z.2dfld.3km.f{fh3}.conus.grib2",
+    "prs": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/prod/rrfs.{ymd}/{hh}/rrfs.t{hh}z.prslev.3km.f{fh3}.conus.grib2"
+   },
+   "rate_per_min": 100,
+   "fields": [
+    [
+     "refd1km",
+     "2d",
+     "REFD",
+     "1000 m above ground",
+     "inst"
+    ],
+    [
+     "maxref_1h",
+     "2d",
+     "MAXREF",
+     "1000 m above ground",
+     "max1"
+    ],
+    [
+     "refc",
+     "2d",
+     "REFC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "retop",
+     "2d",
+     "RETOP",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "mxuphl_1h",
+     "2d",
+     "MXUPHL",
+     "5000-2000 m above ground",
+     "max1"
+    ],
+    [
+     "maxuvv_1h",
+     "2d",
+     "MAXUVV",
+     "100-1000 mb",
+     "max1"
+    ],
+    [
+     "cape_sfc",
+     "2d",
+     "CAPE",
+     "surface",
+     "inst"
+    ],
+    [
+     "cape_180",
+     "2d",
+     "CAPE",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cape_90",
+     "2d",
+     "CAPE",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "2d",
+     "CIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cin_180",
+     "2d",
+     "CIN",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_90",
+     "2d",
+     "CIN",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "2d",
+     "HLCY",
+     "3000-0 m above ground",
+     "inst"
+    ],
+    [
+     "mslp",
+     "2d",
+     "MSLET",
+     "mean sea level",
+     "inst"
+    ],
+    [
+     "hgt_cbase",
+     "2d",
+     "HGT",
+     "cloud base",
+     "inst"
+    ],
+    [
+     "hgt_ceil",
+     "2d",
+     "HGT",
+     "cloud ceiling",
+     "inst"
+    ],
+    [
+     "hgt_sfc",
+     "2d",
+     "HGT",
+     "surface",
+     "inst"
+    ],
+    [
+     "soilw",
+     "2d",
+     "SOILW",
+     "0.1-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "tsoil",
+     "2d",
+     "TSOIL",
+     "0.1-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "pwat",
+     "2d",
+     "PWAT",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "vis",
+     "2d",
+     "VIS",
+     "surface",
+     "inst"
+    ],
+    [
+     "lcdc",
+     "2d",
+     "LCDC",
+     "low cloud layer",
+     "inst"
+    ],
+    [
+     "mcdc",
+     "2d",
+     "MCDC",
+     "middle cloud layer",
+     "inst"
+    ],
+    [
+     "hcdc",
+     "2d",
+     "HCDC",
+     "high cloud layer",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "2d",
+     "TCDC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "apcp_1h",
+     "2d",
+     "APCP",
+     "surface",
+     "acc1"
+    ],
+    [
+     "weasd_1h",
+     "2d",
+     "TSNOWP",
+     "surface",
+     "acc1"
+    ],
+    [
+     "crain",
+     "2d",
+     "CRAIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cfrzr",
+     "2d",
+     "CFRZR",
+     "surface",
+     "inst"
+    ],
+    [
+     "cicep",
+     "2d",
+     "CICEP",
+     "surface",
+     "inst"
+    ],
+    [
+     "csnow",
+     "2d",
+     "CSNOW",
+     "surface",
+     "inst"
+    ],
+    [
+     "u10",
+     "2d",
+     "UGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "v10",
+     "2d",
+     "VGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "u80",
+     "2d",
+     "UGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "v80",
+     "2d",
+     "VGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "ushr6",
+     "2d",
+     "VUCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "vshr6",
+     "2d",
+     "VVCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "ltng",
+     "2d",
+     "LTNG",
+     "entire atmosphere",
+     "max1"
+    ],
+    [
+     "t2",
+     "2d",
+     "TMP",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "d2",
+     "2d",
+     "DPT",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "rh2",
+     "2d",
+     "RH",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "tsfc",
+     "2d",
+     "TMP",
+     "surface",
+     "inst"
+    ],
+    [
+     "ugrd_{P}",
+     "prs",
+     "UGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "vgrd_{P}",
+     "prs",
+     "VGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "hgt_{P}",
+     "prs",
+     "HGT",
+     "{P} mb",
+     "inst",
+     "hgt"
+    ],
+    [
+     "dzdt_{P}",
+     "prs",
+     "DZDT",
+     "{P} mb",
+     "inst",
+     "vvel"
+    ],
+    [
+     "tmp_{P}",
+     "prs",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tmpw"
+    ],
+    [
+     "tmp_{P}",
+     "prs",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tmp"
+    ],
+    [
+     "dpt_{P}",
+     "prs",
+     "DPT",
+     "{P} mb",
+     "inst",
+     "dpt"
+    ],
+    [
+     "rh_{P}",
+     "prs",
+     "RH",
+     "{P} mb",
+     "inst",
+     "rh"
+    ]
+   ]
+  },
+  "woofhiresw_arw": {
+   "label": "WOOF HiresW-ARW (wave 2 HiresW lane, NOAA-shaped arw_5km files on grid 227)",
+   "winds": "grid",
+   "max_fh": 48,
+   "rate_per_min": 0,
+   "files": {
+    "5km": "{root}/hiresw.{ymd}/hiresw.t{hh}z.arw_5km.f{fh2}.conus.grib2"
+   },
+   "fields": [
+    [
+     "refd1km",
+     "5km",
+     "REFD",
+     "1000 m above ground",
+     "inst"
+    ],
+    [
+     "maxref_1h",
+     "5km",
+     "MAXREF",
+     "1000 m above ground",
+     "max1"
+    ],
+    [
+     "refc",
+     "5km",
+     "REFC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "retop",
+     "5km",
+     "RETOP",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "mxuphl_1h",
+     "5km",
+     "MXUPHL",
+     "5000-2000 m above ground",
+     "max1"
+    ],
+    [
+     "maxuvv_1h",
+     "5km",
+     "MAXUVV",
+     "100-1000 mb",
+     "max1"
+    ],
+    [
+     "cape_sfc",
+     "5km",
+     "CAPE",
+     "surface",
+     "inst"
+    ],
+    [
+     "cape_180",
+     "5km",
+     "CAPE",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cape_90",
+     "5km",
+     "CAPE",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "5km",
+     "CIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cin_180",
+     "5km",
+     "CIN",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_90",
+     "5km",
+     "CIN",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "5km",
+     "HLCY",
+     "3000-0 m above ground",
+     "inst"
+    ],
+    [
+     "mslp",
+     "5km",
+     "MSLET",
+     "mean sea level",
+     "inst"
+    ],
+    [
+     "hgt_cbase",
+     "5km",
+     "HGT",
+     "cloud base",
+     "inst"
+    ],
+    [
+     "hgt_ceil",
+     "5km",
+     "HGT",
+     "cloud ceiling",
+     "inst"
+    ],
+    [
+     "hgt_sfc",
+     "5km",
+     "HGT",
+     "surface",
+     "inst"
+    ],
+    [
+     "soilw",
+     "5km",
+     "SOILW",
+     "0-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "tsoil",
+     "5km",
+     "TSOIL",
+     "0-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "pwat",
+     "5km",
+     "PWAT",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "vis",
+     "5km",
+     "VIS",
+     "surface",
+     "inst"
+    ],
+    [
+     "lcdc",
+     "5km",
+     "LCDC",
+     "low cloud layer",
+     "inst"
+    ],
+    [
+     "mcdc",
+     "5km",
+     "MCDC",
+     "middle cloud layer",
+     "inst"
+    ],
+    [
+     "hcdc",
+     "5km",
+     "HCDC",
+     "high cloud layer",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "5km",
+     "TCDC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "apcp_1h",
+     "5km",
+     "APCP",
+     "surface",
+     "acc1"
+    ],
+    [
+     "weasd_1h",
+     "5km",
+     "WEASD",
+     "surface",
+     "acc1"
+    ],
+    [
+     "crain",
+     "5km",
+     "CRAIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cfrzr",
+     "5km",
+     "CFRZR",
+     "surface",
+     "inst"
+    ],
+    [
+     "cicep",
+     "5km",
+     "CICEP",
+     "surface",
+     "inst"
+    ],
+    [
+     "csnow",
+     "5km",
+     "CSNOW",
+     "surface",
+     "inst"
+    ],
+    [
+     "u10",
+     "5km",
+     "UGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "v10",
+     "5km",
+     "VGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "u80",
+     "5km",
+     "UGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "v80",
+     "5km",
+     "VGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "ushr6",
+     "5km",
+     "VUCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "vshr6",
+     "5km",
+     "VVCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "ltng",
+     "5km",
+     "LTNG",
+     "surface",
+     "inst"
+    ],
+    [
+     "t2",
+     "5km",
+     "TMP",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "d2",
+     "5km",
+     "DPT",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "rh2",
+     "5km",
+     "RH",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "tsfc",
+     "5km",
+     "TMP",
+     "surface",
+     "inst"
+    ],
+    [
+     "ugrd_{P}",
+     "5km",
+     "UGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "vgrd_{P}",
+     "5km",
+     "VGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "hgt_{P}",
+     "5km",
+     "HGT",
+     "{P} mb",
+     "inst",
+     "hgt"
+    ],
+    [
+     "vvel_{P}",
+     "5km",
+     "VVEL",
+     "{P} mb",
+     "inst",
+     "vvel"
+    ],
+    [
+     "tmp_{P}",
+     "5km",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tmp"
+    ],
+    [
+     "dpt_{P}",
+     "5km",
+     "DPT",
+     "{P} mb",
+     "inst",
+     "dpt"
+    ],
+    [
+     "rh_{P}",
+     "5km",
+     "RH",
+     "{P} mb",
+     "inst",
+     "rh"
+    ]
+   ]
+  },
+  "woofhiresw_arw2": {
+   "label": "WOOF HiresW-ARW mem2 (NAM-driven member)",
+   "winds": "grid",
+   "max_fh": 48,
+   "rate_per_min": 0,
+   "files": {
+    "5km": "{root}/hiresw.{ymd}/hiresw.t{hh}z.arw_5km.f{fh2}.conusmem2.grib2"
+   },
+   "fields": [
+    [
+     "refd1km",
+     "5km",
+     "REFD",
+     "1000 m above ground",
+     "inst"
+    ],
+    [
+     "maxref_1h",
+     "5km",
+     "MAXREF",
+     "1000 m above ground",
+     "max1"
+    ],
+    [
+     "refc",
+     "5km",
+     "REFC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "retop",
+     "5km",
+     "RETOP",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "mxuphl_1h",
+     "5km",
+     "MXUPHL",
+     "5000-2000 m above ground",
+     "max1"
+    ],
+    [
+     "maxuvv_1h",
+     "5km",
+     "MAXUVV",
+     "100-1000 mb",
+     "max1"
+    ],
+    [
+     "cape_sfc",
+     "5km",
+     "CAPE",
+     "surface",
+     "inst"
+    ],
+    [
+     "cape_180",
+     "5km",
+     "CAPE",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cape_90",
+     "5km",
+     "CAPE",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "5km",
+     "CIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cin_180",
+     "5km",
+     "CIN",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_90",
+     "5km",
+     "CIN",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "5km",
+     "HLCY",
+     "3000-0 m above ground",
+     "inst"
+    ],
+    [
+     "mslp",
+     "5km",
+     "MSLET",
+     "mean sea level",
+     "inst"
+    ],
+    [
+     "hgt_cbase",
+     "5km",
+     "HGT",
+     "cloud base",
+     "inst"
+    ],
+    [
+     "hgt_ceil",
+     "5km",
+     "HGT",
+     "cloud ceiling",
+     "inst"
+    ],
+    [
+     "hgt_sfc",
+     "5km",
+     "HGT",
+     "surface",
+     "inst"
+    ],
+    [
+     "soilw",
+     "5km",
+     "SOILW",
+     "0-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "tsoil",
+     "5km",
+     "TSOIL",
+     "0-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "pwat",
+     "5km",
+     "PWAT",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "vis",
+     "5km",
+     "VIS",
+     "surface",
+     "inst"
+    ],
+    [
+     "lcdc",
+     "5km",
+     "LCDC",
+     "low cloud layer",
+     "inst"
+    ],
+    [
+     "mcdc",
+     "5km",
+     "MCDC",
+     "middle cloud layer",
+     "inst"
+    ],
+    [
+     "hcdc",
+     "5km",
+     "HCDC",
+     "high cloud layer",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "5km",
+     "TCDC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "apcp_1h",
+     "5km",
+     "APCP",
+     "surface",
+     "acc1"
+    ],
+    [
+     "weasd_1h",
+     "5km",
+     "WEASD",
+     "surface",
+     "acc1"
+    ],
+    [
+     "crain",
+     "5km",
+     "CRAIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cfrzr",
+     "5km",
+     "CFRZR",
+     "surface",
+     "inst"
+    ],
+    [
+     "cicep",
+     "5km",
+     "CICEP",
+     "surface",
+     "inst"
+    ],
+    [
+     "csnow",
+     "5km",
+     "CSNOW",
+     "surface",
+     "inst"
+    ],
+    [
+     "u10",
+     "5km",
+     "UGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "v10",
+     "5km",
+     "VGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "u80",
+     "5km",
+     "UGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "v80",
+     "5km",
+     "VGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "ushr6",
+     "5km",
+     "VUCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "vshr6",
+     "5km",
+     "VVCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "ltng",
+     "5km",
+     "LTNG",
+     "surface",
+     "inst"
+    ],
+    [
+     "t2",
+     "5km",
+     "TMP",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "d2",
+     "5km",
+     "DPT",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "rh2",
+     "5km",
+     "RH",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "tsfc",
+     "5km",
+     "TMP",
+     "surface",
+     "inst"
+    ],
+    [
+     "ugrd_{P}",
+     "5km",
+     "UGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "vgrd_{P}",
+     "5km",
+     "VGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "hgt_{P}",
+     "5km",
+     "HGT",
+     "{P} mb",
+     "inst",
+     "hgt"
+    ],
+    [
+     "vvel_{P}",
+     "5km",
+     "VVEL",
+     "{P} mb",
+     "inst",
+     "vvel"
+    ],
+    [
+     "tmp_{P}",
+     "5km",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tmp"
+    ],
+    [
+     "dpt_{P}",
+     "5km",
+     "DPT",
+     "{P} mb",
+     "inst",
+     "dpt"
+    ],
+    [
+     "rh_{P}",
+     "5km",
+     "RH",
+     "{P} mb",
+     "inst",
+     "rh"
+    ]
+   ]
+  },
+  "woofnam": {
+   "label": "WOOF-NAM CONUS nest (wave 1), NOAA-shaped conusnest files",
+   "winds": "grid",
+   "max_fh": 60,
+   "rate_per_min": 0,
+   "files": {
+    "nest": "{root}/nam.{ymd}/nam.t{hh}z.conusnest.hiresf{fh2}.tm00.grib2"
+   },
+   "fields": [
+    [
+     "refd1km",
+     "nest",
+     "REFD",
+     "1000 m above ground",
+     "inst"
+    ],
+    [
+     "maxref_1h",
+     "nest",
+     "MAXREF",
+     "1000 m above ground",
+     "max1"
+    ],
+    [
+     "refc",
+     "nest",
+     "REFC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "retop",
+     "nest",
+     "RETOP",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "mxuphl_1h",
+     "nest",
+     "MXUPHL",
+     "5000-2000 m above ground",
+     "max1"
+    ],
+    [
+     "maxuvv_1h",
+     "nest",
+     "MAXUVV",
+     "100-1000 mb",
+     "max1"
+    ],
+    [
+     "cape_sfc",
+     "nest",
+     "CAPE",
+     "surface",
+     "inst"
+    ],
+    [
+     "cape_180",
+     "nest",
+     "CAPE",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cape_90",
+     "nest",
+     "CAPE",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_sfc",
+     "nest",
+     "CIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cin_180",
+     "nest",
+     "CIN",
+     "180-0 mb above ground",
+     "inst"
+    ],
+    [
+     "cin_90",
+     "nest",
+     "CIN",
+     "90-0 mb above ground",
+     "inst"
+    ],
+    [
+     "hlcy3",
+     "nest",
+     "HLCY",
+     "3000-0 m above ground",
+     "inst"
+    ],
+    [
+     "mslp",
+     "nest",
+     "MSLET",
+     "mean sea level",
+     "inst"
+    ],
+    [
+     "hgt_cbase",
+     "nest",
+     "HGT",
+     "cloud base",
+     "inst"
+    ],
+    [
+     "hgt_ceil",
+     "nest",
+     "HGT",
+     "cloud ceiling",
+     "inst"
+    ],
+    [
+     "hgt_sfc",
+     "nest",
+     "HGT",
+     "surface",
+     "inst"
+    ],
+    [
+     "soilw",
+     "nest",
+     "SOILW",
+     "0-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "tsoil",
+     "nest",
+     "TSOIL",
+     "0-0.1 m below ground",
+     "inst"
+    ],
+    [
+     "pwat",
+     "nest",
+     "PWAT",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "vis",
+     "nest",
+     "VIS",
+     "surface",
+     "inst"
+    ],
+    [
+     "lcdc",
+     "nest",
+     "LCDC",
+     "low cloud layer",
+     "inst"
+    ],
+    [
+     "mcdc",
+     "nest",
+     "MCDC",
+     "middle cloud layer",
+     "inst"
+    ],
+    [
+     "hcdc",
+     "nest",
+     "HCDC",
+     "high cloud layer",
+     "inst"
+    ],
+    [
+     "tcdc",
+     "nest",
+     "TCDC",
+     "entire atmosphere (considered as a single layer)",
+     "inst"
+    ],
+    [
+     "apcp_1h",
+     "nest",
+     "APCP",
+     "surface",
+     "acc1"
+    ],
+    [
+     "weasd_1h",
+     "nest",
+     "WEASD",
+     "surface",
+     "acc1"
+    ],
+    [
+     "crain",
+     "nest",
+     "CRAIN",
+     "surface",
+     "inst"
+    ],
+    [
+     "cfrzr",
+     "nest",
+     "CFRZR",
+     "surface",
+     "inst"
+    ],
+    [
+     "cicep",
+     "nest",
+     "CICEP",
+     "surface",
+     "inst"
+    ],
+    [
+     "csnow",
+     "nest",
+     "CSNOW",
+     "surface",
+     "inst"
+    ],
+    [
+     "u10",
+     "nest",
+     "UGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "v10",
+     "nest",
+     "VGRD",
+     "10 m above ground",
+     "inst"
+    ],
+    [
+     "u80",
+     "nest",
+     "UGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "v80",
+     "nest",
+     "VGRD",
+     "80 m above ground",
+     "inst"
+    ],
+    [
+     "ushr6",
+     "nest",
+     "VUCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "vshr6",
+     "nest",
+     "VVCSH",
+     "0-6000 m above ground",
+     "inst"
+    ],
+    [
+     "ltng",
+     "nest",
+     "LTNG",
+     "surface",
+     "inst"
+    ],
+    [
+     "t2",
+     "nest",
+     "TMP",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "d2",
+     "nest",
+     "DPT",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "rh2",
+     "nest",
+     "RH",
+     "2 m above ground",
+     "inst"
+    ],
+    [
+     "tsfc",
+     "nest",
+     "TMP",
+     "surface",
+     "inst"
+    ],
+    [
+     "ugrd_{P}",
+     "nest",
+     "UGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "vgrd_{P}",
+     "nest",
+     "VGRD",
+     "{P} mb",
+     "inst",
+     "iso"
+    ],
+    [
+     "hgt_{P}",
+     "nest",
+     "HGT",
+     "{P} mb",
+     "inst",
+     "hgt"
+    ],
+    [
+     "vvel_{P}",
+     "nest",
+     "VVEL",
+     "{P} mb",
+     "inst",
+     "vvel"
+    ],
+    [
+     "tmp_{P}",
+     "nest",
+     "TMP",
+     "{P} mb",
+     "inst",
+     "tmp"
+    ],
+    [
+     "dpt_{P}",
+     "nest",
+     "DPT",
+     "{P} mb",
+     "inst",
+     "dpt"
+    ],
+    [
+     "rh_{P}",
+     "nest",
+     "RH",
+     "{P} mb",
+     "inst",
+     "rh"
+    ]
+   ]
+  },
+  "_note_local": "woofnam / woofhiresw_* read members written on this machine via --local-root; their field names are NCEP UPP's (HiresW 5 km inventory, spec Appendix A) and are checked against the first real frame when those lanes' output exists."
+ },
+ "slots": {
+  "namnest": {
+   "source": "woofnam",
+   "lag": 0,
+   "label": "WOOF-NAM CONUS nest (HREF NAM nest slot)"
+  },
+  "namnest_lag6": {
+   "source": "woofnam",
+   "lag": 6,
+   "label": "WOOF-NAM CONUS nest, 6 h old cycle"
+  },
+  "hrrr": {
+   "source": "hrrr",
+   "lag": 0,
+   "label": "NOAA HRRR, current cycle (HREF HRRR slot)"
+  },
+  "hrrr_lag6": {
+   "source": "hrrr",
+   "lag": 6,
+   "label": "NOAA HRRR, 6 h old cycle (HREF time-lagged HRRR slot)"
+  },
+  "arw": {
+   "source": "woofhiresw_arw",
+   "lag": 0,
+   "label": "WOOF HiresW-ARW (HREF HiresW ARW slot)"
+  },
+  "arw_lag12": {
+   "source": "woofhiresw_arw",
+   "lag": 12,
+   "label": "WOOF HiresW-ARW, 12 h old cycle"
+  },
+  "arw2": {
+   "source": "woofhiresw_arw2",
+   "lag": 0,
+   "label": "WOOF HiresW-ARW mem2 (HREF ARW mem2 slot)"
+  },
+  "arw2_lag12": {
+   "source": "woofhiresw_arw2",
+   "lag": 12,
+   "label": "WOOF HiresW-ARW mem2, 12 h old cycle"
+  },
+  "fv3": {
+   "source": "rrfs",
+   "lag": 0,
+   "label": "NOAA RRFS v1 FV3-LAM, current cycle (in HREF's HiresW FV3 slot)"
+  },
+  "fv3_lag12": {
+   "source": "rrfs",
+   "lag": 12,
+   "label": "NOAA RRFS v1 FV3-LAM, 12 h old cycle (in HREF's HiresW FV3 lagged slot)"
+  }
+ }
+}

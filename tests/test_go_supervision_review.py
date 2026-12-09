@@ -186,8 +186,10 @@ def test_a_restart_s_first_step_is_preparation_not_integration(tmp_path, monkeyp
     beat(model_elapsed_seconds=360., outer_step=6, last_durable_wrfout=None, last_checkpoint=None)
     assert supervisor.read_heartbeat(watch.path).status == 'integrating'
     assert watch.check(os.getpid()) is None
-    now[0] += 121.
-    assert 'integrating' in watch.check(os.getpid())
+    # No step has been timed yet: a slow parent step (a big tree, a two-card
+    # seam, a late compile) is still preparation and has no deadline.
+    now[0] += 7200.
+    assert watch.check(os.getpid()) is None
 
 
 def test_preparation_and_cold_step_have_no_default_deadline(tmp_path, monkeypatch):
@@ -207,6 +209,12 @@ def test_preparation_and_cold_step_have_no_default_deadline(tmp_path, monkeypatc
     beat(model_elapsed_seconds=60., outer_step=1, last_durable_wrfout=None, last_checkpoint=None)
     assert watch.check(os.getpid()) is None
     now[0] += 121.
+    assert watch.check(os.getpid()) is None
+    # Once steps are timed, a long silence is a hang: max(10 x p99, 900 s).
+    for seconds in (100., 110., 120.):
+        watch.history.add(seconds)
+    assert watch.history.integration_hang_seconds == 1200.
+    now[0] += 1200.
     assert 'integrating' in watch.check(os.getpid())
 
 

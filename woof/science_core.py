@@ -164,14 +164,31 @@ def version_tuple(version: object) -> tuple[int, ...] | None:
 
 
 def version_supported(version: object) -> bool:
-    """Is ``version`` inside ``[floor, ceiling)``?"""
+    """Is ``version`` at or above the floor?
+
+    The floor names a breakage (releases below it do not install on every
+    supported interpreter).  The ceiling names none: a release at or above it
+    is not among the measured ones, so it runs with one log line, and an API
+    change there fails loudly at import or call time.
+    """
     found = version_tuple(version)
     if found is None:
         return False
     floor = version_tuple(SCIENCE_CORE_FLOOR)
     ceiling = version_tuple(SCIENCE_CORE_CEILING)
     assert floor is not None and ceiling is not None
-    return floor <= found and found < ceiling
+    if found < floor:
+        return False
+    if found >= ceiling and str(version) not in _ABOVE_CEILING_NOTED:
+        _ABOVE_CEILING_NOTED.add(str(version))
+        import sys
+        print(f"woof: {SCIENCE_CORE_DISTRIBUTION} {version} is not among the measured releases "
+              f"(certified {SCIENCE_CORE_CERTIFIED}, window {SCIENCE_CORE_REQUIREMENT}); using it",
+              file=sys.stderr, flush=True)
+    return True
+
+
+_ABOVE_CEILING_NOTED: set[str] = set()
 
 
 def installed_science_core_version() -> str | None:

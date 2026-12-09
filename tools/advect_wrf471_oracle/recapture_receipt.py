@@ -390,6 +390,10 @@ def settle(fixture: Path, captured_receipt: Path, captured_words: Path, *,
     elif mode in ("card", "compiler"):
         folder = committed["words_directory"]
         receipt = dict(captured, words_directory=folder)
+        if mode == "compiler":
+            # The capture does not name its compiler; the receipt it replaces
+            # does, and the index's compilers rows are read through it.
+            receipt["nvrtc"] = [int(part) for part in nvrtc.split(".")]
         for rows in _variants(receipt).values():
             for row in rows.values():
                 target = fixture / folder / row["words_file"]

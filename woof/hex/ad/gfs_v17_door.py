@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -35,9 +36,13 @@ from typing import Any
 
 import numpy as np
 
+from . import gfs_v17_branches as BR
 from . import gfs_v17_verdict as V
 
 SUITE = "gfs_v17"
+#: the doors --branch-judge reaches (experimental, off by default): the adjoint-test's gradient ladder and param-grad's
+#: multipliers, alone and together
+BRANCH_JUDGE_DOORS = ("adjoint-test", "param-grad")
 DOORS = ("tangent", "adjoint-test", "sensitivity", "param-grad")
 
 #: Window steps when --steps is not given (each door's default): a short window, as the plan route's rows have.
@@ -82,11 +87,22 @@ MEMORY = {"fixed_mib": 9500.0, "physics_mib_per_column": 4.9, "tape_mib_per_cell
 #: Host memory (MiB): what the process holds before any step, and one step's checkpoint a mesh cell.
 HOST = {"fixed_mib": 15600.0, "mib_per_cell_step": 0.0555}
 #: Disk the host offload writes under OUT/spill for one step (MiB per (cells + edges) x levels); removed after each.
-SPILL_MIB_PER_CELL_LEVEL = 0.0012
+#: Measured with the reverse rules' recorded arguments restored from host copies (every array argument of a
+#: recorded launch is kept): 23,881 MiB at the peak of one step, x1.40962 (120 km), 55 levels, default path, 2-step
+#: window, physics chunks of 1,024 columns (3 Dec 2026), 0.00265 a cell-level; 0.0028 with a 5% margin. THE
+#: BREAKAGE THIS PREVENTS: the old figure, 0.0012, priced that step at 10,814 MiB, so a disk with 11 to 24 GB free
+#: passed the door's disk check and then filled during the dynamics' reverse.
+SPILL_MIB_PER_CELL_LEVEL = 0.0028
 MEASURED_FROM = ("gfs_v17 windows of 2 steps from GFS 2024-05-21 00Z, physics chunks of 2,048 columns, strict physics: "
                  "x1.40962 (120 km) and x1.163842 (60 km), 55 levels, on a 32 GB and a 96 GB card (1 December 2026)")
 #: the share of the card's free memory the dynamics' reverse tape may hold on the card
 TAPE_SHARE = 0.15
+#: Conservative allowance per additional live seed: charge a full dynamics reverse's variable card term until
+#: separate seed peaks are available. The source windows for that term reached 25,039 MiB (120 km) and
+#: 76,418 MiB (60 km), see MEMORY above. At 240 km, 55 levels and 512 columns per chunk, the singleton check
+#: reached 15,470 MiB on a 16 GB card; the unbounded seed batch stopped allocating 135,168,000 bytes in FCT
+#: on its second lane (3 December 2026). Neither is an isolated measurement of an extra seed.
+BATCH_MIB_PER_CELL_LEVEL = MEMORY["tape_mib_per_cell_level"] * MEMORY["margin"]
 #: The doors that take --check-all: each exported sensitivity field, or each multiplier with a gradient, checked
 #: alone against its own forward ladder (without it: the largest, and the rest are not offered).
 CHECK_ALL_DOORS = ("sensitivity", "param-grad")
@@ -199,6 +215,10 @@ def refuse_words(args: argparse.Namespace, door: str) -> None:
         if getattr(args, "proof", False):
             raise GfsV17DoorError(f"{door} --suite gfs_v17: --proof holds every random pair to the bar and "
                                   "--dot-redraw judges them on the window's measured rounding: give one. Nothing ran")
+    if getattr(args, "branch_judge", False) and door not in BRANCH_JUDGE_DOORS:
+        raise GfsV17DoorError(f"{door} --suite gfs_v17: --branch-judge is a word of " + " and ".join(BRANCH_JUDGE_DOORS)
+                              + f": {door}'s check reads every field it writes on the same forwards, and those "
+                              "readings have no smooth-column form yet. Nothing ran")
     metric = getattr(args, "metric", None)
     if metric is not None and metric not in METRICS:
         raise GfsV17DoorError(f"{door} --suite gfs_v17: --metric {metric!r}: the gfs_v17 window offers "
@@ -417,15 +437,29 @@ def batch_host_extra_mib(cells: int, edges: int, levels: int, batch_lanes: int, 
     return int(math.ceil((lanes - 1) * (5.0 * state_mib + pool_mib) + state_mib))
 
 
+def batch_card_extra_mib(cells: int, edges: int, levels: int, lanes: int) -> int:
+    """Additional card memory for the independent gradients in the whole-state reverse sweep."""
+    from .gfs_v17_window import AD_TAPE_BATCH
+    extra = max(0, min(lanes, AD_TAPE_BATCH) - 1)
+    return math.ceil(extra * (cells + edges) * levels * BATCH_MIB_PER_CELL_LEVEL)
+
+
 def choose_ad_batch_lanes(cells: int, edges: int, levels: int, steps: int, avail_mib: int | None,
-                          max_lanes: int = 15, n_species: int = 10, pool_bytes_per_column: float = 0.0) -> int:
-    """Largest concurrent reverse-lane count in ``1..max_lanes`` whose total host footprint fits ``avail_mib``."""
+                          max_lanes: int = 15, n_species: int = 10, pool_bytes_per_column: float = 0.0, *,
+                          card_headroom_mib: int | None = None) -> int:
+    """Largest seed batch the host and card can hold. Card headroom is free memory minus the window price.
+    A single window still goes through normal admission.
+    THE BREAKAGE THIS PREVENTS: a host with room for all 15 seeds admitted them on a 16 GB card, which
+    exhausted memory allocating a second lane's FCT gradient.
+    """
     cap = max(1, int(max_lanes))
     if avail_mib is None:
-        return min(4, cap)
-    base = host_need_mib(cells, edges, levels, steps)
-    for lanes in range(cap, 0, -1):
-        if base + batch_host_extra_mib(cells, edges, levels, lanes, n_species, pool_bytes_per_column) <= avail_mib:
+        cap = min(4, cap)
+    for lanes in range(cap, 1, -1):
+        if card_headroom_mib is not None and batch_card_extra_mib(cells, edges, levels, lanes) > card_headroom_mib:
+            continue
+        if avail_mib is None or host_need_mib(cells, edges, levels, steps, pool_bytes_per_column,
+                                              batch_lanes=lanes, n_species=n_species) <= avail_mib:
             return lanes
     return 1
 
@@ -530,6 +564,54 @@ def vdot(a: dict, b: dict) -> float:
     return float(sum(np.sum(np.asarray(a[k], np.float64) * np.asarray(b[k], np.float64)) for k in a if k in b))
 
 
+def metric_columns(x: dict, name: str, w: np.ndarray, levels: list[int],
+                   column: dict | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-column decomposition of ``metric_value`` over the region ``w > 0``: returns
+    ``(region_cells, norm_weights, col_values)`` with ``sum(norm_weights * col_values) == metric_value(...)``."""
+    wv = np.asarray(w, np.float64).reshape(-1)
+    cells = np.flatnonzero(wv > 0.0)
+    w_sum = float(np.sum(wv))
+    norm_w = wv[cells] / w_sum if w_sum else np.zeros(cells.shape, np.float64)
+    if name == "ps":
+        col = _need_column(name, column)
+        rho = np.asarray(x["rho"], np.float64)[:, cells]
+        wt = _water_total(x, col)[:, cells]
+        col_vals = GRAVITY * np.sum(col["dzeta"][:, None] * rho * (1.0 + wt), axis=0)
+        return cells, norm_w, col_vals
+    if name == "qv":
+        f = np.asarray(x["scalars"][0], np.float64)[:, cells]
+    else:
+        f = theta_m(x)[:, cells]
+        if name == "theta":
+            f = f / (1.0 + RVORD * np.asarray(x["scalars"][0], np.float64)[:, cells])
+    return cells, norm_w, np.mean(f[levels], axis=0)
+
+
+def metric_seed_masked(seed: dict, region_cells: np.ndarray, keep_local_mask: np.ndarray) -> dict:
+    """Zero ``seed`` on set-aside columns (keeping ONLY ``region_cells[keep_local_mask]``) without mutating ``seed``.
+    Because the weights are NOT renormalised, ``J_full = J_smooth + J_set_aside`` holds identically."""
+    drop = region_cells[~np.asarray(keep_local_mask, dtype=np.bool_)]
+    out = {k: np.asarray(v, np.float64).copy() for k, v in seed.items()}
+    if drop.size == 0:
+        return out
+    for k in ("rho", "rho_theta"):
+        if k in out and out[k].ndim == 2:
+            out[k][:, drop] = 0.0
+    if "scalars" in out and out["scalars"].ndim == 3:
+        out["scalars"][:, :, drop] = 0.0
+    return out
+
+
+def _accepts_branch_record(fn) -> bool:
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    if "branch_record" in sig.parameters:
+        return True
+    return any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+
+
 def axpy(x: dict, h: float, d: dict) -> dict:
     out = dict(x)
     for k, v in d.items():
@@ -559,7 +641,12 @@ def to_host(tree: dict) -> dict:
 
 # ----------------------------------------------------------------------------------------------------- build
 class Run:
-    """One door's window: mesh, start, dycore and physics built, timings and card memory read as it goes."""
+    """One door's window: mesh, start, dycore and physics built, timings and card memory read as it goes.
+
+    A fixed card share below the price of a single adjoint check seed is refused before build.
+    THE BREAKAGE THIS PREVENTS: waiting for device-wide free memory could admit a window larger than its
+    share and exhaust the card while another process uses its allocation.
+    """
 
     def __init__(self, args: argparse.Namespace, door: str):
         from .. import ad_doors as D
@@ -568,6 +655,7 @@ class Run:
         self.t0 = time.monotonic()
         self.stages: list[dict] = []
         refuse_words(args, door)
+        refuse_missing_samf_nvcc(door)
         if getattr(args, "mesh", None) is None:
             raise GfsV17DoorError(f"{door} --suite gfs_v17: --mesh MESH is needed (x1.40962 for 120 km, x1.163842 "
                                   "for 60 km, or a grid file). Nothing ran")
@@ -603,13 +691,20 @@ class Run:
         self.fast_record_mib = fast_record_mib(self.cells, self.levels, self.steps, self.chunk, total, free)
         self.need_mib += self.fast_record_mib
         avail = D.host_available_mib()
-        self.ad_batch_lanes = (choose_ad_batch_lanes(self.cells, self.edges, self.levels, self.steps, avail)
-                               if door == "adjoint-test" else 1)
+        self.ad_batch_lanes = 1
+        batch_mib = 0
+        if door == "adjoint-test":
+            self.ad_batch_lanes = choose_ad_batch_lanes(
+                self.cells, self.edges, self.levels, self.steps, avail,
+                card_headroom_mib=0 if free is None else free - self.need_mib)
+            batch_mib = batch_card_extra_mib(self.cells, self.edges, self.levels, self.ad_batch_lanes)
+            self.need_mib += batch_mib
         self.host_need = host_need_mib(self.cells, self.edges, self.levels, self.steps,
                                        batch_lanes=self.ad_batch_lanes)
         self.spill_need = spill_need_mib(self.cells, self.edges, self.levels) if self.offload else 0
         self.price = {"card_need_mib": self.need_mib, "card_total_mib": total, "card_free_mib": free,
                       "chunk_cols": self.chunk, "host_need_mib": self.host_need, "ad_batch_lanes": self.ad_batch_lanes,
+                      **({"ad_batch_card_extra_mib": batch_mib} if door == "adjoint-test" else {}),
                       "host_offload": self.offload,
                       "host_offload_why": plan["why"], "need_tape_on_card_mib": plan["need_tape_on_card_mib"],
                       "need_host_offload_mib": plan["need_host_offload_mib"], "spill_need_mib": self.spill_need,
@@ -618,11 +713,13 @@ class Run:
                       "measured_from": MEASURED_FROM}
         how = (f"; the dynamics' reverse keeps its step on the host and in files under {self.out / 'spill'} (about "
                f"{self.spill_need:,} MiB of disk a step: {plan['why']})" if self.offload else "")
+        batch = (f"; up to {self.ad_batch_lanes} adjoint seed lane{'s' if self.ad_batch_lanes != 1 else ''}"
+                 if door == "adjoint-test" else "")
         print(f"woof hex {door}: gfs_v17 window on {self.mesh['mesh']} ({self.cells:,} cells, {self.levels} levels), "
               f"{self.steps} steps of {self.dt:g} s from {self.case['start_time']:%Y-%m-%d %H:%M} UTC; physics in "
               f"chunks of {self.chunk:,} columns; card {self.card}: needs about {self.need_mib:,} MiB "
               f"({'free ' + format(free, ',') + ' MiB' if free is not None else 'free memory not readable'}), "
-              f"host about {self.host_need:,} MiB{how}", flush=True)
+              f"host about {self.host_need:,} MiB{how}{batch}", flush=True)
         refusal = fast_ad_refusal(door, self.mesh["mesh"], self.card, self.need_mib, self.fast_record_mib, total)
         if refusal:
             raise D.CardMemoryError(refusal)
@@ -642,6 +739,10 @@ class Run:
                                        f"about {self.spill_need:,} MiB a step under {self.out / 'spill'} (the step's "
                                        f"tape does not fit this card) and {disk:,} MiB is free there. Another --out, "
                                        "or a card with more memory. Nothing ran")
+        # Waiting for another process cannot enlarge the share the scheduler granted this window.
+        if door == "adjoint-test" and lease.isdigit() and 0 < int(lease) < self.need_mib:
+            raise D.CardMemoryError(f"{door} --suite gfs_v17: one seed needs about {self.need_mib:,} MiB of card "
+                                    f"memory; WOOF_HEX_CARD_SHARE_MIB grants {int(lease):,} MiB. Nothing ran")
         if free is not None and self.need_mib > free:
             waited = D.admit_card(self.card, self.need_mib, float(getattr(args, "wait_card", 0.0) or 0.0))
             self.price["admitted"] = waited
@@ -819,20 +920,32 @@ class Run:
                   + ", ".join(f"{k} rel_L2={v['rel_l2']:.2e}" for k, v in p["fields"].items()), flush=True)
         return jf(self._f64_xN), self._f64_xN
 
-    def nudged(self, d: dict, h: float) -> dict:
+    def nudged(self, d: dict, h: float, branch_record=None) -> dict:
         t0 = time.monotonic()
         x = dict(self.window.x0)
         x.update(self.start_of(d, h))
-        if self.check_precision == "f64":
-            end = self.f64_shadow().forward_from(x, self.steps)
+        if getattr(self, "check_precision", "f32") == "f64":
+            sh = self.f64_shadow()
+            if branch_record is not None and _accepts_branch_record(sh.forward_from):
+                end = sh.forward_from(x, self.steps, branch_record=branch_record)
+            else:
+                end = sh.forward_from(x, self.steps)
             self.stage(f"nudged forward [f64] h={h:g}", t0)
         else:
-            end = self.window.forward_from(x, self.steps)
+            if branch_record is not None and _accepts_branch_record(self.window.forward_from):
+                end = self.window.forward_from(x, self.steps, branch_record=branch_record)
+            else:
+                end = self.window.forward_from(x, self.steps)
             self.stage(f"nudged forward h={h:g}", t0)
         return {k: end[k] for k in ("rho", "rho_theta", "rho_u", "rho_w", "scalars")}
 
     def tangent(self, d: dict) -> dict:
+        """Run one tangent. At singleton check width, release the reusable reverse tape workspace first:
+        on the 16 GB card a later tangent held 15,470 MiB after the single reverse, versus 13,532 on the first."""
         t0 = time.monotonic()
+        if self.door == "adjoint-test" and self.ad_batch_lanes == 1:
+            from .compiled.kernels import mpas_dycore_ad
+            mpas_dycore_ad.clear_tape_pool()
         out = to_host(self.window.run_tl(d))
         self.stage("tangent-linear", t0)
         return out
@@ -1013,17 +1126,48 @@ def realised_change(run: Run, d: dict, g: dict):
     return change
 
 
+def _eval_smooth_ladder(sizes: list[float], j0_s: float, j_at_s, deriv_smooth: float, floor_smooth: float,
+                        bar: float, realised_s, proof: bool, n_smooth: int, m_total: int, how: dict) -> dict:
+    if math.isfinite(deriv_smooth) and abs(deriv_smooth) == 0.0:
+        raw_sm_rows = []
+        for h_v in sizes:
+            h_f = float(h_v)
+            jp_s = float(j_at_s(h_f))
+            jm_s = float(j_at_s(-h_f))
+            row_s = {"h": h_f, "J_plus": jp_s, "J_minus": jm_s,
+                     "dJ_plus": jp_s - j0_s, "dJ_minus": jm_s - j0_s,
+                     "centred": (jp_s - jm_s) / (2.0 * h_f), "predicted": 0.0}
+            if realised_s is not None:
+                rp_s, rm_s = float(realised_s(h_f)), float(realised_s(-h_f))
+                row_s["derivative_along_step"] = rp_s / h_f
+                row_s["central_derivative"] = (rp_s - rm_s) / (2.0 * h_f)
+            raw_sm_rows.append(row_s)
+        if V._is_zero_smooth_signal(raw_sm_rows, deriv_smooth, floor_smooth):
+            smooth_doc = V._zero_signal_smooth_doc(raw_sm_rows, n_smooth, m_total)
+            smooth_doc["ladder"] = {**how, "noise_floor": floor_smooth}
+            return smooth_doc
+    smooth_doc = V.centred_ladder(j_at_s, j0_s, deriv_smooth, sizes, floor_smooth, bar,
+                                  realised=realised_s, proof=proof)
+    smooth_doc["ladder"] = {**how, "noise_floor": floor_smooth}
+    return smooth_doc
+
+
 def ladder(run: Run, args, j_at, j0: float, slope: float, seed: dict, xN: dict, bar: float, top: float,
-           realised=None) -> dict:
+           realised=None, *, branch_ctx: dict | None = None, precision: str | None = None) -> dict:
     """The door's centred ladder (woof.hex.ad.gfs_v17_verdict): sizes from --taylor, or from ``top`` down to the
-    window state's noise floor; judged by the house Taylor test."""
+    window state's noise floor; judged by the house Taylor test.
+
+    ``branch_ctx`` (only with --branch-judge, experimental): each size's two forwards also record their discrete
+    branch choices, and when they differ in some columns the ladder is judged again on the columns that kept their
+    branches (V.branch_judged_ladder), the full-mesh reading kept beside it; without it the ladder is 0.7.1's."""
     refusal = parity_refusal(run)
     if refusal:   # no forward is run against a comparison model that is not the window's
         print(f"woof hex {run.door}: gfs_v17 check: NOT JUDGEABLE: {refusal}", flush=True)
         return {"verdict": V.NOT_JUDGEABLE, "reason": refusal, "outcome": None, "rows": [], "derivative": slope,
                 "bar": bar, "ladder": {"not_run": refusal}}
     # the comparison forwards run in the window state's own precision unless --check-precision f64 is given
-    cprec = "f64" if run.check_precision == "f64" else run.precision
+    cprec = precision or ("f64" if run.check_precision == "f64" else run.precision)
+    proof = bool(getattr(args, "proof", False))
     floor = V.noise_floor(seed, xN, cprec)
     given = V.sizes_given(getattr(args, "taylor", None))
     if given:
@@ -1034,9 +1178,90 @@ def ladder(run: Run, args, j_at, j0: float, slope: float, seed: dict, xN: dict, 
     print(f"woof hex {run.door}: gfs_v17 check: centred ladder of {len(sizes)} sizes, h {sizes[0]:g} to "
           f"{sizes[-1]:g} ({2 * len(sizes)} forward runs of the window); noise floor of the measure {floor:.3e}"
           f"{suffix}", flush=True)
-    out = V.centred_ladder(j_at, j0, slope, sizes, floor, bar,
-                           realised=realised,
-                           proof=bool(getattr(args, "proof", False)))
+    if branch_ctx is None or not _accepts_branch_record(branch_ctx["state_at"]):
+        out = V.centred_ladder(j_at, j0, slope, sizes, floor, bar, realised=realised, proof=proof)
+        out["ladder"] = how
+        return out
+
+    w = branch_ctx["w"]
+    metric = branch_ctx["metric"]
+    levels = branch_ctx["levels"]
+    column = branch_ctx.get("column")
+    state_at = branch_ctx["state_at"]
+    jf_full = branch_ctx.get("jf") or _jfun(metric, w, levels, column)
+    cells, norm_w, col0 = metric_columns(xN, metric, w, levels, column)
+    full_cache: dict[float, float] = {}
+    col_cache: dict[float, np.ndarray] = {}
+    raw_records: list[tuple[float, BR.BranchRecord, BR.BranchRecord]] = []
+    any_recorded = False
+
+    for h in sizes:
+        h = float(h)
+        rp, rm = BR.BranchRecord(), BR.BranchRecord()
+        xp = state_at(h, branch_record=rp)
+        xm = state_at(-h, branch_record=rm)
+        # Always compute full-mesh J via the exact original metric_value reduction
+        full_cache[h] = float(jf_full(xp))
+        full_cache[-h] = float(jf_full(xm))
+        _, _, cp_vals = metric_columns(xp, metric, w, levels, column)
+        _, _, cm_vals = metric_columns(xm, metric, w, levels, column)
+        col_cache[h] = cp_vals
+        col_cache[-h] = cm_vals
+        if rp.entries or rm.entries:
+            any_recorded = True
+        raw_records.append((h, rp, rm))
+
+    full_doc = V.centred_ladder(lambda h: full_cache[float(h)], j0, slope, sizes, floor, bar,
+                                realised=realised, proof=proof)
+    full_doc["ladder"] = how
+    if not any_recorded:
+        return full_doc
+
+    diffs_by_size: list[tuple[float, dict]] = []
+    for h, rp, rm in raw_records:
+        if rp.entries or rm.entries:
+            diffs_by_size.append((h, BR.diff_records(rp, rm, cells)))
+        else:
+            diffs_by_size.append((h, BR.incomplete_diff(cells, "missing_size_branch_record")))
+
+    _, branch_summary = V.select_branch_set_aside(diffs_by_size, cells)
+    if isinstance(branch_ctx.get("out_col_cache"), dict):
+        branch_ctx["out_col_cache"].update({
+            "cells": cells, "norm_w": norm_w, "col0": col0, "col_cache": col_cache,
+            "sizes": list(sizes), "full_doc": full_doc, "how": how,
+            "branch_summary": branch_summary, "j0": float(j0),
+        })
+    smooth_mask = ~np.asarray(branch_summary["changed_local_mask"], dtype=np.bool_)
+    weight_share = float(np.sum(norm_w[~smooth_mask]))
+    j_set_aside = float(np.sum(norm_w[~smooth_mask] * col0[~smooth_mask]))
+    val_share = (j_set_aside / float(j0)) if (math.isfinite(float(j0)) and abs(float(j0)) > 1.0e-300) else None
+
+    if branch_summary["changed_count"] == 0:
+        smooth_doc = full_doc
+        deriv_smooth = float(slope)
+        floor_smooth = float(floor)
+    elif not np.any(smooth_mask):
+        smooth_doc = V._empty_smooth_doc(int(cells.size))
+        deriv_smooth = 0.0
+        floor_smooth = 0.0
+    else:
+        seed_smooth = metric_seed_masked(seed, cells, smooth_mask)
+        floor_smooth = V.noise_floor(seed_smooth, xN, cprec)
+        deriv_smooth = float(branch_ctx["smooth_deriv"](seed_smooth))
+        realised_s = branch_ctx["smooth_realised"](seed_smooth) if branch_ctx.get("smooth_realised") else None
+        j0_s = float(np.sum(norm_w[smooth_mask] * col0[smooth_mask]))
+        j_at_s = lambda h: float(np.sum(norm_w[smooth_mask] * col_cache[float(h)][smooth_mask]))
+        smooth_doc = _eval_smooth_ladder(
+            sizes, j0_s, j_at_s, deriv_smooth, floor_smooth, bar, realised_s, proof,
+            int(np.count_nonzero(smooth_mask)), int(cells.size), how,
+        )
+
+    out = V.branch_judged_ladder(
+        full_doc, smooth_doc, branch_summary,
+        measure_weight_share=weight_share, deriv_full=float(slope), deriv_smooth=deriv_smooth,
+        floor_smooth=floor_smooth, bar=bar, proof=proof,
+        measure_value_share=val_share, measure_value_set_aside=j_set_aside,
+    )
     out["ladder"] = how
     return out
 
@@ -1064,16 +1289,72 @@ def withhold(door: str, ok, paths: list) -> list[str]:
     out = []
     for p in paths:
         p = Path(p)
-        if verdict in V.OFFERED or not p.is_file():
+        if V.is_offered(verdict) or not p.is_file():
             out.append(str(p))
             continue
         q = p.with_name(f"{p.stem}.{V.MARK[verdict]}{p.suffix}")
+        if p.suffix.lower() == ".png" and q.exists():
+            n_dup = 2
+            while q.exists():
+                q = p.with_name(f"{p.stem}.{V.MARK[verdict]}.{n_dup}{p.suffix}")
+                n_dup += 1
         p.replace(q)
         out.append(str(q))
         what = "FAILED" if verdict == V.FAIL else "could not judge it (NOT JUDGEABLE)"
         print(f"woof hex {door}: gfs_v17: the check {what}, so {p.name} is kept as {q.name}: it is not a checked "
               "derivative", flush=True)
     return out
+
+
+def render_own_map(out: Path, render) -> tuple[dict, list[Path]]:
+    """``render(folder)`` (ad_doors.render_cell_map into ``folder``) run in a folder this call makes for itself under
+    ``out``; its files are then moved to the same places under ``out`` that rendering there directly gives (a file of
+    the same name from an earlier run is replaced, as the renderer replaced it), and the returned map document names
+    them there. Returns (that document, or {"error": ...} when the renderer failed, and the PNGs it rendered).
+
+    THE BREAKAGE THIS PREVENTS: the door rendered into ``out`` and then listed, and on a check that did not pass
+    renamed, every ``map-*/**/*.png`` under ``out``: a map an earlier run left there, or one another writer made in
+    the same folder while this one rendered, was renamed NAME.FAILED-CHECK.png or NAME.NOT-JUDGEABLE.png and listed in
+    this run's receipt. A signature taken before the render cannot tell who wrote a file; a folder no one else knows
+    can."""
+    import shutil
+    import tempfile
+    out = Path(out)
+    out.mkdir(parents=True, exist_ok=True)
+    private = Path(tempfile.mkdtemp(dir=out, prefix=".map-render-"))
+    own: list[Path] = []
+    try:
+        try:
+            maps = render(private)
+        except Exception as error:   # the fields are written; the map's failure is named in the receipt
+            return {"error": f"{type(error).__name__}: {error}"}, []
+        renames = [(str(private.resolve()), str(out.resolve())), (str(private), str(out))]
+        for src in sorted(x for x in private.rglob("*") if x.is_file()):
+            dst = out / src.relative_to(private)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if src.suffix.lower() == ".json":   # a render receipt names the folder it was rendered in
+                text = src.read_text(encoding="utf-8")
+                for a, b in renames:
+                    text = text.replace(a, b)
+                src.write_text(text, encoding="utf-8")
+            src.replace(dst)
+            if dst.suffix.lower() == ".png":
+                own.append(dst)
+
+        def moved(value):
+            if isinstance(value, str):
+                for a, b in renames:
+                    if value.startswith(a):
+                        return b + value[len(a):]
+                return value
+            if isinstance(value, list):
+                return [moved(v) for v in value]
+            if isinstance(value, dict):
+                return {k: moved(v) for k, v in value.items()}
+            return value
+        return moved(maps), own
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
 
 
 def random_pair(x0: dict, xN: dict, seed: int) -> tuple[dict, dict]:
@@ -1280,6 +1561,25 @@ def _slot_dot(a_arr, b_arr) -> float:
     if a.shape != b.shape or not (np.all(np.isfinite(a)) and np.all(np.isfinite(b))):
         return math.nan
     return float(np.sum(a * b))
+
+
+def _squares_said(whole: list, sq_ok: bool) -> str:
+    """What the adjoint-test line says after the squares pairs' worst reading: nothing when every gated pair passed,
+    " (over the bar)" when one failed, else the pairs that could not be judged. THE BREAKAGE THIS PREVENTS: a pair
+    whose two sides are both exactly 0 is graded NOT JUDGEABLE (_grade_pair) and makes the direction NOT JUDGEABLE,
+    yet the line said "(over the bar)", which reads as a failed transpose."""
+    if sq_ok:
+        return ""
+    if any(x.get("squares_verdict", V.PASS if x.get("squares_pass") else V.FAIL) == V.FAIL for x in whole):
+        return " (over the bar)"
+    names = []
+    for x in whole:
+        for prefix, pairs in (("", x.get("squares") or {}), ("end ", x.get("end_species") or {}),
+                              ("start ", x.get("start_species") or {})):
+            for key, q in pairs.items():
+                if isinstance(q, dict) and q.get("verdict") == V.NOT_JUDGEABLE and prefix + key not in names:
+                    names.append(prefix + key)
+    return " (NOT JUDGEABLE" + (f": {', '.join(names)}" if names else "") + ")"
 
 
 def whole_state_transpose(run, d: dict, w: dict, xN: dict, bar: float, proof: bool = False,
@@ -1778,13 +2078,43 @@ def refuse_uncovered(door: str) -> None:
 REVERSE_DOORS = ("adjoint-test", "sensitivity", "param-grad")
 
 
+def refuse_missing_samf_nvcc(door: str) -> None:
+    """THE BREAKAGE THIS PREVENTS: the fast SAMF tangent and reverse compile with nvcc. Without the
+    compiler, a window built and ran the forward before the first derivative failed to launch nvcc."""
+    if not fast_ad_on():
+        return
+    try:
+        from woof.ad.samf_nvcc import require_samf_nvcc
+    except ModuleNotFoundError as error:
+        # Older engines use PATH or the conventional toolkit location and cannot discover the wheel.
+        if error.name != "woof.ad.samf_nvcc":
+            raise
+        import shutil
+        if shutil.which("nvcc") or shutil.which("/usr/local/cuda/bin/nvcc"):
+            return
+        raise GfsV17DoorError(f"{door} --suite gfs_v17: {FAST_AD_ENV}=1 needs nvcc for the fast SAMF "
+                              "derivative. Put the CUDA toolkit's nvcc on PATH. Nothing ran on a card") from None
+    try:
+        require_samf_nvcc()
+    except RuntimeError as error:
+        raise GfsV17DoorError(f"{door} --suite gfs_v17: {error} Nothing ran on a card") from None
+
+
 def refuse_fast_reverse(door: str, env=None) -> None:
     """Refuse, by name, the fast adjoint's reverse pass (WOOF_GFS_V17_ANALYTICAL_AD=1, experimental).
     THE BREAKAGE THIS PREVENTS: its gradient is not the exact transpose of its tangent. 120 km, 2 steps, rented
     96 GB card, 3 Dec 2026: the whole-state transpose check failed with a relative gap of 1.00 (leg h2b), and the
     dot test read 172 roundings against a bar of 4. A user would get sensitivities that do not match the model.
-    Its tangent passed its checks (120 km and 60 km), so the tangent door stays open. Remove this refusal when a
-    fix passes the 120 km whole-state transpose check."""
+    Its tangent passed its checks (120 km and 60 km), so the tangent door stays open, and adjoint-test runs (0.7.3: it
+    hands out no gradient, and it is the check that measures a fix). Remove this refusal when a fix passes the 120 km
+    whole-state transpose check."""
+    if door == "adjoint-test" and fast_ad_on(env):
+        # 0.7.3: adjoint-test hands out no gradient, only its verdict (dot test, whole-state transpose, Taylor and
+        # zero tests; exit non-zero on FAIL), so it is the door that measures a fix to the fast reverse and it runs.
+        print(f"woof hex adjoint-test: {FAST_AD_ENV}=1: the fast adjoint was last measured not the exact transpose "
+              "of its tangent (120 km, 2 steps, 3 Dec 2026: relative gap 1.00, dot 172 roundings against a bar of 4); "
+              "this run judges it", flush=True)
+        return
     if door in REVERSE_DOORS and fast_ad_on(env):
         raise GfsV17DoorError(
             f"{door} --suite gfs_v17 with {FAST_AD_ENV}=1 (the fast adjoint, experimental): refused. Its reverse pass "
@@ -1797,6 +2127,7 @@ def run(door: str, args: argparse.Namespace) -> int:
     if door not in DOORS:
         raise GfsV17DoorError(f"{door}: no gfs_v17 window door")
     refuse_words(args, door)   # a wrong word is refused before the process restarts
+    refuse_missing_samf_nvcc(door)
     refuse_fast_reverse(door)  # before the restart, so nothing is built or compiled for a refused run
     strict_process(door)
     refuse_uncovered(door)
@@ -1829,8 +2160,14 @@ def _adjoint_test(r: Run, args) -> int:
     lhs, rhs = vdot(tl, seed), vdot(d_in, g)
     dot_rel = abs(lhs - rhs) / max(abs(lhs), abs(rhs), 1e-300)
     j0_cmp, xN_cmp = r.check_base(jf, j0, xN)
+    at_ctx = None
+    if getattr(args, "branch_judge", False) and w is not None:
+        at_ctx = {"w": w, "metric": metric, "levels": levels, "column": r.column, "jf": jf,
+                  "state_at": lambda h, branch_record=None: r.nudged(d_in, h, branch_record=branch_record),
+                  "smooth_deriv": lambda s_sm: vdot(tl, s_sm),
+                  "smooth_realised": lambda s_sm: realised_change(r, d_in, r.adjoint(s_sm))}
     tay = ladder(r, args, lambda h: jf(r.nudged(d_in, h)), j0_cmp, rhs, seed, xN_cmp, b["taylor_best_err"], b["taylor_h"][0],
-                 realised=realised_change(r, d_in, g))
+                 realised=realised_change(r, d_in, g), **({"branch_ctx": at_ctx} if at_ctx is not None else {}))
     zero = zero_check(r)
     # the transpose over the whole window state (--dot-directions N random directions from --seed, one by default):
     # pairs with no cancellation, one end field at a time, at the bar; and the random pair, read against the
@@ -1910,7 +2247,11 @@ def _adjoint_test(r: Run, args) -> int:
     dot_part = V.FAIL if (not dot["pass"] or whole_verdict == V.FAIL) else whole_verdict
     verdicts = {"dot": dot_part, "taylor": tay["verdict"],
                 "zero": V.PASS if ok_zero else V.FAIL}
-    verdict = V.overall(verdicts)
+    if at_ctx is not None:
+        verdict = V.overall(verdicts, branch_records=[tay["branch_record"]]
+                            if isinstance(tay.get("branch_record"), dict) else None)
+    else:
+        verdict = V.overall(verdicts)
     worst = max((abs(x) for x in dots["readings"] if x is not None), default=0.0)
     sq = [q for x in whole for q in (
         list(x["squares"].values())
@@ -1937,7 +2278,7 @@ def _adjoint_test(r: Run, args) -> int:
              f"{dot_rel:.2e})",
              f"whole-state transpose over {len(whole)} random direction{'s' if len(whole) != 1 else ''}: squares "
              f"pair{'s' if len(sq) != 1 else ''} worst {worst_sq:.2f} roundings over {len(sq)}"
-             + ("" if sq_ok else " (over the bar)")
+             + _squares_said(whole, sq_ok)
              + f"; random pair worst {worst:.2f} roundings" + said
              + ("" if rd is None else
                 (f"; --dot-redraw (diagnostic): {'PASS' if rd['pass'] else 'FAIL'} on this window's measured rounding, "
@@ -1949,7 +2290,7 @@ def _adjoint_test(r: Run, args) -> int:
     line = V.line("adjoint-test", verdict, parts)
     print(line, flush=True)
     r.receipt({"metric": {"name": metric, "region": where, "levels": _levels_meta(metric, levels), "J": j0},
-               "direction": dmeta, "check": {"verdict": verdict, "pass": verdict == V.PASS, "offered": verdict in V.OFFERED, "parts": verdicts,
+               "direction": dmeta, "check": {"verdict": verdict, "pass": verdict == V.PASS, "offered": V.is_offered(verdict), "parts": verdicts,
                "line": line, "bars": _bars_doc(b), "dot": {"lhs": lhs, "rhs": rhs, "rel": dot_rel, **dot},
                "whole_state_transpose": {"directions": whole, **dots, "pass": whole_ok,
                                                            "squares_pass": sq_ok,
@@ -1958,8 +2299,8 @@ def _adjoint_test(r: Run, args) -> int:
                                                            "random_pairs_exact": all_exact,
                                                            "random_pair_floors": RANDOM_PAIR_FLOORS,
                                                            "redraw": rd}, "taylor": tay,
-               "zero": {**zero, "pass": ok_zero}}, "exit": V.EXIT[verdict]})
-    return V.EXIT[verdict]
+               "zero": {**zero, "pass": ok_zero}}, "exit": V.exit_code(verdict)})
+    return V.exit_code(verdict)
 
 
 def _tangent(r: Run, args) -> int:
@@ -2641,17 +2982,16 @@ def _sensitivity(r: Run, args) -> int:
                                                  "rho": np.ones_like(np.asarray(r.x0["rho"], np.float64))},
                                                 fields)
     maps = None
+    own_map_pngs: list[Path] = []
     if not getattr(args, "no_map", False) and th_err is None and "dJ_dtheta_m" in fields:
         th = np.asarray(fields["dJ_dtheta_m"][0])
         if th.ndim == 2 and th.shape[0] > 0:
             lev = (int(args.map_level) - 1) if getattr(args, "map_level", None) else int(np.argmax(np.abs(th).sum(axis=1)))
             valid = (r.case["start_time"]).strftime("%Y-%m-%dT%H:%M:%S")
-            try:
-                maps = D.render_cell_map(r.out, r.geometry, th[lev], variable="dJ_dtheta_m",
-                                         title=f"gfs_v17 dJ/dtheta_m, level {lev + 1} ({metric}, {where})",
-                                         units="J K-1", valid=valid)
-            except Exception as error:   # the fields are written; the map's failure is named in the receipt
-                maps = {"error": f"{type(error).__name__}: {error}"}
+            maps, own_map_pngs = render_own_map(
+                r.out, lambda out_dir: D.render_cell_map(
+                    out_dir, r.geometry, th[lev], variable="dJ_dtheta_m",
+                    title=f"gfs_v17 dJ/dtheta_m, level {lev + 1} ({metric}, {where})", units="J K-1", valid=valid))
     j0_cmp, xN_cmp = r.check_base(jf, j0, xN)
     if th_err is not None:
         tay = {"verdict": th_err["verdict"], "reason": th_err["reason"], "outcome": None, "rows": []}
@@ -2710,7 +3050,7 @@ def _sensitivity(r: Run, args) -> int:
             nc_out = str(canon_nc) if keep else None
             out_of = {f: fields[f] for f in fields if f not in keep}
             unchecked = write_unchecked(r, "sensitivity", out_of, checks, attrs)
-            map_out = [str(p) for p in sorted(r.out.glob("map-*/**/*.png"))]
+            map_out = [str(p) for p in own_map_pngs]
         else:
             if canon_nc.exists():
                 canon_nc.unlink(missing_ok=True)
@@ -2733,7 +3073,7 @@ def _sensitivity(r: Run, args) -> int:
                 unchecked = None
                 diag_error = diag_error or f"{type(exc).__name__}: {exc}"
             try:
-                map_out = withhold("sensitivity", verdict, sorted(r.out.glob("map-*/**/*.png")))
+                map_out = withhold("sensitivity", verdict, own_map_pngs)
             except Exception as exc:
                 map_out = []
                 diag_error = diag_error or f"{type(exc).__name__}: {exc}"
@@ -2754,30 +3094,40 @@ def _sensitivity(r: Run, args) -> int:
 
 def _param_grad(r: Run, args) -> int:
     """dJ/d(alpha_f) for one multiplier alpha_f on each tendency the physics hands the dynamics (alpha = 1 is the
-    forecast): sum over steps of the adjoint of that tendency (the dynamics' reverse) times the tendency."""
+    forecast): sum over steps of the adjoint of that tendency (the dynamics' reverse) times the tendency.
+
+    With --branch-judge (experimental, off by default) each comparison forward also records its discrete branch
+    choices (woof.hex.ad.gfs_v17_branches); a multiplier whose +h and -h forwards switch branches in some columns is
+    also judged on the columns that did not switch (woof.hex.ad.gfs_v17_verdict.branch_judged_multiplier), the
+    set-aside columns named, at most 5 per cent of the region; without the word nothing here changes."""
     b = bars()
     metric = getattr(args, "metric", None) or "theta_m"
     w, where, levels = region_weights(r, args, "param-grad")
     xN = r.forward()
     jf = _jfun(metric, w, levels, r.column)
     j0 = jf(xN)
-    grads = {f: 0.0 for f in PARAMS}
-    win = r.window
-    orig = win.physics_op.ad_step
 
-    def ad_step(k, atend, a_pool, dt):
-        for f in PARAMS:
-            key = "d" + f
-            if key in atend and f in win.ext_tables[k]:
-                grads[f] += tendency_dot(atend[key], win.ext_tables[k][f])
-        return orig(k, atend, a_pool, dt)
+    def _param_grads_for_seed(seed_in: dict) -> dict[str, float]:
+        out_g = {f: 0.0 for f in PARAMS}
+        win = r.window
+        orig = win.physics_op.ad_step
+
+        def ad_step(k, atend, a_pool, dt):
+            for f in PARAMS:
+                key = "d" + f
+                if key in atend and f in win.ext_tables[k]:
+                    out_g[f] += tendency_dot(atend[key], win.ext_tables[k][f])
+            return orig(k, atend, a_pool, dt)
+
+        win.physics_op.ad_step = ad_step
+        try:
+            r.adjoint(seed_in)
+        finally:
+            win.physics_op.ad_step = orig
+        return out_g
 
     seed = metric_seed(xN, metric, w, levels, r.column)
-    win.physics_op.ad_step = ad_step
-    try:
-        r.adjoint(seed)
-    finally:
-        win.physics_op.ad_step = orig
+    grads = _param_grads_for_seed(seed)
     for f in PARAMS:
         print(f"woof hex param-grad: dJ/d(alpha_{f}) = {grads[f]: .6e} {METRICS[metric][1]}", flush=True)
     # the built-in check always runs. First each multiplier that carries a share of the gradient, alone (the largest
@@ -2794,7 +3144,26 @@ def _param_grad(r: Run, args) -> int:
     j0_cmp, xN_cmp = r.check_base(jf, j0, xN, cache_step0_phase1=True)
     refusal = parity_refusal(r)
     check_all = bool(getattr(args, "check_all", False))
+    judge = bool(getattr(args, "branch_judge", False)) and w is not None and not refusal
+    region_cells = norm_w = col0 = _smooth_grads_cached = None
+    if judge:
+        cprec = "f64" if r.check_precision == "f64" else r.precision
+        region_cells, norm_w, col0 = metric_columns(xN_cmp, metric, w, levels, r.column)
+        smooth_grad_cache: dict[tuple[int, ...], dict[str, float]] = {}
+
+        def _smooth_grads_cached(changed_cells, smooth_mask):
+            seed_sm = metric_seed_masked(seed, region_cells, smooth_mask)
+            fl_sm = V.noise_floor(seed_sm, xN_cmp, cprec)
+            key = tuple(int(c) for c in changed_cells)
+            if key not in smooth_grad_cache:
+                smooth_grad_cache[key] = _param_grads_for_seed(seed_sm)
+            return smooth_grad_cache[key], fl_sm
+
+        def _val_share(j_set_aside):
+            return (j_set_aside / float(j0_cmp)) if (math.isfinite(float(j0_cmp))
+                                                      and abs(float(j0_cmp)) > 1.0e-300) else None
     alone = {}
+    alone_col_data: dict[str, dict] = {}
     for f in (parameters_to_check_alone(grads, most=len(PARAMS), share=0.0) if check_all
               else parameters_to_check_alone(grads)):
         if refusal:   # no forward against a comparison model that is not the window's
@@ -2802,16 +3171,67 @@ def _param_grad(r: Run, args) -> int:
                         "rows": []}
             continue
         rows = []
+        col_pairs, raw_records, any_recorded = [], [], False
         for h in hs:
-            jp = jf(_forward_scaled(r, 1.0 + h, only=f))
-            jm = jf(_forward_scaled(r, 1.0 - h, only=f))
+            if judge:
+                rp, rm = BR.BranchRecord(), BR.BranchRecord()
+                ep = _forward_scaled(r, 1.0 + h, only=f, branch_record=rp)
+                em = _forward_scaled(r, 1.0 - h, only=f, branch_record=rm)
+                jp, jm = jf(ep), jf(em)
+                col_pairs.append((h, metric_columns(ep, metric, w, levels, r.column)[2],
+                                  metric_columns(em, metric, w, levels, r.column)[2]))
+                any_recorded = any_recorded or bool(rp.entries or rm.entries)
+                raw_records.append((h, rp, rm))
+            else:
+                jp = jf(_forward_scaled(r, 1.0 + h, only=f))
+                jm = jf(_forward_scaled(r, 1.0 - h, only=f))
             ratio = (jp - jm) / (2.0 * h * grads[f])
             rows.append({"h": h, "dJ_plus": jp - j0_cmp, "dJ_minus": jm - j0_cmp,
                          "centred": (jp - jm) / (2.0 * h), "ratio": ratio})
             print(f"woof hex param-grad: check alpha_{f} alone at 1+/-{h:g}: dJ(+h)={jp - j0_cmp:.6e} "
                   f"dJ(-h)={jm - j0_cmp:.6e} predicted/h={grads[f]:.6e} centred ratio={ratio:.6f}", flush=True)
-        doc = V.multiplier_verdict(rows, bar, proof=proof)
-        alone[f] = {**rows[-1], "predicted": grads[f], "pass": doc["verdict"] in V.OFFERED, **doc}
+        if not judge:
+            doc = V.multiplier_verdict(rows, bar, proof=proof)
+            alone[f] = {**rows[-1], "predicted": grads[f], "pass": doc["verdict"] in V.OFFERED, **doc}
+            print(f"woof hex param-grad: alpha_{f} alone: {doc['verdict']}: {doc['reason']}", flush=True)
+            continue
+        gs_f = grads[f]
+        alone_col_data[f] = {"rows": rows, "col_pairs": col_pairs}
+        if any_recorded:
+            diffs_by_size = [(h_v, BR.diff_records(rp, rm, region_cells) if (rp.entries or rm.entries)
+                              else BR.incomplete_diff(region_cells, "missing_size_branch_record"))
+                             for h_v, rp, rm in raw_records]
+            _, br_sum = V.select_branch_set_aside(diffs_by_size, region_cells)
+            alone_col_data[f]["br_sum"] = br_sum
+            sm_mask = ~np.asarray(br_sum["changed_local_mask"], dtype=np.bool_)
+            w_share = float(np.sum(norm_w[~sm_mask]))
+            j_set_aside = float(np.sum(norm_w[~sm_mask] * col0[~sm_mask]))
+            if br_sum["changed_count"] == 0:
+                fl_sm, sm_rows = V.noise_floor(seed, xN_cmp, cprec), rows
+            elif not np.any(sm_mask):
+                gs_f, fl_sm, sm_rows = 0.0, 0.0, []
+            else:
+                gs_all, fl_sm = _smooth_grads_cached(br_sum["changed_cells"], sm_mask)
+                gs_f = gs_all[f]
+                j0_s = float(np.sum(norm_w[sm_mask] * col0[sm_mask]))
+                sm_rows = []
+                for h_v, cp_v, cm_v in col_pairs:
+                    jp_s = float(np.sum(norm_w[sm_mask] * cp_v[sm_mask]))
+                    jm_s = float(np.sum(norm_w[sm_mask] * cm_v[sm_mask]))
+                    cen_s = (jp_s - jm_s) / (2.0 * h_v)
+                    sm_rows.append({"h": h_v, "dJ_plus": jp_s - j0_s, "dJ_minus": jm_s - j0_s, "centred": cen_s,
+                                    "ratio": cen_s / gs_f if gs_f else float("nan")})
+            doc = V.branch_judged_multiplier(
+                rows, sm_rows, br_sum, measure_weight_share=w_share, deriv_full=grads[f], deriv_smooth=gs_f,
+                floor_smooth=fl_sm, bar=bar, proof=proof, measure_value_share=_val_share(j_set_aside),
+                measure_value_set_aside=j_set_aside)
+            V.print_side_by_side("param-grad", doc, label=f"alpha_{f}")
+        else:
+            doc = V.multiplier_verdict(rows, bar, proof=proof)
+        is_sm_only = isinstance(doc["verdict"], str) and doc["verdict"].startswith(V.AGREES_SMOOTH_PREFIX)
+        alone[f] = V.sanitize_json({**rows[-1], "predicted": grads[f], "full_gradient": grads[f],
+                                    "smooth_gradient": gs_f, "pass": doc["verdict"] == V.PASS,
+                                    "offered": V.is_offered(doc["verdict"]), "smooth_only": is_sm_only, **doc})
         print(f"woof hex param-grad: alpha_{f} alone: {doc['verdict']}: {doc['reason']}", flush=True)
     alone_verdict, offered, withheld = V.multipliers_overall(alone)
     failing = [f for f in alone if alone[f]["verdict"] == V.FAIL]
@@ -2828,22 +3248,50 @@ def _param_grad(r: Run, args) -> int:
     # size (0.1: a multiplier of 0 or 2 is another model, not a step along this one)
     moved = [f for f in PARAMS if f in offered]
     slope = sum(grads[f] for f in moved)
+    only_moved = moved if set(moved) != set(PARAMS) else None
+    tg_col_cache: dict[str, Any] = {}
+    tg_grads: dict[str, dict] = {}
     if moved:
-        together = ladder(r, args, lambda h: jf(_forward_scaled(r, 1.0 + h, only=moved if set(moved) != set(PARAMS)
-                                                                else None)),
-                          j0_cmp, slope, seed, xN_cmp, bar, b["taylor_h"][2])
+        tg_ctx = None
+        if judge:
+            def _tg_smooth_grads(s_sm):
+                if "g" not in tg_grads:
+                    tg_grads["g"] = _param_grads_for_seed(s_sm)
+                return tg_grads["g"]
+            tg_ctx = {"w": w, "metric": metric, "levels": levels, "column": r.column, "jf": jf,
+                      "state_at": lambda h, branch_record=None: _forward_scaled(r, 1.0 + h, only=only_moved,
+                                                                                branch_record=branch_record),
+                      "smooth_deriv": lambda s_sm: sum(_tg_smooth_grads(s_sm)[f] for f in moved),
+                      "out_col_cache": tg_col_cache}
+        together = ladder(r, args, lambda h: jf(_forward_scaled(r, 1.0 + h, only=only_moved)),
+                          j0_cmp, slope, seed, xN_cmp, bar, b["taylor_h"][2],
+                          **({"branch_ctx": tg_ctx} if tg_ctx is not None else {}))
     else:
         together = {"verdict": V.NOT_JUDGEABLE, "rows": [], "reason": "no multiplier was checked alone and offered: "
                     "zero comparisons are not a check"}
     verdicts = {"together": together["verdict"], "alone": alone_verdict}
-    verdict = V.overall(verdicts)
+    judged = _param_grad_branch_union(judge, proof, failing, together, alone, offered, moved, grads, slope, bar,
+                                      alone_col_data, tg_col_cache, region_cells, norm_w, col0, j0_cmp,
+                                      _smooth_grads_cached, verdicts)
+    verdict = judged["verdict"] if judge else V.overall(verdicts)
     V.print_rows("param-grad", together)
     parts = [f"gradient against the forward run with the offered multipliers at 1 +/- h: {together['verdict']}: "
              f"{together['reason']}"]
     if alone:
+        def _ratio(row):   # 0.7.1's form without the word; a ratio the judge could not form reads "none"
+            v = row.get("ratio")
+            if not judge:
+                return f"{v:.4f}"
+            return f"{v:.4f}" if v is not None and math.isfinite(float(v)) else "none"
         parts.append("alone: " + ", ".join(f"alpha_{f} {alone[f]['verdict']} (centred ratio "
-                                           + ", ".join(f"{row['ratio']:.4f}" for row in alone[f]["rows"]) + ")"
+                                           + ", ".join(_ratio(row) for row in alone[f]["rows"]) + ")"
                                            for f in alone))
+    smooth_only = judged["smooth_only"] if judge else {}
+    if judge and judged["common"] is not None:
+        c = judged["common"]
+        parts.append(f"common smooth re-check ({c['smooth_columns']}/{c['total_columns']} cols): {verdicts['common_smooth']}")
+    if smooth_only:
+        parts.append("smooth-columns only: " + ", ".join(f"alpha_{f}" for f in smooth_only))
     if withheld:
         parts.append("not offered: " + ", ".join(f"alpha_{f}" for f in withheld))
     if unchecked:
@@ -2859,13 +3307,147 @@ def _param_grad(r: Run, args) -> int:
              "taylor": together, "alone": alone, "failing": failing, "not_offered": withheld,
              "not_checked_alone": unchecked, "moved_together": moved, "line": line, "bars": _bars_doc(b)}
     why = {**why_unchecked, **{f: alone[f]["reason"] for f in alone}}
+    params = {"what": "one multiplier on each tendency the GFS v17 physics hands the dynamics; 1 is the "
+                      "forecast; offered only when checked alone",
+              "gradient": {f: grads[f] for f in PARAMS if f in offered},
+              "not_offered": {f: {"value": grads[f], "why": why[f]} for f in not_offered}}
+    if judge:
+        bad = set(failing) | set(judged["failing_common"])
+        check.update({"offered": V.is_offered(verdict), "smooth_only": verdict.startswith(V.AGREES_SMOOTH_PREFIX),
+                      "failing": sorted(bad), "smooth_only_multipliers": list(smooth_only), "branch_judge": True,
+                      **({"branch_union": judged["union"]} if judged["union"] is not None else {}),
+                      **({"common_smooth_recheck": judged["common"]} if judged["common"] is not None else {})})
+        params["gradient"] = {f: grads[f] for f in PARAMS if f in offered and f not in smooth_only and f not in bad}
+        for f in judged["failing_common"]:
+            params["not_offered"][f] = {"value": grads[f], "why": judged["common"]["alone"][f]["reason"]}
+        if smooth_only:
+            params["smooth_only_gradient"] = smooth_only
+        doc = V.sanitize_json({"metric": {"name": metric, "region": where, "levels": _levels_meta(metric, levels),
+                                          "J": j0}, "params": params, "check": check,
+                               "exit": V.exit_code(verdict)})
+        r.receipt(doc)
+        return V.exit_code(verdict)
     r.receipt({"metric": {"name": metric, "region": where, "levels": _levels_meta(metric, levels), "J": j0},
-               "params": {"what": "one multiplier on each tendency the GFS v17 physics hands the dynamics; 1 is the "
-                                  "forecast; offered only when checked alone",
-                          "gradient": {f: grads[f] for f in PARAMS if f in offered},
-                          "not_offered": {f: {"value": grads[f], "why": why[f]} for f in not_offered}},
-               "check": check, "exit": V.EXIT[verdict]})
+               "params": params, "check": check, "exit": V.EXIT[verdict]})
     return V.EXIT[verdict]
+
+
+def _param_grad_branch_union(judge, proof, failing, together, alone, offered, moved, grads, slope, bar,
+                             alone_col_data, tg_col_cache, region_cells, norm_w, col0, j0_cmp, smooth_grads_cached,
+                             verdicts) -> dict:
+    """param-grad --branch-judge: one verdict over the multipliers checked alone and moved together when they set
+    aside columns. The set-aside cells of every offered multiplier and of the together ladder are united; when the
+    sets differ and the union is at most 5 per cent of the region, every offered multiplier and the together ladder
+    are judged again on the one common smooth set (from the per-column values already read and one more adjoint),
+    so no multiplier is offered on columns it was not checked on. Returns {"verdict", "union", "common",
+    "smooth_only", "failing_common"}; without the word, {"verdict": None, ...} and nothing is computed."""
+    out = {"verdict": None, "union": None, "common": None, "smooth_only": {}, "failing_common": []}
+    if not judge:
+        return out
+    union_br = [alone[f]["branch_record"] for f in moved if isinstance(alone.get(f, {}).get("branch_record"), dict)]
+    if isinstance(together.get("branch_record"), dict):
+        union_br.append(together["branch_record"])
+    union_cells, m_tot, k_tot = [], 0, 0
+    if union_br:
+        comb_v, m_tot, k_tot, union_cells = V.combine_branch_records(union_br, require_common_set=False)
+        out["union"] = {"total_columns": m_tot, "smooth_columns": max(0, m_tot - k_tot), "set_aside_count": k_tot,
+                        "set_aside_fraction": (k_tot / m_tot) if m_tot else 0.0, "set_aside_cells": union_cells,
+                        "verdict": comb_v}
+    need_common = False
+    if (not proof and union_br and not failing and together["verdict"] not in (V.FAIL, V.NOT_JUDGEABLE)
+            and all(alone[f]["verdict"] not in (V.FAIL, V.NOT_JUDGEABLE) for f in offered)
+            and m_tot > 0 and k_tot > 0 and (k_tot / m_tot) <= V.MAX_SET_ASIDE_FRACTION):
+        u_set = set(union_cells)
+        docs = [alone[f].get("branch_record") for f in offered] + [together.get("branch_record")]
+        need_common = any(not isinstance(br, dict) or set(int(c) for c in br.get("set_aside_cells", [])) != u_set
+                          for br in docs)
+    common_grads = None
+    if need_common:
+        common_mask = ~np.isin(region_cells, union_cells)
+        common_grads, common_fl = smooth_grads_cached(union_cells, common_mask)
+        w_share = float(np.sum(norm_w[~common_mask]))
+        j_sa = float(np.sum(norm_w[~common_mask] * col0[~common_mask]))
+        val_share = (j_sa / float(j0_cmp)) if (math.isfinite(float(j0_cmp)) and abs(float(j0_cmp)) > 1.0e-300) else None
+        j0_sc = float(np.sum(norm_w[common_mask] * col0[common_mask]))
+        summary = {"total_columns": m_tot, "smooth_count": m_tot - k_tot, "changed_count": k_tot,
+                   "changed_fraction": float(k_tot / m_tot), "changed_local_mask": ~common_mask,
+                   "changed_cells": list(union_cells), "by_scheme": {}, "by_size": []}
+        re_alone, re_verdicts = {}, {}
+        for f in offered:
+            if f not in alone_col_data:
+                re_alone[f] = {"verdict": V.NOT_JUDGEABLE, "reason": "per-column values unavailable for the common "
+                                                                      "smooth re-check"}
+                re_verdicts[f"alone_{f}"] = V.NOT_JUDGEABLE
+                continue
+            cdata, gs = alone_col_data[f], common_grads[f]
+            rows_c = []
+            for h_v, cp_v, cm_v in cdata["col_pairs"]:
+                jp_s = float(np.sum(norm_w[common_mask] * cp_v[common_mask]))
+                jm_s = float(np.sum(norm_w[common_mask] * cm_v[common_mask]))
+                cen = (jp_s - jm_s) / (2.0 * h_v)
+                rows_c.append({"h": h_v, "dJ_plus": jp_s - j0_sc, "dJ_minus": jm_s - j0_sc, "centred": cen,
+                               "ratio": cen / gs if gs else float("nan")})
+            doc = V.branch_judged_multiplier(
+                cdata["rows"], rows_c, {**summary, "by_size": [{"h": float(x["h"]), "changed_count": k_tot}
+                                                                for x in cdata["rows"]]},
+                measure_weight_share=w_share, deriv_full=grads[f], deriv_smooth=gs, floor_smooth=common_fl, bar=bar,
+                proof=proof, measure_value_share=val_share, measure_value_set_aside=j_sa)
+            re_alone[f] = {"verdict": doc["verdict"], "reason": doc["reason"], "smooth_gradient": gs,
+                           "smooth_columns": doc["smooth_columns"]}
+            re_verdicts[f"alone_{f}"] = doc["verdict"]
+            if doc["verdict"] == V.FAIL:
+                out["failing_common"].append(f)
+        if not (tg_col_cache and "col_cache" in tg_col_cache):
+            re_tg = {"verdict": V.NOT_JUDGEABLE, "reason": "per-column values unavailable for the joint common "
+                                                           "smooth re-check"}
+        else:
+            sizes, cc = tg_col_cache["sizes"], tg_col_cache["col_cache"]
+            deriv_c = sum(common_grads[f] for f in moved)
+            sm_doc = _eval_smooth_ladder(sizes, j0_sc, lambda h: float(np.sum(norm_w[common_mask]
+                                                                           * cc[float(h)][common_mask])),
+                                         deriv_c, common_fl, bar, None, proof, m_tot - k_tot, m_tot,
+                                         tg_col_cache["how"])
+            doc = V.branch_judged_ladder(
+                tg_col_cache["full_doc"], sm_doc, {**summary, "by_size": [{"h": float(h), "changed_count": k_tot}
+                                                                          for h in sizes]},
+                measure_weight_share=w_share, deriv_full=float(slope), deriv_smooth=float(deriv_c),
+                floor_smooth=common_fl, bar=bar, proof=proof, measure_value_share=val_share,
+                measure_value_set_aside=j_sa)
+            re_tg = {"verdict": doc["verdict"], "reason": doc["reason"], "smooth_columns": doc["smooth_columns"]}
+        re_verdicts["together"] = re_tg["verdict"]
+        out["common"] = {"total_columns": m_tot, "smooth_columns": m_tot - k_tot, "set_aside_cells": list(union_cells),
+                         "alone": re_alone, "together": re_tg}
+        if V.FAIL in re_verdicts.values():
+            verdict = V.FAIL
+        elif V.NOT_JUDGEABLE in re_verdicts.values():
+            verdict = V.NOT_JUDGEABLE
+        else:
+            verdict = V.agrees_on_smooth(m_tot - k_tot, m_tot, k_tot)
+        verdicts["common_smooth"] = verdict
+    else:
+        brs = [alone[f]["branch_record"] for f in offered
+               if alone[f].get("smooth_only") and isinstance(alone[f].get("branch_record"), dict)]
+        if (isinstance(together.get("verdict"), str) and together["verdict"].startswith(V.AGREES_SMOOTH_PREFIX)
+                and isinstance(together.get("branch_record"), dict)):
+            brs.append(together["branch_record"])
+        verdict = V.overall(verdicts, branch_records=brs or None)
+    if out["union"] is not None and verdict in (V.FAIL, V.NOT_JUDGEABLE):
+        out["union"]["verdict"] = verdict
+    out["verdict"] = verdict
+    use_common = common_grads is not None and isinstance(verdict, str) and verdict.startswith(V.AGREES_SMOOTH_PREFIX)
+    for f in offered:
+        if not alone[f].get("smooth_only") or f in out["failing_common"]:
+            continue
+        br_f = alone[f].get("branch_record", {}) or {}
+        out["smooth_only"][f] = V.sanitize_json({
+            "smooth_value": common_grads[f] if use_common else alone[f]["smooth_gradient"],
+            "full_value_not_fully_judged": grads[f],
+            "checked_by": "alone+common" if use_common else "alone",
+            "smooth_columns": (m_tot - k_tot) if use_common else br_f.get("smooth_columns"),
+            "total_columns": m_tot if use_common else br_f.get("total_columns"),
+            "set_aside_cells_not_judged": list(union_cells) if use_common else br_f.get("set_aside_cells", []),
+            "verdict": verdict if use_common else alone[f]["verdict"]})
+    return out
 
 
 def parameters_to_check_alone(grads: dict, most: int = 4, share: float = 0.02) -> list[str]:
@@ -2885,15 +3467,14 @@ def scale_tendencies(tend: dict, alpha: float, only=None) -> dict:
     return {key: (v * alpha if keys is None or key in keys else v) for key, v in tend.items()}
 
 
-def _forward_scaled(r: Run, alpha: float, only=None) -> dict:
+def _forward_scaled(r: Run, alpha: float, only=None, branch_record=None) -> dict:
     """The window's forward with every physics tendency times ``alpha`` (or the tendencies named by ``only``)."""
-    if r.check_precision == "f64":
-        end = r.f64_shadow().forward_from(
-            r.window.x0,
-            r.steps,
-            tendency_transform=lambda tend: scale_tendencies(tend, alpha, only),
-            cache_step0_phase1=True,
-        )
+    if getattr(r, "check_precision", "f32") == "f64":
+        sh = r.f64_shadow()
+        kw = dict(tendency_transform=lambda tend: scale_tendencies(tend, alpha, only), cache_step0_phase1=True)
+        if branch_record is not None and _accepts_branch_record(sh.forward_from):
+            kw["branch_record"] = branch_record
+        end = sh.forward_from(r.window.x0, r.steps, **kw)
         return {k: end[k] for k in ("rho", "rho_theta", "rho_u", "rho_w", "scalars")}
     op = r.physics
     orig = op.forward_step
@@ -2903,7 +3484,10 @@ def _forward_scaled(r: Run, alpha: float, only=None) -> dict:
 
     op.forward_step = scaled
     try:
-        end = r.window.forward_from(r.window.x0, r.steps)
+        if branch_record is not None and _accepts_branch_record(r.window.forward_from):
+            end = r.window.forward_from(r.window.x0, r.steps, branch_record=branch_record)
+        else:
+            end = r.window.forward_from(r.window.x0, r.steps)
     finally:
         op.forward_step = orig
     return {k: end[k] for k in ("rho", "rho_theta", "rho_u", "rho_w", "scalars")}

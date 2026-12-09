@@ -1,0 +1,297 @@
+# WOOF-RDA frozen recipe: fast engine (radar-only incremental 4D-Var, simplified inner model), one 32 GB card (2026-12-07).
+schema: woof-rda-fast-config/1
+config_id: fast_2026-12-07
+frozen_utc: '2026-12-07T18:45:00Z'
+system_name: WOOF-RDA (Rapid Data Assimilation)
+engine_family: fast
+sku_profile: 1card_32gb
+method: Incremental 4D-Var (Simplified Inner Model)
+public_product_label: Rapid-Update Forecast
+nexrad_only: true
+engine:
+  package: gpuwm-hex
+  pinned_min_version: 0.7.5
+  require_hex076_strided_rk: true
+  physics_suite: hrrrv5
+  numerics: fast
+  waves: 'off'
+  history_codec: deflate-fast
+  sm120_sm103_fp32_env:
+    GPUWM_SATMEDMF_FAST_FLOAT: '1'
+    GPUWM_SATMEDMF_SCALAR_PROMOTE: '1'
+    GPUWM_SAS_FAST_FLOAT: '1'
+    GPUWM_HEX_NUMERICS: fast
+  radiation_seconds: 180
+hardware_gates:
+  min_vram_1card_gib: 28.6
+  min_vram_2card_analysis_gib: 25.6
+  min_vram_2card_control_gib: 17.5
+start_analysis:
+  default_source: hrrr
+  start_now_policy: Latest available national hourly analysis (T0 - 1h) + 3h boundary
+    forcing
+  domain_guard:
+    conus_only: true
+    lat_bounds_deg:
+    - 24.0
+    - 50.0
+    lon_bounds_deg:
+    - -126.0
+    - -66.0
+    min_covering_radars: 1
+    radar_max_range_km: 230.0
+    refusal_reason: Weather radar coverage and national hourly start analysis cover
+      the contiguous United States only.
+mesh_profiles:
+  default_profile: 3km
+  profiles:
+    3km:
+      fine_dx_m: 3000
+      background_km: 12
+      geometry: 2
+      dt_s: 18
+      n_vert_levels: 59
+      est_vram_1card_gib: 28.6
+      est_vram_2card_analysis_gib: 25.6
+      cold_cadence_min: 30
+      warm_cadence_min: 15
+      default_cold_window_min: 60
+      radiation_seconds: 180
+    2km:
+      fine_dx_m: 2000
+      background_km: 12
+      geometry: 2
+      dt_s: 12
+      n_vert_levels: 59
+      est_vram_1card_gib: 36.0
+      est_vram_2card_analysis_gib: 33.0
+      cold_cadence_min: 15
+      warm_cadence_min: 15
+      default_cold_window_min: 60
+      radiation_seconds: 180
+cycling:
+  warm_checkpoint_continuation: true
+  rrtmg_cold_start_avoided: true
+  forecast_hours: 2.0
+  history_every_minutes: 15
+  verification_grid_dx_km: 3.0
+  c2_leads_minutes:
+  - 0
+  - 15
+  - 30
+  - 45
+  - 60
+  - 75
+  - 90
+  - 105
+  - 120
+observations:
+  nexrad_only: true
+  mrms_used_in_da: false
+  radar_lookback_sec: 150.0
+  radar_superob_dx_km: 3.0
+  radar_superob_dz_m: 500.0
+  radar_superob_dt_sec: 120
+  asos_surface_enabled: true
+  asos_holdout_disjoint_frac: 0.2
+  plain_labels:
+    radar_reflectivity: Radar reflectivity
+    radar_radial_velocity: Radar radial velocity
+    radar_wind_profiles: Radar wind profiles
+    surface_stations: Surface weather stations
+microphysics_operator:
+  scheme: TEMPO_2moment_exact
+  N0g_default_m4: 2.0e6
+  N0r_default_m4: 5.6e6
+  rho_g_default_kgm3: 440.0
+  qr_cap_gkg: 3.2
+  qg_cap_gkg: 3.2
+  qs_cap_gkg: 2.0
+solver:
+  optimizer: gpu_lbfgs_armijo
+  stage_a:
+    n_slots: 5
+    half_slot_max_s: 150.0
+    half_slot_min_s: 90.0
+    sigma_vr: 1.8
+    max_iters: 35
+    lbfgs_m: 8
+    sigma_u: 3.0
+    sigma_v: 3.0
+    sigma_w: 1.3
+    sigma_th: 1.1
+    sigma_qv: 0.0021
+    cont_scale: 0.3
+    c_lh_th: 0.0
+    c_lh_w: 0.0
+    scales_dyn:
+    - - 0.3
+      - 4
+      - 1
+    - - 0.4
+      - 18
+      - 2
+    - - 0.3
+      - 80
+      - 3
+    scales_hyd:
+    - - 1.0
+      - 0
+      - 0
+    w_nexrad_z: 0.0
+    w_nexrad_vr: 1.4
+    w_mrms_z: 0.0
+    w_mrms_comp: 0.0
+    w_cloud_rh: 1.25
+    w_core_dyn: 1.0
+    w_up_scale: 2.6
+    th_buoy_scale: 0.4
+    w_asos: 0.0
+    sigma_z_echo: 2.5
+    sigma_z_clear: 2.0
+    jb_weight: 1.0
+    huber_vr: 3.0
+  stage_b:
+    max_iters: 35
+    lbfgs_m: 8
+    sigma_sr: 0.015
+    sigma_ss: 0.015
+    sigma_sg: 0.018
+    cont_scale: 0.0
+    c_lh_th: 0.0
+    c_lh_w: 0.0
+    scales_dyn:
+    - - 1.0
+      - 0
+      - 0
+    scales_hyd:
+    - - 0.25
+      - 2
+      - 1
+    - - 0.45
+      - 6
+      - 2
+    - - 0.3
+      - 16
+      - 2
+    w_nexrad_z: 0.3
+    w_nexrad_vr: 0.0
+    w_gridded_nexrad_z: 0.6
+    w_gridded_nexrad_comp: 5.0
+    w_mrms_z: 0.0
+    w_mrms_comp: 0.0
+    w_cloud_rh: 0.0
+    w_core_dyn: 0.0
+    w_asos: 0.0
+    sigma_z_echo: 2.5
+    sigma_z_clear: 2.0
+    jb_weight: 0.35
+    huber_z: 3.5
+  polish_2a:
+    half_slot_sec: 240.0
+    sigma_vr: 1.8
+    max_iters: 55
+    lbfgs_m: 8
+    sigma_u: 3.2
+    sigma_v: 3.2
+    sigma_w: 1.3
+    sigma_th: 1.1
+    sigma_qv: 0.0021
+    cont_scale: 0.3
+    c_lh_th: 0.0
+    c_lh_w: 0.0
+    scales_dyn:
+    - - 0.3
+      - 4
+      - 1
+    - - 0.4
+      - 18
+      - 2
+    - - 0.3
+      - 80
+      - 3
+    scales_hyd:
+    - - 1.0
+      - 0
+      - 0
+    w_nexrad_z: 0.0
+    w_nexrad_vr: 2.0
+    w_mrms_z: 0.0
+    w_mrms_comp: 0.0
+    w_cloud_rh: 1.5
+    w_core_dyn: 1.0
+    w_up_scale: 2.6
+    th_buoy_scale: 0.4
+    w_asos: 0.0
+    sigma_z_echo: 2.5
+    sigma_z_clear: 2.0
+    jb_weight: 1.0
+    huber_vr: 3.0
+  polish_2c_asos:
+    half_win_sec: 1800.0
+    L_t_km: 100.0
+    rb_t: 0.6
+    L_q_km: 80.0
+    rb_q: 6.0
+    L_w_km: 100.0
+    rb_w: 0.6
+  polish_2b:
+    max_iters: 140
+    lbfgs_m: 8
+    sigma_sr: 0.045
+    sigma_ss: 0.018
+    sigma_sg: 0.036
+    cont_scale: 0.0
+    c_lh_th: 0.0
+    c_lh_w: 0.0
+    scales_dyn:
+    - - 1.0
+      - 0
+      - 0
+    scales_hyd:
+    - - 1.0
+      - 0
+      - 0
+    w_nexrad_z: 0.0
+    w_nexrad_vr: 0.0
+    w_gridded_nexrad_z: 1.0
+    w_gridded_nexrad_comp: 42.0
+    w_mrms_z: 0.0
+    w_mrms_comp: 0.0
+    w_cloud_rh: 0.0
+    w_core_dyn: 0.0
+    w_asos: 0.0
+    sigma_z_echo: 1.4
+    sigma_z_clear: 1.2
+    jb_weight: 0.02
+    huber_z: 3.5
+site_output:
+  forbidden_public_words:
+  - DA
+  - 4D-Var
+  - 4DVar
+  - 4D Var
+  - HRRR
+  - RRFS
+  - MRMS
+  - NEXRAD
+  - vad_wind
+  leads_minutes:
+  - 0
+  - 15
+  - 30
+  - 60
+  - 120
+  products:
+  - product: forecast
+    field: refl10cm_max
+    rw_slug: composite_reflectivity
+  - product: forecast
+    field: t2m
+    rw_slug: 2m_temperature
+  - product: forecast
+    field: w10m
+    rw_slug: 10m_wind_speed_and_direction
+  compact_fields_c2_layout: true
+  observed_radar_sheet: true
+  control_maps_enabled: true

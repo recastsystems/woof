@@ -69,10 +69,12 @@ def test_every_runnable_source_either_routes_or_refuses_by_name():
 def test_a_registered_source_with_no_route_refuses_naming_the_registry():
     """A non-runnable row is refused for the reason it is not runnable."""
 
+    # `nam` was this example until 3.0.10 gave it a route; `hiresw` has
+    # none (it needs a member chosen first).
     with pytest.raises(ValueError) as error:
-        fetch_routes.route_for("nam")
+        fetch_routes.route_for("hiresw")
     message = str(error.value)
-    assert "nam" in message
+    assert "hiresw" in message
     # Names WHY, not merely that it is unknown.
     assert "runnable" in message
     assert "woof sources" in message
@@ -458,7 +460,9 @@ def test_only_producers_with_step0_statics_declare_them():
     are cycle objects with no lead; AIGFS borrows a same-cycle analysis.
     AIFS and GDPS publish theirs at the analysis step only; so do RDPS,
     and HRDPS for its land mask and ice analysis (its terrain rides every
-    lead).
+    lead).  NARR keeps terrain and its land mask in one fixed-field file,
+    fetched once with the window's first time.  HRRR Alaska borrows
+    the same cycle's wrfsfc vegetation at the analysis step, as CONUS does.
     """
 
     step0_supplement = sorted(
@@ -470,7 +474,8 @@ def test_only_producers_with_step0_statics_declare_them():
         if any(row.leads == "step0"
                for row in fetch_routes.route_for(source).files))
     assert step0_supplement == ["aifs"]
-    assert step0_rows == ["gem-gdps", "gem-hrdps", "gem-rdps", "hrrr-native", "hrrr-prs"]
+    assert step0_rows == ["gem-gdps", "gem-hrdps", "gem-rdps", "hrrr-ak", "hrrr-native",
+                          "hrrr-prs", "narr"]
 
 
 def test_icon_eu_expands_125_field_objects_a_lead_plus_four_invariants():
@@ -991,11 +996,17 @@ def test_every_route_prints_the_whole_prep_line_it_published(source,
     route = fetch_routes.route_for(source)
     cycle = datetime(2026, 8, 17, route.cycle_hours[0])
     if route.publication_eras and not any(
-            era.valid_from <= cycle and
+            era.valid_from <= cycle and not era.prep_refusal and
             (era.valid_until is None or cycle < era.valid_until)
             for era in route.publication_eras):
         cycle = fetch_routes.first_preparable_cycle(route)
         assert cycle is not None
+    if not fetch_routes.endpoint_ladder(route, cycle):
+        # A closed archive of dated windows (rrfs-public): its first one.
+        from woof import fetch_endpoints
+        cycle = min(datetime.strptime(rung.cycle_window[0], "%Y-%m-%dT%H")
+                    for rung in fetch_endpoints.ladder(source)
+                    if rung.cycle_window is not None)
     plan = fetch_routes.resolve_request(
         source, cycle=cycle, start_hour=route.first_lead,
         source_parameters=("STORM=01l" if "STORM" in (route.parameters or {}) else None),
@@ -1033,3 +1044,18 @@ def test_parameterized_source_identity_and_transport(source):
     assert parent.objects[0].url != nest.objects[0].url
     assert dict(parent.source_parameters) == {"STORM": "01l", "DOMAIN": "parent"}
     assert dict(nest.source_parameters)["DOMAIN"] == "storm"
+
+
+def test_a_cycle_no_host_holds_is_refused_by_name():
+    """rrfs-public's hosts each hold one retrospective season.  A cycle
+    between them used to stop on an IndexError (no host on the ladder); it
+    is refused naming the seasons, and a cycle inside one resolves."""
+
+    with pytest.raises(ValueError, match="no host of this source holds that cycle") as error:
+        fetch_routes.resolve_request("rrfs-public", cycle=datetime(2023, 10, 1, 0), hours=3)
+    message = str(error.value)
+    for window in ("2023-07-01T00Z to 2023-08-01T00Z", "2024-01-08T00Z to 2024-02-09T00Z",
+                   "2024-05-02T00Z to 2024-06-01T00Z"):
+        assert window in message, message
+    plan = fetch_routes.resolve_request("rrfs-public", cycle=datetime(2024, 5, 6, 18), hours=3)
+    assert any("retro_output_final/spring" in str(item) for item in plan.objects), plan.objects

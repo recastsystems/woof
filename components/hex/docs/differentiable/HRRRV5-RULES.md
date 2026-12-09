@@ -1,19 +1,22 @@
 # Experimental: the hrrrv5 window rules (`--hrrrv5-rules experimental`)
 
-> **Refused for whole windows in this release.** `tangent`, `adjoint-test`, `sensitivity`, `param-grad` and
-> `SensitivitySession` refuse `--hrrrv5-rules experimental` by name before any card. The one whole 3 km window run
-> with the switch failed the dot test's drift bar: all 8 of 8 directions on one side, mean +0.06 roundings, 6
-> standard errors. A per-field or form-by-form run will tell whether the one-sided term comes from the rules or from
-> the hrrrv5-rules recording forms. The rules, the route, the recording's seal fix and the kernel-level checks below
-> stay in the tree; opening the switch is one constant, `woof.hex.ad_doors.HRRRV5_RULES_REFUSED`. The rest of this
-> page describes the switch as it will be offered.
+> **`adjoint-test` runs it on every hrrrv5 row; the gradient doors say when a row has no pass.** The one whole 3 km
+> window run with the switch (0.7.0) failed the dot test's drift bar, all 8 of 8 directions on one side (mean +0.06
+> roundings, 6 standard errors), on the row's float32 cloud tangent (`tlfd-fp32.cubin`). The full-physics rows
+> leaned the same way on that tangent and passed on the double one. So the switch now runs every window on the
+> double cloud tangent (`latest/img/ti2.tlf.cubin`, the 120 km rows' own; on a 9.0 card its 9.0 image; where a
+> `--cloud-derivative` rule of the 3 km storm box runs, that rule's own double tangent, its `tlfd64` image), and
+> `adjoint-test --hrrrv5-rules experimental` runs on every hrrrv5 row: its output is the verdict. `tangent`,
+> `sensitivity`, `param-grad` and `SensitivitySession` print one line on a row whose table entry
+> (`hrrrv5_rules.passed`) names no passing `adjoint-test` with it, naming the command that gives it, and refuse by
+> name a row whose entry names a failing one (`hrrrv5_rules.failed`).
 
 Off by default. Opt-in and experimental: without the switch every recording and every window is the one of the
 release before these rules, word for word.
 
 ## What the switch does
 
-> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 `--hrrrv5-rules experimental` on `woof hex tangent`, `adjoint-test`, `sensitivity` and `param-grad` sets one
 environment word, `AD_HRRRV5_RULES=1`, for the recorder's coverage and the window runner. It gives them these rules:
@@ -50,11 +53,9 @@ release's check. That is what "experimental" means here.
 
 ## In the source tree, built into nothing
 
-- **Grell-Freitas cumulus** (`ad/phys/grell_freitas/`): a generator (`gen/gen_gf.py`) that re-types the released
-  forward's scheme text (`gf_mpas_v842.py`, pinned by the sha256 of its CUDA source) into tangent, taped reverse and
-  double-precision entries, glue entries with the forward kernels' own argument lists, `ad.entry/v1` specs
-  (`gen/mkspec_gf.py`) and kernel-set rows. No image, kernel set or door carries them, so
-  **`--cumulus cu_grell_freitas` is refused by name at the door**.
+(The Grell-Freitas cumulus derivative left this list in 0.7.4: it is built into the kernel set
+`storm-bs5-lean2-astra2-dyn6-gf` and reached by `--cumulus cu_grell_freitas`, experimental; COVERAGE-BY-SUITE.md.)
+
 - **MYNN-EDMF v6.1.1 and the MYNN surface layer v6.1.0** as generator inputs (`mynn/build_v611.sh`,
   `p4/build.sh` with `MYNNSFC_V610_SRC`): the doors differentiate exact mode, MYNN-EDMF c6d08709 and the surface
   layer v6.0.0 (LIMITS.md).

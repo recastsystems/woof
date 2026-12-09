@@ -1435,6 +1435,10 @@ class LiveProducts:
         if scratch.exists():
             shutil.rmtree(fs_path(scratch, descend=True))
         scratch.mkdir(parents=True)
+        # Each frame is drawn in its own scratch folder; the colour scales
+        # it holds are the run's (woof.colour_scales), so the loop keeps one.
+        from woof.colour_scales import hold_folder
+        hold = hold_folder(render_dir)
         baselines = self._imported_baselines(context)
         try:
             # A small native import for the headline set starts before the
@@ -1451,7 +1455,7 @@ class LiveProducts:
             priority = [p for p in PRIORITY_PRODUCTS if "all" in terms or p in terms]
             if len(priority) == len(PRIORITY_PRODUCTS) and terms != set(priority):
                 priority_done = self._run_render(render_command(
-                    {**plan, "render": scratch,
+                    {**plan, "render": scratch, "scale_hold": hold,
                      "render_products": ",".join(priority)}, [frame],
                     context_frames=baselines))
                 if self._abandoned:
@@ -1472,7 +1476,7 @@ class LiveProducts:
                             valid_time=valid_time, hour_closed_at=hour_closed_at,
                             render_start=render_start, render_end=utc_now(), complete=False)
             completed = self._run_render(render_command(
-                {**plan, "render": scratch}, [frame],
+                {**plan, "render": scratch, "scale_hold": hold}, [frame],
                 context_frames=baselines))
             render_end = utc_now()
             if self._abandoned:

@@ -318,6 +318,9 @@ def _make_generated_bwd(stem: str, kernel_name: str, init_max_nodes: int = 32768
 def _make_generated_jvp(stem: str, kernel_name: str, held: tuple[str, ...] = ()) -> Callable:
     scratch_ptrs = _SCRATCH_PASSIVE_PTRS.get(kernel_name, set())
     ws_idx = _AD_WORKSPACE_ARG.get(kernel_name, None)
+    # the constant tables carry no tangent, as the reverse gives them no gradient (THE BREAKAGE THIS PREVENTS: a
+    # tangent supplied for vegtbl/soiltbl/genp/dzs moved the outputs while the reverse never returned one)
+    shared_tables = _SHARED_READONLY_TABLES.get(kernel_name, set())
 
     def jvp_handler(meta_launch, pre_args, tangents_in):
         fn, kmeta = _get_generated_kernel(stem, kernel_name, "tl", held)
@@ -334,7 +337,7 @@ def _make_generated_jvp(stem: str, kernel_name: str, held: tuple[str, ...] = ())
             role = spec["role"]
             if role in ("in", "inout"):
                 f64_in[idx] = _to_f64_contig(pre_args[idx])
-                if idx in tangents_in and tangents_in[idx] is not None:
+                if idx in tangents_in and tangents_in[idx] is not None and idx not in shared_tables:
                     f64_din[idx] = _to_f64_contig(tangents_in[idx])
             if role == "inout":
                 jvp_out[idx] = (f64_din[idx].copy() if idx in f64_din

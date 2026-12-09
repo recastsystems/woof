@@ -3157,6 +3157,23 @@ def resolve_mynn_version(cfg, version: str) -> str:
     return version
 
 
+_UNMEASURED_NOTED: set = set()
+
+
+def note_unmeasured(key, message: str) -> None:
+    """One stderr line per process for a setting that runs but was not measured.
+
+    The refusal audit of 3 Dec 2026: a check that refused only because a
+    setting had not been replayed against native WRF names no breakage, so the
+    setting runs and says so once.
+    """
+    if key in _UNMEASURED_NOTED:
+        return
+    _UNMEASURED_NOTED.add(key)
+    import sys
+    print(f"woof: {message}", file=sys.stderr, flush=True)
+
+
 def validate_mynn_option_identity(cfg) -> None:
     """MYNN's suboptions must name a branch the selected column implements.
 
@@ -3183,13 +3200,14 @@ def validate_mynn_option_identity(cfg) -> None:
             continue
         if type(value) is not type(admitted) or (value not in MYNN471_OPTION_VALUES[name] if cfg.bl_mynn_version == "wrf_471" else value != admitted):
             if cfg.bl_mynn_version == "wrf_480" and type(value) is type(admitted) and value in MYNN471_OPTION_VALUES[name]:
-                # Implemented by the 4.8.0 column, but only the default
-                # identity has a native 4.8.0 replay witness so far.
-                raise ConfigurationRefused(
-                    f"{name}={value!r} with bl_mynn_version='wrf_480': the WRF 4.8.0 "
-                    "MYNN column is replay-qualified against native 4.8.0 for the "
-                    "default option identity only; this setting would run "
-                    "unqualified code under the 4.8.0 name. Use wrf_471 for it.")
+                # Implemented by the 4.8.0 column (the option reaches the
+                # transcribed WRF 4.8.0 driver); only the default identity has a
+                # native 4.8.0 replay so far, which is a note, not a refusal.
+                note_unmeasured(("mynn480", name, value),
+                    f"{name}={value!r} with bl_mynn_version='wrf_480' runs the WRF 4.8.0 "
+                    "MYNN column's own branch for it; that branch has not been replayed "
+                    "against native 4.8.0 (only the default option identity has)")
+                continue
             implemented = (
                 f"{name} in {MYNN471_OPTION_VALUES[name]!r}"
                 if cfg.bl_mynn_version == "wrf_471" else f"{name}={admitted!r}")
@@ -9107,7 +9125,12 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
             "snow fall at 'blend'.")
     if cfg.thompson_version == "wrf_44" and cfg.mp_physics != 8:
         raise ValueError("thompson_version='wrf_44' requires mp_physics=8; its classic column has no aerosol or hail state")
-    if cfg.thompson_version == "wrf_39_noaa" and cfg.mp_physics != 28:
+    # The fork generation names Thompson kernels, so it is refused only on a
+    # Thompson scheme it was not ported for.  A scheme outside the family
+    # runs no Thompson kernel at all, and the key is tree-wide on the HRRR
+    # route: a grid edited to another scheme under a fork tree (the default
+    # suite finer than 4 km) keeps the tree's generation and runs its own.
+    if cfg.thompson_version == "wrf_39_noaa" and cfg.mp_physics in (8, 38):
         raise ValueError(
             f"thompson_version={cfg.thompson_version!r} is ported for the "
             f"aerosol-aware scheme (mp_physics = 28) only; mp_physics="
@@ -9116,11 +9139,16 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
             "at 'wrf_461'.")
     if cfg.bl_mynn_version == "wrf_480" and int(cfg.bl_pbl_physics) == 5:
         if cfg.bl_mynn_mixlength != 1 or cfg.tke_budget or cfg.bl_mynn_tkeadvect or cfg.spp_pbl:
-            raise ConfigurationRefused(
-                "bl_mynn_version='wrf_480' is replay-qualified against native WRF 4.8.0 "
-                "for the default identity (bl_mynn_mixlength=1, tke_budget=0, "
-                "bl_mynn_tkeadvect=false, spp_pbl=0) only; another setting would run "
-                "unqualified code under the 4.8.0 name. Use wrf_471 for it.")
+            # Each value reaches the transcribed 4.8.0 driver
+            # (woof.core.mynn_pbl_gpu -> mynn480_gpu.driver); only the
+            # default identity has a native 4.8.0 replay so far.
+            note_unmeasured(("mynn480-identity", cfg.bl_mynn_mixlength, bool(cfg.tke_budget),
+                             bool(cfg.bl_mynn_tkeadvect), int(cfg.spp_pbl)),
+                "bl_mynn_version='wrf_480' with "
+                f"bl_mynn_mixlength={cfg.bl_mynn_mixlength}, tke_budget={int(cfg.tke_budget)}, "
+                f"bl_mynn_tkeadvect={bool(cfg.bl_mynn_tkeadvect)}, spp_pbl={int(cfg.spp_pbl)} runs "
+                "WRF 4.8.0's own branches; only mixlength=1, tke_budget=0, tkeadvect=false, "
+                "spp_pbl=0 has been replayed against native 4.8.0")
         if mynn_mixscalars_active(cfg) or int(cfg.bl_mynn_mixscalars) != 0:
             raise ConfigurationRefused(
                 "bl_mynn_mixscalars=1 with bl_mynn_version='wrf_480': WRF 4.8.0's "
@@ -9128,11 +9156,14 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
                 "bl_mynn_mixnumcon/bl_mynn_mixaerosols); the engine's qn staging "
                 "for that key is the 4.6.1/4.7.1 meaning.")
         if {"qnwfa", "qnifa"} & set(MYNN_QN_FLAG_SPECIES.get(int(cfg.mp_physics), ())):
-            raise ConfigurationRefused(
-                f"bl_mynn_version='wrf_480' with mp_physics={cfg.mp_physics}: WRF 4.8.0 "
-                "mixes the aerosol numbers by default (bl_mynn_mixaerosols=1) and the "
-                "engine does not stage qnwfa/qnifa into the 4.8.0 MYNN column yet, so "
-                "the run would claim 4.8.0 MYNN without its aerosol mixing.")
+            # bl_mynn_mixaerosols=1 is refused just above (the engine does
+            # not stage qnwfa/qnifa into the 4.8.0 column).  At woof's
+            # default 0 the column runs WRF 4.8.0's own branch with aerosol
+            # mixing off (the flags gate every qn solve), which is a namelist
+            # choice WRF itself accepts, not a substituted branch.
+            note_unmeasured(("mynn480-aerosol", int(cfg.mp_physics)),
+                f"bl_mynn_version='wrf_480' with mp_physics={cfg.mp_physics}: the MYNN column "
+                "does not mix qnwfa/qnifa (bl_mynn_mixaerosols=0; WRF 4.8.0's own default is 1)")
     if cfg.bl_mynn_version not in ("wrf_461", "wrf_471", "wrf_480", "gsd_41"):
         raise ConfigurationRefused(
             f"bl_mynn_version={cfg.bl_mynn_version!r} must be 'wrf_461' "
@@ -10095,13 +10126,14 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
             "on an invented flux.  Periodic, specified and nested "
             "boundaries are wired."
         )
-    if cfg.diff_6th_opt == 1 and cfg.moist:
-        raise ConfigurationRefused(
-            "diff_6th_opt=1 (non-monotonic) with moist=true risks negative "
-            "moisture: the unlimited 6th-order fluxes bypass the "
-            "positive-definite transport limiter; use the monotonic "
-            "diff_6th_opt=2."
-        )
+    if cfg.diff_6th_opt == 1 and cfg.moist and not cfg.moist_mix6_off:
+        # WRF accepts diff_6th_opt=1 with moisture; the unlimited filter can
+        # take a moisture point below zero, as it does in WRF.  With
+        # moist_mix6_off no moist row is filtered at all.
+        note_unmeasured(("diff6-opt1-moist",),
+            "diff_6th_opt=1 (non-monotonic) filters moisture too, as WRF does, and can "
+            "leave small negative moisture values; diff_6th_opt=2 or moist_mix6_off=true "
+            "avoids it")
     if cfg.diff_6th_factor2 is not None:
         if cfg.diff_6th_form != "noaa_wrf39":
             raise ConfigurationRefused(

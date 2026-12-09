@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path, PurePosixPath
+import shutil
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -44,6 +46,7 @@ def _mesh(grid: Path, static: Path) -> tuple[Mesh, dict]:
 @pytest.fixture
 def files(tmp_path, monkeypatch):
     monkeypatch.setenv("WOOF_HEX_PREP_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("WOOF_HEX_PREP_CACHE_MAX_GB", "48")
     monkeypatch.setenv("WOOF_HEX_DIGEST_CACHE", "off")
     monkeypatch.delenv(mesh_snapshot.ENVIRONMENT, raising=False)
     grid, static = tmp_path / "x.grid.nc", tmp_path / "x.static.nc"
@@ -156,3 +159,20 @@ def test_manifest_records_the_producer_and_every_array_digest(files):
     assert manifest["schema"] == mesh_snapshot.SCHEMA
     assert manifest["producer_digest"] == mesh_snapshot.prep_cache.producer_digest()
     assert all(len(row["sha256"]) == 64 for row in manifest["arrays"])
+
+
+def test_mesh_snapshot_default_keeps_its_filesystem_reserve(files, monkeypatch, capsys):
+    grid, static, calls = files
+    root = grid.parent / 'cache'
+    monkeypatch.delenv('WOOF_HEX_PREP_CACHE_MAX_GB')
+
+    def disk_usage(path):
+        assert path == root
+        return SimpleNamespace(total=160 << 30, free=15 << 30)
+
+    monkeypatch.setattr(shutil, 'disk_usage', disk_usage)
+    mesh, evidence = mesh_snapshot.load_dynamics_mesh(grid, static)
+    assert mesh.provenance['precision_preserving_mesh_pair'] is evidence
+    assert len(calls) == 1
+    assert not list(root.rglob('*.npy'))
+    assert capsys.readouterr().err.count('prep cache skipped') == 1

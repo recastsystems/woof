@@ -326,6 +326,27 @@ def shortwave_class(*, eot_day_offset=1.0, eot_second_sine=0.04089):
     return RRFSShortwave
 
 
+#: Correct mode: the fork correction this module carries (woof.hex.mpasphys.rrfs.fork_corrections).
+CORRECTIONS = ("RC1",)
+
+
+def cloud_step(call, pools):
+    """The step word cld_fraction_mynn's cloud test reads (mpas_atmphys_driver_cloudiness.F:205 @ 1d6e370e).
+
+    Native passes itimestep, which MPAS starts at 1 (mpas_atm_core.F:782), so the fork's ``itimestep > 0`` is always
+    true and its first-call branch (cloud where the condensate is) never runs: a fresh start's first radiation call
+    takes MYNN's cloud fraction before MYNN has run once, zero everywhere, and the whole first radiation interval is
+    clear sky.  RC1 (correct mode) hands that first call of a fresh start the fork's own first-call branch.  A
+    restart or a DA-cycled start keeps native's word (its carried cldfrac_bl is MYNN's), as does every later call;
+    a hex checkpoint continuation runs on the straight run's clock, so its itimestep is never 1.
+    """
+    step = pools["itimestep"]
+    if (call.scheme == "cld_fraction_mynn" and "RC1" in (getattr(call, "corrections", None) or ())
+            and step == 1 and pools.get("fresh_start", False)):
+        return 0
+    return step
+
+
 def cloudiness_slot(call):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_driver_cloudiness.F:291-370 @ 1d6e370e."""
     from .. import radshared_v842 as shared
@@ -342,7 +363,7 @@ def cloudiness_slot(call):
     if convection_scheme == "cu_grell_freitas_li":
         extra.update({n:shared._from_public(diag[n],nc) for n in
             ("cldfrac_cu","qc_cu","qi_cu")})
-    out = driver_cloudiness(scheme=call.scheme,itimestep=pools["itimestep"],
+    out = driver_cloudiness(scheme=call.scheme,itimestep=cloud_step(call,pools),
         convection_scheme=convection_scheme,**profiles,**extra,
         meshDensity=pools["mesh"]["meshDensity"][:nc],xland=pools["sfc_input"]["xland"][:nc],
         len_disp=pools["len_disp"] if "len_disp" in pools else call.options["config_len_disp"],
@@ -396,24 +417,10 @@ def shortwave_slot(call):
 
 def load_shortwave_resources(packet, device, *, eot_day_offset=1.0, eot_second_sine=0.04089):
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/physics/mpas_atmphys_rrtmg_swinit.F:70-1194 @ 1d6e370e."""
-    import hashlib
-    import tempfile
-    paths = {}
-    for name in ("data", "decoder"):
-        reference = packet[name]
-        path = Path(reference["path"]).resolve()
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            for block in iter(lambda: stream.read(1024 * 1024), b""):
-                digest.update(block)
-        if digest.hexdigest() != reference["sha256"]:
-            raise ValueError("shortwave resource pin changed: " + name)
-        paths[name] = path
-    cache = Path(packet["cache_root"]).resolve()
-    cache.mkdir(parents=True, exist_ok=True)
-    directory = Path(tempfile.mkdtemp(prefix="rrtmg-sw-", dir=cache)) / "decoded"
-    return shortwave_class(eot_day_offset=eot_day_offset, eot_second_sine=eot_second_sine).from_mpas_data(paths["data"], decoder=paths["decoder"],
-                                          decoded_directory=directory)
+    from ..rrtmg_sw_v842 import load_shortwave_resources as load
+
+    cls = shortwave_class(eot_day_offset=eot_day_offset, eot_second_sine=eot_second_sine)
+    return load(packet, device, engine_class=cls)
 
 
 def bind_native_pools(provider, call):
@@ -440,6 +447,9 @@ def bind_native_pools(provider, call):
             "mesh":provider["mesh"], "sfc_input":provider["sfc_input"],
             "diag_physics":provider["diag_physics"], "nCellsSolve":nc,
             "itimestep":call.itimestep,
+            # RC1 (cloud_step): neither a restart nor a DA-cycled start, as MYNN-SFC's cold-start test reads it.
+            "fresh_start":not (bool(provider["configs"]["config_do_restart"])
+                               or bool(provider["configs"]["config_do_DAcycling"])),
             "f_qc":provider["scalar_state"]["f_qc"],
             "f_qi":provider["scalar_state"]["f_qi"], "radshared":shared,
             "radiation_carriers":carriers,
@@ -521,7 +531,7 @@ def load_longwave_resources(packet, device):
     # (sha256 bcfdee24..., byte-identical in the fork) under "table".
     data = packet["data"] if "data" in packet else packet["table"]
     return load_tables_device(certified_path(data),
-                              decoder=certified_path(packet["decoder"]))
+                              decoder=certified_path(packet["decoder"]), allow_host_storage=True)
 
 
 def longwave_slot(call):
@@ -585,6 +595,7 @@ def register_hex_cuda(registry):
     Register once on that registry; never overwrite the v8.4.2 registry.
     """
     for scheme in CLOUD_SCHEMES:
-        registry.register("cloudiness",scheme,"hex-cuda",cloudiness_slot)
+        registry.register("cloudiness",scheme,"hex-cuda",cloudiness_slot,
+                          corrections=CORRECTIONS if scheme == "cld_fraction_mynn" else ())
     registry.register("radiation_sw","rrtmg_sw","hex-cuda",shortwave_slot)
     registry.register("radiation_lw","rrtmg_lw","hex-cuda",longwave_slot)

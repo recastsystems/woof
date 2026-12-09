@@ -57,7 +57,8 @@ def forecast_gpu_gap() -> str | None:
     except Exception as error:
         return f"CuPy unavailable ({type(error).__name__}: {error})"
     if getattr(cp.cuda.runtime, 'is_hip', False):
-        return "CUDA is the default; a ROCm CuPy installation requires --backend amd"
+        return ("this CuPy is a ROCm build but the CUDA backend was chosen; "
+                "run without --backend cuda, or with --backend amd")
     from woof.capabilities import GPU_RUNTIME_MINIMUM, installed_cupy_version
 
     version = installed_cupy_version()

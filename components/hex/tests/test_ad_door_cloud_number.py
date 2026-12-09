@@ -30,7 +30,7 @@ def _ns(**kw):
 def test_number_is_the_storm_rows_default_and_names_its_four_images():
     row = _row()
     cd = row["gradient_line"]["cloud_derivative"]
-    assert cd["default"] == "number" and sorted(cd["routes"]) == ["gated", "number", "shipped"]
+    assert cd["default"] == "number" and sorted(cd["routes"]) == ["gated", "number", "number-taped", "shipped"]
     name, route, default = d.cloud_derivative_route(row, None)
     assert (name, default) == ("number", True)
     shas = {k: v["sha256"][:16] for k, v in route["assets"].items()}

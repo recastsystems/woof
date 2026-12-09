@@ -2516,9 +2516,12 @@ mod tests {
         // the exact set asserted above.  (43/22, not 42/23: `orography`
         // moved across when the terrain product was added; 43/25 since
         // `925mb_height_winds` added the 925 hPa height and u/v planes,
-        // which are contour/barb inputs like the other isobaric levels.)
-        assert_eq!(mapped.len(), 43, "mapped 2D plane count");
-        assert_eq!(fallback.len(), 25, "fallback 2D plane count");
+        // which are contour/barb inputs like the other isobaric levels; 44/28
+        // since `600mb_temperature_height_winds` (3.0.14) added the 600 hPa
+        // temperature, which has a production fill, and its height and u/v
+        // planes, which are contour/barb inputs.)
+        assert_eq!(mapped.len(), 44, "mapped 2D plane count");
+        assert_eq!(fallback.len(), 28, "fallback 2D plane count");
 
         // Derived + heavy store grids resolve through their slug markers.
         for slug in store_derived_recipe_slugs()

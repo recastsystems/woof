@@ -343,11 +343,28 @@ def test_the_validators_see_only_the_solve_region():
     assert int(flag.get()[0]) == 0, "a NaN in the garbage column is nobody's business"
 
 
-def test_the_fused_restoration_writes_the_bytes_the_fills_wrote():
+@pytest.mark.parametrize(
+    ("inline", "copies", "strict", "forward_speed", "table_uploads"),
+    [
+        (False, 1, False, False, 1),
+        (True, 1, False, False, 0),
+        (True, 5, False, False, 0),
+        (True, 9, False, False, 1),
+        (True, 1, True, False, 1),
+        (False, 9, False, True, 0),
+    ],
+)
+def test_the_fused_restoration_writes_the_bytes_the_fills_wrote(
+    monkeypatch, inline, copies, strict, forward_speed, table_uploads,
+):
     import cupy as cp
 
+    from woof.hex import numerics
     from woof.hex.cuda_solve_region_v841 import SolveRegionKernels
 
+    monkeypatch.setenv("GPUWM_FWD_SPEED", str(int(forward_speed)))
+    monkeypatch.setenv("WOOF_HEX_INLINE_SCRUB", str(int(inline)))
+    monkeypatch.setattr(numerics, "is_strict", lambda: strict)
     kernels = SolveRegionKernels.for_cache(_kernel_cache())
     rng = np.random.default_rng(11)
     nlev, cells, edges = 6, 411, 1_233
@@ -357,8 +374,9 @@ def test_the_fused_restoration_writes_the_bytes_the_fills_wrote():
         rng.normal(size=(4, nlev, cells + 1)).astype(np.float32),
         rng.normal(size=(nlev, edges + 1)).astype(np.float32),
     ]
-    pools = [1.0, 0.0, 0.0, 0.0]
-    solves = [cells, cells, cells, edges]
+    pools = [1.0, -0.0, np.float32(np.nan), 0.0] * copies
+    solves = [cells, cells, cells, edges] * copies
+    arrays *= copies
     by_fill = [cp.asarray(a) for a in arrays]
     by_kernel = [cp.asarray(a) for a in arrays]
     for array, pool, solve in zip(by_fill, pools, solves):
@@ -371,6 +389,7 @@ def test_the_fused_restoration_writes_the_bytes_the_fills_wrote():
     )
     for left, right in zip(by_fill, by_kernel):
         assert left.get().tobytes() == right.get().tobytes()
+    assert kernels.table_uploads == table_uploads
 
 
 def test_an_untimed_launch_is_exactly_one_launch():

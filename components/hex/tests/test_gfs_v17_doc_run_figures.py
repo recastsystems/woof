@@ -9,6 +9,7 @@ differ while its 626 variables are equal.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +25,9 @@ def test_withdrawn_figures_are_gone_from_every_page():
         text = _flat(name)
         for figure in ("6.81 s", "37,291", "72,687", "17.8 s a forecast hour", "7.88 s", "791.8", "806.9",
                        "23.5x with 1.4 GB", "45.5x; 1.7 GB", "4.2x; 0.74 GB", "1.9x / 14.5x"):
-            assert figure not in text, (name, figure)
+            # A whole figure, not the tail of a longer number: the compiled-reverse line's "17.88 s" (120 km
+            # backward, 0.7.6) is not the withdrawn "7.88 s".
+            assert not re.search(r"(?<![\d.])" + re.escape(figure), text), (name, figure)
 
 
 def test_each_timed_row_names_its_statistic_and_range():

@@ -52,6 +52,7 @@ import numpy as np
 
 from .cuda_arwen_physics_v841 import (
     CudaArwenDiagnosticSnapshotV841,
+    apply_gfs_v17_history_frame,
     PersistentTwoPhaseCudaPhysicsBackendV841,
     _CONSTRUCTOR_KEYS,
     _ISICE_TABLE,
@@ -1879,6 +1880,8 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             "rubldiff": cp.zeros((nlev, ncol), dtype=cp.float32),
             "rvbldiff": cp.zeros((nlev, ncol), dtype=cp.float32),
         }
+        # Every gfs_v17 row runs this backend: its frame takes the gfs_v17 rule here (qfx from lh, no GWDO zeros).
+        gfs_frame = apply_gfs_v17_history_frame(self._seam, selected, gwdo, cp)
         surface = {k: v for k, v in selected.items()
                    if k not in _SOIL_DIAGNOSTIC_FIELDS and k not in cloud_names}
         cloud = {public: selected[native] for public, native, _ in (*MYNN_CLOUD_FIELDS, ("cldfrac", "cldfra", ""))
@@ -1906,7 +1909,8 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             "surface_classification": dict(classification),
             **service,
             "last_land_surface_census": None if census is None else dict(census),
-            "gwdo_note": "hex-side YSU-GWDO absent; zero-filled carriers",
+            "gwdo_note": ("gfs_v17: MPAS GWDO does not run (the GFS host's UGWP is the drag); no GWDO fields; "
+                          "qfx = lh / con_hvap" if gfs_frame else "hex-side YSU-GWDO absent; zero-filled carriers"),
         }
         if include_native_cloud:
             receipt["native_sgs_cloud"] = {"pbl": pbl, "fields": list(cloud),

@@ -261,7 +261,7 @@ def test_the_geography_is_staged_with_the_engines_own_flag(tmp_path, monkeypatch
             (tmp_path / "n.toml").write_text("[experiment]\nrestart_interval_s = 3600.0\n")
     monkeypatch.setattr(door, "_run", fake_run)
     door.nest_config("woof", tmp_path, "n", lat=35.5, lon=-97.5, dx_km=3, size_km=600, hours=6,
-                     cycle="2025-05-19T15", cadence_h=1.0, geog="/data/WPS_GEOG")
+                     cycle="2025-05-19T15", cadence_min=60.0, geog="/data/WPS_GEOG")
     fetch = next(a for a in seen if "fetch-geog" in a)
     assert fetch[fetch.index("--root") + 1] == "/data/WPS_GEOG" and "--geog-root" not in fetch
 

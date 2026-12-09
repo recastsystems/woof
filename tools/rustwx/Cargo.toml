@@ -10,6 +10,7 @@
 
 [workspace]
 members = [
+    "crates/rw-ncep-products",
     "crates/fire-indices",
     "crates/netcdf-writer",
     "crates/obs-regrid",
@@ -50,6 +51,7 @@ members = [
     "crates/rw-globe-pack",
     "crates/rw-grib2export",
     "crates/rw-hexpath",
+    "crates/rw-href",
     "crates/rw-history-grib2",
     "crates/rw-store",
     "crates/rw-soundings",

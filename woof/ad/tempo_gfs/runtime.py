@@ -50,6 +50,50 @@ _TAPE = np.dtype([
 ])
 
 
+#: Compute capabilities whose own cubin of the twin is built wrong, and the build the twin takes there instead.
+#: THE BREAKAGE THIS PREVENTS (8 Dec 2026, RTX 4090, compute capability 8.9, NVRTC 13.4.92 and 13.5.79): the record
+#: kernel built for sm_89 or sm_86 at ptxas -O1 or above stops with cudaErrorIllegalAddress (compute-sanitizer: an
+#: invalid __local__ write in adt::cloud_fallspeed, through its pointer to tempo_main_column's own ktop_sedi)
+#: when columns that call it and columns that do not share a warp: 16 real 60 km columns fault together while each
+#: half of them runs alone.  The same source built for sm_80 (a cubin that runs on 8.6 and 8.9 cards), at ptxas -O0
+#: or with -G runs and gives the same words; sm_80 and sm_120 builds are not affected.
+SM80_BUILD_CAPABILITIES = ("86", "87", "89")
+
+
+def twin_build_arch(capability=None):
+    """The architecture the TEMPO twin is built for on a card of ``capability`` (e.g. "89"); None for the card's
+    own, CuPy's default build."""
+    if capability is None:
+        import cupy as cp
+        capability = str(cp.cuda.Device().compute_capability)
+    return "80" if str(capability) in SM80_BUILD_CAPABILITIES else None
+
+
+def load_twin_module(source: str, options: tuple):
+    """The twin's RawModule: CuPy's own build where :func:`twin_build_arch` is None, else an NVRTC cubin for that
+    architecture, kept beside CuPy's kernel cache under a digest name."""
+    import hashlib
+    import os
+    from pathlib import Path
+    import cupy as cp
+    arch = twin_build_arch()
+    if arch is None:
+        return cp.RawModule(code=source, options=options)
+    from cupy.cuda import compiler
+    material = "\n".join((source, *options, arch, repr(cp.cuda.nvrtc.getVersion())))
+    key = hashlib.sha256(material.encode()).hexdigest()[:32]
+    # CuPy's own kernel cache folder, by CuPy's own rule (cupy/cuda/_compiler_cache.py)
+    cache = os.environ.get("CUPY_CACHE_DIR") or os.path.expanduser("~/.cupy/kernel_cache")
+    path = Path(cache) / f"tempo_gfs_twin_sm{arch}_{key}.cubin"
+    if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cubin, _ = compiler.compile_using_nvrtc(source, options=options, arch=arch)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.part")
+        tmp.write_bytes(cubin)
+        tmp.replace(path)
+    return cp.RawModule(path=str(path))
+
+
 def gfs_v17_config(limiter=None):
     """The TempoConfig woof.core.tempo.apply builds under tempo_profile "gfs_v17" (refl10cm off: GFS lradar F)."""
     from woof.core.tempo_profile import GFS_V17_SEMI_FLAG
@@ -102,7 +146,7 @@ class TempoGfsTwin:
         self.source, self.manifest = generate(regularized=self.regularized)
         opts = ("-std=c++17", f"-DTEMPO_NZ_MAX={int(nz_max)}", "-DTEMPO_GEN=325", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1",
                 f"-DAD_BLOCK={AD_BLOCK}")
-        self.module = cp.RawModule(code=self.source, options=opts)
+        self.module = load_twin_module(self.source, opts)
         sizes = cp.zeros(4, dtype=cp.uint64)
         self.module.get_function("tempo_gfs_ad_sizes")((1,), (1,), (sizes,))
         self.work_bytes, self.col_bytes, tape_bytes, self.nz_max = (int(x) for x in sizes.get())
@@ -526,3 +570,59 @@ class TempoGfsTwin:
                 return xbar
             finally:
                 _sync_stream(cp)
+
+
+ANALYTICAL_AD_ENV = "WOOF_GFS_V17_ANALYTICAL_AD"
+_TWIN_CHOICE_SAID: set = set()
+
+
+def analytical_ad_on(env=None) -> bool:
+    """True when WOOF_GFS_V17_ANALYTICAL_AD asks for the binary32 analytical derivative twins."""
+    import os
+    env = os.environ if env is None else env
+    return str(env.get(ANALYTICAL_AD_ENV, "0")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def twin_choice(policy, env=None) -> str:
+    """Which TEMPO column twin a gfs_v17 derivative builds, as the stabilisation policy decides:
+
+    * ``"regularized"``: the policy holds precipitation (``tempo_held_precip``; WOOF_AD_STABILIZE=1 sets it unless
+      WOOF_AD_STAB_TEMPO_HELD_PRECIP=0).  Only the generated binary64 twin has the held form, so it is taken with or
+      without WOOF_GFS_V17_ANALYTICAL_AD.  THE BREAKAGE THIS PREVENTS: up to 3.0.13 that switch built the
+      unregularized analytical twin whatever the policy said.  On the whole 60 km globe (x1.163842, 55 levels, GFS
+      2026-12-08 00Z, 360 s phase twos, J = the summed final theta) the rain adjoint went from 3.3e3 into one reverse
+      call to 3.0e9 out of it at 2 steps and reached 2.0e21 at 30 steps, where the gradient's projection read
+      -5.3e14 against centred differences of 2.2e3.
+    * ``"analytical"``: WOOF_GFS_V17_ANALYTICAL_AD=1 and no held precipitation (the binary32 analytical twin).
+    * ``"exact"``: otherwise (the generated binary64 twin, unregularized).
+    """
+    held = bool(policy is not None and getattr(policy, "tempo_held_precip", False))
+    if held:
+        return "regularized"
+    return "analytical" if analytical_ad_on(env) else "exact"
+
+
+def build_twin(rt, nz: int, policy, *, env=None, log=print):
+    """The TEMPO column twin of :func:`twin_choice`, built on ``rt``; returns ``(twin, choice)``.
+
+    When WOOF_GFS_V17_ANALYTICAL_AD=1 is set and the policy's held precipitation takes the binary64 twin instead,
+    one line says so (once per process).  The held twin is of the binary64 column, so a binary32 or mixed runtime is
+    refused with that reason and the two ways on, instead of a derivative that drops the policy."""
+    choice = twin_choice(policy, env)
+    if choice == "analytical":
+        from woof.ad.gfs_v17.analytical.tempo325_ad_fast import Tempo325AnalyticalF32Twin
+        return Tempo325AnalyticalF32Twin(rt, nz), choice
+    if choice == "regularized" and analytical_ad_on(env):
+        if getattr(rt, "tiled", False) or getattr(rt, "mixed", False):
+            raise ValueError(
+                f"TEMPO derivative: {ANALYTICAL_AD_ENV}=1 with the stabilisation policy's held precipitation "
+                "(WOOF_AD_STABILIZE=1): the held form exists only in the binary64 twin, and this runtime is the "
+                "binary32 or mixed column. Run strict numerics (GPUWM_WRF_EXACT=1), or set "
+                "WOOF_AD_STAB_TEMPO_HELD_PRECIP=0 to take the analytical twin without held precipitation")
+        if "regularized-over-analytical" not in _TWIN_CHOICE_SAID:
+            _TWIN_CHOICE_SAID.add("regularized-over-analytical")
+            if log is not None:
+                log(f"TEMPO derivative: the regularized binary64 twin (the stabilisation policy holds precipitation); "
+                    f"{ANALYTICAL_AD_ENV}=1 applies to the other physics twins, the binary32 analytical TEMPO twin has "
+                    "no held form. WOOF_AD_STAB_TEMPO_HELD_PRECIP=0 takes it unregularized")
+    return TempoGfsTwin(rt, nz, regularized=(choice == "regularized")), choice

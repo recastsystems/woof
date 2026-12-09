@@ -84,6 +84,49 @@ def facade():
     return ResidentFrameworkFacade(provider, host), provider, host
 
 
+@pytest.mark.parametrize('convection, projects_momentum', [
+    ('off', False), ('cu_grell_freitas', False), ('cu_tiedtke', True), ('cu_ntiedtke', True),
+])
+def test_resident_glue_allocates_convection_edges_only_for_momentum(
+        monkeypatch, convection, projects_momentum):
+    from woof.hex.mpasphys.rrfs import driver_rrfs, resident_rrfs
+
+    pbl_edge = np.ones((3, 7), dtype=np.float32)
+    tend_u_phys = np.zeros_like(pbl_edge)
+    fields = {('tend_physics', 'rublten_Edge'): pbl_edge, ('diag', 'tend_u_phys'): tend_u_phys}
+    host = SimpleNamespace(framework_only=True, call=lambda name: None)
+    layout = SimpleNamespace(
+        dimensions={'nVertLevels': 3, 'nCellsSolve': COUNT, 'nEdgesSolve': 7},
+        fields=[dict(pool='state', name='scalars', components=('qv',))],
+        configs={'config_apply_lbcs': True},
+    )
+    config = SimpleNamespace(active=lambda slot: False, execution_options={})
+    provider = SimpleNamespace(
+        cp=np, session=SimpleNamespace(layout=layout), buffers={}, values={}, resident_buffers={},
+        field=lambda pool, name: fields[pool, name],
+    )
+    session = SimpleNamespace(
+        config=config, layout=layout, native=host, device_pools=provider,
+        hooks=SimpleNamespace(external={'post_transport_prepare': lambda call: None}),
+        surface_service=SimpleNamespace(callbacks=lambda: {}), precipitation_window=None,
+        snapshot_gwdo=lambda call: None,
+    )
+    monkeypatch.setattr(resident_rrfs, 'regional_physics_geometry', lambda *a, **kw: None)
+    monkeypatch.setattr(driver_rrfs, 'coupling_selectors',
+                        lambda options: {'config_convection_scheme': convection})
+
+    coupling = SimpleNamespace(physics_cache=None, single_process=False)
+    glue = resident_rrfs.ResidentPhysicsGlue(session, coupling, mesh=None)
+    assembler = glue.assembler
+    assert assembler.pbl_edge is pbl_edge
+    assert assembler.tend_u_phys is tend_u_phys
+    if projects_momentum:
+        assert not np.shares_memory(assembler.convection_edge, pbl_edge)
+        np.testing.assert_array_equal(assembler.convection_edge, np.zeros_like(pbl_edge))
+    else:
+        assert assembler.convection_edge is pbl_edge
+
+
 def test_pool_field_is_the_authority_plus_its_dummy_column(facade):
     f, provider, host = facade
     provider.field('tend_physics', 'rublten')[...] = -1.0       # the resident authority moved on

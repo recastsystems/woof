@@ -20,6 +20,11 @@
       "origin": "CORE-MATH src/binary32/tanh/tanhf.c",
       "sha256": "a60f385ebc85ce3e59d0b7a13e991a3724030c40b67e2ef68b59ce3e299aac71"
     },
+    "core_math_atan2f.cuh": {
+      "licence": "MIT (CORE-MATH notice inline; LICENSE.core-math)",
+      "origin": "CUDA transcription of core-math/atan2f.c (CORE-MATH 284b3b0e198042c38f5c30316f696786b10816b0 src/binary32/atan2/atan2f.c), cr_atan2f as cm_atan2f",
+      "sha256": "11e0dfedefdd9fabf5f3cdacbe239674092fc09a1da42ac3a9bf3913df81c67f"
+    },
     "cuda_host_shim.h": {
       "licence": "Apache-2.0",
       "origin": "gpuwm tools/thompson_real_column_parity/cuda_host_shim.h (byte copy from engine 349f1ee0)",

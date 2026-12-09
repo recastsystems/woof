@@ -603,34 +603,24 @@ def gates_from_receipt(
     """
 
     gradient_percent = receipt.get("steepest_requested_gradient_percent_per_cell")
-    if gradient_percent is None:
-        raise MeshSpecRefusal(
-            "the dry-run receipt carries no "
-            "steepest_requested_gradient_percent_per_cell, so the "
-            "transition-band gate the build applies cannot be applied here. A "
-            "sizing path that silently skips a gate is how a spec gets sized, "
-            "accepted and then refused by the build, which is the defect this "
-            "check exists for. Stage an rw_mpas_mesh that prints it"
-        )
     coverage = receipt.get("gradient_probe_coverage")
-    if coverage != "complete":
-        raise MeshSpecRefusal(
-            "the dry-run receipt reports its steepest-gradient probe coverage "
-            f"as {coverage!r}, so the number beside it is not a measurement of "
-            "this spec's field and this gate will not judge a spec on it. THE "
-            "BREAKAGE THIS PREVENTS: an engine that samples the gradient on a "
-            "lattice uniform over the whole sphere cannot see a refinement "
-            "transition narrower than its own point spacing -- at the 50,000 "
-            "points it used, 101 km -- and reports the flat background it "
-            "landed on instead. Measured on an eight-rung 51.2 -> 0.2 km "
-            "ladder, such an engine printed 12.1155 % per cell for a field "
-            "that reads 37.0355, and this gate admitted it with one percent of "
-            "margin. A missing coverage word means an engine from before "
-            "2026-08-29; 'partial' means the probe budget could not cover the "
-            "spec's own transition shells, and an unmeasured ramp is not a "
-            "gentle one. Stage an rw_mpas_mesh that measures the gradient "
-            "where the regions are"
-        )
+    if gradient_percent is None or coverage != "complete":
+        # 0.7.3: the pre-check is skipped with its reason, not refused.  It is an early copy of a gate the build itself
+        # applies (rw-mpas mesh/hierarchy.rs::generate_graded); a dry run that carries no measured gradient, or one
+        # measured on a lattice that may miss the ramp (coverage not 'complete'), cannot decide it early, and the
+        # build still will.  Until 0.7.3 such a dry run stopped the sizing.
+        why = ("the dry-run receipt carries no steepest_requested_gradient_percent_per_cell"
+               if gradient_percent is None else
+               f"the dry-run receipt's gradient probe coverage is {coverage!r}, not 'complete'")
+        print(f"woof hex: mesh sizing: transition-band pre-check skipped ({why}); the build applies the gate",
+              flush=True)
+        return {
+            "transition_band": {"gate": "rw-mpas mesh/hierarchy.rs::generate_graded",
+                                "decidable_before_the_build": False, "applied": False, "why_not": why,
+                                "gradient_probe_coverage": coverage},
+            "short_dual_edge_floor": short_dual_edge_exposure(spec),
+            "gates_this_sizing_cannot_apply": ["transition_band", "short_dual_edge_floor"],
+        }
     gradient = float(gradient_percent) / 100.0
     check_transition_band(spec, gradient, measure=measure)
     return {

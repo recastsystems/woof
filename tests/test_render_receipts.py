@@ -349,7 +349,7 @@ def _prior_receipts(root, count, failures=()):
 def test_a_folder_drawn_through_a_long_run_keeps_publishing(tmp_path):
     """One receipt per pass: a long run drawn while it runs files thousands.
 
-    They are small and fit the aggregate byte bound many times over, so the
+    They are small, so the
     next pass publishes and the summary counts every one of them.
     """
     from woof.render_layout import fs_path
@@ -363,12 +363,16 @@ def test_a_folder_drawn_through_a_long_run_keeps_publishing(tmp_path):
     assert receipts.read_summary(root)["invocation_count"] == 4097
 
 
-def test_receipts_past_the_aggregate_byte_bound_are_refused(tmp_path, monkeypatch):
+def test_receipts_past_the_old_aggregate_bound_still_summarize(tmp_path, monkeypatch):
+    # The aggregate cap named no breakage and failed the render command after it
+    # had drawn; each receipt is still read as one bounded regular file.
     from woof.render_layout import fs_path
     root = Path(fs_path(tmp_path, descend=True)).resolve()
     prior = _prior_receipts(root, 3, failures=["x" * 2048])
-    monkeypatch.setattr(receipts, "_MAX_RECEIPT_BYTES", prior - 1)
-    with pytest.raises(ValueError, match="aggregate byte bound"):
+    monkeypatch.setattr(receipts, "_MAX_RECEIPT_BYTES", prior // 2)
+    assert receipts.summarize(root)["invocation_count"] == 3
+    monkeypatch.setattr(receipts, "_MAX_RECEIPT_BYTES", 64)
+    with pytest.raises(ValueError, match="exceeds its byte bound"):
         receipts.summarize(root)
 
 

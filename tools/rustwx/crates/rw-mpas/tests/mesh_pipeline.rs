@@ -78,6 +78,12 @@ fn the_generator_produces_a_mesh_that_passes_its_own_emit_gate() {
         rw_mpas::mesh::Seeding::HierarchicalGoldberg { .. } => {
             panic!("a uniform request took the graded ladder; the ladder's level 0 IS the uniform arm, so routing a uniform request through it does nothing but hide the arm the receipt should name")
         }
+        // Geometry 2's seed. This test names no geometry, so the default
+        // (version 1) must not reach it; the arm keeps the match exhaustive,
+        // which is what lets this test binary compile at all.
+        rw_mpas::mesh::Seeding::WholeGlobeDoubling { .. } => {
+            panic!("a request that names no geometry took geometry 2's whole-globe doubling; the default is version 1")
+        }
     }
     // Dislocation-free: exactly the twelve pentagons topology requires.
     assert_eq!(

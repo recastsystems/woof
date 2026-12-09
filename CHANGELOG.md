@@ -1,5 +1,89 @@
 # Changelog
 
+## 1.2.3 (2026-12-09)
+
+WOOF 1.2.3 takes gpuwm 3.0.14 and gpuwm-hex 0.7.6; their own release notes
+list what changes with them. Forecasts change.
+
+Added:
+
+- WOOF-RDA (experimental, opt-in, off by default): rapid data assimilation
+  on GPUs, in its own distribution `recast-woof-rda`, installed with
+  `pip install "recast-woof[rda]"`. It adds the `woof rda` door and nothing
+  else: without it every `woof` command is as before. Its `fast` engine runs
+  on one card from the plain install, with WOOF's own maps; its larger
+  engine needs a card with 80 GiB free and has not yet run from a WOOF
+  install. No forecast skill is claimed for either. See `docs/rda.md`.
+
+Changed:
+
+- WOOF-ArWen takes gpuwm 3.0.13's fast defaults: a plain run uses the fast
+  numerics paths the engine turns on by default. `WOOF_FAST_DEFAULTS=0`
+  restores the 3.0.12 default path: every history variable is
+  word-identical to 3.0.12's (the files differ in the `GPUWM_VERSION`
+  attribute).
+- WOOF-HEX-A takes gpuwm-hex 0.7.6's `gfs_v17` default: the GFS physics
+  state in binary32 with the fast forward physics
+  (`GPUWM_HEX_GFS_V17_FAST_DEFAULT=0` runs the binary64 state of 1.2.2).
+- `woof hex` runs with the numerics of the `gpuwm-hex` 0.7.6 command: gpuwm
+  3.0.14 turns on WOOF-ArWen's fast defaults for each command it runs, and `woof
+  hex` is handed to the hex model before that, as `gpuwm-hex`'s own command
+  is.
+- `recast-woof` now declares `numcodecs`, which hex 0.7.6's ERA5 climatology
+  rows import.
+- The README and `FAMILY.md` name the current versions of the separate
+  projects: ArWen Global 0.5.2, woof-nam 0.3.2 and recast-woof-ocean 0.1.2.
+
+Fixed:
+
+- The wheel carries the engine's fast-physics kernel differences
+  (`woof/core/kernels/fast/*.diff`, new in gpuwm 3.0.13); WOOF's package
+  list did not name them.
+- With `GPUWM_FWD_SPEED=1`, `woof hex regional` names its fast transport
+  kernels as gpuwm-hex does, so the audited scrub skip of gpuwm-hex 0.7.6
+  applies to them; WOOF 1.2.1 and 1.2.2 ran that scrub.
+- `woof hex ... --ocean-mode coupled` and the fast `gfs_v17` derivative no
+  longer name a `recast-woof` extra that does not exist: the coupled ocean
+  needs `gpuwm-hex[ocean]` in an environment of its own, and the fast
+  derivative needs the CUDA toolkit's `nvcc` on PATH.
+- Split across cards (`--devices N`), a domain with `sf_lake_physics = 1`
+  (the packaged HRRR recipe `hrrr_v4_gsd41`, and so `woof race hrrr --devices
+  8`) no longer refuses at its first frame, and a Noah-MP domain with
+  prognostic sea ice no longer stops at its second step (both in gpuwm
+  3.0.14): the split frame derives the lake history rows from the lake fields
+  it holds, and a rank with sea ice keeps the full-grid Noah-MP layout. On 3 km
+  domains split two ways, every history variable equals the one-card run's.
+- `woof hex regional --stage lbc` with a producer suite (hrrrv5) returned
+  after the first two boundary hours while a background producer still wrote
+  the rest (2 of 5 files listed, on this release's own build); the stage now
+  waits for every scheduled hour and its receipt names the schedule (a fix
+  made in gpuwm-hex after 0.7.6).
+- A `gfs_v17` run on several ranks no longer stops rank 0 at every hourly
+  frame to write the `gfs-sfcf` stream: the frame is queued (two ranks at 120
+  km: the frame wait drops from 1.276 s to 0.013 s, the files identical; a fix
+  made in gpuwm-hex after 0.7.6).
+
+Known issues:
+
+- On a 32 GB card the 60 km `gfs_v17` global run is refused by name before
+  any download: the binary32 default needs 35,134 MiB free and the card had
+  31,643 MiB free of 32,607 MiB (`WOOF_GFS_V17_FP32_POOL=1` the same). Run it
+  across cards (`--devices`), on a larger card, or with MPAS-A's own physics
+  (`--physics-row mpas`).
+- On a machine with an empty kernel cache, the first `gfs_v17` run compiles
+  the `gfs_v17` kernels the kernel packs do not carry, once, while the
+  other ranks wait (gpuwm-hex 0.7.6 measured about 282 s on an 8-card 60 km
+  run); later runs read the cache and no forecast value changes.
+- On a zoom globe or region whose map views reach high ground, sea ice or
+  open sea, `woof hex` adds a regime map to those views (snow level, sea ice,
+  sea surface temperature) and the renderer then imports each such view
+  whole: measured on gpuwm-hex 0.7.6's renderer (the same binary WOOF's
+  helper archive carries), one hour's map drawing of a 96 to 3 km zoom globe
+  took 388 s on 8 cores, of which the two largest views' imports took about
+  155 to 161 s each against 30 to 37 s for the maps they draw.
+- The other known issues of gpuwm 3.0.14 and gpuwm-hex 0.7.6 stand as their
+  release notes state them.
+
 ## 1.2.2 (2026-12-04)
 
 WOOF 1.2.2 takes gpuwm 3.0.10 and keeps gpuwm-hex 0.7.3; their own release

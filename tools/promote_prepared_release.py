@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import email
 import fnmatch
@@ -31,6 +32,14 @@ import venv
 import zipfile
 
 MANIFEST = "PUBLICATION-ASSETS.json"
+#: PyPI's per-file upload cap as Warehouse enforces it: ``MAX_FILESIZE = 100 * ONE_MIB`` with ``ONE_MIB = 1024 * 1024``
+#: (warehouse/constants.py), a project's limit is the larger of that and its own (warehouse/packaging/models.py,
+#: ``upload_limit_size``), and an upload is refused only when ``file_size > file_size_limit``
+#: (warehouse/forklift/legacy.py). The same number as tools/verify_release_artifacts.PYPI_FILE_CAP_BYTES; this file
+#: runs alone as publish.yml's controller, so it cannot import it. Breakage it prevents: a distribution PyPI would
+#: refuse, found only after the GitHub release is public. 3.0.11: this gate read the cap as 100,000,000 B and refused
+#: the packet's 100,344,077 B Linux wheel, which PyPI accepts.
+PYPI_FILE_CAP_BYTES = 104_857_600
 BRIDGE_MANIFEST = "bridge-bundle-manifest.json"
 PROJECTS = ("recast-woof-data", "gpuwm-kernels", "gpuwm-kernels-startup", "woof")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -138,7 +147,8 @@ def load_manifest(document: dict, tag: str, commit: str, repository: str) -> dic
     }
     require(set(pypi_rows) == expected, "PyPI manifest must declare exactly the three engine wheels, engine sdist and all three companion wheel/sdist pairs")
     for row in pypi_rows.values():
-        require(row["bytes"] < 100_000_000, f"distribution exceeds the release size gate: {row['filename']}")
+        require(row["bytes"] <= PYPI_FILE_CAP_BYTES,
+                f"distribution exceeds PyPI's per-file cap of {PYPI_FILE_CAP_BYTES:,} B: {row['filename']} is {row['bytes']:,} B")
     native = {BRIDGE_MANIFEST, f"gpuwm-bridges-{tag}-linux-x86_64.zip", f"gpuwm-bridges-{tag}-win-x86_64.zip"}
     require(native <= set(github_rows), "GitHub manifest is missing the native bundles or bridge-bundle-manifest.json")
     carried = document.get("carried_physics")
@@ -387,13 +397,20 @@ def capture(args) -> None:
         print("::warning::publishing non-stable version " + plan["version"])
     if not args.immutable_releases_enabled:
         print("::warning::release immutability not confirmed; continuing under the declared optional policy")
-    records = []
-    for name, asset in sorted(inventory.items()):
+    sorted_items = sorted(inventory.items())
+    for name, asset in sorted_items:
         expected = plan["rows"].get(name)
         if expected:
             require(asset["size"] == expected["bytes"], f"GitHub size differs from manifest: {name}")
+
+    def _fetch_one(item):
+        name, asset = item
+        expected = plan["rows"].get(name)
         actual = pin if name == MANIFEST else client.download(asset, assets / name, expected["sha256"] if expected else None)
-        records.append({"filename": name, "bytes": asset["size"], "sha256": actual, "asset_id": asset["id"]})
+        return {"filename": name, "bytes": asset["size"], "sha256": actual, "asset_id": asset["id"]}
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        records = list(pool.map(_fetch_one, sorted_items))
     check_download_checksums(assets, plan, pin)
     record = {"schema": "gpuwm.prepared-release-capture.v1", "tag": args.tag, "version": plan["version"],
               "commit": args.commit, "repository": args.repository, "release_id": release["id"],
@@ -687,18 +704,25 @@ def verify(args) -> None:
                                            on_demand_artifacts(repo))
     files = [assets / row["filename"] for project in PROJECTS for row in plan["pypi"][project]]
     checked_run([sys.executable, "-m", "twine", "check", "--strict", *map(str, files)], log=args.out / "twine-check.log")
-    for row in plan["pypi"]["woof"]:
-        if row["filename"].endswith(".whl"):
-            checked_run([sys.executable, "-m", "tools.verify_release_artifacts", "--dry-run",
-                "--wheel", str(assets / row["filename"]), "--sdist", str(assets / f"gpuwm-{plan['version']}.tar.gz"),
-                "--pins", str(pins), "--manifest", str(generated), "--bundles", str(assets),
-                "--release", plan["tag"], "--source-rev", plan["commit"],
-                "--receipt", str(args.out / (row["filename"] + ".proof.json"))], cwd=repo)
-    collision_checks = {}
-    for project in PROJECTS:
+    engine_wheels = [row for row in plan["pypi"]["woof"] if row["filename"].endswith(".whl")]
+
+    def _verify_wheel(row):
+        checked_run([sys.executable, "-m", "tools.verify_release_artifacts", "--dry-run",
+            "--wheel", str(assets / row["filename"]), "--sdist", str(assets / f"gpuwm-{plan['version']}.tar.gz"),
+            "--pins", str(pins), "--manifest", str(generated), "--bundles", str(assets),
+            "--release", plan["tag"], "--source-rev", plan["commit"],
+            "--receipt", str(args.out / (row["filename"] + ".proof.json"))], cwd=repo)
+
+    with ThreadPoolExecutor(max_workers=max(1, len(engine_wheels))) as pool:
+        list(pool.map(_verify_wheel, engine_wheels))
+
+    def _collision_check(project):
         status, payload = fetch_index(project, plan["version"])
         missing = reconcile_index(plan["pypi"][project], status, payload, project, plan["version"])
-        collision_checks[project] = {"http_status": status, "missing": [r["filename"] for r in missing]}
+        return project, {"http_status": status, "missing": [r["filename"] for r in missing]}
+
+    with ThreadPoolExecutor(max_workers=len(PROJECTS)) as pool:
+        collision_checks = dict(pool.map(_collision_check, PROJECTS))
     dists = args.out / "dists"
     dists.mkdir(exist_ok=True)
     for path in files:
@@ -764,6 +788,8 @@ def smoke(args) -> None:
 
 
 def check_indexes(proven: dict) -> None:
+    # Serial on purpose: four small reads, and the order is pinned by
+    # tests/test_publish_workflow_state_machine.py, which publish.yml's test job runs.
     plan = proven["plan"]
     for project in PROJECTS:
         status, payload = fetch_index(project, plan["version"])
@@ -829,7 +855,11 @@ def finish(args) -> None:
     proven = proof(args.proof)
     plan = proven["plan"]
     release = verify_remote(GitHub(plan["repository"]), proven["captured"], require_public=True)
-    indexes = [wait_for_index(project, plan["version"], plan["pypi"][project], fetch_index, timeout=args.timeout) for project in PROJECTS]
+    with ThreadPoolExecutor(max_workers=len(PROJECTS)) as pool:
+        indexes = list(pool.map(
+            lambda project: wait_for_index(project, plan["version"], plan["pypi"][project], fetch_index, timeout=args.timeout),
+            PROJECTS,
+        ))
     write_json(args.out, {"schema": "gpuwm.prepared-publication-result.v1", "status": "PASS", "tag": plan["tag"],
         "commit": plan["commit"], "release_id": release["id"], "manifest_sha256": proven["captured"]["manifest_sha256"],
         "github_assets": proven["captured"]["assets"], "pypi": plan["pypi"], "index_proofs": indexes,

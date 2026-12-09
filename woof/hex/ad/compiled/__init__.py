@@ -4,7 +4,9 @@
 Covers:
   - Dry v841 dynamical core step (single-rank and multi-rank via :mod:`woof.hex.ad.compiled.halo_ad` H^T);
   - Differentiable physics parameter tangent & reverse (:mod:`woof.hex.ad.compiled.param_ad`) on
-    real scheme-source literals with zero global monkey-patching (NVRTC only).
+    real scheme-source literals with zero global monkey-patching (NVRTC only);
+  - ``--compiled-model regional-moist`` (:mod:`woof.hex.ad.compiled.regional`): the regional moist step (limited-area
+    dynamics with the boundary zone held, TEMPO v3.2.5 with GFS v17 settings, lagged heating), binary32, one card.
 Nothing in this package is imported by the forecast. See docs/differentiable/COMPILED-REVERSE.md.
 """
 from __future__ import annotations
@@ -23,6 +25,7 @@ _LAZY_HALO = {
     "run_multi_rank_dycore_tl",
     "run_multi_rank_dycore_adjoint",
 }
+_LAZY_REGIONAL = {"RegionalMoistCompiledModel"}
 _LAZY_PARAM = {
     "ParamSpec",
     "PARAM_SPECS",
@@ -39,6 +42,9 @@ def __getattr__(name: str):
     if name in _LAZY_HALO:
         from . import halo_ad
         return getattr(halo_ad, name)
+    if name in _LAZY_REGIONAL:
+        from . import regional
+        return getattr(regional, name)
     if name in _LAZY_PARAM:
         from . import param_ad
         return getattr(param_ad, name)
@@ -53,4 +59,5 @@ __all__ = [
     "refuse",
     *sorted(_LAZY_HALO),
     *sorted(_LAZY_PARAM),
+    *sorted(_LAZY_REGIONAL),
 ]

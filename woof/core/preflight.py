@@ -1135,6 +1135,105 @@ ENVELOPE_UNMODELLED_BYTES = GIB // 2
 #: single-domain number in this release moves because of it.
 ENVELOPE_PER_NEST_FRACTION = 0.05
 
+#: THE NEST RESIDUE IS PRICED ON THE DOMAINS THAT ARE NOT THE LARGEST.
+#:
+#: THE DEFECT.  :data:`ENVELOPE_PER_NEST_FRACTION` charges 5% of the WHOLE
+#: tree's estimate once per nest.  The three trees it was measured on had
+#: domains of similar size, where that reads the same as the mechanism it
+#: names: each extra domain's own coupler buffers, physics drivers and
+#: output staging, which sit outside the shared scratch arena and dycore
+#: workspace (those are priced at the LARGEST domain's slot sizes).  On a
+#: tree whose one big child holds most of the memory the two forms part
+#: company: the 200 m LES tree of 2 March 2012 (four domains, d04 1505 x
+#: 1135 x 118 resident, 87% of the itemized residency) was charged 5% x 3
+#: = 15% of a 159.40 GiB estimate, 23.91 GiB, and refused on a 183,359 MiB
+#: card (189.21 GiB envelope, 177.23 GiB budget).  It ran resident on that
+#: card with the gate off and held 171,599 MiB by nvidia-smi through two
+#: history writes and two radiation calls of d04: 2.28 GiB above the
+#: estimate, the non-pool term and the unmodelled constant.
+#:
+#: THE PRICE.  A fraction of the estimate's share that belongs to the
+#: domains other than the largest (their itemized residency over the
+#: tree's, :attr:`ExperimentMemoryEstimate.other_domains_share`), never
+#: more than the per-nest term above: on a tree of equal domains the old
+#: term is the smaller and nothing changes; on a child-dominated tree this
+#: one is.  The fraction is the worst measured
+#: ``(peak - estimate - non-pool - unmodelled) / (share x estimate)`` over
+#: :data:`NEST_RESIDUE_BATTERY`, plus the same 0.04 card-to-card safety
+#: term the pool margin carries (:data:`FORECAST_PEAK_RATIO_SAFETY`),
+#: rounded up to the next hundredth.
+ENVELOPE_NEST_RESIDUE_SAFETY = 0.04
+
+#: Resident trees measured whole on one card, one row per run, for the
+#: nest residue: ``(label, card, config, card memory profile (name, SMs,
+#: threads per SM), resident forcing intervals, forcing interval s, peak
+#: bytes, how the peak was read)``.  ``config`` is a file under
+#: ``tests/data/nest_residue/`` holding the run's own domain tree and
+#: physics with its data tables removed; the table test prices it through
+#: :func:`estimate_experiment` with the card's profile, so a change to the
+#: itemization is checked against the same measured peaks.
+NEST_RESIDUE_BATTERY = (
+    ("200 m LES tree, 4 domains, d04 1505x1135x118 resident, 2 March 2012",
+     "NVIDIA B200 183,359 MiB", "les200_kentucky_20120302.toml",
+     ("NVIDIA B200", 148, 2048), 14, 3600.0,
+     171_599 * 2**20,
+     "nvidia-smi memory.used, card held by this run alone, read at 06:59Z "
+     "and 07:22Z on 3 Dec 2026 (d04 steps 2-638: two history writes, two "
+     "radiation calls); woof 3.0.8, [tiles] mode off, --no-memory-gate"),
+    # The same physics, levels and nest ratios (3, 3, 5) at three smaller
+    # sizes, ERA5 of the same day, d04 dormant until 10 min and then 20 min
+    # of steps with a history frame every 5 min; whole runs on a shared
+    # RTX 4090 (the run's own process tree read through NVML every 100 ms,
+    # other tenants not counted), 3 Dec 2026, rel/3.0.9 2f4228f4ee.
+    ("LES-shaped tree, d04 340x250x118 (11% outside d04)",
+     "NVIDIA GeForce RTX 4090 24,564 MiB", "les_tree_d04_340x250.toml",
+     ("NVIDIA GeForce RTX 4090", 128, 1536), 2, 3600.0,
+     13_138_657_280,
+     "NVML process-tree peak at 100 ms over the whole run (2,253 samples)"),
+    ("LES-shaped tree, d04 200x175x118 (20% outside d04)",
+     "NVIDIA GeForce RTX 4090 24,564 MiB", "les_tree_d04_200x175.toml",
+     ("NVIDIA GeForce RTX 4090", 128, 1536), 2, 3600.0,
+     8_069_840_896,
+     "NVML process-tree peak at 100 ms over the whole run (1,469 samples)"),
+    ("LES-shaped tree, d04 150x125x118 (30% outside d04)",
+     "NVIDIA GeForce RTX 4090 24,564 MiB", "les_tree_d04_150x125.toml",
+     ("NVIDIA GeForce RTX 4090", 128, 1536), 2, 3600.0,
+     6_541_017_088,
+     "NVML process-tree peak at 100 ms over the whole run (1,075 samples)"),
+)
+
+#: The measured worst nest residue ratio over :data:`NEST_RESIDUE_BATTERY`
+#: (computed by the table test from the rows; stated here so the price
+#: does not import the tests).  The LES row: (167.58 - 159.40 - 5.40 -
+#: 0.50) GiB / (0.1275 x 159.40 GiB) = 0.112.  The three smaller trees
+#: measured below the estimate, the non-pool term and the unmodelled
+#: constant (-0.24, -0.48 and -0.38 GiB): their nest residue is negative.
+#: Envelope over measured peak, new and old: 0.6% (old 12.9%) for the LES
+#: tree, 3.3% (13.4%), 8.4% (16.1%) and 8.9% (14.6%) for the three.
+NEST_RESIDUE_RATIO_MEASURED = 0.12
+
+#: The fraction the envelope charges on the non-largest domains' share.
+ENVELOPE_NEST_RESIDUE_FRACTION = round(
+    NEST_RESIDUE_RATIO_MEASURED + ENVELOPE_NEST_RESIDUE_SAFETY, 2)
+
+
+def nest_envelope_term_bytes(*, pooled_bytes: int, domains: int,
+                             other_domains_share: float | None = None) -> int:
+    """The envelope's nest term, bytes: the per-nest fraction of the whole
+    estimate, or the nest residue fraction of the share outside the largest
+    domain when that is smaller.  ``other_domains_share`` ``None`` (a caller
+    with no per-domain itemization) keeps the per-nest term."""
+    nests = max(0, int(domains) - 1)
+    if not nests:
+        return 0
+    pooled = max(0, int(pooled_bytes))
+    per_nest = math.ceil(ENVELOPE_PER_NEST_FRACTION * nests * pooled)
+    if other_domains_share is None:
+        return per_nest
+    share = min(1.0, max(0.0, float(other_domains_share)))
+    return min(per_nest, math.ceil(ENVELOPE_NEST_RESIDUE_FRACTION * share * pooled))
+
+
 #: What the affine envelope rests on, printed beside the number it makes.
 ENVELOPE_AFFINE_BASIS = (
     "measured, RTX 4080 16 GiB / Linux, whole forecasts machine-wide at "
@@ -1543,12 +1642,26 @@ RANK_POOL_RESIDUE_GAP_BASIS = (
 #: price, the mid-run out-of-memory the gate exists to refuse.  HRRR
 #: physics under legacy RRTMG measured 0.40-0.72 GiB on six 25-28 GiB
 #: ranks (1.5-2.8%), which is what the bound covers.
+# The 1505 x 1135 x 102 LES on two H100s held 61.97-63.55 GiB per
+# rank, including seams. Even after counting the inactive PBL and
+# cumulus backings only once, the itemized pool with seams is 62.62-63.52
+# GiB per rank. Allow 1.25 GiB for cached blocks above that itemization.
 RANK_POOL_RESIDUE_SUITES = (
     {"label": "HRRR physics under legacy RRTMG, no cumulus",
      "radiation": "legacy-rrtmg",
      "all_of": (("mp_physics", 28), ("bl_pbl_physics", 5),
                 ("sf_sfclay_physics", 5), ("sf_surface_physics", 3),
                 ("cu_physics", 0))},
+    {"label": "prognostic-TKE LES under RTE+RRTMGP",
+     "radiation": "rte-rrtmgp", "rank_only": True,
+     "cap_bytes": 5 * GIB // 4,
+     "all_of": (("km_opt", 2), ("diff_opt", 2), ("mix_isotropic", 1),
+                ("mp_physics", 8), ("bl_pbl_physics", 0), ("cu_physics", 0),
+                ("shcu_physics", 0), ("isfflx", 1),
+                ("sf_sfclay_physics", 91), ("sf_surface_physics", 2),
+                ("sf_lake_physics", 0), ("sf_urban_physics", 0)),
+     "basis": "two H100 ranks of the 200 m prognostic-TKE LES, with "
+              "Thompson, revised MM5, Noah and RTE+RRTMGP"},
 )
 
 #: Why a rank keeps the ratio when its suite has no rank-scale receipt,
@@ -1631,7 +1744,7 @@ def wide_legacy_pool_margin(runs, estimate) -> dict:
             "pool_residue_cap_bytes": None}
 
 
-def rank_pool_residue_suite(runs):
+def rank_pool_residue_suite(runs, *, ranked=True):
     """The :data:`RANK_POOL_RESIDUE_SUITES` row every one of these
     domains' run configs matches, or ``None``: the domains share one
     pool, so one domain off the table takes the whole forecast off it."""
@@ -1649,7 +1762,7 @@ def rank_pool_residue_suite(runs):
                 else "rte-rrtmgp")
         row_for_run = None
         for row in RANK_POOL_RESIDUE_SUITES:
-            if row["radiation"] != lane:
+            if row["radiation"] != lane or (not ranked and row.get("rank_only")):
                 continue
             if all(int(getattr(run, key, -1)) == int(value)
                    for key, value in row["all_of"]):
@@ -1662,7 +1775,7 @@ def rank_pool_residue_suite(runs):
     return matched
 
 
-def rank_pool_residue_cap_bytes(runs) -> int | None:
+def rank_pool_residue_cap_bytes(runs, *, ranked=True) -> int | None:
     """The byte bound a device rank's pool margin carries for these
     domains' run configs (A13), or ``None`` when the ratio must stand.
 
@@ -1686,9 +1799,10 @@ def rank_pool_residue_cap_bytes(runs) -> int | None:
     runs = tuple(runs)
     if forecast_pool_headroom(runs) > FORECAST_POOL_HEADROOM:
         return None
-    if rank_pool_residue_suite(runs) is None:
+    suite = rank_pool_residue_suite(runs, ranked=ranked)
+    if suite is None:
         return None
-    return int(RANK_POOL_RESIDUE_BOUND_BYTES)
+    return int(suite.get("cap_bytes", RANK_POOL_RESIDUE_BOUND_BYTES))
 
 
 def rank_pool_residue_basis(runs) -> str:
@@ -1699,26 +1813,23 @@ def rank_pool_residue_basis(runs) -> str:
     runs = tuple(runs)
     if forecast_pool_headroom(runs) > FORECAST_POOL_HEADROOM:
         return RANK_POOL_RESIDUE_GAP_BASIS
-    if rank_pool_residue_suite(runs) is None:
+    suite = rank_pool_residue_suite(runs)
+    if suite is None:
         return RANK_POOL_RESIDUE_UNMEASURED_BASIS
-    return RANK_POOL_RESIDUE_BASIS
+    return suite.get("basis", RANK_POOL_RESIDUE_BASIS)
 
 
 def single_card_pool_residue_cap_bytes(exp) -> int | None:
     """The A13 byte bound a ONE-CARD resident forecast's pool margin
     carries, or ``None`` when the ratio stands.
 
-    The same bound and the same suite table as a device rank
-    (:func:`rank_pool_residue_cap_bytes`): what the CuPy pool holds beyond
-    a complete itemization is a property of the suite's allocations, not
-    of the forecast being one rank of several, and the one single-card
-    row that kept the ratio is covered at today's itemization (see the A13
-    note above :data:`RANK_POOL_RESIDUE_BATTERY`).  One domain only: the
-    receipts are one HRRR grid, so a tree keeps the ratio."""
+    Use the suite table without rank-only measurements. A tree also keeps
+    the ratio because its domains' pools share a different allocation life
+    cycle."""
     domains = tuple(getattr(exp, "domains", ()) or ())
     if len(domains) != 1:
         return None
-    return rank_pool_residue_cap_bytes([domains[0].run])
+    return rank_pool_residue_cap_bytes([domains[0].run], ranked=False)
 
 
 def single_card_residue_terms(exp) -> dict:
@@ -1778,7 +1889,8 @@ def machine_peak_envelope_bytes(
         footprint_projection_bytes: int | None = None,
         family: str = "linux",
         legacy_radiation: bool = True,
-        held_exact_bytes: int = 0) -> int:
+        held_exact_bytes: int = 0,
+        other_domains_share: float | None = None) -> int:
     """The machine-wide peak a run of this configuration should reach.
 
     AFFINE, not multiplicative.  The old form was ``factor x projection``
@@ -1814,13 +1926,18 @@ def machine_peak_envelope_bytes(
     the extra per-domain drivers and the per-domain output staging, which
     scale with the prognostic and output fields, and no coupler or
     history writer touches a held urban array.
+
+    ``other_domains_share`` is the part of the tree's itemized residency
+    outside its largest domain; given, the nest term is the smaller of the
+    per-nest term and the nest residue (:func:`nest_envelope_term_bytes`).
     """
 
-    nests = max(0, int(domains) - 1)
     pooled = max(0, int(alloc_estimate_bytes) - int(held_exact_bytes))
     return (int(alloc_estimate_bytes) + int(non_pool_bytes)
             + ENVELOPE_UNMODELLED_BYTES
-            + math.ceil(ENVELOPE_PER_NEST_FRACTION * nests * pooled))
+            + nest_envelope_term_bytes(
+                pooled_bytes=pooled, domains=domains,
+                other_domains_share=other_domains_share))
 
 
 def forecast_pool_estimate_bytes(subtotal_bytes: int, *,
@@ -3109,6 +3226,9 @@ class LevelSpecializedFrame:
     unspecialized_levels: int
     bytes_per_level: int
     alignment_bytes: int = 8
+    #: The launcher compiles any depth past the unspecialized bound (the
+    #: source takes the define by #ifndef), so the linear model prices it.
+    open_above: bool = False
 
     def frame_bytes(self, levels: int) -> int:
         levels = int(levels)
@@ -3116,7 +3236,7 @@ class LevelSpecializedFrame:
             raise ValueError(
                 f"{self.module}: level-specialized frame needs levels >= 1, "
                 f"got {levels}")
-        if levels > self.unspecialized_levels:
+        if levels > self.unspecialized_levels and not self.open_above:
             raise ValueError(
                 f"{self.module}: {levels} levels exceeds the {self.define} "
                 f"ceiling of {self.unspecialized_levels}")
@@ -3144,16 +3264,16 @@ LEVEL_SPECIALIZED_KERNEL_FRAMES: dict[str, LevelSpecializedFrame] = {
     # 13.0.48): 512 B at the shipped KF_KMAX = 128 -- half the 1,024 B
     # default stack, so it reserves nothing on any card.  The flat row in
     # KERNEL_MAX_LOCAL_SIZE_BYTES is the whole model.
-    "refl": LevelSpecializedFrame("refl", "REFL_KMAX", 256, 72),
+    "refl": LevelSpecializedFrame("refl", "REFL_KMAX", 256, 72, open_above=True),
     # 16-byte granularity, not refl.cu's 8: measured against the driver at
     # ten bounds from 256 down to 10 (63*n rounded up to 16 reproduces every
     # one).  At bound 1 the compiler eliminates the frame entirely and the
     # model over-prices by 64 B, which is the safe direction and the reason
     # tests/test_wdm6.py pins the realistic bounds rather than that one.
     "wdm7_refl": LevelSpecializedFrame(
-        "wdm7_refl", "REFL_KMAX", 256, 63, alignment_bytes=16),
+        "wdm7_refl", "REFL_KMAX", 256, 63, alignment_bytes=16, open_above=True),
     "wdm6_refl": LevelSpecializedFrame(
-        "wdm6_refl", "REFL_KMAX", 256, 63, alignment_bytes=16),
+        "wdm6_refl", "REFL_KMAX", 256, 63, alignment_bytes=16, open_above=True),
     # WRF-Chem's vertmx (woof/core/chem_vertmx.py specializes CHEM_NZ to
     # the column): its two Thomas recurrences, 8 B per level, read at nine
     # bounds from 11 to 256 on the sm_120 NVRTC 13.4.92 recording.
@@ -3414,6 +3534,28 @@ UNMEASURED_KERNEL_MODULES = frozenset({
     "rrtmg_sw", "rrtmg_lw_chain", "rrtmg_lw_chain_coalesced", "rrtmg_lw_zbatched",
     "rrtmg_lw_taugb02_10_11_12", "rrtmg_lw_taugb03_05",
     "rrtmg_lw_taugb06_09", "rrtmg_lw_taugb13_16",
+    # 3.0.12: the default McICA route clear-column skip compiles only appended to
+    # rrtmg_mcica_wrf.cu, in its own module (rrtmg_mcica._mcica_cloudy_module); its two
+    # kernels keep their state in registers (tests/test_rrtmg_mcica_cloudy_gpu.py bounds
+    # them at the stock kernels 512 B).
+    "rrtmg_mcica_cloudy",
+    # GPUWM_RRTMG_FAST (3.0.12, experimental, opt-in): its two kernel units compile only
+    # appended to the fast shortwave and longwave modules (rrtmg_fast.sw_fast_source /
+    # lw_fast_source); a default forecast never builds them.
+    "rrtmg_fast_sw", "rrtmg_fast_lw",
+    # GPUWM_DYCORE_FAST_DEFORMATION and GPUWM_DYCORE_FAST_ADVECTION (3.0.12, experimental,
+    # opt-in): each compiles only appended to its ordinary unit (dycore_fast.unit_source);
+    # a default forecast never builds them.
+    "smag_deform_fast", "pd_advection_fast",
+    # 3.0.12: the one-pass lateral relaxation, the resident FORCE's parent ring coupling and
+    # the inflow increment compile only appended to lbc_state.cu (lbc_nest_units.unit_source),
+    # and the FORCE's device-step boundary kernel only appended to nest.cu
+    # (nest_interp.force_module_source); none compiles alone.
+    "lbc_nest", "nest_force",
+    # GPUWM_DYCORE_FAST_SLOW (3.0.12, experimental, opt-in): its two fragments compile only
+    # appended to the dycore and diagnostics units (dycore_fast.unit_source); a default
+    # forecast never builds them.
+    "dycore_slow_fast", "eos_fast",
     # BEP+BEM's column kernel needs urban_bem.cuh and the glibc headers
     # woof/core/urban_bem.py composes; priced as urban_bem_composed.
     "urban_bep_bem",
@@ -4391,7 +4533,8 @@ def domain_kernel_modules(dc: DomainConfig, *,
         modules.add(f"kf_trigger{dc.run.kfeta_trigger}")
     if int(getattr(dc.run, "grav_settling", 0) or 0):
         modules.add("fogdes_composed")
-    if int(getattr(dc.run, "zadvect_implicit", 0) or 0) > 0:
+    from woof.core.storm_scale_fast import ieva_long_step_requested
+    if int(getattr(dc.run, "zadvect_implicit", 0) or 0) > 0 or ieva_long_step_requested():
         modules.add("ieva")                    # A158, woof/core/ieva.py
     # WRF swint_opt = 1 (woof/core/swint.py) and aer_opt = 3 on the
     # legacy RRTMG shortwave (woof/core/rrtmg_aerosol_optics.py).
@@ -4466,6 +4609,13 @@ def domain_kernel_modules(dc: DomainConfig, *,
     if generated_thompson:
         modules.discard("thompson")
         modules.update(("thompson_column","thompson_aerosol_state"))
+    elif WRF_EXACT and mp_physics == 8:
+        # Under GPUWM_WRF_EXACT=1 mp=8 runs microphysics._apply_thompson_strict, the classic unit
+        # (woof/core/thompson_classic.py:apply_classic, kernels/thompson_classic.cu), whose scratch slots this
+        # file already prices; the default unit (thompson.cu) is not launched, so its local fallout tiers
+        # (2,816 B a thread at 64 levels or fewer, 11,264 B above) were reserved for nothing.
+        modules.discard("thompson")
+        modules.add("thompson_classic")
     from woof.core.refl import SCHEME_ABSENT_REFL_10CM
     if (mp_physics not in SCHEME_ABSENT_REFL_10CM
             and mp_physics not in _REFLECTIVITY_MICROPHYSICS
@@ -6462,7 +6612,8 @@ def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
             shapes[f"fields/{name}"] = shape
 
     from woof.core.physics_inventory import (
-        PBL_OPTIONAL_TENDENCIES, terrain_drag_array_shapes)
+        PBL_OPTIONAL_TENDENCIES, inactive_les_tendency_components,
+        terrain_drag_array_shapes)
     shapes.update(terrain_drag_array_shapes(cfg))
 
     stacks = ["pbl_tendencies", "radiation_tendencies", "cumulus_tendencies"]
@@ -6476,10 +6627,14 @@ def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
             shapes[f"{stack}/{comp}"] = m
     # The logical zero arrays keep their restart names, but radiation's
     # ru/rv/rqv/rqc share one contiguous backing; held KF's ru/rv share
-    # another. Price the largest shape of each backing exactly once.
+    # another. Each inactive LES PBL and cumulus stack also shares one.
+    # Price the largest shape of each backing exactly once.
+    inactive_components = inactive_les_tendency_components(cfg)
     for stack, components in (
+            ("pbl_tendencies", inactive_components),
             ("radiation_tendencies", ("ru", "rv", "rqv", "rqc")),
-            ("cumulus_tendencies", ("ru", "rv") if cfg.cu_physics == 1 else ())):
+            ("cumulus_tendencies", ("ru", "rv") if cfg.cu_physics == 1
+             else inactive_components)):
         if components:
             largest = max(components, key=lambda comp: math.prod(shapes[f"{stack}/{comp}"]))
             for comp in components:
@@ -7126,7 +7281,8 @@ def scratch_slot_registry(cfg: RunConfig, *,
         integration_health_rim=(ceiling, 3),
         integration_health_validation=(4,),
     )
-    if int(getattr(cfg, "zadvect_implicit", 0) or 0) > 0:
+    from woof.core.storm_scale_fast import ieva_long_step_requested
+    if int(getattr(cfg, "zadvect_implicit", 0) or 0) > 0 or ieva_long_step_requested():
         # ieva.py: the explicit/implicit eta mass-flux split (reused by the
         # scalar split after the dynamics solves) and the column masses.
         slots.update(ieva_wwe=fl, ieva_wwi=fl, ieva_mut=s2,
@@ -7138,6 +7294,11 @@ def scratch_slot_registry(cfg: RunConfig, *,
     slots.update(acoustic_mu_pp_old=s2, acoustic_th_pp_old=m,
                  acoustic_c2a=m, acoustic_a=fl, acoustic_alpha=fl,
                  acoustic_gamma=fl)
+    # GPUWM_DYCORE_FAST_ACOUSTIC=1 (experimental, opt-in): the stage's
+    # reference mass divergence, kept for its later substeps (acoustic.py).
+    from woof.core.dycore_fast import ACOUSTIC_ENV, requested
+    if requested(ACOUSTIC_ENV):
+        slots["acoustic_dmdt_rf_cache"] = s2
     from woof.wrf_exact import ENABLED as wrf_exact
     if wrf_exact:
         slots["acoustic_wrf_muts"] = s2
@@ -7198,6 +7359,13 @@ def scratch_slot_registry(cfg: RunConfig, *,
             slots.update(pd_fxl=xs, pd_fxc=xs, pd_fyl=ys, pd_fyc=ys,
                          pd_fzl=fl, pd_fzc=fl)      # moist.py:283-288
             slots["moist_pd_q0"] = m                # moist.py:197
+            # moist.py launch_pd_renorm_apply under GPUWM_DYCORE_FAST_ADVECTION=1
+            # (experimental, opt-in): each cell's PD scale, formed once.
+            from woof.core.dycore_fast import ADVECTION_ENV, requested
+            if requested(ADVECTION_ENV):
+                slots["pd_scale"] = m
+                # moist._fast_pd_stage: each cell's low-order divergence.
+                slots["pd_divlow"] = m
         if chem_on and cfg.chem_adv_opt == 2:
             from woof.core.chem_context import (
                 MONO_IMPLICIT_SLOT, MONO_SCRATCH_SLOTS,
@@ -7356,6 +7524,11 @@ def scratch_slot_registry(cfg: RunConfig, *,
             # Correct mode WB1 (woof/core/thompson_cloud_booking.py): the
             # settled-cloud total and its per-call amount.
             slots.update(mp_cloudnc=s2, mp_cloudncv=s2)
+            from woof.core.regional_speed import requested_by
+            if requested_by("WOOF_THOMPSON_F32") is not None:
+                # WOOF_THOMPSON_F32 (3.0.12): the binary32 booking keeps the
+                # column water before the fallout in its own slot.
+                slots.update(mp_cloud_before_fast=s2)
     elif cfg.mp_physics == 8:
         # GPUWM_WRF_EXACT=1 (microphysics._apply_thompson_strict):
         # woof/core/thompson_classic.py:apply_classic, the slots it draws,
@@ -7528,6 +7701,11 @@ def scratch_slot_registry(cfg: RunConfig, *,
             # Correct mode WB1 (woof/core/thompson_cloud_booking.py): the
             # settled-cloud total and its per-call amount, as for mp=8.
             slots.update(mp_cloudnc=s2, mp_cloudncv=s2)
+            from woof.core.regional_speed import requested_by
+            if requested_by("WOOF_THOMPSON_F32") is not None:
+                # WOOF_THOMPSON_F32 (3.0.12): the binary32 booking keeps the
+                # column water before the fallout in its own slot.
+                slots.update(mp_cloud_before_fast=s2)
         if THOMPSON_AEROSOL_FAMILY[cfg.mp_physics].hail_aware:
             HAIL_SCRATCH_SLOTS = (
                 "mp_thompson_aero_qgten", "mp_thompson_aero_ngten",
@@ -7958,6 +8136,13 @@ def scratch_slot_registry(cfg: RunConfig, *,
         if ysu_reuse and int(getattr(cfg, "bl_pbl_physics", 0) or 0) == 1:
             from woof.core.physics import ysu_reused_output_plan
             slots.update({f"ysu_out_{name}": shape for name, shape, _ in ysu_reused_output_plan(m)})
+        # WOOF_RK3_GRAPH (woof.core.rk3_graph._stabilize_physics_tendencies): the replayed RK3 step reads the
+        # held physics tendencies from fixed planes, present only while the switch is asked for.  The scheme's
+        # extra scalar tendencies (rk3g_phy_ex_<name>) are sized by the scheme and not listed here.
+        import os as _os
+        if _os.environ.get("WOOF_RK3_GRAPH", "").strip().lower() in ("1", "true", "yes", "on"):
+            slots.update(rk3g_phy_ru=xs, rk3g_phy_rv=ys, rk3g_phy_rtheta=m, rk3g_phy_rqv=m, rk3g_phy_rqc=m,
+                         rk3g_phy_rqr=m, rk3g_phy_rqi=m, rk3g_phy_rqs=m, rk3g_phy_rw=fl)
         if not cfg.moist:
             slots.update(physics_dry_qv=m, physics_dry_qc=m)
         # physics.py:1541-1550 substitutes a zero-filled scratch plane only
@@ -8499,7 +8684,7 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
         ("acoustic_mu_pp_old", "acoustic_th_pp_old", "acoustic_c2a",
          "acoustic_a", "acoustic_alpha", "acoustic_gamma", "acoustic_mudf",
          "acoustic_cqu", "acoustic_cqv", "acoustic_cqw",
-         "openbc_upp_faces", "openbc_vpp_faces"),
+         "openbc_upp_faces", "openbc_vpp_faces", "acoustic_dmdt_rf_cache"),
         "write_before_read",
         "woof/core/acoustic.py:115-190,223-235; woof/core/dycore.py:1452-1464",
         "substep histories/coefficient/filter slots are seeded in their stage; "
@@ -8639,7 +8824,7 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
     ScratchSlotLifetime(
         ("moist_pd_q0", "moist_rq_t", "moist_absent_mass",
          "pd_fxl", "pd_fxc", "pd_fyl",
-         "pd_fyc", "pd_fzl", "pd_fzc"), "write_before_read",
+         "pd_fyc", "pd_fzl", "pd_fzc", "pd_scale", "pd_divlow"), "write_before_read",
         "woof/core/moist.py:197-203,247-308; "
         "woof/core/moist.py::absent_mass_plane",
         "source copies, tendencies, and six PD fluxes are filled before "
@@ -9297,6 +9482,22 @@ def _index_scratch_lifetimes(audit):
         return audit[next(iter(matches))] if matches else None
 
     return lookup
+# GPUWM_FWD_SPEED's reused work planes (woof.core.regional_speed): present
+# only while the switch is on.  Without a row, a nested tree with the switch on
+# stopped in its memory estimate before the first step (KeyError: scratch slot
+# 'physics_prep_layer' has no lifetime audit row).  Kept off the shared arena
+# until their lifetimes are reviewed: a private plane per domain costs memory,
+# never a value.
+SCRATCH_SLOT_LIFETIME_AUDIT += (
+    ScratchSlotLifetime(("physics_prep_layer", "ysu_out_*"), "excluded_unproven",
+        "woof/core/physics.py _prepare_atmosphere_fused and _run_ysu",
+        "Fast-mode reuse planes; sharing across domains not yet audited"),)
+# WOOF_RK3_GRAPH's stabilized physics tendency planes (woof.core.rk3_graph): present only while the switch is
+# on; a replayed graph holds their device pointers, so they stay private to their domain.
+SCRATCH_SLOT_LIFETIME_AUDIT += (
+    ScratchSlotLifetime(("rk3g_phy_*",), "excluded_unproven",
+        "woof/core/rk3_graph.py _stabilize_physics_tendencies",
+        "Graph-captured pointers; never shared across domains"),)
 SCRATCH_SLOT_LIFETIME_AUDIT += (
     ScratchSlotLifetime(patterns=("native_column_*",), kind="write_before_read",
         evidence="woof.core.microphysics._apply_registered_column",
@@ -10376,7 +10577,16 @@ def noahmp_lsm_cache_shapes(cfg: RunConfig) -> dict[str, tuple[int, ...]]:
 
     if device_route(cfg):
         from woof.core.snicar_memory import option_cache_shapes
+        from woof.core.noahmp_runtime import graph_columns, GRAPH_POOL_BYTES_PER_COLUMN
+        graph = graph_columns(cfg)
         return {
+            # The Noah-MP CUDA graph (on by default) keeps its slab working
+            # set in a private pool on the card between calls.  The breakage
+            # this price prevents: a forecast admitted at the edge of a card
+            # that ran with the eager slab stopping out of memory once the
+            # graph holds that set (measured +114 MiB at 32,000 columns).
+            **({"noahmp_lsm/cuda_graph_pool": (graph, GRAPH_POOL_BYTES_PER_COLUMN)}
+               if graph else {}),
             **option_cache_shapes(cfg),
             **({"noahmp_lsm/snow_papers_optics": (283703, 4)}
                if cfg.opt_alb == 3 else {}),
@@ -10818,6 +11028,26 @@ class ExperimentMemoryEstimate:
         return self.non_pool_device_bytes + int((self.hydro_memory or {}).get("non_pool_bytes", 0))
 
     @property
+    def other_domains_share(self) -> float:
+        """The part of the tree's itemized residency held by the domains
+        other than the largest, 0 to 1 (0 for one domain).  Prices the
+        nest residue (:data:`ENVELOPE_NEST_RESIDUE_FRACTION`)."""
+        sizes = [int(d.resident_bytes) for d in self.domains]
+        total = sum(sizes)
+        if len(sizes) < 2 or total <= 0:
+            return 0.0
+        return (total - max(sizes)) / total
+
+    @property
+    def nest_envelope_bytes(self) -> int:
+        """The envelope's nest term as this estimate evaluates it."""
+        return nest_envelope_term_bytes(
+            pooled_bytes=max(0, self.alloc_estimate_bytes
+                             - self.held_exact_bytes),
+            domains=len(self.domains),
+            other_domains_share=self.other_domains_share)
+
+    @property
     def peak_envelope_bytes(self) -> int:
         """The affine machine-peak envelope for this forecast."""
         return machine_peak_envelope_bytes(
@@ -10826,7 +11056,8 @@ class ExperimentMemoryEstimate:
             domains=len(self.domains),
             family=self.envelope_family,
             legacy_radiation=self.uses_legacy_radiation,
-            held_exact_bytes=self.held_exact_bytes)
+            held_exact_bytes=self.held_exact_bytes,
+            other_domains_share=self.other_domains_share)
 
     @property
     def envelope_basis(self) -> str:
@@ -10853,9 +11084,20 @@ class ExperimentMemoryEstimate:
         """
         nests = max(0, len(self.domains) - 1)
         held = self.held_exact_bytes
-        nest_term = (f" + {ENVELOPE_PER_NEST_FRACTION:.0%} of the estimate"
-                     f"{' less the held arrays' if held else ''} "
-                     f"x {nests} nest(s)" if nests else "")
+        pooled = max(0, self.alloc_estimate_bytes - held)
+        per_nest = math.ceil(ENVELOPE_PER_NEST_FRACTION * nests * pooled)
+        less_held = ' less the held arrays' if held else ''
+        if nests and self.nest_envelope_bytes < per_nest:
+            # The nest residue binds: say whose share it is priced on.
+            nest_term = (f" + nest residue "
+                         f"{ENVELOPE_NEST_RESIDUE_FRACTION:.0%} of the "
+                         f"estimate{less_held} x the "
+                         f"{self.other_domains_share:.1%} held outside the "
+                         f"largest domain "
+                         f"{self.nest_envelope_bytes / GIB:.2f}")
+        else:
+            nest_term = (f" + {ENVELOPE_PER_NEST_FRACTION:.0%} of the estimate"
+                         f"{less_held} x {nests} nest(s)" if nests else "")
         margin = (f"x {self.headroom:.2f}: measured peak/itemized "
                   f"{self.headroom - FORECAST_PEAK_RATIO_SAFETY:.2f} + safety "
                   f"{FORECAST_PEAK_RATIO_SAFETY:.2f}")
@@ -12667,7 +12909,7 @@ def estimate_experiment(
         pool_residue_cap_bytes=(
             None if pool_residue_cap_bytes is None
             or rank_pool_residue_cap_bytes(
-                dc.run for dc in exp.domains) is None
+                (dc.run for dc in exp.domains), ranked=tile_buffer) is None
             else int(pool_residue_cap_bytes)),
         retention_residual_bytes=(
             platform_projection_constants(vram_gib=vram_gib)[0]
@@ -13753,6 +13995,20 @@ def _prepared_check_inputs(args) -> PreparedCheckInputs | None:
 
     root = Path(root).resolve()
     config = Path(args.config).resolve()
+    # The bundle is checked under the configuration it binds, as `woof go
+    # --prepared-root` launches it: a `go --prepare-only` run folder's
+    # preparation bound its bundle to the authority stage's GENERATED
+    # experiment config and WPS namelist (``<run>/authority/``), so the
+    # configuration the user launched, or the copy the preparation wrote
+    # beside it, was refused "supplied experiment_config differs from the
+    # portable source manifest" here while go ran the same bundle.  The one
+    # binding go makes (:func:`woof.go_cli._prepared_run_bindings`)
+    # answers here too, so check and go cannot disagree; a configuration
+    # that is not the one the folder ran is still refused, by name.
+    from woof.go_cli import _prepared_run_bindings
+    bound = _prepared_run_bindings(args, config)
+    if bound is not None:
+        config = Path(bound).resolve()
     try:
         bundle = stage_cli.resolve_bundle(root)
     except stage_cli.StageRefusal:
@@ -14234,6 +14490,8 @@ def _warn_unstaged_physics_tables(exp) -> None:
     changes an exit code.
     """
 
+    from woof.table_assets import TablesStagedByFirstRun
+
     try:
         selected = {int(domain.run.mp_physics) for domain in exp.domains}
         if not selected & {8, 28}:
@@ -14250,6 +14508,11 @@ def _warn_unstaged_physics_tables(exp) -> None:
         # stage=False: a memory preflight must not start a 315 MiB
         # download; the run doors stage the set on first use.
         require_thompson_tables(assets=assets, stage=False)
+    except TablesStagedByFirstRun as error:
+        # The run stages them itself: a note, as for the monthly aerosol
+        # data below.  Breakage it closes (3.0.12 fresh install): `woof
+        # domain` said `warning:` for two tables the first run fetched.
+        print(f"note: {error}", file=sys.stderr)
     except FileNotFoundError as error:
         from woof.explain import warn
 
@@ -14278,7 +14541,7 @@ def forget_live_device_local_memory_profile() -> None:
     """Drop the process's cached live read (a test that swaps the runtime
     under the module, or a caller that knows the device changed)."""
     _LIVE_DEVICE_PROFILE.clear()
-def _warn_unmet_run_preparation(exp) -> None:
+def _warn_unmet_run_preparation(exp, config=None) -> None:
     """One line per machine precondition this install does not meet.
 
     THE SAME POSTURE as the table warning above, for the same reason, and
@@ -14296,10 +14559,22 @@ def _warn_unmet_run_preparation(exp) -> None:
 
     try:
         from woof.config import experiment_preparation_refusals
+        from woof.preparation_assets import wif_pending_note
 
-        unmet = experiment_preparation_refusals(exp)
+        # The monthly aerosol dataset a `woof go` of this config stages
+        # itself before its forecast is not a gap: it is said as a note
+        # with what the run will do.  Breakage it closes (3.0.11 fresh
+        # install): `woof domain` and `woof check` warned that the
+        # default 3 km suite's aerosol would drain unless the user ran
+        # `woof fetch-tables --wif`, though the run staged it anyway.
+        staged_by_run = _run_acquired_wif_domains(exp, config)
+        unmet = experiment_preparation_refusals(
+            exp, pending_wif_domains=staged_by_run)
+        note = wif_pending_note(staged_by_run)
     except Exception:  # pragma: no cover - never let an advisory throw
         return
+    if note is not None:
+        print(f"note: {note}", file=sys.stderr)
     if not unmet:
         return
     from woof.explain import warn
@@ -14310,6 +14585,24 @@ def _warn_unmet_run_preparation(exp) -> None:
                  "that is not this one, which is why it reports the gap "
                  "and continues.  `woof go` and `woof run` refuse it "
                  "before they fetch anything.")
+
+
+def _run_acquired_wif_domains(exp, config) -> tuple[int, ...]:
+    """The domains a `woof go` of ``config`` stages the aerosol dataset for."""
+
+    if config is None:
+        return ()
+    import tomllib
+
+    from woof.preparation_assets import run_acquired_wif_domains
+
+    try:
+        fetch = tomllib.loads(Path(config).read_text(encoding="utf-8-sig")).get("fetch")
+    except (OSError, ValueError):
+        return ()
+    if not isinstance(fetch, dict):
+        return ()
+    return run_acquired_wif_domains(exp, fetch)
 
 
 def live_device_local_memory_profile() -> DeviceLocalMemoryProfile | None:
@@ -14771,6 +15064,53 @@ def check_main(args) -> int:
         return _check_main(args)
 
 
+def what_fits_lines(exp, phases, envelope_budget, phase_terms) -> list[str]:
+    """What fits, for a check whose envelope is over this card's budget.
+
+    Two answers, each with its numbers: the free card memory the whole
+    tree needs resident, and, for a resident configuration, what
+    ``[tiles] mode = "auto"`` would need on this card.  Never raises: the
+    lines are advice beside a verdict that is already decided.
+    """
+    lines = []
+    ingest = int(phases.ingest_envelope_bytes or 0)
+    resident = int(phases.resident_forecast_envelope_bytes
+                   if phases.resident_forecast_envelope_bytes is not None
+                   else phases.forecast_envelope_bytes)
+    need = max(resident, ingest)
+    lines.append(
+        f"resident, the whole tree needs {need / GIB:.2f} GiB, so a card "
+        f"with at least {(need + EXTERNAL_MARGIN_BYTES) / GIB:.2f} GiB free "
+        f"(this one has {(int(envelope_budget) + EXTERNAL_MARGIN_BYTES) / GIB:.2f} "
+        "GiB free)")
+    if phases.streamed_forecast or envelope_budget is None:
+        return lines
+    tiles = getattr(exp, "tiles", None)
+    try:
+        auto = estimate_phases(
+            replace(exp, tiles=replace(tiles, mode="auto")), **phase_terms)
+    except Exception as error:  # advice only; the verdict stands
+        lines.append(f"tiled here: not priced ({error})")
+        return lines
+    if not auto.streamed_forecast:
+        return lines
+    streamed = int(auto.peak_envelope_bytes)
+    if streamed <= int(envelope_budget):
+        lines.append(
+            f'tiled here, with [tiles] mode = "auto": it needs '
+            f"{streamed / GIB:.2f} GiB and fits this card's "
+            f"{int(envelope_budget) / GIB:.2f} GiB budget with "
+            f"{(int(envelope_budget) - streamed) / GIB:.2f} GiB to spare "
+            f"({auto.streamed.summary() if hasattr(auto.streamed, 'summary') else 'streamed'}); "
+            "a tiled step is slower than a resident one")
+    else:
+        lines.append(
+            f'tiled here, with [tiles] mode = "auto": it needs '
+            f"{streamed / GIB:.2f} GiB, which does not fit this card's "
+            f"{int(envelope_budget) / GIB:.2f} GiB budget either")
+    return lines
+
+
 def _check_main(args) -> int:
     """``woof check CONFIG [--alloc]``: memory section of the preflight.
 
@@ -14857,6 +15197,14 @@ def _check_main(args) -> int:
         exp = _replace(exp, devices=override_device_count(
             exp.devices, args.devices,
             log=lambda line: print(line, file=sys.stderr)))
+    # [spectral_numerics] x a streamed domain, from the configuration alone:
+    # the run would load, fetch and prepare and then stop at attach
+    # (SpectralSeam.validate_domain).  The same sentence plan review gives.
+    from woof.spectral_seam import refuse_streamed_spectral_numerics
+    try:
+        refuse_streamed_spectral_numerics(exp)
+    except RuntimeError as refusal:
+        raise ValueError(str(refusal)) from None
     output_disk = forecast_projection(exp)
     import tomllib
     from woof.config_authority import read_config_authority
@@ -14881,7 +15229,7 @@ def _check_main(args) -> int:
         # Said once: a narrowed re-price (below) walks this far again.
         _warn_unstaged_physics_tables(exp)
         if prepared is None:
-            _warn_unmet_run_preparation(exp)
+            _warn_unmet_run_preparation(exp, getattr(args, "config", None))
     # Declared-budget sizing is deliberately portable and needs no GPU.
     # A check of this machine must prove kernels can run before allocating
     # a forecast or claiming its measured memory budget is usable.
@@ -15075,7 +15423,8 @@ def _check_main(args) -> int:
     # the same inputs, so there is no second source of truth.
     if getattr(getattr(exp, "devices", None), "enabled", False):
         from woof.core.devices import probe_devices, validate_device_count
-        from woof.core.devices_memory import devices_gate, include_preparation
+        from woof.core.devices_memory import (devices_fit_advice, devices_gate,
+                                               include_preparation)
         from woof.free_threading import refuse_multi_card_under_gil
         refuse_multi_card_under_gil(exp.devices.count, "woof preflight")
         if args.alloc:
@@ -15106,10 +15455,11 @@ def _check_main(args) -> int:
                 forcing_interval_seconds=forcing_interval, vram_gib=card_total_gib,
                 profile=profile, source=priced_boundary_source, profiles=profiles,
                 budgets=budgets)
-        gate = devices_gate(estimate, budgets=budgets, host_budget=host_available_bytes())
+        host_budget = host_available_bytes()
+        gate = devices_gate(estimate, budgets=budgets, host_budget=host_budget)
         if prepared is None:
             include_preparation(
-                gate, exp, source=ingest_source, budgets=budgets, host_budget=host_available_bytes(),
+                gate, exp, source=ingest_source, budgets=budgets, host_budget=host_budget,
                 forcing_intervals=forcing_intervals, forcing_interval_seconds=forcing_interval,
                 ingest_forcing_interval_seconds=ingest_interval,
                 vram_gib=card_total_gib, profile=profile)
@@ -15136,6 +15486,17 @@ def _check_main(args) -> int:
             gate["verdict"] += (
                 f"\nREFUSED: no declared or measured VRAM budget for card(s) "
                 f"{unmeasured}; the split estimate cannot be verified.")
+        elif gate["refuse"]:
+            advice = devices_fit_advice(
+                exp, budgets=budgets, measured=measured, host_budget=host_budget,
+                source=priced_boundary_source, preparation_source=ingest_source,
+                prepared=prepared is not None, forcing_intervals=forcing_intervals,
+                forcing_interval_seconds=forcing_interval,
+                ingest_forcing_interval_seconds=ingest_interval,
+                vram_gib=card_total_gib, profile=profile)
+            if advice:
+                gate["fit_advice"] = advice
+                gate["verdict"] += "\n" + advice
         from woof.core.devices import describe_split
         sentence = "go: " + describe_split(exp, halo=estimate["halo"])
         if args.json:
@@ -15542,6 +15903,34 @@ def _check_main(args) -> int:
     streamed_host_refusal = phases.streamed_host_refusal()
     streamed_host_refused = (streamed_host_refusal is not None
                              and not host_gate_skipped)
+    allocation_over_budget = (not phases.streamed_forecast
+                              and gates.get("alloc_estimate_le_wddm_budget") is False)
+    fit_advice = None
+    forecast_over_budget = (allocation_over_budget
+                            or (envelope_over_budget and binding_phase == "forecast"))
+    if (forecast_over_budget and not args.alloc and not target_hardware
+            and not phases.streamed_forecast
+            and not host_refused and not preparation_refused
+            and getattr(args, "met_em", None) is None):
+        from subprocess import TimeoutExpired
+
+        from woof.core.devices import DevicesRefused, probe_devices
+        from woof.core.devices_memory import devices_fit_advice
+        try:
+            measured_cards = None if declared_memory else probe_devices()
+            declared_budgets = ({0: int(free), 1: int(free)}
+                                if declared_memory and free is not None else None)
+            fit_advice = devices_fit_advice(
+                exp, budgets=declared_budgets, measured=measured_cards,
+                host_budget=host_available, source=priced_boundary_source,
+                preparation_source=ingest_source, prepared=prepared is not None,
+                forcing_intervals=forcing_intervals, forcing_interval_seconds=forcing_interval,
+                ingest_forcing_interval_seconds=ingest_interval,
+                vram_gib=card_total_gib, profile=profile)
+        except (DevicesRefused, TimeoutExpired):
+            # An unavailable alternate probe leaves the requested layout's
+            # already evaluated report and exit code intact.
+            pass
     #: THE ALLOC GATE PRICES THE RUN THE CONFIG ASKS FOR.
     #:
     #: Every leg above was fed ``estimate.alloc_estimate_bytes``, which
@@ -15592,8 +15981,14 @@ def _check_main(args) -> int:
         # itimestep == 1.  See StreamedEnvelope.peak_vram_bytes.
         gates["alloc_estimate_le_wddm_budget"] = (
             int(phases.streamed.peak_vram_bytes) <= envelope_budget)
+    #: WHAT FITS, said beside a refusal: the card a resident run needs, and
+    #: what streaming would need on this card.  A refusal that names only
+    #: the shortfall sent a user to a switch that turns the gate off.
+    fits_lines = (what_fits_lines(exp, phases, envelope_budget, phase_terms)
+                  if envelope_over_budget else [])
     if args.json:
         payload = {
+            "what_fits": fits_lines,
             "config": check_subject(args), "experiment": exp.name,
             **({} if getattr(args, "met_em", None) is None
                else {"met_em": str(args.met_em)}),
@@ -15613,6 +16008,7 @@ def _check_main(args) -> int:
             "k_tables_bytes": estimate.k_tables_bytes,
             "physics_tables_bytes": estimate.physics_tables_bytes,
             "workspace_bytes": estimate.workspace_bytes,
+            **({"fit_advice": fit_advice} if fit_advice else {}),
             "legacy_radiation_widths": list(
                 getattr(estimate, "legacy_radiation_widths", ()) or ()),
             # Present only where the call can take a wider width on this
@@ -15654,6 +16050,9 @@ def _check_main(args) -> int:
             "non_pool_device_bytes": estimate.non_pool_device_bytes,
             "envelope_unmodelled_bytes": ENVELOPE_UNMODELLED_BYTES,
             "envelope_per_nest_fraction": ENVELOPE_PER_NEST_FRACTION,
+            "envelope_nest_residue_fraction": ENVELOPE_NEST_RESIDUE_FRACTION,
+            "envelope_other_domains_share": estimate.other_domains_share,
+            "envelope_nest_bytes": estimate.nest_envelope_bytes,
             # Both slack keys read 0.0 since A163: the term is retired
             # from the envelope, and the keys stay because 2.5.0 and
             # later receipts read them.
@@ -16386,6 +16785,8 @@ def _check_main(args) -> int:
                   f"margin, which is all the envelope does not already "
                   f"model -- by {_format_bytes(envelope - envelope_budget)}."
                   f"{tail}  ({code_note}.)")
+            for line in fits_lines:
+                print(f"  WHAT FITS: {line}")
         if streamed_alloc_gate:
             # A STREAMED RUN'S LEVER IS THE TILE, not the RRTMGP column
             # chunk.  The resident alloc estimate is above the budget for
@@ -16519,6 +16920,8 @@ def _check_main(args) -> int:
         if envelope_over_budget:
             print(f"WARNING: observed peak envelope {envelope / GIB:.2f} GiB exceeds the "
                   f"{envelope_budget / GIB:.2f} GiB budget.")
+            for line in fits_lines:
+                print(f"What fits: {line}")
         elif envelope_budget is not None:
             print(f"GPU fit estimate: fits with {(envelope_budget - envelope) / GIB:.2f} GiB headroom")
         else:
@@ -16552,6 +16955,18 @@ def _check_main(args) -> int:
             print(f"Note: {advisory}")
         print("Use --explain for the full memory breakdown and remedies; --alloc measures allocations on the target GPU.")
     if not args.json:
+        if getattr(args, "devices", None) == 1 or envelope_over_budget:
+            budget_text = ("unknown" if envelope_budget is None else
+                           f"{envelope_budget / GIB:.2f} GiB")
+            verdict = "OVER BUDGET" if envelope_over_budget else "PRICED"
+            print(f"card 0: {verdict}: {binding_phase} peak {envelope / GIB:.2f} GiB; "
+                  f"budget {budget_text}")
+        if allocation_over_budget and not envelope_over_budget:
+            print(f"card 0: REFUSED: forecast allocation estimate "
+                  f"{estimate.alloc_estimate_bytes / GIB:.2f} GiB; "
+                  f"allocation budget {budget / GIB:.2f} GiB")
+        if fit_advice:
+            print(fit_advice)
         print(f"Forecast output disk: {output_disk['total_bytes'] / GIB:.2f} GiB "
               "for configured history and checkpoints; "
               "source downloads and preparation excluded.")
@@ -16712,10 +17127,14 @@ def register_cli(subparsers) -> None:
     p.add_argument("--prepared-root", type=Path, default=None, metavar="DIR",
                    help="verify prepared forecast inputs and price their "
                         "land cover and retained boundary tables; "
-                        "bind a finished bundle or its live prepared head")
+                        "bind a finished bundle or its live prepared head; "
+                        "a woof go run folder's prepared/ binds the "
+                        "configuration that folder ran, as woof go "
+                        "--prepared-root does")
     p.add_argument("--wps-namelist", type=Path, default=None, metavar="FILE",
                    help="WPS namelist bound by a single-domain prepared "
-                        "bundle (otherwise the config's sibling namelist)")
+                        "bundle (otherwise the go run folder's own namelist, "
+                        "else the config's sibling namelist)")
     p.add_argument("--alloc", action="store_true",
                    help="construct every persistent allocation on the "
                         "device, zero steps, report measured vs estimate "

@@ -23,6 +23,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 import numpy as np
 
+from woof.filesystem_paths import replace_file_with_retry
+
 TABLE = Path(__file__).resolve().parents[1] / 'data/surface_obs/lake-state-sources.v1.toml'
 FIELDS = ('water_temperature', 'bottom_temperature', 'mixed_layer_depth',
           'temperature_shape_factor', 'ice_thickness', 'ice_fraction', 'ice_temperature')
@@ -299,7 +301,10 @@ def _fetch(url, path):
         with partial.open('rb') as f:
             if f.read(3) not in (b'CDF', b'\x89HD'):
                 raise ValueError('response is not NetCDF')
-        partial.replace(path)
+        # Not Path.replace: on Windows the second of two members publishing the same day at once was refused
+        # with PermissionError 13 (public ci 48102746724, cpu windows-2025); the helper renames with POSIX
+        # semantics and backs off.
+        replace_file_with_retry(partial, path)
     finally:
         if not keep:
             partial.unlink(missing_ok=True)

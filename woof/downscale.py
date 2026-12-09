@@ -1804,12 +1804,12 @@ def _downscale_main(args, reservation: _OutputReservation,
     from woof.go_cli import DEFAULT_RENDER_PRODUCTS
     supplied_child = getattr(args, "child_config", None)
     if supplied_child is not None and Path(supplied_child).is_file():
-        from types import SimpleNamespace
-        from woof.config import load_device_options
-        from woof.core.devices import refuse_unrouted_devices
-        refuse_unrouted_devices(
-            SimpleNamespace(devices=load_device_options(supplied_child)),
-            "woof downscale")
+        # [devices] in a supplied child config (or --devices N) splits the
+        # child across cards on the ranked road; what that road cannot run
+        # is refused here, before the parent archive is opened.
+        from woof.offline_child import resolve_child_device_options
+        resolve_child_device_options(supplied_child,
+                                     getattr(args, "devices", None))
 
     # The parser refuses a ratio below 1 as it reads --ratio.  A caller
     # that hands this command a namespace of its own skips the parser,
@@ -2499,6 +2499,7 @@ def _downscale_main(args, reservation: _OutputReservation,
         # resolves them against the same file with the same two functions:
         # the runner cannot reach a different answer than the review did.
         tiles=args.tiles,
+        devices=getattr(args, "devices", None),
         child_levels=args.child_levels,
         outdir=Path(args.out),
         # This process created --out moments ago to hold the config it
@@ -2710,6 +2711,13 @@ def register_cli(subparsers) -> None:
     # [tiles] binds no identity.  A refined child is the domain most
     # likely to outgrow the card it is run on -- --card sizes it to fit
     # RESIDENT, and this is how a caller asks for the larger child instead.
+    # The ranked road for the child: N slabs on cards 0..N-1 (a [devices]
+    # table in --child-config names ids, grid and transport; this replaces
+    # its count).  Off by default; experimental.
+    parser.add_argument("--devices", type=int, default=None, metavar="N",
+                        help="split the child across N cards on the ranked "
+                             "road ([devices] count; experimental, off by "
+                             "default); refused beside --tiles")
     parser.add_argument("--tiles", choices=("on", "auto"), default=None,
                         help="write [tiles] mode into the config --point "
                              "derives, so the child integrates out of a "
@@ -2827,6 +2835,8 @@ def register_cli(subparsers) -> None:
                              "catalog), or 'none' to keep only the frames.  "
                              "The same spelling `woof render --products` "
                              "and `woof go --products` take")
+    from woof.colour_scales import add_argument as add_scale_argument
+    add_scale_argument(parser)
     from woof.resume import checkpoint_sets_argument
     parser.add_argument("--keep-checkpoints", type=checkpoint_sets_argument,
                         default=None, dest="keep_checkpoints", metavar="N",

@@ -1,7 +1,7 @@
 {
   "schema": "measured-legacy-source-extension-v1",
   "baseline": "cd336e62d6e6b6312c9636e0fdfff84801909b6a",
-  "measured_tip": "14fdd509197984bef647da3d4ab7f0f4e752afee",
+  "measured_tip": "32c0ee8df0e97d4e41b3a02148def8c63dd0c80a",
   "sources": {
     "woof/core/acoustic.py": {
       "before": {
@@ -9,8 +9,8 @@
         "sha256": "2552a40bdf24715e611f5500786a4636a7fb77daac45a6e2bc4b04d6f6ca3384"
       },
       "after": {
-        "bytes": 49251,
-        "sha256": "d188822f65c1dcbb717c52da93cfff49329e72625e3f79a9a6d9015fed9930aa"
+        "bytes": 51193,
+        "sha256": "7d8d5afaa110937ba10dc2aaef143e118d18370018c2ff74ad57490d61ad62d6"
       }
     },
     "woof/core/constants.py": {
@@ -29,8 +29,8 @@
         "sha256": "d4cc20c6a23c94f169228d19937724bb678b51b4e597495af09a1672ce8c263b"
       },
       "after": {
-        "bytes": 292998,
-        "sha256": "e8b1121c11b0027f78bef4f968514a42b4a74c07402a6e7210a3d76befb53834"
+        "bytes": 307079,
+        "sha256": "85ba1f85359029d239748137f2738d5e111236e37427b3b5d08c7a9963346782"
       }
     },
     "woof/core/kernels/__init__.py": {
@@ -39,8 +39,8 @@
         "sha256": "e44a76e72880e6cbacee4a3cf299ab7e1a0b418e737355b3b64bfd60358b67cc"
       },
       "after": {
-        "bytes": 104624,
-        "sha256": "eff01aa306b88e1368c257d4cf78c1c80a5e5878f8c47b882f528038e84b711b"
+        "bytes": 107405,
+        "sha256": "5dde9884651e8b32fd0a98ca497b8861ef9e3d56d6d673ce9399ef6d088e6f9e"
       }
     },
     "woof/wrf_exact.py": {
@@ -79,8 +79,8 @@
         "sha256": "89af01f989f6a61a697fba00f1effcfe393d74016a52a5cd100a184701adbc25"
       },
       "after": {
-        "bytes": 112414,
-        "sha256": "f77019d65f9d8e37b4e57a234e9d0dba5618586891a38b3bc24e31fa31a3d39b"
+        "bytes": 128809,
+        "sha256": "0b3db7972296e83963b0291f35b3b74e0633b16711a67267a4b2d826f2a5729a"
       }
     },
     "woof/core/kernels/smag2d.cu": {
@@ -91,6 +91,16 @@
       "after": {
         "bytes": 142041,
         "sha256": "db91a5f9f8dd5def67cd7ae2fb1c8f8e887c20c1deb470cd8ab394ca4d01ede9"
+      }
+    },
+    "woof/core/kernels/diff_opt1.cu": {
+      "before": {
+        "bytes": 7005,
+        "sha256": "bbe1360f8ea5249270a89a11f5f2cd77f3fdc573d66d57755a37852ddacaa161"
+      },
+      "after": {
+        "bytes": 14229,
+        "sha256": "496d0265ad3f56c960f5a50c67709a994f1e19f90105a313fdf83c38145e739b"
       }
     }
   },
@@ -152,18 +162,26 @@
   },
   "loader_slimming_replay": {
     "receipt": "slimming-loader-source-replay.json",
-    "sha256": "41b0172edc3f4481eaeef935d52072b8fea2c4ac9a94b8cf4b6495b8b60047c2"
+    "sha256": "273c6230b47df012773c90ae39591e8bae87d8d6c38a5c8eb323ce827aacadfd"
   },
   "module_sources": {
     "acoustic": {
       "before": "22704608360351a64d84bbf90ed1574e8e62edb5b06f5deea85376d93fca5cf8",
-      "after": "ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5",
-      "source": "woof/core/kernels/acoustic.cu"
+      "after": "d4c1442ae180397e26e7573c3e2405a9191b2f36f335f2c4bf3b0cd3714dbe85",
+      "source": "woof/core/kernels/acoustic.cu",
+      "via": [
+        "ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5"
+      ]
     },
     "smag2d": {
       "before": "e0ddc6075c1da84434eea66c55f39340e40a273c1080ae32578540a706b8e270",
       "after": "7dec200c373ce4a01684df3dca4d3797b511bba4c50c0c71465f979a2fb380a2",
       "source": "woof/core/kernels/smag2d.cu"
+    },
+    "diff_opt1": {
+      "before": "9737655267fca7f30d0a4053008997de55a8e12f4fe552622a09f70ea994e271",
+      "after": "64d789c7a9be25abd81a0b1cdc0df84c11be5a61df2bfef92c50ea2d68162699",
+      "source": "woof/core/kernels/diff_opt1.cu"
     }
   }
 }

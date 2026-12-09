@@ -1,0 +1,183 @@
+# WOOF-RDA frozen recipe: 4dvar engine, RRFS background and boundaries, one 96 GB card (2026-12-07).
+#
+# Changes from the previous recipe:
+#   1. obs_norm key lookup corrected (scale_z / scale_clear / scale_vr) in lbfgs_solver.py
+#   2. 13-block preconditioned L-BFGS (P_diag on every iteration), smooth soft clip, stall recovery
+#   3. Stage 2 max_iters=10 (about 6.2 min analysis, about 10.6 min warm +3h cycle on one 96 GB card)
+#   4. Evolved inner-loop endpoint write-back, incremental RUC skintemp/tslb[0..2]
+#      and incremental +0m Monin-Obukhov T2m/Q2m/U10/V10 diagnostics (no shock at v==0)
+#   5. Three-phase subprocess isolation (the analysis process exits before the gpuwm-hex forecast)
+#   6. Warm-chain support (--restart-from + --da-analysis) and an hourly >200 km scale-selective anchor
+#
+# Inner loop and forecast physics:
+#   The smoothed TEMPO twin is used in the inner 4D-Var loop only; the scored +3h forecast runs unmodified
+#   hrrrv5 TEMPO with --radiation-seconds 180.
+schema: "woof-rda-4dvar-config/1"
+recipe_version: "4dvar_rrfs_2026-12-07"
+system_name: "WOOF-RDA (Rapid Data Assimilation)"
+engine: "4dvar"
+background: "rrfs"
+lbc_source: "rrfs"
+engine_class: "InnerLoopModel"
+solver_class: "preconditioned_lbfgs"
+sku_profile: "1card_96gb"
+hardware_gates:
+  min_vram_gib: 80.0
+  recommended_vram_gib: 96.0
+  require_sm120_sm103_fp32: true
+  subprocess_isolation: true
+inner_window_differentiated_physics:
+  - "MPAS-A v8.4.1 nonhydrostatic RK3"
+  - "Smooth TEMPO v3.2.5 microphysics + lagged diabatic heating"
+  - "MYNN-aligned Implicit PBL + Monin-Obukhov Surface Layer"
+  - "Coupled 2-Layer RUC Skin/Soil LSM"
+  - "Cloud-Interactive SW/LW Radiation"
+inner_window_omitted_physics: []
+
+model:
+  class: "InnerLoopModel"
+  dt_s: 25.0
+  window_minutes: 15
+  n_steps: 36
+  n_acoustic_sub_steps: 4
+  slot_interval_minutes: 5
+  use_tempo: true
+  use_lagged_heating: true
+  enable_pbl: true
+  enable_lsm: true
+  enable_rad: true
+  smooth_switches: true
+  smooth_tempo_q_scale: 5.0e-6
+  precision: "f32"
+  grad_precision: "f32"
+  write_mode: "direct"
+  update_surface_diagnostics: true
+  free_forecast_suite: "hrrrv5"
+  free_forecast_hours: 3.0
+  free_forecast_dt_s: 20
+  free_forecast_radiation_seconds: 180
+  free_forecast_history_every_minutes: 15
+  require_native_tempo_diag: true
+  post_hoc_hydrometeor_painting: false
+  warm_chain_checkpoint_continuation: true
+  hourly_synoptic_anchor_scale_km: 200.0
+  hourly_synoptic_anchor_weight: 0.25
+
+observations:
+  nexrad_3d_z: true
+  nexrad_clear_air: true
+  nexrad_3d_vr: true
+  nexrad_incloud_rh: true
+  vad_wind_profiles: true
+  vad_qc_flag_good: 0
+  goes_abi_clear_wv: true
+  goes_abi_stride: 5
+  goes_glm_lightning: true
+  dense_surface_monin_obukhov_coupled_tskin: true
+  include_raob: false
+  include_acars: false
+  include_mrms: false
+  sigma_z_echo: 3.2
+  sigma_z_clear: 2.6
+  sigma_vr: 2.0
+  sigma_t2m: 0.95
+  half_slot_sec: 150.0
+  dense_sfc_half_win_sec: 1200.0
+
+guardrails:
+  obs_count_normalization: true
+  n_ref_z_echo: 1400000
+  n_ref_z_clear: 40000
+  n_ref_vr: 1400000
+  norm_clamp_min: 0.05
+  norm_clamp_max: 4.0
+  max_clear_to_z_ratio: 0.75
+  min_iters_required: 3
+  min_cost_drop_pct: 15.0
+
+stage1_synoptic:
+  enabled: true
+  max_iters: 5
+  lbfgs_m: 6
+  max_step_rms: 0.45
+  init_step_scale: 0.07
+  synoptic_B_scale_km: 240.0
+  synoptic_B_dx_km: 25.0
+  w_syn_uv: 1.0
+  w_syn_tq: 0.75
+  sigma_syn_u: 4.5
+  sigma_syn_th: 1.4
+  sigma_syn_qv: 0.0015
+  sigma_tskin: 0.0
+  soil_couple: 0.0
+  ctrl_sigma:
+    u: 2.6
+    v: 2.6
+    w: 0.6
+    th: 1.0
+    qv: 0.0016
+    sr: 0.001
+    ss: 0.001
+    sg: 0.001
+  block_scale_rel: [0.85, 0.85, 0.40, 0.75, 0.80, 0.01, 0.01, 0.01, 1.00, 1.00, 0.70, 0.70, 0.00]
+  weights:
+    w_z: 0.0
+    w_clear: 0.0
+    w_vr: 0.80
+    w_rh: 0.0
+    w_vad: 2.5
+    w_upper_uv: 400.0
+    w_upper_tq: 0.0
+    w_dense_sfc: 0.0
+    w_abi_wv: 30.0
+    w_glm: 0.0
+  debiased_lbc: true
+  lbc_clip_u_ms: 6.0
+  lbc_clip_th_K: 2.5
+  lbc_clip_qv_kgkg: 0.002
+  lbc_time_decay: [1.0, 0.85, 0.70, 0.55]
+
+stage2_storm:
+  max_iters: 10
+  lbfgs_m: 6
+  max_step_rms: 0.45
+  init_step_scale: 0.07
+  w_syn_uv: 0.55
+  w_syn_tq: 0.45
+  sigma_syn_u: 2.8
+  sigma_syn_th: 1.05
+  sigma_syn_qv: 0.0011
+  sigma_tskin: 2.3
+  soil_couple: 0.55
+  sfc_grid_km: 18.0
+  sfc_corr_km: 55.0
+  ctrl_sigma:
+    u: 2.6
+    v: 2.6
+    w: 0.85
+    th: 0.88
+    qv: 0.0013
+    sr: 0.020
+    ss: 0.017
+    sg: 0.020
+  block_scale_rel: [1.0, 1.0, 0.80, 0.85, 0.85, 0.55, 0.55, 0.55, 0.45, 0.45, 0.55, 0.45, 1.05]
+  weights:
+    w_z: 0.70
+    pos_z_mult: 1.65
+    neg_z_mult: 0.80
+    w_clear: 32.0
+    w_vr: 1.60
+    w_rh: 0.65
+    w_vad: 2.0
+    w_upper_uv: 45.0
+    w_upper_tq: 0.0
+    w_dense_sfc: 95.0
+    w_abi_wv: 8.0
+    w_glm: 70.0
+
+verification:
+  thresholds_dbz: [20.0, 35.0, 45.0]
+  compute_equal_area_fbi1: true
+  leads_min: [0, 15, 30, 45, 60, 90, 120, 150, 180]
+  c2_leads_min: [0, 15, 30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180]
+  strip_leads_min: [30, 60, 120, 180]

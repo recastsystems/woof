@@ -177,10 +177,11 @@ def test_cadences_are_exact_step_multiples():
         physics, n_levels=NZ, dt=60.0, radiation_seconds=600.0,
         surface_pbl_seconds=60.0)
     assert (step.cadences["stepcu"], step.cadences["cudt_minutes"]) == (1, 0.0)
-    with pytest.raises(ValueError, match="not a positive integer multiple"):
-        suite.column_physics_plan(
-            physics, n_levels=NZ, dt=60.0, radiation_seconds=100.0,
-            surface_pbl_seconds=60.0)
+    # Not a multiple of dt: WRF's NINT(interval/dt) steps (since 3.0.11).
+    odd = suite.column_physics_plan(
+        physics, n_levels=NZ, dt=60.0, radiation_seconds=100.0,
+        surface_pbl_seconds=60.0)
+    assert odd.cadences["stepra"] == 2
     with pytest.raises(ValueError, match="cu_physics is 0"):
         suite.column_physics_plan(
             suite.MPAS_DEFAULT_PHYSICS, n_levels=NZ, dt=60.0,

@@ -264,7 +264,8 @@ def test_fetch_records_extras_and_refetches_a_changed_selector(tmp_path, monkeyp
 
     monkeypatch.setattr(runtime_surface_fetch, "append_runtime_surface_records", runtime_records)
     options = dict(cycle=datetime(2025, 8, 1), hours=(0, 1), area=None,
-                   out=tmp_path / "inputs", progress=lambda _: None, file_workers=1)
+                   out=tmp_path / "inputs", progress=lambda _: None, file_workers=1,
+                   accept_inventory_change=False)
     default = json.loads(fetch.fetch_hrrr(**options).read_text())
     assert "native_extras" not in default
     assert sorted(count for kind, extras, count in calls if kind == "atmosphere") == [561, 561]

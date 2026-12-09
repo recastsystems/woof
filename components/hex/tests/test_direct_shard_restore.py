@@ -1,4 +1,4 @@
-"""GPUWM_HEX_DIRECT_SHARD_RESTORE (checkpoint_shards_v842): which resumes take each rank's own shard, on CPU.
+"""WOOF_HEX_DIRECT_SHARD_RESTORE (checkpoint_shards_v842): which resumes take each rank's own shard, on CPU.
 
 The two-rank identity (a resume with the word on against off, every frame word compared) was run on a card;
 these check the choice: who is eligible, which carrier a reader gets, and when prepare_moving must assemble instead.

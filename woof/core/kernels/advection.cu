@@ -85,8 +85,21 @@
 // tests/data/phase2_step_regression.npz) regardless of FMA contraction
 // choices.
 
+// GPUWM_ADVECTION_RECIPROCAL=1 is the GPUWM_DYCORE_FAST_ADVECTION=1 tier of this
+// unit: the stencils' quotients by 60 and 12 become multiplies by the binary32
+// reciprocals.  Unset (every default and strict build) they are the IEEE
+// quotients __fdiv_rn(x, 60.0f) and __fdiv_rn(x, 12.0f), as before.
+#if GPUWM_ADVECTION_RECIPROCAL
+#define ADV_DIV60(x) ((x) * 0.01666666753590107f)
+#define ADV_DIV12(x) ((x) * 0.0833333358168602f)
+#else
+#define ADV_DIV60(x) __fdiv_rn((x), 60.0f)
+#define ADV_DIV12(x) __fdiv_rn((x), 12.0f)
+#endif
+
 #if !GPUWM_WRF_EXACT_C_ADVECTION
 // Equivalent periodic indices without the second signed remainder.
+
 __device__ __forceinline__ int adv_periodic(int i, int n)
 {
     int r = i % n;
@@ -154,25 +167,25 @@ real flux5(real qm3, real qm2, real qm1, real q0, real qp1, real qp2, real vel)
 #if GPUWM_WENO_MOM
     return weno_momentum(qm3,qm2,qm1,q0,qp1,qp2,vel,false);
 #elif GPUWM_HORDER == 3
-    real center = __fdiv_rn(7.0f*(q0+qm1)-(qp1+qm2),12.0f);
-    real dissipation = __fdiv_rn(copysignf(1.0f,vel)
-        *((qp1-qm2)-3.0f*(q0-qm1)),12.0f);
+    real center = ADV_DIV12(7.0f*(q0+qm1)-(qp1+qm2));
+    real dissipation = ADV_DIV12(copysignf(1.0f,vel)
+        *((qp1-qm2)-3.0f*(q0-qm1)));
     return vel*(center+dissipation);
 #elif GPUWM_HORDER == 4
-    return vel*__fdiv_rn(7.0f*(q0+qm1)-(qp1+qm2),12.0f);
+    return vel*ADV_DIV12(7.0f*(q0+qm1)-(qp1+qm2));
 #elif GPUWM_HORDER == 6
-    return vel*__fdiv_rn(37.0f*(q0+qm1)-8.0f*(qp1+qm2)+(qp2+qm3),60.0f);
+    return vel*ADV_DIV60(37.0f*(q0+qm1)-8.0f*(qp1+qm2)+(qp2+qm3));
 #else
 #if GPUWM_WRF_EXACT_C_ADVECTION
-    real center = __fdiv_rn(37.0f * (q0 + qm1)
-                    - 8.0f * (qp1 + qm2) + (qp2 + qm3), 60.0f);
-    real dissipation = __fdiv_rn(copysignf(1.0f, vel)
-        * ((qp2 - qm3) - 5.0f * (qp1 - qm2) + 10.0f * (q0 - qm1)), 60.0f);
+    real center = ADV_DIV60(37.0f * (q0 + qm1)
+                    - 8.0f * (qp1 + qm2) + (qp2 + qm3));
+    real dissipation = ADV_DIV60(copysignf(1.0f, vel)
+        * ((qp2 - qm3) - 5.0f * (qp1 - qm2) + 10.0f * (q0 - qm1)));
     return vel * (center - dissipation);
 #else
-    return __fdiv_rn((vel * (37.0f * (q0 + qm1) - 8.0f * (qp1 + qm2) + (qp2 + qm3))
+    return ADV_DIV60((vel * (37.0f * (q0 + qm1) - 8.0f * (qp1 + qm2) + (qp2 + qm3))
             - fabsf(vel) * (10.0f * (q0 - qm1) - 5.0f * (qp1 - qm2)
-                            + (qp2 - qm3))), 60.0f);
+                            + (qp2 - qm3))));
 #endif
 #endif
 }
@@ -181,13 +194,13 @@ __device__ __forceinline__
 real flux3(real qm2, real qm1, real q0, real qp1, real vel)
 {
 #if GPUWM_WRF_EXACT_C_ADVECTION
-    real center = __fdiv_rn(7.0f * (q0 + qm1) - (qp1 + qm2), 12.0f);
-    real dissipation = __fdiv_rn(copysignf(1.0f, vel)
-        * ((qp1 - qm2) - 3.0f * (q0 - qm1)), 12.0f);
+    real center = ADV_DIV12(7.0f * (q0 + qm1) - (qp1 + qm2));
+    real dissipation = ADV_DIV12(copysignf(1.0f, vel)
+        * ((qp1 - qm2) - 3.0f * (q0 - qm1)));
     return vel * (center - dissipation);
 #else
-    return __fdiv_rn((vel * (7.0f * (q0 + qm1) - (qp1 + qm2))
-            + fabsf(vel) * (3.0f * (q0 - qm1) - (qp1 - qm2))), 12.0f);
+    return ADV_DIV12((vel * (7.0f * (q0 + qm1) - (qp1 + qm2))
+            + fabsf(vel) * (3.0f * (q0 - qm1) - (qp1 - qm2))));
 #endif
 }
 
@@ -205,15 +218,15 @@ real flux5v(real qm3, real qm2, real qm1, real q0, real qp1, real qp2, real vel)
     return weno_momentum(qm3,qm2,qm1,q0,qp1,qp2,vel,true);
 #endif
 #if GPUWM_WRF_EXACT_C_ADVECTION
-    real center = __fdiv_rn(37.0f * (q0 + qm1)
-                    - 8.0f * (qp1 + qm2) + (qp2 + qm3), 60.0f);
-    real dissipation = __fdiv_rn(copysignf(1.0f, vel)
-        * ((qp2 - qm3) - 5.0f * (qp1 - qm2) + 10.0f * (q0 - qm1)), 60.0f);
+    real center = ADV_DIV60(37.0f * (q0 + qm1)
+                    - 8.0f * (qp1 + qm2) + (qp2 + qm3));
+    real dissipation = ADV_DIV60(copysignf(1.0f, vel)
+        * ((qp2 - qm3) - 5.0f * (qp1 - qm2) + 10.0f * (q0 - qm1)));
     return vel * (center + dissipation);
 #else
-    return __fdiv_rn((vel * (37.0f * (q0 + qm1) - 8.0f * (qp1 + qm2) + (qp2 + qm3))
+    return ADV_DIV60((vel * (37.0f * (q0 + qm1) - 8.0f * (qp1 + qm2) + (qp2 + qm3))
             + fabsf(vel) * (10.0f * (q0 - qm1) - 5.0f * (qp1 - qm2)
-                            + (qp2 - qm3))), 60.0f);
+                            + (qp2 - qm3))));
 #endif
 }
 
@@ -224,16 +237,16 @@ __device__ __forceinline__
 real flux3h(real qm2, real qm1, real q0, real qp1, real vel)
 {
 #if GPUWM_HORDER == 4 || GPUWM_HORDER == 6
-    return vel*__fdiv_rn(7.0f*(q0+qm1)-(qp1+qm2),12.0f);
+    return vel*ADV_DIV12(7.0f*(q0+qm1)-(qp1+qm2));
 #endif
 #if GPUWM_WRF_EXACT_C_ADVECTION
-    real center = __fdiv_rn(7.0f * (q0 + qm1) - (qp1 + qm2), 12.0f);
-    real dissipation = __fdiv_rn(copysignf(1.0f, vel)
-        * ((qp1 - qm2) - 3.0f * (q0 - qm1)), 12.0f);
+    real center = ADV_DIV12(7.0f * (q0 + qm1) - (qp1 + qm2));
+    real dissipation = ADV_DIV12(copysignf(1.0f, vel)
+        * ((qp1 - qm2) - 3.0f * (q0 - qm1)));
     return vel * (center + dissipation);
 #else
-    return __fdiv_rn((vel * (7.0f * (q0 + qm1) - (qp1 + qm2))
-            - fabsf(vel) * (3.0f * (q0 - qm1) - (qp1 - qm2))), 12.0f);
+    return ADV_DIV12((vel * (7.0f * (q0 + qm1) - (qp1 + qm2))
+            - fabsf(vel) * (3.0f * (q0 - qm1) - (qp1 - qm2))));
 #endif
 }
 
@@ -247,14 +260,14 @@ real flux2(real qm1, real q0, real vel)
 __device__ __forceinline__
 real flux4(real qm2, real qm1, real q0, real qp1, real vel)
 {
-    return vel * __fdiv_rn(7.0f * (q0 + qm1) - (qp1 + qm2), 12.0f);
+    return vel * ADV_DIV12(7.0f * (q0 + qm1) - (qp1 + qm2));
 }
 
 __device__ __forceinline__
 real flux6(real qm3, real qm2, real qm1, real q0, real qp1, real qp2, real vel)
 {
-    return vel * __fdiv_rn(37.0f * (q0 + qm1)
-                          - 8.0f * (qp1 + qm2) + (qp2 + qm3), 60.0f);
+    return vel * ADV_DIV60(37.0f * (q0 + qm1)
+                          - 8.0f * (qp1 + qm2) + (qp2 + qm3));
 }
 
 // x-face flux (face f = 0..n) of a CELL-type field q (row width nxs) with
@@ -2249,4 +2262,148 @@ void flux_div_w(const real* __restrict__ w,            // (nz+1, ny, nx)
                                    - (fz[1] - fz[0]) * rdn[k];
     }
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// GPUWM_DYCORE_FAST_ADVECTION=1 (experimental, opt-in; gpuwm/core/dycore_fast.py).
+// flux_div_scalar on a specified-boundary domain at fifth order, with each
+// x face flux formed once per warp (shuffle) and each y face once per block
+// (shared memory), and the stencils' 1/60 and 1/12 as reciprocal multiplies.
+// mode 0 adds the tendency into out_arr; mode 1 writes the coupled update
+// (chm0 * q_base + dt_eff * (msf * tend + phys + fix)) / chm instead.
+// Launch with a 32 x 8 block.
+// ---------------------------------------------------------------------------
+__device__ __forceinline__
+real shfl_flux5(real qm3, real qm2, real qm1, real q0, real qp1, real qp2, real vel)
+{
+    return (vel * (37.0f * (q0 + qm1) - 8.0f * (qp1 + qm2) + (qp2 + qm3))
+          - fabsf(vel) * (10.0f * (q0 - qm1) - 5.0f * (qp1 - qm2) + (qp2 - qm3)))
+           * 0.01666666753590107f;
+}
+
+__device__ __forceinline__
+real shfl_flux3h(real qm2, real qm1, real q0, real qp1, real vel)
+{
+    return (vel * (7.0f * (q0 + qm1) - (qp1 + qm2))
+          - fabsf(vel) * (3.0f * (q0 - qm1) - (qp1 - qm2)))
+           * 0.0833333358168602f;
+}
+
+__device__ __forceinline__
+real shfl_xface_open(const real* __restrict__ q, real vel, int k, int j, int f, int nx, int ny)
+{
+    if (f == 0 || f == nx) return 0.0f;
+    int d = min(f, nx - f);
+    if (d == 1)
+        return 0.5f * vel * (q[IDX3(k, j, f)] + q[IDX3(k, j, f - 1)]);
+    if (d == 2)
+        return shfl_flux3h(q[IDX3(k, j, f - 2)], q[IDX3(k, j, f - 1)],
+                           q[IDX3(k, j, f)],     q[IDX3(k, j, f + 1)], vel);
+    return shfl_flux5(q[IDX3(k, j, f - 3)], q[IDX3(k, j, f - 2)],
+                      q[IDX3(k, j, f - 1)], q[IDX3(k, j, f)],
+                      q[IDX3(k, j, f + 1)], q[IDX3(k, j, f + 2)], vel);
+}
+
+__device__ __forceinline__
+real shfl_yface_open(const real* __restrict__ q, real vel, int k, int g, int i, int ny, int nx)
+{
+    if (g == 0 || g == ny) return 0.0f;
+    int d = min(g, ny - g);
+    if (d == 1)
+        return 0.5f * vel * (q[IDX3(k, g, i)] + q[IDX3(k, g - 1, i)]);
+    if (d == 2)
+        return shfl_flux3h(q[IDX3(k, g - 2, i)], q[IDX3(k, g - 1, i)],
+                           q[IDX3(k, g, i)],     q[IDX3(k, g + 1, i)], vel);
+    return shfl_flux5(q[IDX3(k, g - 3, i)], q[IDX3(k, g - 2, i)],
+                      q[IDX3(k, g - 1, i)], q[IDX3(k, g, i)],
+                      q[IDX3(k, g + 1, i)], q[IDX3(k, g + 2, i)], vel);
+}
+
+extern "C" __global__
+void flux_div_scalar_shfl(
+    const real* __restrict__ q,
+    const real* __restrict__ ru,
+    const real* __restrict__ rv,
+    const real* __restrict__ rw,
+    real* __restrict__ out_arr,
+    const real* __restrict__ q_base,
+    const real* __restrict__ phys,
+    const real* __restrict__ fix,
+    const real* __restrict__ rdnw,
+    const real* __restrict__ fnm,
+    const real* __restrict__ fnp,
+    const real* __restrict__ c1h,
+    const real* __restrict__ c2h,
+    const real* __restrict__ mu0,
+    const real* __restrict__ mu,
+    const real* __restrict__ msf,
+    real dx_inv, real dy_inv, real dt_eff,
+    int nz, int ny, int nx,
+    int has_msf, int vorder, int mode, int has_phys, int has_fix)
+{
+    __shared__ real sy[9][32];
+    int tx = threadIdx.x;
+    int ty = threadIdx.y;
+    int i = blockIdx.x * 32 + tx;
+    int j = blockIdx.y * 8 + ty;
+    int k = blockIdx.z;
+
+    bool in_x = (i < nx);
+    bool in_y = (j < ny);
+    bool active = (in_x && in_y && k < nz);
+
+    real fy_bot = 0.0f;
+    if (active && j >= 1 && j <= ny - 1) {
+        real rv0 = rv[I3(k, j, i, ny + 1, nx)];
+        fy_bot = shfl_yface_open(q, rv0, k, j, i, ny, nx);
+    }
+    sy[ty][tx] = fy_bot;
+    if (ty == 7) {
+        int gp = j + 1;
+        real fy_top_edge = 0.0f;
+        if (in_x && k < nz && gp >= 1 && gp <= ny - 1) {
+            real rv1 = rv[I3(k, gp, i, ny + 1, nx)];
+            fy_top_edge = shfl_yface_open(q, rv1, k, gp, i, ny, nx);
+        }
+        sy[8][tx] = fy_top_edge;
+    }
+    __syncthreads();
+
+    real fx_l = 0.0f;
+    if (active && i >= 1 && i <= nx - 1) {
+        real ru0 = ru[I3(k, j, i, ny, nx + 1)];
+        fx_l = shfl_xface_open(q, ru0, k, j, i, nx, ny);
+    }
+    real fx_r = __shfl_down_sync(0xffffffffu, fx_l, 1);
+    if (tx == 31 && active && i + 1 <= nx - 1) {
+        real ru1 = ru[I3(k, j, i + 1, ny, nx + 1)];
+        fx_r = shfl_xface_open(q, ru1, k, j, i + 1, nx, ny);
+    }
+
+    if (!active) return;
+
+    real th = 0.0f;
+    if (i >= 1 && i <= nx - 2) th += -(fx_r - fx_l) * dx_inv;
+    if (j >= 1 && j <= ny - 2) th += -(sy[ty + 1][tx] - fy_bot) * dy_inv;
+
+    real rw0 = rw[IDX3(k, j, i)];
+    real rw1 = rw[IDX3(k + 1, j, i)];
+    real fz0 = zface_half(q, rw0, k,     j, i, nz, ny, nx, fnm, fnp, vorder);
+    real fz1 = zface_half(q, rw1, k + 1, j, i, nz, ny, nx, fnm, fnp, vorder);
+
+    size_t col = (size_t)j * nx + i;
+    size_t idx = IDX3(k, j, i);
+    real m = has_msf ? msf[col] : 1.0f;
+    real tend = (has_msf ? (m * th) : th) - (fz1 - fz0) * rdnw[k];
+
+    if (mode == 0) {
+        out_arr[idx] += tend;
+    } else {
+        if (has_msf) tend = __fmul_rn(tend, m);
+        if (has_phys) tend = __fadd_rn(tend, phys[idx]);
+        if (has_fix)  tend = __fadd_rn(tend, fix[idx]);
+        real chm0 = __fadd_rn(__fmul_rn(c1h[k], mu0[col]), c2h[k]);
+        real chm  = __fadd_rn(__fmul_rn(c1h[k], mu[col]),  c2h[k]);
+        out_arr[idx] = __fdiv_rn(__fadd_rn(__fmul_rn(chm0, q_base[idx]), __fmul_rn(dt_eff, tend)), chm);
+    }
 }

@@ -56,13 +56,126 @@ CLOUDNC_SLOT = "mp_cloudnc"
 CLOUDNCV_SLOT = "mp_cloudncv"
 
 
-def cloud_column_water(qc, temperature, pressure, qv, dz, *, xp=None):
+
+_FAST_CLOUD_BOOKING_SRC = r"""
+extern "C" __global__ void thompson_cloud_column_water_fast(
+    const float* __restrict__ qc,
+    const float* __restrict__ temperature,
+    const float* __restrict__ pressure,
+    const float* __restrict__ qv,
+    const float* __restrict__ dz,
+    float* __restrict__ out,
+    int nz, int ny, int nx)
+{
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    const int stride = ny * nx;
+    if (col >= stride) return;
+    float acc = 0.0f;
+    for (int k = 0; k < nz; ++k) {
+        const size_t idx = (size_t)k * stride + col;
+        const float q = qc[idx];
+        if (q != 0.0f) {
+            const float qvk = fmaxf(1.0e-10f, qv[idx]);
+            const float rho = (0.622f * pressure[idx])
+                / (287.04f * temperature[idx] * (qvk + 0.622f));
+            acc = fmaf(q * rho, dz[idx], acc);
+        }
+    }
+    out[col] = acc;
+}
+
+extern "C" __global__ void thompson_book_settled_cloud_fast(
+    const float* __restrict__ before,
+    const float* __restrict__ qc,
+    const float* __restrict__ temperature,
+    const float* __restrict__ pressure,
+    const float* __restrict__ qv,
+    const float* __restrict__ dz,
+    const float* __restrict__ dt_ptr,
+    float* __restrict__ cloudnc,
+    float* __restrict__ cloudncv,
+    int nz, int ny, int nx,
+    int j0, int j1, int i0, int i1)
+{
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    const int stride = ny * nx;
+    if (col >= stride) return;
+    const int j = col / nx;
+    const int i = col - j * nx;
+    if (j < j0 || j >= j1 || i < i0 || i >= i1) {
+        cloudncv[col] = 0.0f;
+        return;
+    }
+    float acc = 0.0f;
+    for (int k = 0; k < nz; ++k) {
+        const size_t idx = (size_t)k * stride + col;
+        const float q = qc[idx];
+        if (q != 0.0f) {
+            const float qvk = fmaxf(1.0e-10f, qv[idx]);
+            const float rho = (0.622f * pressure[idx])
+                / (287.04f * temperature[idx] * (qvk + 0.622f));
+            acc = fmaf(q * rho, dz[idx], acc);
+        }
+    }
+    float settled = before[col] - acc;
+    if (dt_ptr != nullptr) settled *= dt_ptr[0];
+    cloudncv[col] = settled;
+    cloudnc[col] += settled;
+}
+"""
+
+_FAST_CB_MOD: dict = {}
+
+
+def _fast_cb_kernels():
+    dev = int(cp.cuda.Device().id)
+    mod = _FAST_CB_MOD.get(dev)
+    if mod is None:
+        mod = cp.RawModule(code=_FAST_CLOUD_BOOKING_SRC, options=("-std=c++14",))
+        from woof.certify.kernel_manifest import record_module
+        record_module("woof.core.thompson_cloud_booking:fast", source=_FAST_CLOUD_BOOKING_SRC,
+                      options=("-std=c++14",), module=mod)
+        _FAST_CB_MOD[dev] = mod
+    return mod.get_function("thompson_cloud_column_water_fast"), mod.get_function("thompson_book_settled_cloud_fast")
+
+
+def _interior_box(state, cfg, ny: int, nx: int):
+    """The ``[j0, j1) x [i0, i1)`` box :func:`_book` books in: everything but the
+    specified-zone ring of width ``spec_zone`` (woof.core.microphysics._ring_guard_slices),
+    or the whole domain when that guard does not apply."""
+    from woof.core.microphysics import _ring_guard_slices
+    if not _ring_guard_slices(state, cfg):
+        return 0, ny, 0, nx
+    sz = int(cfg.spec_zone)
+    return sz, ny - sz, sz, nx - sz
+
+
+def _fast_booking() -> bool:
+    """WOOF_THOMPSON_F32 (3.0.12): the booking's column sums in binary32, one kernel each.
+
+    Routed lazily through :func:`woof.core.thompson_f32.enabled` so strict numerics,
+    WRF-exact, and the adjoint tape refuse it cleanly even when called directly.
+    """
+    from woof.core import thompson_f32
+    return thompson_f32.enabled()
+
+
+def cloud_column_water(qc, temperature, pressure, qv, dz, *, xp=None, out=None):
     """Column cloud water (kg m-2, float64) on the fallout kernel's density.
 
     ``qc``, ``temperature``, ``pressure``, ``qv`` and ``dz`` are the
     ``(nz, ny, nx)`` arrays the fallout launch reads.
     """
     xp = cp if xp is None else xp
+    if xp is cp and cp is not None and _fast_booking():
+        nz, ny, nx = qc.shape
+        res = cp.empty((ny, nx), dtype=cp.float32) if out is None else out
+        k_ccw, _ = _fast_cb_kernels()
+        ncol = ny * nx
+        k_ccw(((ncol + 255) // 256,), (256,),
+              (qc, temperature, pressure, qv, dz, res,
+               cp.int32(nz), cp.int32(ny), cp.int32(nx)))
+        return res
     f32 = xp.float32
     qvk = xp.maximum(f32(1.0e-10), qv)
     density = (f32(0.622) * pressure
@@ -79,12 +192,25 @@ def book_settled_cloud(state, cfg, before, qc, temperature, pressure, qv,
     launch on the same arrays.  Returns ``(cloudnc, cloudncv)``.
     """
     xp = cp if xp is None else xp
+    if xp is cp and cp is not None and _fast_booking():
+        nz, ny, nx = qc.shape
+        j0, j1, i0, i1 = _interior_box(state, cfg, ny, nx)
+        cloudncv = state.scratch((ny, nx), "mp_cloudncv")
+        cloudnc = state.scratch((ny, nx), "mp_cloudnc")
+        _, k_book = _fast_cb_kernels()
+        ncol = ny * nx
+        k_book(((ncol + 255) // 256,), (256,),
+               (before, qc, temperature, pressure, qv, dz,
+                cp.uint64(0), cloudnc, cloudncv,
+                cp.int32(nz), cp.int32(ny), cp.int32(nx),
+                cp.int32(j0), cp.int32(j1), cp.int32(i0), cp.int32(i1)))
+        return cloudnc, cloudncv
     after = cloud_column_water(qc, temperature, pressure, qv, dz, xp=xp)
     return _book(state, cfg, (before - after).astype(xp.float32))
 
 
 def book_settled_cloud_tendency(state, cfg, before, qcten, dt, temperature,
-                                pressure, qv, dz, *, xp=None):
+                                pressure, qv, dz, *, xp=None, dt_dev=None):
     """Accumulate the water the ``mp_physics = 28`` fallout took out.
 
     ``before`` is :func:`cloud_column_water` of the running cloud tendency
@@ -95,6 +221,21 @@ def book_settled_cloud_tendency(state, cfg, before, qcten, dt, temperature,
     fallout removed (kg m-2).  Returns ``(cloudnc, cloudncv)``.
     """
     xp = cp if xp is None else xp
+    if xp is cp and cp is not None and _fast_booking():
+        nz, ny, nx = qcten.shape
+        j0, j1, i0, i1 = _interior_box(state, cfg, ny, nx)
+        cloudncv = state.scratch((ny, nx), "mp_cloudncv")
+        cloudnc = state.scratch((ny, nx), "mp_cloudnc")
+        if dt_dev is None:
+            dt_dev = cp.asarray([dt], dtype=cp.float32)
+        _, k_book = _fast_cb_kernels()
+        ncol = ny * nx
+        k_book(((ncol + 255) // 256,), (256,),
+               (before, qcten, temperature, pressure, qv, dz,
+                dt_dev, cloudnc, cloudncv,
+                cp.int32(nz), cp.int32(ny), cp.int32(nx),
+                cp.int32(j0), cp.int32(j1), cp.int32(i0), cp.int32(i1)))
+        return cloudnc, cloudncv
     after = cloud_column_water(qcten, temperature, pressure, qv, dz, xp=xp)
     return _book(state, cfg, ((before - after) * float(dt)).astype(xp.float32))
 

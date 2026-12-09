@@ -146,8 +146,8 @@ class StochasticConfig:
         if not math.isfinite(self.interval_s) or self.interval_s < 0:
             raise ValueError('interval_s must be nonnegative and finite')
         scales = tuple(tuple(scale) for scale in self.sppt_scales)
-        if len(scales) > 5:
-            raise ValueError('SPPT supports at most five independent spectral scales')
+        # 0.7.3: no cap on the number of SPPT scales (it was five; each scale is one more process, priced by
+        # device_admission.stochastic_array_bytes).
         for scale in scales:
             if len(scale) != 4:
                 raise ValueError('SPPT scale needs amplitude, length_m, time_s, seed')
@@ -206,13 +206,21 @@ def member_options(member, *, seed=53, source_members=1, ensemble_size=1, **opti
     Before that run the default was on only below ten source members.
     ``source_members`` is still validated and recorded by the callers.
     Explicit per-member booleans override the default in either direction.
+
+    Returns only the keys it sets (``sppt``, ``skeb``, ``member``, ``seed`` and the explicit ``options``), validated
+    and normalised, never the module defaults for the rest: the forecast door resolves them under the physics route's
+    base (:func:`route_options`).  THE BREAKAGE THIS FIXES: it returned a full configuration, so every key overrode
+    the RRFS route's base and every roster member on hrrrv5 ran the hex defaults (amplitude 0.5, 500 km, no logit),
+    not NOAA's RRFS v2 settings.  Resolved without a base, the result is exactly the configuration returned before.
     """
     if type(source_members) is not int or source_members < 1:
         raise ValueError('source_members must be positive')
     if type(ensemble_size) is not int or ensemble_size < 1:
         raise ValueError('ensemble_size must be positive')
     on = ensemble_size > 1
-    return asdict(StochasticConfig(**{**dict(sppt=on, skeb=on, member=member, seed=seed), **options}))
+    given = {**dict(sppt=on, skeb=on, member=member, seed=seed), **options}
+    full = asdict(StochasticConfig(**given))
+    return {key: full[key] for key in given}
 
 
 def member_number(identity):
@@ -1012,9 +1020,39 @@ class LtsStochasticPhysics:
 #: verification/source-namelists): one scale of amplitude 0.8, 450 km and 6 h, the smooth bound, the surface
 #: limit, the 15-27 km stratospheric taper and an update every step; SKEB off. The base the RRFS suite route
 #: resolves --sppt/--skeb from (a namelist's own values and --stochastic JSON still win, in that order).
-#: The seed is this module's default: each member's stream comes from (member, seed).
+#: The scale's seed is this module's default; a run that names its own ``seed`` (``--stochastic-seed``) moves the
+#: preset's scale seeds with it (route_options), so each member's stream comes from (member, seed).
 RRFS_V2_ENSEMBLE = dict(sppt_scales=((0.8, 450000.0, 21600.0, 53),), logit=True, surface_limit=True,
                         top_start_m=15000.0, top_end_m=27000.0, interval_s=0.0)
+
+
+def route_base(table_key):
+    """The base a physics route resolves ``--sppt/--skeb`` from: :data:`RRFS_V2_ENSEMBLE` on every RRFS suite row
+    (``mpasphys_rrfs`` and its re-pins, such as ``mpasphys_rrfs_44c0849`` that hrrrv5 runs), else None.
+
+    Chosen by the row's prefix, as ``kernel_plan`` tells the RRFS rows apart.  THE BREAKAGE THIS FIXES: the runtime
+    tested ``table_key == 'mpasphys_rrfs'``, and hrrrv5 runs on ``mpasphys_rrfs_44c0849``, so no hrrrv5 run ever
+    took NOAA's settings (scout run 7 Dec 2026: receipt amplitude 0.5, 500 km, sppt_scales [], logit false).
+    """
+    return RRFS_V2_ENSEMBLE if str(table_key or '').startswith('mpasphys_rrfs') else None
+
+
+def route_options(value=None, namelist=None, *, table_key=None):
+    """:func:`resolve_options` under the physics route's base (:func:`route_base`).
+
+    Idempotent: a configuration this returned resolves to itself again (every key is then explicit), so the door
+    resolves once and the runtime's resolve of what the door hands it is the same configuration.
+
+    A run's own ``seed`` moves the base's scale seeds (scale i takes seed + i - 1, as the namelist's
+    ``config_iseed_sppt{i}`` defaults do); the default seed 53 leaves them as published.  THE BREAKAGE THIS PREVENTS:
+    the preset's scale carried seed 53 whatever the run's seed, so on hrrrv5 with SPPT alone (SKEB off, as NOAA runs
+    it) ``--stochastic-seed`` changed nothing: seeds 53, 71 and 9999 gave one pattern stream."""
+    base = route_base(table_key)
+    seed = _json_options(value).get('seed')
+    if base is not None and type(seed) is int:
+        base = dict(base, sppt_scales=tuple((amplitude, length, tau, seed + index)
+                                            for index, (amplitude, length, tau, _seed) in enumerate(base['sppt_scales'])))
+    return resolve_options(value, namelist, base=base)
 
 
 def _json_options(value):
@@ -1097,3 +1135,23 @@ def resolve_options(value=None, namelist=None, *, base=None):
                                      'use --stochastic JSON for its length, time, amplitude and taper controls')
     options.update(explicit)
     return StochasticConfig.parse(options)
+
+
+def object_options(value: str | None) -> dict:
+    """An ensemble door's ``--stochastic`` value as a dict ({} when absent); ValueError naming the value when it
+    is not a JSON object.  The global and regional ``--members`` doors read it with this, at plan, so a value
+    that is not JSON is refused before any mesh, preparation or card (before, a bare 'Expecting value' line)."""
+    if value is None:
+        return {}
+    try:
+        options = json.loads(value)
+    except json.JSONDecodeError as error:
+        why = f" ({error.msg} at character {error.pos})"
+    else:
+        if isinstance(options, dict):
+            return options
+        why = ""
+    # the forecast door's words (stochastic_json_refusal) without its '{"member": 3}' example: an ensemble door takes
+    # each member's identity from its roster and refuses a "member" key
+    raise ValueError(f"--stochastic {value!r} is not a JSON object{why}; give JSON such as '{{\"sppt\": true}}', "
+                     "or --sppt/--skeb, or leave it out for no stochastic physics")

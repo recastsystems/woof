@@ -101,8 +101,10 @@ def live_state_history_fields(state) -> dict[str, object]:
         value = getattr(state, name, None)
         if value is not None:
             fields[name] = value
-    if getattr(state, "gamu", None) is not None:
-        # SMS-3DTKE diagnostic, also requested in the native proof history.
+    if getattr(state, "tke", None) is not None:
+        # The prognostic TKE carrier (WRF's tke_2, history name TKE): km_opt=2
+        # and SMS-3DTKE (km_opt=5) allocate it.  Gating it on km_opt=5's gamu
+        # left a km_opt=2 history without TKE.
         fields["TKE"] = state.tke
     from woof.physics_registry import component_options
     for option in component_options('microphysics').values():

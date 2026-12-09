@@ -332,6 +332,25 @@ def _wheel_shaped_install(tmp_path, monkeypatch) -> tuple[Path, Path]:
     return packaged, home / ".woof" / "tables" / "thompson"
 
 
+def test_doctor_does_not_call_tables_the_first_run_stages_a_gap(tmp_path, monkeypatch):
+    """3.0.12 fresh install: `MISSING thompson tables` for the two tables the first run fetches.
+
+    On a wheel install with no named root the first mp_physics=8 or 28 run stages them itself, so
+    doctor says so as information, not as a gap; a named root (the operator's mirror) stays a gap
+    (test_doctor_names_the_fetch_remedy_for_the_externalized_gap).
+    """
+
+    from woof import doctor
+
+    _wheel_shaped_install(tmp_path, monkeypatch)
+    check = doctor._thompson_tables_check()
+    assert check.status == "info", (check.status, check.detail)
+    assert "staged by the first run" in check.brief
+    assert "qr_acr_qg_V4.dat" in check.detail and "freezeH2O.dat" in check.detail
+    assert check not in doctor.blocking_gaps([check])
+    assert "woof fetch-tables" in check.remedy
+
+
 def test_a_wheel_stages_outside_site_packages_and_resolves_there(
         tmp_path, monkeypatch, capsys):
     """`FileNotFoundError: missing Thompson table asset

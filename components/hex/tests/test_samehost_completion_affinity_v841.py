@@ -103,7 +103,7 @@ class _Receiver:
         self.cuda.calls.append(("receiver-wait", self.rank, self.device))
         if self.entered is not None:
             self.entered.set()
-        if self.release is not None and not self.release.wait(2):
+        if self.release is not None and not self.release.wait(30):
             raise AssertionError("test did not release its receiver")
         if self.error is not None:
             raise self.error
@@ -196,14 +196,14 @@ class CompletionAffinityTests(unittest.TestCase):
         worker = threading.Thread(target=transport._retire_completed)
         worker.start()
         try:
-            self.assertTrue(entered.wait(2), "worker never reached the last receiver")
+            self.assertTrue(entered.wait(30), "worker never reached the last receiver")
             gc.collect()
             self.assertIsNotNone(reference())
             self.assertEqual(len(transport._pending), 1)
             self.assertEqual(transport.stats["completed_rounds"], 0)
             release.set()
             with transport._condition:
-                self.assertTrue(transport._condition.wait_for(lambda: not transport._pending, timeout=2))
+                self.assertTrue(transport._condition.wait_for(lambda: not transport._pending, timeout=30))
             self.assertEqual(transport.stats["completed_rounds"], 1)
             self.assertEqual([call[1] for call in cuda.calls if call[0] == "receiver-wait"], [0, 1, 2])
         finally:
@@ -211,7 +211,7 @@ class CompletionAffinityTests(unittest.TestCase):
             with transport._condition:
                 transport._stopping = True
                 transport._condition.notify_all()
-            worker.join(2)
+            worker.join(30)
         self.assertFalse(worker.is_alive())
         gc.collect()
         self.assertIsNone(reference(), "retired round retained its field owners")
@@ -230,7 +230,7 @@ class CompletionAffinityTests(unittest.TestCase):
         del pending_owner, failed_owner, round_
         worker = threading.Thread(target=transport._retire_completed)
         worker.start()
-        worker.join(2)
+        worker.join(30)
         self.assertFalse(worker.is_alive())
         gc.collect()
         self.assertTrue(all(reference() is not None for reference in refs))

@@ -2571,6 +2571,55 @@ fn mesh_cells_with_values_suppress_the_empty_note() {
     assert_eq!(empty_map_note(&placeholder, &opts).as_deref(), Some(EMPTY_MAP_NOTE));
 }
 
+/// An overlay with nothing to draw does not hide the note: a 500 mb chart
+/// above a shallow model top (a les-batch plane near 620 hPa) holds no
+/// value in its fill, contours or barbs and says so; one finite contour
+/// value, barb or streamline means something is drawn.
+#[test]
+fn overlays_with_no_values_leave_the_empty_note_in_place() {
+    let mut opts = sample_projected_opts();
+    opts.cmap = sample_masked_cmap();
+    opts.colorbar = true;
+    let contour = |data: Vec<f64>| ContourOverlay {
+        data,
+        ny: 2,
+        nx: 2,
+        levels: vec![5_640.0],
+        color: Rgba::BLACK,
+        width: 1,
+        labels: false,
+        show_extrema: false,
+        pattern: crate::request::ContourLinePattern::Solid,
+        major_every: None,
+        major_width: None,
+    };
+    let barbs = |u: Vec<f32>| BarbOverlay {
+        direction_projection: None,
+        direction_arrows: false,
+        v: vec![0.0; u.len()],
+        u,
+        ny: 2,
+        nx: 2,
+        stride_x: 1,
+        stride_y: 1,
+        spacing_px: 24.0,
+        color: Rgba::BLACK,
+        halo_color: Rgba::WHITE,
+        halo_width: 2,
+        width: 1,
+        length_px: 18.0,
+    };
+    let empty = [f64::NAN; 4];
+    opts.contours = vec![contour(vec![f64::NAN; 4])];
+    opts.barbs = vec![barbs(vec![f32::NAN; 4])];
+    assert_eq!(empty_map_note(&empty, &opts).as_deref(), Some(EMPTY_MAP_NOTE));
+    opts.contours = vec![contour(vec![f64::NAN, 5_640.0, f64::NAN, f64::NAN])];
+    assert_eq!(empty_map_note(&empty, &opts), None);
+    opts.contours = vec![contour(vec![f64::NAN; 4])];
+    opts.barbs = vec![barbs(vec![f32::NAN, 12.0, f32::NAN, f32::NAN])];
+    assert_eq!(empty_map_note(&empty, &opts), None);
+}
+
 /// Dimensionless units label nothing; real units are kept as given.
 #[test]
 fn dimensionless_units_carry_no_colorbar_label() {
@@ -2580,6 +2629,67 @@ fn dimensionless_units_carry_no_colorbar_label() {
     for units in ["in", "m", "g kg-1", "%", "dBZ"] {
         assert_eq!(crate::legend_units_label(units).as_deref(), Some(units));
     }
+}
+
+/// hex 0.7.6 walk (8 Dec 2026): on a limited-area render the points off the mesh carry NaN, the
+/// shaded field stops at the domain's rim, and barbs anchored just inside the rim drew their shafts
+/// and feathers over the unshaded ground past it.  A barb glyph now lies wholly inside its own
+/// layer's data.
+#[test]
+fn barb_glyph_stays_inside_its_own_data() {
+    let (nx, ny) = (41usize, 31usize);
+    let inside = |i: usize| i <= 20;
+    let mut data = vec![f64::NAN; nx * ny];
+    let mut u = vec![f32::NAN; nx * ny];
+    let mut v = vec![f32::NAN; nx * ny];
+    for j in 0..ny {
+        for i in 0..nx {
+            if inside(i) {
+                data[j * nx + i] = 1.5;
+                u[j * nx + i] = -30.0; // an easterly: the shaft points east, out of the data
+                v[j * nx + i] = 0.0;
+            }
+        }
+    }
+    let mut opts = RenderOpts::default();
+    opts.width = 400;
+    opts.height = 300;
+    opts.colorbar = false;
+    opts.cmap = sample_cmap();
+    let plain = render_to_image(&data, ny, nx, &opts);
+    opts.barbs = vec![BarbOverlay {
+        direction_projection: None,
+        direction_arrows: false,
+        u,
+        v,
+        ny,
+        nx,
+        stride_x: 5,
+        stride_y: 5,
+        spacing_px: 0.0,
+        color: Rgba::new(0, 200, 0),
+        halo_color: Rgba::TRANSPARENT,
+        halo_width: 0,
+        width: 2,
+        length_px: 40.0,
+    }];
+    let barbed = render_to_image(&data, ny, nx, &opts);
+    // the colour the map shows where there is no data
+    let empty = *plain.get_pixel(opts.width * 85 / 100, opts.height / 2);
+    let shaded = *plain.get_pixel(opts.width * 20 / 100, opts.height / 2);
+    assert_ne!(empty, shaded, "the test needs shaded and unshaded ground");
+    let on_empty = plain
+        .pixels()
+        .zip(barbed.pixels())
+        .filter(|(a, b)| **a == empty && a != b)
+        .count();
+    let on_data = plain
+        .pixels()
+        .zip(barbed.pixels())
+        .filter(|(a, b)| **a != empty && a != b)
+        .count();
+    assert!(on_data > 0, "barbs inside the data must still be drawn");
+    assert_eq!(on_empty, 0, "{on_empty} barb pixel(s) drawn on ground with no data");
 }
 
 /// 1.2.0's 250 hPa whole-globe map drew a row of barbs above the globe's top edge: anchors on the

@@ -48,10 +48,10 @@ COLOR_SPECS: dict[str, tuple[tuple[int, int, int], int]] = {
     "wrf_smag_surface_v_cd0": ((1, 3, 3), 64),
     "wrf_smag_vd_w": ((3, 1, 1), 96),
     "wrf_smag_vd_s": ((5, 1, 1), 128),        # column-local in (j, i), php stencil spans 4 levels (k-1..k+2)
-    "wrf_calc_n2": ((4, 1, 1), 128),
+    "wrf_calc_n2": ((5, 1, 1), 128),        # the top copy (output nz-1 evaluates nz-2) reads php nz-3..nz; stride 4 shared nz-3 with output nz-5
     "wrf_tke_km": ((5, 1, 1), 256),
-    "wrf_smag_vd_u": ((5, 1, 3), 384),        # j-local, i stencil spans 2 cols, php spans 4 levels
-    "wrf_smag_vd_v": ((5, 3, 1), 384),        # i-local, j stencil spans 2 rows, php spans 4 levels
+    "wrf_smag_vd_u": ((5, 2, 3), 384),        # j-local but for a y boundary (row 0 reads row 1), i stencil spans 2 cols, php spans 4 levels
+    "wrf_smag_vd_v": ((5, 3, 2), 384),        # i-local but for an x boundary (column 0 reads column 1), j stencil spans 2 rows, php spans 4 levels
     "wrf_smag3d_km": ((5, 4, 4), 1024),       # (k-1..k+2, j-1..j+1, i-1..i+1); 4 divides 128 cleanly
     "wrf_tke_rhs": ((5, 4, 4), 1024),         # 2-D mut handled via exact 1-launch JVP + deterministic k-sum
 }

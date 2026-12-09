@@ -96,7 +96,8 @@ def _device_math() -> str:
     Reuse shared glibc device maths; do not transcribe elementary functions.
 
     glibc_flt32.cuh supplies gfk_pow (measured against host glibc 2.43).
-    terrain_drag.cu's shared prefix supplies its atan2f and Fortran NINT.
+    terrain_drag.cu's shared prefix supplies Fortran NINT and td_atan2f, which fast
+    numerics keeps; strict numerics takes cm_atan2f instead (see kernel_source).
     """
     kernels = resources.files("woof").joinpath("core/kernels")
     libm = kernels.joinpath("glibc_flt32.cuh").read_text(encoding="utf-8")
@@ -432,14 +433,36 @@ extern "C" __global__ void bl_ysu_gwdo_v842_f32(
 """
 
 
-@lru_cache(maxsize=16)
-def kernel_source(nlev: int, native_dx: bool = False) -> str:
+#: The wind-sector angle, bl_gwdo.F90:338 (``wdir = atan2(ubar,vbar) + pi``), as the fast source writes it.
+_SECTOR_ATAN2 = "td_atan2f(ubar, vbar)"
+
+
+@lru_cache(maxsize=1)
+def cm_atan2f_source() -> str:
+    """CORE-MATH cr_atan2f on the device (data/mpasphys-maths/core_math_atan2f.cuh): glibc 2.43's atan2f words."""
+    return resources.files("woof.hex").joinpath("data/mpasphys-maths/core_math_atan2f.cuh").read_text(encoding="utf-8")
+
+
+def kernel_source(nlev: int, native_dx: bool = False, numerics: str | None = None) -> str:
     """MPAS physics_mmm/bl_gwdo.F90:55-643, with :531 specialization.
 
     A compiled level count sizes local column scratch; it imposes no mesh or
     level-count preset. NLEV>=2 prevents the native scheme's level-2 accesses
     from reading outside a column. The final driver diagnostics are :680-685.
+
+    Strict numerics takes the sector angle (:338) from cm_atan2f, the correctly rounded atan2f of
+    glibc 2.43, the pinned reference host's libm. THE BREAKAGE THIS PREVENTS: td_atan2f returns
+    glibc 2.39's classic atan2f, one ULP off the correctly rounded angle on 7,049,140 of the
+    40,000,016 pairs of tools/strict_seed_columns/atan2f_cr_probe.py. On a sector boundary that
+    ULP picks the other sector, and the column's drag then uses other orographic statistics.
+    Fast numerics keeps its source text, so its compiled images and words are unchanged.
     """
+    chosen = _hex_numerics.normalise(numerics) if numerics is not None else _hex_numerics.mode()
+    return _kernel_source(nlev, native_dx, chosen)
+
+
+@lru_cache(maxsize=16)
+def _kernel_source(nlev: int, native_dx: bool, numerics: str) -> str:
     if not isinstance(nlev, int) or nlev < 2:
         raise ValueError("YSU GWDO needs at least two levels (bl_gwdo.F90:418)")
     helpers = CUDA_FTZ_HELPERS
@@ -452,6 +475,11 @@ def kernel_source(nlev: int, native_dx: bool = False) -> str:
         # MPAS module_bl_gwdo.F:177,205: wrapper receives already resolved dx.
         # The same resident pointer slot carries dx instead of meshDensity.
         body = body.replace("mpas_div(len_disp, gfk_pow(md, 0.25f))", "md")
+    if numerics == "strict":
+        if body.count(_SECTOR_ATAN2) != 1:
+            raise RuntimeError("YSU GWDO source: the sector angle call of bl_gwdo.F90:338 was not found once")
+        return (_device_math() + "\n" + cm_atan2f_source() + "\n" + helpers
+                + body.replace(_SECTOR_ATAN2, "cm_atan2f(ubar, vbar)"))
     return _device_math() + "\n" + helpers + body
 
 

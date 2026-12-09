@@ -240,7 +240,7 @@ def setup_main(args) -> int:
     # setup "where do I stand" is exactly the question, and it is the
     # same function `woof doctor` runs rather than a summary of it.
     from woof.doctor import (blocking_gaps, collect_checks, format_brief,
-                              format_report)
+                              format_report, unfetched_geography)
 
     # Before the estate report, not after: the report is about to list
     # WPS_GEOG as a gap, and a reader who has just been told setup
@@ -251,8 +251,16 @@ def setup_main(args) -> int:
 
     checks = collect_checks()
     print(format_report(checks) if explain else format_brief(checks))
+    skipped_geog = not getattr(args, "with_geog", False)
+
+    def blocking(found):
+        # The geography tree setup skipped on purpose (said just above) is
+        # doctor's blocking gap, not a failure of this command.
+        return [check for check in blocking_gaps(found)
+                if not (skipped_geog and unfetched_geography(check))]
+
     if failed:
-        if not asked_failed and not blocking_gaps(checks):
+        if not asked_failed and not blocking(checks):
             # Field case: a checkout install has no published bundle
             # pins, so fetch-bridges refuses -- while the bridges it
             # would have fetched are already built and verified (the
@@ -269,8 +277,8 @@ def setup_main(args) -> int:
     # Every step succeeded: setup did its whole job.  Only a broken or
     # integrity-suspect finding fails the exit; a documented optional
     # absence (cupy on a base install, the render extra, a WPS_GEOG
-    # tree nobody opted into) reports in the brief above and exits 0.
-    return 1 if blocking_gaps(checks) else 0
+    # tree setup skipped) reports in the brief above and exits 0.
+    return 1 if blocking(checks) else 0
 
 
 def register_cli(subparsers) -> None:

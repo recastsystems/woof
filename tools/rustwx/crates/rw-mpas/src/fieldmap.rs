@@ -234,7 +234,10 @@ pub static FIELD_MAP: &[FieldMapping] = &[
     f("SWDDNI", Some("swddni"), Rank::Surface, "W m-2", "SHORTWAVE SURFACE DOWNWARD DIRECT NORMAL IRRADIANCE", FieldSource::History, "mpassit"),
     f("SWDDIF", Some("swddif"), Rank::Surface, "W m-2", "SHORTWAVE SURFACE DOWNWARD DIFFUSE IRRADIANCE", FieldSource::History, "mpassit"),
     f("SWUPT", Some("swupt"), Rank::Surface, "W m-2", "INSTANTANEOUS UPWELLING SHORTWAVE FLUX AT TOP", FieldSource::History, "mpassit"),
-    f("OLR", Some("olrtoa"), Rank::Surface, "W m-2", "TOA OUTGOING LONG WAVE", FieldSource::History, "mpassit"),
+    // OLR has no mpassit row of its own: the every-set OLR row already reads MPASSIT's `olrtoa` first
+    // (native_history_name), then hex's `olr`. THE BREAKAGE THIS PREVENTS (8 Dec 2026): with a second OLR row from
+    // `olrtoa` here, a history beside a diag stream carrying `olrtoa` stopped the mpassit conversion with
+    // "duplicate variable name 'OLR'".
     f("QVGRAUPEL", Some("volg"), Rank::Mass3d, "m3 kg-1", "Graupel particle volume mixing ratio", FieldSource::History, "mpassit"),
     f("QNWFA", Some("nwfa"), Rank::Mass3d, "kg-1", "water-friendly aerosol number concentration", FieldSource::History, "mpassit"),
     f("QNIFA", Some("nifa"), Rank::Mass3d, "kg-1", "ice-friendly aerosol number concentration", FieldSource::History, "mpassit"),
@@ -311,6 +314,24 @@ pub fn alternate_carriers(wrf_name: &str) -> &'static [(&'static str, f32)] {
     }
 }
 
+/// The factor that brings a row's own carrier to the row's unit: 1 but where the MPAS model writes the quantity in
+/// another unit than the WRF field it stands for.
+///
+/// THE BREAKAGE THIS PREVENTS (hex 0.7.6 release walk, 8 Dec 2026, a 3 km hrrrv5 run over Montana): the RRFS-MPAS
+/// RUC land model accumulates `snowfallac` in metres of snow (its new-snow depth `newsn`, compared with metre
+/// thresholds in the same routine; the Registry labels it "mm"), while WRF's RUC keeps SNOWFALLAC in mm
+/// (module_sf_ruclsm.F scales it by 1.0e-3 where it compares it with metres) and the renderer's snowfall_window
+/// reads mm, as does the RRFS UPP field set (rw-grib2export rrfs_upp GSD_ACM_SNOD, SNOWFALLAC / 1000 to metres).
+/// The plane went through as it stood, so 51 mm of snow drew as 0.05 mm, under the first 0.1 in bin, every hrrrv5
+/// snowfall_window map said no snowfall had accumulated where up to 4.7 mm of liquid fell as snow, and the GRIB
+/// snow-depth accumulation was 1000 times small. Every reader takes the frame's SNOWFALLAC, so it is scaled once, here.
+pub fn carrier_factor(wrf_name: &str, mpas_name: &str) -> f32 {
+    match (wrf_name, mpas_name) {
+        ("SNOWFALLAC", "snowfallac") => 1000.0,
+        _ => 1.0,
+    }
+}
+
 /// The note that marks a row only the `mpassit` field set emits, so the
 /// `full` and `surface` render frames keep exactly the fields they had.
 pub const MPASSIT_ONLY: &str = "mpassit";
@@ -346,6 +367,15 @@ pub fn field_set_allows(field_set: &str, mapping: &FieldMapping) -> bool {
     }
     if mapping.note == MPASSIT_ONLY {
         return field_set == "mpassit";
+    }
+    // MPASSIT and NOAA's RRFS UPP read REFD_MAX as the hourly maximum 1 km reflectivity (`refl10cm_1km_max`, the
+    // mpassit row; rrfs_upp MAX_REF_ON_SPEC_HGT_LVL_ABOVE_GRND_1km), and the instantaneous column maximum
+    // `refl10cm_max` reaches that frame as REFC. The every-set REFD_MAX row from `refl10cm_max` stays out of the
+    // mpassit set by name. THE BREAKAGE THIS PREVENTS (hex 0.7.6 / gpuwm 3.0.14 release, 8 Dec 2026): a history whose
+    // diag stream carries both words (every hrrrv5 run) stopped the mpassit conversion with "duplicate variable name
+    // 'REFD_MAX'", so rw_rrfs_upp had no frame to write.
+    if field_set == "mpassit" && mapping.wrf_name == "REFD_MAX" && mapping.mpas_name == Some("refl10cm_max") {
+        return false;
     }
     match field_set {
         "full" | "mpassit" => true,
@@ -548,5 +578,57 @@ mod hail_tests {
             assert_eq!(remap_class(name), RemapClass::Nearest, "{name} keeps its peak");
         }
         assert!(alternate_carriers("T2").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod field_set_target_tests {
+    use super::*;
+
+    /// No field set writes two rows to one WRF name: the frame writer refuses a duplicate variable, so a second row
+    /// for a name stops every conversion of that set whose history carries both carriers.
+    #[test]
+    fn no_field_set_writes_two_rows_to_one_name() {
+        for set in ["full", "surface", "mpassit", RECORD_FIELD_SET] {
+            let mut seen = std::collections::BTreeMap::new();
+            for row in FIELD_MAP.iter().filter(|row| field_set_allows(set, row)) {
+                if let Some(first) = seen.insert(row.wrf_name, row.mpas_name) {
+                    panic!("{set} writes {} twice: from {:?} and {:?}", row.wrf_name, first, row.mpas_name);
+                }
+            }
+        }
+    }
+
+    /// MPASSIT / RRFS UPP: REFD_MAX is the hourly maximum 1 km reflectivity; the column maximum is REFC.
+    #[test]
+    fn the_mpassit_set_takes_refd_max_from_the_1_km_hourly_maximum() {
+        let rows: Vec<_> = FIELD_MAP.iter().filter(|row| field_set_allows("mpassit", row)).collect();
+        let refd: Vec<_> = rows.iter().filter(|row| row.wrf_name == "REFD_MAX").map(|row| row.mpas_name).collect();
+        assert_eq!(refd, vec![Some("refl10cm_1km_max")]);
+        let refc: Vec<_> = rows.iter().filter(|row| row.wrf_name == "REFC").map(|row| row.mpas_name).collect();
+        assert_eq!(refc, vec![Some("refl10cm_max")]);
+        // the other sets keep what they had
+        let full: Vec<_> = FIELD_MAP.iter().filter(|row| field_set_allows("full", row) && row.wrf_name == "REFD_MAX")
+            .map(|row| row.mpas_name).collect();
+        assert_eq!(full, vec![Some("refl10cm_max")]);
+    }
+}
+
+#[cfg(test)]
+mod snowfall_depth_unit_tests {
+    use super::*;
+
+    /// hex 0.7.6 release walk (8 Dec 2026): the RRFS-MPAS RUC `snowfallac` is metres of snow and SNOWFALLAC is mm,
+    /// so the row's own carrier is read times 1000; every other row's own carrier is read as it stands.
+    #[test]
+    fn the_ruc_snowfall_depth_reaches_the_frame_in_mm() {
+        let row = FIELD_MAP.iter().find(|m| m.wrf_name == "SNOWFALLAC").expect("SNOWFALLAC row");
+        assert_eq!(row.units, "mm");
+        assert_eq!(carrier_factor("SNOWFALLAC", row.mpas_name.expect("carrier")), 1000.0);
+        for row in FIELD_MAP.iter().filter(|m| m.wrf_name != "SNOWFALLAC") {
+            if let Some(name) = row.mpas_name {
+                assert_eq!(carrier_factor(row.wrf_name, name), 1.0, "{} from {name}", row.wrf_name);
+            }
+        }
     }
 }

@@ -4,11 +4,70 @@
   "notes": [
     "Profiles contain measured card, suite, vertical shape and allocator policy, not case-path exceptions.",
     "One-point regional rows apply only to their measured column count.",
-    "Interpolation is derived; configurations outside the measured column range use the conservative model.",
+    "Interpolation is derived. Outside the measured column range the conservative model applies, or a documented out-of-memory endpoint keeps its floor above the failed size.",
     "Peak knots are an explicit monotone upper envelope; each raw observed peak is retained.",
     "Fit intercepts do not establish mesh-independent overhead."
   ],
   "profiles": [
+    {
+      "route": "mpas",
+      "suite": "hrrrv5",
+      "configuration": "limited-area",
+      "levels": 59,
+      "numerics": "fast",
+      "card_sm": 148,
+      "card_threads_per_sm": 2048,
+      "card_name_contains": "B200",
+      "run_margin_fraction": 0.025,
+      "physics": ["streams:sha256=92042223781a39c10150cd5fed1d625d78446ce792fd427fa69e0fb2579d359d"],
+      "physics_variants": [
+        ["streams:sha256=d8dbb033f2919082419b387ea841c1212bf90619e80b34116366c4cd243af33f"],
+        ["checkpoint", "streams:sha256=3530ea20f9fd2316eed6bcc5adcf39a74576ccc8c3afebd63fc688465a42f72d"],
+        ["checkpoint", "streams:sha256=2089e7c81e9346af1c296b4d7b8baf8c1b3457e2c4e98d7de47bbe533c8e728e"]
+      ],
+      "provenance": "B200 180 m regional hrrrv5, 59 atmospheric and nine soil layers, gpuwm-hex 0.7.0 and gpuwm 3.0.8; 1 s steps, 936844-cell lean-stream repeat and 1445511-cell checkpoint trial; the upper trial failed after ten steps and its failed allocation is added to the sampled peak as an allowance",
+      "samples": [
+        {
+          "cells": 936844,
+          "peak_bytes": 130958753792,
+          "evidence": [
+            {
+              "receipt": "r89-hrrrv5-stepped.log",
+              "receipt_sha256": "46c0b195bf3b92b55673db3454b0ff9d864a9020d2e70fbce752b2281ef47487",
+              "steps": 6,
+              "dt_seconds": 1,
+              "peak_bytes": 128750452736,
+              "peak_convention": "forecast-process nvidia-smi peak on a shared B200"
+            },
+            {
+              "receipt": "r89-hrrrv5-repeat.log",
+              "receipt_sha256": "63220d6cd2f7a976b2719234e1c79d1902f52dd85c632431475710a11703cff4",
+              "steps": 10,
+              "dt_seconds": 1,
+              "peak_bytes": 130958753792,
+              "peak_convention": "forecast-process nvidia-smi peak on a shared B200"
+            }
+          ]
+        },
+        {
+          "cells": 1445511,
+          "status": "out_of_memory",
+          "peak_bytes": 192025921536,
+          "observed_peak_bytes": 191002312704,
+          "failed_allocation_bytes": 1023608832,
+          "evidence": [
+            {
+              "receipt": "b200-hrrrv5-capacity.log",
+              "receipt_sha256": "4a21edb0e87dee3f42ca2d52ee47580b08326f27a01084fd839787ac183a1fed",
+              "steps": 10,
+              "dt_seconds": 1,
+              "peak_bytes": 191002312704,
+              "peak_convention": "exclusive B200 process samples through a durable history and checkpoint, then out of memory in dycore"
+            }
+          ]
+        }
+      ]
+    },
     {
       "route": "mpas",
       "suite": "convection_permitting",

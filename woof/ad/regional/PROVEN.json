@@ -42,7 +42,6 @@
   "diff_lbc": {
    "proven_on": [
     "sm_89",
-    "sm_90",
     "sm_120"
    ],
    "checks": [
@@ -50,22 +49,21 @@
     "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
     "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
     "tests/test_ad_regional_held_gpu.py",
-    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only",
-    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header"
+    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header",
+    "4 Dec 2026, gf/eng-ad-transpose-3010 at 91b8d39147 (the 3.0.11 regional rule fixes: LES colour strides, word-table destinations, Smagorinsky binary32 branches, RRTMGP gradient destinations, Thompson table order, Noah constant tables): on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), one pytest process per file, the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major and the four card files of these fixes (test_ad_regional_les_scatter_gpu, _word_tables_gpu, _smag_branches_gpu, _tables_and_grads_gpu) 40 of 40. The two wrfinput tests skip without GPUWM_AD_WRFINPUT. test_regional_gates_real_domain_one_step was run with GPUWM_AD_REAL_CASES (storm48 and storm48calm, made through the door, sha256 as on 26 Nov 2026) and did not pass for want of card memory: on the 16 GB sm_120 card its finite-difference reference process ran out of card memory beside the adjoint process, and the 24 GB sm_89 card's lease cannot hold it. sm_89 under CUDA 12: test_regional_gates_release_size first ran out of a 5.5 GB per-process CuPy cap set for the run, then passed alone without it. sm_90 was not run on a card since these files changed, so it is no longer listed",
+    "4 Dec 2026, 3.0.11: re-recorded after regional/smag_branches.py gained its kernel-manifest record (record_module beside the RawModule it compiles) and a type-checking-only import for its return annotation: the module text and options handed to the compiler are the same expressions as before, so the compiled kernel is unchanged"
    ],
    "files": {
     "headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
     "regional/families/diff_lbc/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "regional/families/diff_lbc/diff6_lbc_ad.cu": "b0a065d39bd42996e2d3a65e6f05ea8fdac727cc41b498481de56b0b213910d0",
-    "regional/families/diff_lbc/handlers.py": "9c5f16da3f9ebcff95337bb3c92f1900d6f2b9d7ed61185d5cd119c01b1d7813",
-    "regional/families/diff_lbc/smag2d_ad.cu": "6feb6f4d6d4aba702c8ce7c5dbe354355d36896f42030feee07ecd31563f77b5"
+    "regional/families/diff_lbc/handlers.py": "8f0440091fdf29a271d0c1cd6bab1257657ee944bf9289b32101916b7d07042d",
+    "regional/families/diff_lbc/smag2d_ad.cu": "d89a57fedb9f3d0b5fe6b940721a692a6a6d2692625a45793f7b3e0fc25e778a",
+    "regional/smag_branches.py": "0c55d2cbc102e998f4c196f3fb987aca856fe3b2aed6473bfe4a39f9a71a4092"
    },
    "proven_with": {
     "sm_89": [
      12,
-     13
-    ],
-    "sm_90": [
      13
     ],
     "sm_120": [
@@ -77,7 +75,6 @@
   "dycore_core": {
    "proven_on": [
     "sm_89",
-    "sm_90",
     "sm_120"
    ],
    "checks": [
@@ -85,22 +82,19 @@
     "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
     "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
     "tests/test_ad_regional_held_gpu.py",
-    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only",
-    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header"
+    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header",
+    "4 Dec 2026, gf/eng-ad-transpose-3010 at 91b8d39147 (the 3.0.11 regional rule fixes: LES colour strides, word-table destinations, Smagorinsky binary32 branches, RRTMGP gradient destinations, Thompson table order, Noah constant tables): on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), one pytest process per file, the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major and the four card files of these fixes (test_ad_regional_les_scatter_gpu, _word_tables_gpu, _smag_branches_gpu, _tables_and_grads_gpu) 40 of 40. The two wrfinput tests skip without GPUWM_AD_WRFINPUT. test_regional_gates_real_domain_one_step was run with GPUWM_AD_REAL_CASES (storm48 and storm48calm, made through the door, sha256 as on 26 Nov 2026) and did not pass for want of card memory: on the 16 GB sm_120 card its finite-difference reference process ran out of card memory beside the adjoint process, and the 24 GB sm_89 card's lease cannot hold it. sm_89 under CUDA 12: test_regional_gates_release_size first ran out of a 5.5 GB per-process CuPy cap set for the run, then passed alone without it. sm_90 was not run on a card since these files changed, so it is no longer listed"
    ],
    "files": {
     "headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
     "regional/families/dycore_core/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "regional/families/dycore_core/handlers.py": "9ad4be81c5f9c48c7d18345a1ec8be9985fb0f3eac08b142778f4ed5d1ef2e16",
+    "regional/families/dycore_core/handlers.py": "bdf85c457971adb548ecf88402b0b38fd23ed1a761f863e563b5b78e5aa2bdf0",
     "regional/families/dycore_core/kernels_bwd.cu": "433ee837724ecd1de179e297c99dd19c140f664eb750394803fdab03e9158268",
     "regional/families/dycore_core/kernels_jvp.cu": "37325973f3c474e46f1bda1ae207bb8b3657f1e8b72434de63b330db5811b184"
    },
    "proven_with": {
     "sm_89": [
      12,
-     13
-    ],
-    "sm_90": [
      13
     ],
     "sm_120": [
@@ -145,37 +139,35 @@
   "les": {
    "proven_on": [
     "sm_89",
-    "sm_90",
     "sm_120"
    ],
    "checks": [
     "29 Nov 2026, int/308-folds a32b08cfb4 (les/handlers.py: the derivative units pass NVRTC one --fmad=false, not the forward module's and their own; regen.py --check green): per kernel on les48-{smag,tke}-{kessler,thompson}, seeds 20261126 and 7331, 14 of 14 LES kernels CORRECT under NVRTC 13.4 and 12.9 on an RTX 5070 Ti (sm_120; dot f64 worst 1.8e-13, wrf_tke_km 0.09 to 1.74 float64 roundings of S, f32 within 1.32 float32 roundings of S) and on an RTX 4090 (sm_89; dot f64 worst 7.7e-14, wrf_tke_km 0.24 to 1.10 float64 roundings of S, f32 within 2.33); also under NVRTC 12.8 (gpuwm[gpu-cu12,torch-cu12]) on both cards, 14 of 14",
     "gpuwm adjoint-test --steps 1 --directions per-field,smooth-dyn,white-dyn: sm_120 les48-{smag,tke}-{kessler,thompson}[-diff6off] all eight rows PASS under each major; sm_89 les48-{smag,tke}-thompson[-diff6off] all four rows PASS under each major (G1 0 B, G4 0 B, G2 47-62 hold, 0 fail; no G3 direction fails but Kessler qr, refused by name); tests/test_ad_regional_les_gpu.py passed on both cards under each major and under NVRTC 12.8",
     "rain water with Kessler is refused by name as seed and response (les.RAIN_WATER_REASON)",
-    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only",
-    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header"
+    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header",
+    "4 Dec 2026, gf/eng-ad-transpose-3010 at 91b8d39147 (the 3.0.11 regional rule fixes: LES colour strides, word-table destinations, Smagorinsky binary32 branches, RRTMGP gradient destinations, Thompson table order, Noah constant tables): on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), one pytest process per file, the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major and the four card files of these fixes (test_ad_regional_les_scatter_gpu, _word_tables_gpu, _smag_branches_gpu, _tables_and_grads_gpu) 40 of 40. The two wrfinput tests skip without GPUWM_AD_WRFINPUT. test_regional_gates_real_domain_one_step was run with GPUWM_AD_REAL_CASES (storm48 and storm48calm, made through the door, sha256 as on 26 Nov 2026) and did not pass for want of card memory: on the 16 GB sm_120 card its finite-difference reference process ran out of card memory beside the adjoint process, and the 24 GB sm_89 card's lease cannot hold it. sm_89 under CUDA 12: test_regional_gates_release_size first ran out of a 5.5 GB per-process CuPy cap set for the run, then passed alone without it. sm_90 was not run on a card since these files changed, so it is no longer listed",
+    "4 Dec 2026, the same tree: gpuwm adjoint-test les-smag-kessler --steps 1 PASS on an RTX 4090 (sm_89, CUDA 13; G1 0 B against the released 3.0.9 wheel, G2 48 kernels hold, worst 1.4e-14) and on an RTX 5090 (sm_120, CUDA 13; G1 0 B, G2 48 hold, worst 7.5e-15); tests/test_ad_regional_les_gpu.py and tests/test_ad_regional_les_scatter_gpu.py (coloured reverse against the atomic reverse) passed on both cards under CUDA 12 and 13",
+    "5 Dec 2026, int/3.0.12 fold: regenerated with tools/ad/regional/regen.py after the merged forward sources moved (the Thompson forward source hash comment; the LES acoustic forward source's opt-in fast-acoustic comment block and its hash, which the LES generator copies). Only comment and blank lines changed in thompson_ad_generated.cu, les/acoustic_ad.cu and les/acoustic_tl.cu (and the source_sha256 in les/acoustic_ad_meta.json); the base (f55240432e) and regenerated files compile to byte-identical CUBIN under NVRTC 13.4 for sm_89 and sm_120 (-std=c++17 --fmad=false). Not rerun on a card and not compiled under NVRTC 12."
    ],
    "files": {
     "headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
     "regional/families/les/__init__.py": "801521df1cb9c6cadd691c918c538303ff59f58211a1199153e201fb3938afc2",
     "regional/families/les/fast_ad.cu": "8e596c92ad648f39de267e5f5109ede4c5e09fbb9a30b37d83eda61e3a443267",
-    "regional/families/les/generated/acoustic_ad.cu": "37fba2348ed8c67eeab8434b343c1023f2188393458a05b5ec50873199b25564",
-    "regional/families/les/generated/acoustic_ad_meta.json": "0b1b770e51f2cc35d4658461c4549c86d4e953e38dc0501bcd48a42f8bb8fec9",
-    "regional/families/les/generated/acoustic_tl.cu": "82c2f5a94d37a974120f69f65b53070a5a8b913b0b4bb3c3750895bac48bd14e",
+    "regional/families/les/generated/acoustic_ad.cu": "0e62d75334599596d2f98d55c2c688372f3401ad19aa8876af634c4af85f6cd4",
+    "regional/families/les/generated/acoustic_ad_meta.json": "e76f80401f6464e7c9b297d3514c2db48b076a83ba8eb26cd460b3780c32e46e",
+    "regional/families/les/generated/acoustic_tl.cu": "a898d893a25ab24337725dc5b2fc084e806237adce24258fd83dcf34c1b772b2",
     "regional/families/les/generated/kessler_ad.cu": "c007617d8b4cf6bfabaeaa50e832be0a488aa191fdf00202fa026e9dd46074ec",
     "regional/families/les/generated/kessler_ad_meta.json": "f22a8d135592e8af0c58a80f505a290c299a8317bbf1bbb288cb0a14a8246a59",
     "regional/families/les/generated/kessler_tl.cu": "5289ade39aadaa8a85f488ddf69b5dad9e44faf647f1fa5bb22567243560e6d1",
     "regional/families/les/generated/smag2d_ad.cu": "8797c0d82a4f57069023754fe9abbde0bd5979b638fc635f69fd8a95b6489386",
     "regional/families/les/generated/smag2d_ad_meta.json": "a42d633b4916c639d40d7b27ed20fb2bd86a929a29ef801145232a2518588c19",
     "regional/families/les/generated/smag2d_tl.cu": "acb6acd341a5e348e635c6397886da2940ac4061c6f013068e808c5b03ebd71b",
-    "regional/families/les/handlers.py": "776d24958c7f60a1cec9f1c446a8d07cdb1af24cedc30079a889bf8c35ec4ef9"
+    "regional/families/les/handlers.py": "3bb5feac0e0e79020fdfea28b325ac60bbae2b171b6d3ef89e8c359fcce8584d"
    },
    "proven_with": {
     "sm_89": [
      12,
-     13
-    ],
-    "sm_90": [
      13
     ],
     "sm_120": [
@@ -187,7 +179,6 @@
   "pbl_sfclay_noah": {
    "proven_on": [
     "sm_89",
-    "sm_90",
     "sm_120"
    ],
    "checks": [
@@ -195,8 +186,8 @@
     "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
     "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
     "tests/test_ad_regional_held_gpu.py",
-    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only",
-    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header"
+    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header",
+    "4 Dec 2026, gf/eng-ad-transpose-3010 at 91b8d39147 (the 3.0.11 regional rule fixes: LES colour strides, word-table destinations, Smagorinsky binary32 branches, RRTMGP gradient destinations, Thompson table order, Noah constant tables): on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), one pytest process per file, the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major and the four card files of these fixes (test_ad_regional_les_scatter_gpu, _word_tables_gpu, _smag_branches_gpu, _tables_and_grads_gpu) 40 of 40. The two wrfinput tests skip without GPUWM_AD_WRFINPUT. test_regional_gates_real_domain_one_step was run with GPUWM_AD_REAL_CASES (storm48 and storm48calm, made through the door, sha256 as on 26 Nov 2026) and did not pass for want of card memory: on the 16 GB sm_120 card its finite-difference reference process ran out of card memory beside the adjoint process, and the 24 GB sm_89 card's lease cannot hold it. sm_89 under CUDA 12: test_regional_gates_release_size first ran out of a 5.5 GB per-process CuPy cap set for the run, then passed alone without it. sm_90 was not run on a card since these files changed, so it is no longer listed"
    ],
    "files": {
     "headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
@@ -211,15 +202,12 @@
     "regional/families/pbl_sfclay_noah/generated/ysu_480_ad.cu": "5b363121aa9d98c97315ef3825eaccd5e180fdf652e707b32993e44823f3bdd6",
     "regional/families/pbl_sfclay_noah/generated/ysu_480_ad_meta.json": "b51ac44382b316ab671510f695c5020de9cda16808858fa5716eca8733cf649a",
     "regional/families/pbl_sfclay_noah/generated/ysu_480_tl.cu": "168d3eb7853545909b67c88844de35c85bf1c33c9c770b837b44cb6df38846c0",
-    "regional/families/pbl_sfclay_noah/handlers.py": "72498c01965f2ac4d5cb736b25d36079a8abf0db1ce4635e66834dac22414691",
+    "regional/families/pbl_sfclay_noah/handlers.py": "629b636af5c578ca70e39896ceb42d162334630d0225766737dbb14d940f0ac2",
     "regional/families/pbl_sfclay_noah/ysu_held_ad.cu": "1c65d7a6b7883821a093fc5b0a534028083e08c82a64530f3a829ee9c696342b"
    },
    "proven_with": {
     "sm_89": [
      12,
-     13
-    ],
-    "sm_90": [
      13
     ],
     "sm_120": [
@@ -231,7 +219,6 @@
   "rrtmgp_rad": {
    "proven_on": [
     "sm_89",
-    "sm_90",
     "sm_120"
    ],
    "checks": [
@@ -239,22 +226,19 @@
     "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
     "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
     "tests/test_ad_regional_held_gpu.py",
-    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only",
-    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header"
+    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header",
+    "4 Dec 2026, gf/eng-ad-transpose-3010 at 91b8d39147 (the 3.0.11 regional rule fixes: LES colour strides, word-table destinations, Smagorinsky binary32 branches, RRTMGP gradient destinations, Thompson table order, Noah constant tables): on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), one pytest process per file, the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major and the four card files of these fixes (test_ad_regional_les_scatter_gpu, _word_tables_gpu, _smag_branches_gpu, _tables_and_grads_gpu) 40 of 40. The two wrfinput tests skip without GPUWM_AD_WRFINPUT. test_regional_gates_real_domain_one_step was run with GPUWM_AD_REAL_CASES (storm48 and storm48calm, made through the door, sha256 as on 26 Nov 2026) and did not pass for want of card memory: on the 16 GB sm_120 card its finite-difference reference process ran out of card memory beside the adjoint process, and the 24 GB sm_89 card's lease cannot hold it. sm_89 under CUDA 12: test_regional_gates_release_size first ran out of a 5.5 GB per-process CuPy cap set for the run, then passed alone without it. sm_90 was not run on a card since these files changed, so it is no longer listed"
    ],
    "files": {
     "headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
     "regional/families/rrtmgp_rad/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "regional/families/rrtmgp_rad/handlers.py": "6e691c535c679367105a3893d2b772982ca18df32060bdd369d1d52010c20acf",
+    "regional/families/rrtmgp_rad/handlers.py": "ca06bf15cb00daffd973b787fa30e6688d72a05788b2ec0e872186cbdb421a5f",
     "regional/families/rrtmgp_rad/rrtmgp_ad_kernels.cu": "eb0f9c19706a0b42056fbf02e81e2b3e27d7d81a38b10952a9f7eabd14695ebb",
     "regional/families/rrtmgp_rad/rrtmgp_rte_ad.cu": "661ae2e72c9143e6edc342a11b11d160cf99fa481a87f8f6759590b4e470674c"
    },
    "proven_with": {
     "sm_89": [
      12,
-     13
-    ],
-    "sm_90": [
      13
     ],
     "sm_120": [
@@ -266,7 +250,6 @@
   "thompson_mp": {
    "proven_on": [
     "sm_89",
-    "sm_90",
     "sm_120"
    ],
    "checks": [
@@ -275,23 +258,22 @@
     "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
     "tests/test_ad_regional_held_gpu.py",
     "re-recorded 26 Nov 2026 (int/308-les-2) for one comment line of generated/thompson_ad_generated.cu (the forward source hash after the LES seam markers in microphysics.py): old and new compile to identical PTX and CUBIN under NVRTC 13.4 and 12.9 for sm_89 and sm_120",
-    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only",
-    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header"
+    "3 Dec 2026, 3.0.9 2f4228f4ee, re-recorded after the public adjoint patch (b72df86c36, bytes restored by 3a98960952) changed headers/ad_dual_rev.cuh: on an RTX 4090 (sm_89) and an RTX PRO 6000 Blackwell (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major (sm_120 under CUDA 12: the map-factor file rerun, 2 of 2, after its tool was missing from the first copy); the two wrfinput tests skip without GPUWM_AD_WRFINPUT and test_regional_gates_real_domain_one_step stops at its own check for GPUWM_AD_REAL_CASES or GPUWM_WPS_GEOG, neither set. sm_90 was not run on a card: every regional unit those runs compiled that includes the header (10: thompson_mp 1, pbl_sfclay_noah 2, les 7) builds byte-identical CUBIN with the header at 47e70d697a and at this tip, for sm_89, sm_90 and sm_120 under NVRTC 13.4 and for sm_89 and sm_120 under NVRTC 12.9; acoustic_adv, diff_lbc, dycore_core, elementwise_glue and rrtmgp_rad do not include the header",
+    "4 Dec 2026, gf/eng-ad-transpose-3010 at 91b8d39147 (the 3.0.11 regional rule fixes: LES colour strides, word-table destinations, Smagorinsky binary32 branches, RRTMGP gradient destinations, Thompson table order, Noah constant tables): on an RTX 4090 (sm_89) and an RTX 5070 Ti (sm_120), each under CUDA 12 (NVRTC 12.9) and CUDA 13 (NVRTC 13.4), one pytest process per file, the six regional card files (test_ad_regional_gpu, _held_gpu, _msf_gpu, _realdomain_gpu, _wrfinput_gpu, _les_gpu) passed 18 of 21 per card and major and the four card files of these fixes (test_ad_regional_les_scatter_gpu, _word_tables_gpu, _smag_branches_gpu, _tables_and_grads_gpu) 40 of 40. The two wrfinput tests skip without GPUWM_AD_WRFINPUT. test_regional_gates_real_domain_one_step was run with GPUWM_AD_REAL_CASES (storm48 and storm48calm, made through the door, sha256 as on 26 Nov 2026) and did not pass for want of card memory: on the 16 GB sm_120 card its finite-difference reference process ran out of card memory beside the adjoint process, and the 24 GB sm_89 card's lease cannot hold it. sm_89 under CUDA 12: test_regional_gates_release_size first ran out of a 5.5 GB per-process CuPy cap set for the run, then passed alone without it. sm_90 was not run on a card since these files changed, so it is no longer listed",
+    "5 Dec 2026, int/3.0.12 fold: regenerated with tools/ad/regional/regen.py after the merged forward sources moved (the Thompson forward source hash comment; the LES acoustic forward source's opt-in fast-acoustic comment block and its hash, which the LES generator copies). Only comment and blank lines changed in thompson_ad_generated.cu, les/acoustic_ad.cu and les/acoustic_tl.cu (and the source_sha256 in les/acoustic_ad_meta.json); the base (f55240432e) and regenerated files compile to byte-identical CUBIN under NVRTC 13.4 for sm_89 and sm_120 (-std=c++17 --fmad=false). Not rerun on a card and not compiled under NVRTC 12.",
+    "7 Dec 2026, fold/3.0.13-e (the WRF 4.6.1 exactness merge, 15d6cd8f6d): tools/ad/regional/regen.py moved only the forward source hash comment of generated/thompson_ad_generated.cu (microphysics.py's strict MAX floors); the fold/3.0.13-d and regenerated files compile to byte-identical CUBIN under NVRTC 13.4 for sm_89 and sm_120 (-std=c++17 --fmad=false -DGPUWM_AD_NO_CONTRACTION=1). Not rerun on a card and not compiled under NVRTC 12."
    ],
    "files": {
     "headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
     "regional/families/thompson_mp/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "regional/families/thompson_mp/generated/thompson_ad_generated.cu": "2a3b6e1369a8052213d4bba016009807b3963d2425bfaaa5758723b94bdab432",
+    "regional/families/thompson_mp/generated/thompson_ad_generated.cu": "ec04d026d4c63aacb00550b18c2d9b3009abd85da201289ec088e6236cee0bbb",
     "regional/families/thompson_mp/generated/thompson_ad_manifest.json": "99bda152c3315b649c5c54e456643e6ec6c40074aa3afa8934a9dc528d95bb9a",
-    "regional/families/thompson_mp/handlers.py": "05058d976e55f107a02545b615f197ca95f5e2f25350e18ec3e6a1a5265d4f14",
+    "regional/families/thompson_mp/handlers.py": "ab023c54e31002212b3ec6ef87b4baf4eaa3a5c72533955530622ebccaeece1a",
     "regional/families/thompson_mp/thompson_ad_support.cuh": "8abdf46ea058f56f2a7c0f564deb36c188b4197392167edd740b8421884a9737"
    },
    "proven_with": {
     "sm_89": [
      12,
-     13
-    ],
-    "sm_90": [
      13
     ],
     "sm_120": [

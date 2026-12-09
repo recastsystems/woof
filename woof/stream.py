@@ -36,7 +36,6 @@ from woof import fetch_guard
 from woof.physics_registry import canonical_template_id
 from woof.experiment import (
     build_experiment_from_config_tables, load_experiment,
-    refuse_delayed_activation,
 )
 from woof.fetch import (
     FETCH_MANIFEST_SCHEMA,
@@ -288,8 +287,10 @@ def load_stream_plan(path: str | Path) -> StreamPlan:
     experiment = load_experiment(experiment_config)
     if len(experiment.domains) < 2:
         raise ValueError(
-            "woof stream uses the checkpoint-writing prepared tree runner; "
-            "the experiment must contain at least two domains")
+            "woof stream runs each leg on the prepared tree runner, which needs a "
+            "parent and at least one nest, and a single-domain stream leg is not "
+            "wired to the single-domain runner yet; run a single domain with "
+            "`woof run` or `woof go`")
     if float(experiment.restart_interval_s) != 3600.0:
         raise ValueError(
             "[experiment] restart_interval_s must be 3600 for hourly "
@@ -304,14 +305,11 @@ def load_stream_plan(path: str | Path) -> StreamPlan:
             "every domain must start before the first one-hour stream leg "
             "ends; checkpoint f001 cannot carry a never-started child "
             f"reliably (late grid ids: {late_starts})")
-    # AT PLAN LOAD, before a cycle is fetched or prepared.  Every leg of a
-    # stream runs `python -m woof.prepared_domain_tree_forecast`, which
-    # restores each domain from a prepared cache and cannot bring one to
-    # life mid-run, so the runner's own refusal would fire -- correctly,
-    # but only after the cycle's fetch and preparation had been paid for.
-    # The endpoint gate above keeps its more specific sentence for the
-    # shape it names.
-    refuse_delayed_activation(experiment, "woof stream")
+    # A nest that starts inside the first leg runs: the prepared tree runner
+    # every leg uses activates a delayed child from its dated analysis at its
+    # scheduled boundary (initialize_delayed_child, 14367aff2f).  A nest that
+    # starts after the first leg is refused just above, by name: checkpoint
+    # f001 would carry a child that never started.
 
     acknowledgements = prepare.get("acknowledgements", [])
     if (not isinstance(acknowledgements, list)
@@ -946,7 +944,9 @@ def _checkpoint_set(root: Path, *, role_prefix: str) -> list[dict]:
             or domain_ids != sorted(set(domain_ids))):
         raise ValueError(f"checkpoint root lacks a complete tree header: {root}")
     found = {}
-    for candidate in root.parent.glob(f"gpuwmrst_d*__{set_id}.npz"):
+    candidates = ((root,) if len(domain_ids) == 1 else
+                  root.parent.glob(f"gpuwmrst_d*__{set_id}.npz"))
+    for candidate in candidates:
         member = read_restart_header(candidate)
         if member.get("checkpoint_set_id") == set_id:
             grid_id = member.get("grid_id")

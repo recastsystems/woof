@@ -286,6 +286,15 @@ class MissingTableAssets(FileNotFoundError):
     """
 
 
+class TablesStagedByFirstRun(MissingTableAssets):
+    """Inspect-only answer: the tables are absent and the next run stages them itself.
+
+    A :class:`MissingTableAssets` for every caller that catches that, as before; the one
+    inspecting door (the memory preflight behind ``woof domain`` and ``woof check``)
+    catches this class first and says it as a ``note:``, since nothing needs doing.
+    """
+
+
 def classify_assets(
         root: Path,
         assets: tuple[TableAsset, ...] = CLASSIC_TABLE_ASSETS,
@@ -503,7 +512,7 @@ def require_thompson_tables(
         tables = ("the two tables" if len(gaps) == 2 else
                   "the missing table" if len(gaps) == 1 else
                   f"the {len(gaps)} missing tables")
-        raise MissingTableAssets(
+        raise TablesStagedByFirstRun(
             f"{missing} -- the first `woof go` run downloads and checks "
             f"{tables} (about {mib:.0f} MiB) from the pinned release assets; "
             f"`woof fetch-tables` stages them ahead of time or offline "
@@ -611,7 +620,7 @@ def _cleanup_interrupted(root: Path, asset: TableAsset) -> None:
 
     pattern = re.compile(r"^\." + re.escape(asset.filename)
                          + r"\.fetch-partial-(\d+)-[0-9a-f]{32}"
-                         + r"(?:\.encoded)?(?:\.part-(\d+)-\d+)?$")
+                         + r"(?:\.encoded)?(?:\.part-(\d+)-\d+|\.rwpart(?:\.json)?)?$")
     def alive(pid):
         if pid is None:
             return False
@@ -714,6 +723,10 @@ def _fetch_asset_from_url(root: Path, asset: TableAsset, url: str, *, compressio
                 counter.close()
                 temp.unlink(missing_ok=True)
                 encoded.unlink(missing_ok=True)
+                # This staging name is never used again, so the chunks a
+                # failed Rust transfer kept for a resume are dropped here.
+                for name in (temp.name + ".rwpart", temp.name + ".rwpart.json"):
+                    temp.with_name(name).unlink(missing_ok=True)
         _cleanup_interrupted(root, asset)
     return final
 

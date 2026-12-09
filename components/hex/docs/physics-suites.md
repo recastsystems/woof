@@ -161,12 +161,13 @@ suite's own interval; the runs named it as well.
   40,923 MiB (a 96 GB card; hours 2 to 6 of a 6 h run 6.82 to 7.07 s each, median 6.94 s); 60 km at 127 levels 84,199 MiB (a 96 GB
   card); 120 km at 127 levels 29,146 MiB (a 32 GB card). With `WOOF_GFS_V17_FP32_POOL=1` (experimental, opt-in: the
   GFS physics state held in binary32, so values change; fast numerics only) 60 km at 55 levels ran on a 32 GB card that had 31,642.6 MiB free
-  (26,668 to 29,922 MiB at 360 s steps; 30,548 MiB in a 6 h run at 150 s steps); the door admits it on a card with
-  at least 30,548 MiB free, so it refuses a 32 GB card with less. The door prices `gfs_v17` from these runs and refuses a card too small for the run by name,
+  (26,668 to 29,922 MiB at 360 s steps; 30,548 MiB in a 6 h run at 150 s steps; 1 Dec 2026); since the scalar
+  sub-steps of 0.7.4 a 6 h run from GFS 4 Dec 2026 00Z ran out of memory on that card twice, so the door refuses a
+  32 GB card for 60 km (0.7.5). The door prices `gfs_v17` from these runs and refuses a card too small for the run by name,
   before the forecast starts. The full table, what each card class holds and the card families measured are in
   docs/gfs-v17.md, "Cards, memory and time".
 - **Cards.** One card, or several cards of one host with `--devices` (at 60 km two to four ranks write the one-rank history
-  value for value; docs/gfs-v17.md, "Several cards"). The GFS-format files are a one-card output.
+  value for value; docs/gfs-v17.md, "Several cards"). The GFS-format files are written on several ranks too (0.7.4).
 - **Restart.** `--checkpoint-hours` and `--restart-from` (through `--forecast-arg` on the global door) continue a run
   bit for bit (docs/gfs-v17.md, "Restart").
 
@@ -179,7 +180,7 @@ suite's own interval; the runs named it as well.
 - A NOAA data file that is missing with `WOOF_OFFLINE=1`, or whose size or sha256 does not match its pin: the start
   stops before a card is taken, naming the file, its URL and the folder it looked in.
 - On a 32 GB card, 60 km with the default GFS physics state (the refusal names `WOOF_GFS_V17_FP32_POOL=1`), 60 km with that switch
-  when less than 30,548 MiB is free, and
+  (0.7.5: a run with it ran out of memory there part-way through), and
   60 km on 127 levels with either state.
 - The coupled ocean (`WOOF_GFS_V17_OCEAN_GRID`, experimental) without woof global or its grid (at the first step),
   over several cards, or on a resume.
@@ -218,9 +219,10 @@ seam that no profile names is assembled from the option rows and runs as its
 own backend row.
 
 Behind the column-suite seam the `auto` cumulus request is decided at the
-door from the mesh row's spacing; where it selects New Tiedtke (20 km and
-coarser), which that seam does not carry yet, the request is refused before
-the card. A preset that holds the surface layer and PBL (`--preset fast`) was
+door from the mesh row's spacing; at 20 km and coarser it selects New
+Tiedtke, which the seam carries as its own row (the engine's `cu_physics = 16`
+scheme every step, with its cumulus momentum added to the boundary layer's;
+`woof.hex.cuda_ntiedtke_column_v841`), as RRFS v2 runs it on its 12 km mesh. A preset that holds the surface layer and PBL (`--preset fast`) was
 measured on the frozen suite only and is refused with column-suite physics
 unless the cadence is named with `--pbl-cadence`; the receipt of a
 column-suite run does not repeat the preset row's YSU/Noah-MP suite as though
@@ -259,10 +261,11 @@ and `config_number_cam_damping_levels` are `--cam-coefficient` and
 `config_zd` is `--damping-start-m`). RRFS v2's 12 km namelist therefore runs
 with `--cam-coefficient 2.0 --cam-damping-levels 8 --rayleigh-u
 --damping-start-m 16000`, its schedule coming from the namelist itself. `config_epssm` is read and ignored, as MPAS-A v8.4.1 ignores it. `woof hex physics import`
-prints the verdict per option. RRFS v2's own namelist (rendered) refuses
-exactly two options: `mp_tempo` (TEMPO has no port in the engine) and
-`config_mynn_mixaerosols = 1` (the column seam has no tendency lanes for the
-aerosol numbers).
+prints the verdict per option. RRFS v2's own namelist (rendered) imports
+with no refusal: every option is admitted, ignored as MPAS ignores it, handed
+to the dycore door or outside. `config_mynn_mixaerosols = 1` is admitted (MYNN's
+aerosol-number rates leave the column seam and hex couples them) and TEMPO's
+aerosol-aware setting with it.
 
 On the WOOF-ArWen route (`--physics-suite`, e.g. `tempo_edmf`) the eddy sponge
 (experimental, off by default; the MPAS suite route refuses it by name) is hex's own option:
@@ -286,7 +289,7 @@ each one by name.
 | `config_mynn_math=fast` (default `exact`) | `hrrrv5` | MYNN-EDMF v6.1.1: binary64 operations done in binary32, FMA contraction, CUDA fast exp/log/pow (`woof.hex.mpasphys.rrfs.mynn_math`) | `WOOF_HEX_MYNN_FAST_MATH=1` |
 | `satmedmf_precision=single` (default `double`) | `tempo_edmf` | the engine's SA-TKE-EDMF column in binary32 (gpuwm 3.0.8) | `WOOF_SATMEDMF_FAST_FLOAT=1` |
 | `gfs_sas_precision=single` (default `double`) | `tempo_edmf` | the engine's GFS SAS column in binary32 (gpuwm 3.0.8) | `WOOF_SAS_FAST_FLOAT=1` |
-| `config_tempo_math=mixed` | `hrrrv5` | **refused by name for now**: hex's own TEMPO column with binary64 guardrails (`woof.hex.mpasphys.rrfs.tempo_math`) wrote NaN in 18 to 21 % of `refl10cm` on a 3 km hrrrv5 forecast; the word `WOOF_TEMPO_MIXED_PRECISION=1` leaves this column at its default | |
+| `config_tempo_math=mixed` (default `default`), experimental | `hrrrv5` | hex's own TEMPO column (v3.0.3 and v3.2.5): its work area, tables and process rates stay binary32, its saturation, condensation, snow-moment, gamma, nucleation and reflectivity arithmetic is binary64 (`woof.hex.mpasphys.rrfs.tempo_math`). Refused by name in 0.7.0 to 0.7.5 (NaN `refl10cm`); fixed in 0.7.6. It changes forecast values and has not been compared with observations | `WOOF_TEMPO_MIXED_PRECISION=1` |
 | `config_tempo_math=exact` | `hrrrv5` | the exact binary64 TEMPO column in fast numerics, for comparison runs | |
 | `tempo_precision=mixed` (default `auto`) | `tempo_edmf` | the engine's mixed-precision TEMPO column (gpuwm 3.0.8, `tempo_precision`) | `WOOF_TEMPO_MIXED_PRECISION=1` |
 

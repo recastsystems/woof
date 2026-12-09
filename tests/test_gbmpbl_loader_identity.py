@@ -27,8 +27,16 @@ def test_shared_loader_is_pinned_after_qualified_port_merges():
     # replays read 0 differing words between the public 3.0.6 base f599e9f388 and the fold in all three families (source-extension.json).
     # Re-pinned at 3.0.9 (forward speed v2, opt-in): the loader gained the fast_libm switch, off by default;
     # the legacy word replays read 0 differing words between f599e9f388 and 14fdd50919 in all three families (source-extension.json).
+    # Re-pinned at 3.0.10 (Track 6 audit fixes; opt-in thompson_f32 unit, LES closure libm, binary32 sfclay rescue under fast libm): compile notices carry the manifest key, and an explicit
+    # fast_libm=True is refused under GPUWM_WRF_EXACT=1; module_source() of all 354 kernels/*.cu units is
+    # byte-identical to 7e598eb6da with the switch off.
+    # Re-pinned at 3.0.11 (the refusal removals let the loader lift its in-file limits): the legacy word
+    # replays read 0 differing words between 7e598eb6da and 8d60782023 in all three families (source-extension.json).
+    # Re-pinned on exact/3.0.13 (b64262be94): the strict classic Thompson unit composes
+    # glibc_flt32_fma.cuh; no default unit's source moves (tests/test_flg_wiring.py, and the default
+    # 3 km HRRR-route forecasts are byte-identical to 2c146f5f3d).
     root = Path(__file__).resolve().parents[1]
-    assert hashlib.sha256((root / "woof/core/kernels/__init__.py").read_bytes()).hexdigest() == "eff01aa306b88e1368c257d4cf78c1c80a5e5878f8c47b882f528038e84b711b"
+    assert hashlib.sha256((root / "woof/core/kernels/__init__.py").read_bytes()).hexdigest() == "5dde9884651e8b32fd0a98ca497b8861ef9e3d56d6d673ce9399ef6d088e6f9e"
 
 
 def test_fast_transcendentals_leave_the_strict_replay_image_unchanged(monkeypatch):

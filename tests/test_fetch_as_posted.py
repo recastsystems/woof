@@ -433,7 +433,10 @@ def test_a_host_never_heard_is_said_as_not_heard(replay, tmp_path):
     failed = json.loads((out / "posting" / "failed.json").read_text())
     assert failed["lead"] == 3 and failed["heard"] is False
     assert failed["last_answer"] == "not_heard"
-    assert "could not be heard" in failed["message"]
+    # The replay host answers HTTP 503 the whole time: that is an outage,
+    # said with its status, never the publisher being late.
+    assert failed["cause"] == "outage" and failed["http_status"] == 503
+    assert "answered HTTP 503" in failed["message"]
     assert "has not posted" not in failed["message"]
 
 

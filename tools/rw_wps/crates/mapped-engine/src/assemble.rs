@@ -1230,7 +1230,19 @@ pub fn rotate_grid_relative_winds(
     // The family's own rotation field, over the whole grid or a window of
     // it: the Lambert cone angle, or the rotated lattice's bearing.
     let rotation_within = |rows: [usize; 2], columns: [usize; 2]| -> (Vec<f64>, Vec<f64>) {
-        if let Some(parameters) = &declaration.parameters {
+        if declaration.is_polar() {
+            let parameters = declaration
+                .parameters
+                .as_ref()
+                .expect("a polar declaration carries parameters");
+            crate::polar::declared_grid_rotation_within(parameters, rows, columns)
+        } else if declaration.is_mercator() {
+            let parameters = declaration
+                .parameters
+                .as_ref()
+                .expect("a mercator declaration carries parameters");
+            crate::mercator::declared_grid_rotation_within(parameters, rows, columns)
+        } else if let Some(parameters) = &declaration.parameters {
             crate::lambert::declared_grid_rotation_within(parameters, rows, columns)
         } else {
             let parameters = declaration

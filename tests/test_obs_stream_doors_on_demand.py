@@ -82,6 +82,8 @@ def test_the_six_doors_are_bundled_on_demand_and_not_in_the_wheel():
                 "rw_mpas_convert", "rw_mpas_geometry", "rw_mpas_mesh",
                 "rw_storm_merge", "rw_tc_vitals", "public-aerosol-build",
                 "aerosol-grid"}
+        # 3.0.10: the opt-in NCEP suite doors (HiresW, HREF/SREF products, the field-set writer).
+        | {"rw_rrfs_upp", "rw_ncep_products", "rw_href"}
         # WOOF 1.1.6 (PyPI per-file limit): the ERA5 ARCO reader, the GRIB2 exporter, the
         # radar ingest and superob, and the hydro forcing library.
         | {"rw_zarr", "rw_grib2export", "rw_nexrad", "rw_superob", "arwen_nextgen_forcing"})

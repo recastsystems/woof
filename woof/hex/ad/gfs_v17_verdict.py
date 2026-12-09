@@ -64,18 +64,68 @@ import math
 import numpy as np
 
 PASS, AGREES, FAIL, NOT_JUDGEABLE = "PASS", "AGREES TO FIRST ORDER", "FAIL", "NOT JUDGEABLE"
+#: prefix of the smooth-columns verdict when <= 5% of columns change branch in the forward
+AGREES_SMOOTH_PREFIX = "AGREES ON "
+#: maximum share of a measure's columns that may change branch in the forward before reading NOT JUDGEABLE
+MAX_SET_ASIDE_FRACTION = 0.05
 #: the door's exit code by verdict (2 stays a refusal before anything runs)
 EXIT = {PASS: 0, AGREES: 0, FAIL: 3, NOT_JUDGEABLE: 4}
 #: the verdicts whose result keeps its own name (AGREES with its stated agreement; never with --proof)
 OFFERED = (PASS, AGREES)
 #: what a field file is renamed to when its door's verdict is not PASS
 MARK = {FAIL: "FAILED-CHECK", NOT_JUDGEABLE: "NOT-JUDGEABLE"}
+
+
+def agrees_on_smooth(smooth_count: int, total_columns: int, changed_count: int) -> str:
+    """Exact verdict wording when smooth columns agree and <= 5% of columns change branch in the forward."""
+    return f"AGREES ON {int(smooth_count)} OF {int(total_columns)} COLUMNS; {int(changed_count)} COLUMNS CHANGE BRANCH"
+
+
+def is_offered(verdict: str) -> bool:
+    """True when the door keeps its output file names and exits 0 (never used for --proof)."""
+    return verdict in OFFERED or (isinstance(verdict, str) and verdict.startswith(AGREES_SMOOTH_PREFIX))
+
+
+def exit_code(verdict: str) -> int:
+    """Exit code for any door verdict (0 offered, 3 FAIL, 4 NOT JUDGEABLE)."""
+    if verdict in EXIT:
+        return EXIT[verdict]
+    if is_offered(verdict):
+        return 0
+    return EXIT[NOT_JUDGEABLE]
 #: the window state's precision word (Run.precision) -> its NumPy type (the noise floor's rounding)
 DTYPES = {"f32": np.float32, "f64": np.float64}
 #: ladder sizes a decade, and its span in decades (the house test needs at least 8 sizes over at least 4 decades)
 PER_DECADE = 2
 MIN_DECADES = 4.0
 MAX_DECADES = 6.0
+
+
+def _finite_or_none(v):
+    """Return float(v) when finite, else None (keeps strict JSON serialization free of NaN/Inf)."""
+    if v is None:
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
+def sanitize_json(obj):
+    """Recursively replace non-finite floats (NaN/Inf) with None for strict JSON receipts."""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, np.floating):
+        f = float(obj)
+        return f if math.isfinite(f) else None
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.bool_):
+        return bool(obj)
+    if isinstance(obj, dict):
+        return {k: sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [sanitize_json(v) for v in obj]
+    return obj
+
 
 
 def noise_floor(seed: dict, x: dict, precision: str) -> float:
@@ -137,6 +187,10 @@ def centred_ladder(j_at, j0: float, derivative: float, sizes: list[float], floor
             dc.append((rp - rm) / (2.0 * h))
     rows = [{"h": h, "J_plus": a, "J_minus": b, "dJ_plus": a - j0, "dJ_minus": b - j0, "centred": (a - b) / (2 * h),
              "predicted": h * derivative} for h, a, b in zip(sizes, jp, jm)]
+    if realised is not None:
+        for k, row in enumerate(rows):
+            row["derivative_along_step"] = dp[k]
+            row["central_derivative"] = dc[k]
     try:
         res = G.taylor_test(j0, jp, jm, sizes, derivative, floor=floor,
                             plus_derivatives=dp or None, central_derivatives=dc or None)
@@ -154,8 +208,6 @@ def centred_ladder(j_at, j0: float, derivative: float, sizes: list[float], floor
         row["remainder"] = res.remainders[k]
         if k:
             row["order"] = res.slopes[k - 1]
-        if realised is not None:
-            row["derivative_along_step"] = dp[k]
     verdict, reason = verdict_of(res, bar, proof=proof)
     doc.update({"verdict": verdict, "reason": reason, "rows": rows, "bar": bar,
                 "test": "woof.ad.gates.taylor_test on centred differences (the house G3 check)",
@@ -567,13 +619,25 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
 def multipliers_overall(alone: dict) -> tuple[str, list[str], list[str]]:
     """From the multipliers checked alone ({name: {'verdict': ...}}): (their verdict together, the names offered, the
     names not offered because they could not be judged). FAIL if any failed; NOT JUDGEABLE if none can be offered,
-    none checked included (zero comparisons are not a check); PASS when all passed; else AGREES TO FIRST ORDER."""
+    none checked included (zero comparisons are not a check); PASS when all passed; else AGREES TO FIRST ORDER. When one or more offered
+    multipliers used smooth-columns judging (param-grad --branch-judge), takes the UNION of excluded columns across
+    all offered multipliers (a union over 5 % reads NOT JUDGEABLE)."""
     failing = [f for f, doc in alone.items() if doc["verdict"] == FAIL]
-    offered = [f for f, doc in alone.items() if doc["verdict"] in OFFERED]
+    offered = [f for f, doc in alone.items() if is_offered(doc["verdict"])]
     withheld = [f for f, doc in alone.items() if doc["verdict"] == NOT_JUDGEABLE]
     if failing:
         return FAIL, offered, withheld
     if not offered:
+        return NOT_JUDGEABLE, offered, withheld
+    smooth_docs = [alone[f] for f in offered if str(alone[f]["verdict"]).startswith(AGREES_SMOOTH_PREFIX)]
+    if smooth_docs:
+        brs = [doc.get("branch_record") for doc in smooth_docs if isinstance(doc.get("branch_record"), dict)]
+        if len(brs) == len(smooth_docs):
+            comb_v, _, _, _ = combine_branch_records(brs, require_common_set=True)
+            if comb_v is not None:
+                return comb_v, offered, withheld
+        if len(smooth_docs) == 1:
+            return smooth_docs[0]["verdict"], offered, withheld
         return NOT_JUDGEABLE, offered, withheld
     seen = {alone[f]["verdict"] for f in offered}
     return (AGREES if AGREES in seen else PASS), offered, withheld
@@ -687,30 +751,476 @@ def sensitivity_fields_overall(checks: dict, *, required=None, proof: bool = Fal
     return PASS, offered, withheld
 
 
-def overall(parts: dict) -> str:
+def combine_branch_records(records: list[dict], *, require_common_set: bool = True) -> tuple[str | None, int, int, list[int]]:
+    """Take the true UNION of set-aside cells across multiple branch_record dicts.
+
+    Returns ``(verdict_or_None, total_columns, union_changed_count, sorted_union_cells)`` where verdict is
+    NOT_JUDGEABLE if the union exceeds MAX_SET_ASIDE_FRACTION (or totals disagree, or ``require_common_set`` is
+    True and the records excluded different sets of columns without being re-checked on the common smooth set),
+    None if no cells changed, otherwise AGREES ON N OF M COLUMNS; K COLUMNS CHANGE BRANCH."""
+    valid = [br for br in records if isinstance(br, dict) and "total_columns" in br]
+    if not valid:
+        return None, 0, 0, []
+    totals = {int(br["total_columns"]) for br in valid}
+    if len(totals) != 1:
+        return NOT_JUDGEABLE, 0, 0, []
+    m_tot = next(iter(totals))
+    union_cells = sorted({int(c) for br in valid for c in br.get("set_aside_cells", [])})
+    k_tot = len(union_cells)
+    if k_tot == 0:
+        return None, m_tot, 0, []
+    if m_tot > 0 and (k_tot / m_tot) > MAX_SET_ASIDE_FRACTION:
+        return NOT_JUDGEABLE, m_tot, k_tot, union_cells
+    if require_common_set:
+        distinct = {frozenset(int(c) for c in br.get("set_aside_cells", [])) for br in valid}
+        if len(distinct) > 1:
+            return NOT_JUDGEABLE, m_tot, k_tot, union_cells
+    return agrees_on_smooth(m_tot - k_tot, m_tot, k_tot), m_tot, k_tot, union_cells
+
+
+def overall(parts: dict, *, branch_records: list[dict] | None = None) -> str:
     """One verdict from the parts' verdicts: FAIL if any part fails, else NOT JUDGEABLE if any part cannot be
-    judged, else AGREES TO FIRST ORDER if any part agrees only to first order, else PASS."""
-    seen = set(parts.values())
+    judged, else smooth-columns agreement (taking the true UNION of excluded cells when ``branch_records`` is
+    provided, so disjoint excluded sets never undercount or bypass the 5% cap), else AGREES TO FIRST ORDER if any
+    part agrees only to first order, else PASS."""
+    vals = list(parts.values())
+    seen = set(vals)
     if FAIL in seen:
         return FAIL
     if NOT_JUDGEABLE in seen:
         return NOT_JUDGEABLE
+    smooth_vs = [v for v in vals if isinstance(v, str) and v.startswith(AGREES_SMOOTH_PREFIX)]
+    if smooth_vs:
+        if branch_records:
+            comb_v, _, _, _ = combine_branch_records(branch_records)
+            if comb_v is not None:
+                return comb_v
+        if len(smooth_vs) == 1:
+            return smooth_vs[0]
+        # Multiple smooth verdicts without branch_records cannot prove their common smooth set is <= 5%
+        if len(set(smooth_vs)) > 1 or branch_records is None:
+            return NOT_JUDGEABLE
+        return smooth_vs[0]
     if AGREES in seen:
         return AGREES
     return PASS
 
 
 def line(door: str, verdict: str, parts: list[str]) -> str:
-    tail = {NOT_JUDGEABLE: "; not offered: the result is not a checked derivative",
-            AGREES: "; offered with this stated agreement, not as a second-order proof (--proof offers a result "
-                    "only on PASS)"}.get(verdict, "")
+    if isinstance(verdict, str) and verdict.startswith(AGREES_SMOOTH_PREFIX):
+        tail = ("; offered on the smooth columns only (set-aside branch-changing columns are listed and NOT judged; "
+                "--proof offers a result only on PASS)")
+    else:
+        tail = {NOT_JUDGEABLE: "; not offered: the result is not a checked derivative",
+                AGREES: "; offered with this stated agreement, not as a second-order proof (--proof offers a result "
+                        "only on PASS)"}.get(verdict, "")
     return f"woof hex {door}: gfs_v17 check {verdict}: " + "; ".join(parts) + tail
 
 
+def select_branch_set_aside(diffs_by_size: list[tuple[float, dict]], region_cells, *,
+                            max_fraction: float = MAX_SET_ASIDE_FRACTION,
+                            min_sizes: int = 2, min_decades: float = 0.0) -> tuple[int, dict]:
+    """Union forward branch diffs across ALL ladder sizes without discarding any size.
+
+    Never drops leading sizes to get under ``max_fraction``; every size of the ladder is aligned 1:1 against the
+    same fixed smooth column set."""
+    from . import gfs_v17_branches as BR
+    return 0, BR.merge_diffs(diffs_by_size, region_cells)
+
+
+def _gap_analysis(full_rows: list[dict], smooth_rows: list[dict], deriv_full: float, deriv_smooth: float,
+                  floor_smooth: float) -> list[dict]:
+    """Decompose the full-mesh centred gap into the smooth-columns residual and the set-aside columns' share.
+
+    Uses per-size realized central slopes when present (``central_derivative``), otherwise nominal slopes.
+    Every non-finite input marks ``finite=False`` and ``within_noise_floor=False`` and serializes as None."""
+    out = []
+    if smooth_rows and len(full_rows) != len(smooth_rows):
+        raise ValueError(f"full_rows ({len(full_rows)}) and smooth_rows ({len(smooth_rows)}) must align 1:1")
+    for idx, rf in enumerate(full_rows):
+        h = float(rf["h"])
+        rs = smooth_rows[idx] if smooth_rows else None
+        if rs is not None and not math.isclose(h, float(rs["h"]), rel_tol=1e-12, abs_tol=0.0):
+            raise ValueError(f"size mismatch at index {idx}: full h={h} vs smooth h={rs['h']}")
+        cen_f = float(rf.get("centred", float("nan")))
+        dp_f = float(rf.get("dJ_plus", 0.0))
+        dm_f = float(rf.get("dJ_minus", 0.0))
+        d_full_h = float(rf.get("central_derivative", deriv_full))
+        full_finite = all(math.isfinite(x) for x in (h, cen_f, dp_f, dm_f, d_full_h))
+        full_gap = (cen_f - d_full_h) if full_finite else float("nan")
+        full_finite = bool(full_finite and math.isfinite(full_gap))
+        if rs is None:
+            out.append({
+                "h": h,
+                "finite": False,
+                "full_gap": _finite_or_none(full_gap),
+                "set_aside_gap": _finite_or_none(full_gap),
+                "smooth_gap": None,
+                "set_aside_gap_share": 1.0 if full_finite and abs(full_gap) > 1.0e-300 else None,
+                "unexplained_J": None,
+                "noise_floor_smooth": _finite_or_none(floor_smooth),
+                "unexplained_over_floor": None,
+                "within_noise_floor": False,
+                "realised_slope": "central_derivative" in rf,
+            })
+            continue
+        cen_s = float(rs.get("centred", float("nan")))
+        dp_s = float(rs.get("dJ_plus", 0.0))
+        dm_s = float(rs.get("dJ_minus", 0.0))
+        d_smooth_h = float(rs.get("central_derivative", deriv_smooth))
+        smooth_finite = all(math.isfinite(x) for x in (cen_s, dp_s, dm_s, d_smooth_h))
+        both_finite = bool(full_finite and smooth_finite and math.isfinite(float(floor_smooth)))
+        if both_finite:
+            smooth_gap = cen_s - d_smooth_h
+            set_aside_gap = full_gap - smooth_gap
+            unexp_j = abs(h * smooth_gap)
+            if not all(math.isfinite(x) for x in (full_gap, smooth_gap, set_aside_gap, unexp_j)):
+                both_finite = False
+                full_gap = smooth_gap = set_aside_gap = share = unexp_j = uof = None
+                within = False
+            else:
+                share = (set_aside_gap / full_gap) if abs(full_gap) > 1.0e-300 else None
+                if share is not None and not math.isfinite(share):
+                    both_finite = False
+                    share = None
+                    within = False
+                    uof = None
+                else:
+                    fl = float(floor_smooth)
+                    within = bool(unexp_j <= fl) if fl > 0.0 else bool(unexp_j == 0.0)
+                    uof = (unexp_j / fl) if fl > 0.0 else (0.0 if unexp_j == 0.0 else None)
+                    if uof is not None and not math.isfinite(uof):
+                        both_finite = False
+                        uof = None
+                        within = False
+        else:
+            smooth_gap = set_aside_gap = share = unexp_j = uof = None
+            within = False
+        out.append({
+            "h": h,
+            "finite": both_finite,
+            "full_gap": _finite_or_none(full_gap),
+            "set_aside_gap": _finite_or_none(set_aside_gap),
+            "smooth_gap": _finite_or_none(smooth_gap),
+            "set_aside_gap_share": _finite_or_none(share),
+            "unexplained_J": _finite_or_none(unexp_j),
+            "noise_floor_smooth": _finite_or_none(floor_smooth),
+            "unexplained_over_floor": _finite_or_none(uof),
+            "within_noise_floor": within,
+            "realised_slope": ("central_derivative" in rf) or ("central_derivative" in rs),
+        })
+    return out
+
+
+def _clean_by_scheme(by_scheme: dict) -> dict:
+    """Strip internal helper keys (by_step_cells) from by_scheme before serializing to receipt.json."""
+    out = {}
+    for scheme, sinfo in by_scheme.items():
+        switches = {}
+        for sw, winfo in sinfo.get("by_switch", {}).items():
+            switches[sw] = {
+                "count": int(winfo["count"]),
+                "cells": list(winfo["cells"]),
+                "by_step": dict(winfo.get("by_step", {})),
+            }
+        out[scheme] = {"count": int(sinfo["count"]), "cells": list(sinfo["cells"]), "by_switch": switches}
+    return out
+
+
+def _gap_is_explained(smooth_doc: dict, gap_rows: list[dict], floor_smooth: float) -> bool:
+    """True ONLY when every judged full-mesh and smooth row is finite AND the unexplained smooth residual
+    ``|h * (full_gap - set_aside_gap)|`` is strictly within ``floor_smooth`` (no 2x or relative-bar allowance)
+    across the judged smooth sizes."""
+    sv = smooth_doc["verdict"]
+    if sv not in OFFERED or not gap_rows:
+        return False
+    if not all(r.get("finite", False) for r in gap_rows):
+        return False
+    if sv == PASS:
+        # G.taylor_test stops its second-order window above the noise floor; verify that the smooth residual
+        # genuinely settles inside the noise floor at/below the bottom of the window (at least 2 sizes on any
+        # multi-size ladder, plus the smallest size itself, never allowing a single size to qualify).
+        min_req = 1 if len(gap_rows) == 1 else 2
+        ordered = sorted(gap_rows, key=lambda r: -float(r["h"]))
+        if not ordered[-1]["within_noise_floor"]:
+            return False
+        win = smooth_doc.get("window")
+        if win:
+            h_lo = float(win[1])
+            at_or_below = [r for r in ordered if float(r["h"]) <= h_lo * (1.0 + 1e-9)]
+            return sum(1 for r in at_or_below if r["within_noise_floor"]) >= min_req
+        return sum(1 for r in ordered if r["within_noise_floor"]) >= min_req
+    # AGREES TO FIRST ORDER: EVERY size in the agreed range (at least 2 sizes) must lie strictly <= floor_smooth
+    ag = smooth_doc.get("agreement") or {}
+    h_hi, h_lo = ag.get("h_largest"), ag.get("h_smallest")
+    if h_hi is not None and h_lo is not None:
+        in_range = [r for r in gap_rows if float(h_lo) * (1.0 - 1e-9) <= r["h"] <= float(h_hi) * (1.0 + 1e-9)]
+    else:
+        in_range = list(gap_rows)
+    min_req = 1 if len(gap_rows) == 1 else 2
+    return len(in_range) >= min_req and all(r["within_noise_floor"] for r in in_range)
+
+
+def _empty_smooth_doc(m: int) -> dict:
+    return {
+        "verdict": NOT_JUDGEABLE,
+        "reason": f"all {m} columns changed branch in the forward (0 smooth columns remain)",
+        "rows": [],
+    }
+
+
+def _zero_signal_smooth_doc(rows: list[dict], n: int, m: int) -> dict:
+    clean_rows = [{**r, "ratio": None} for r in rows]
+    return {
+        "verdict": NOT_JUDGEABLE,
+        "reason": (f"smooth columns ({n} of {m}) carry zero predicted derivative and zero measured change "
+                   "(no smooth signal to judge)"),
+        "rows": clean_rows,
+    }
+
+
+def _is_zero_smooth_signal(smooth_rows: list[dict], deriv_smooth: float, floor_smooth: float) -> bool:
+    if not (math.isfinite(float(deriv_smooth)) and abs(float(deriv_smooth)) == 0.0):
+        return False
+    if not smooth_rows:
+        return False
+    fl = float(floor_smooth) if math.isfinite(float(floor_smooth)) and float(floor_smooth) > 0.0 else 0.0
+    for r in smooth_rows:
+        h = float(r.get("h", float("nan")))
+        dp = float(r.get("dJ_plus", float("nan")))
+        dm = float(r.get("dJ_minus", float("nan")))
+        if not (math.isfinite(h) and math.isfinite(dp) and math.isfinite(dm)):
+            return False
+        if abs(dp) > fl or abs(dm) > fl:
+            return False
+        # Never override a genuine FAIL when a realized step carries a nonzero slope OR when ANY (+h, -h, or
+        # centred) residual exceeds floor_smooth (e.g. +0.9*fl measured vs -0.9*fl predicted = 1.8*fl)!
+        cen_j = 0.5 * (dp - dm)
+        if abs(cen_j - h * float(deriv_smooth)) > fl:
+            return False
+        dc_val = None
+        dp_val = None
+        if "central_derivative" in r and r["central_derivative"] is not None:
+            dc_val = float(r["central_derivative"])
+            if (not math.isfinite(dc_val) or abs(h * dc_val) > fl
+                    or abs(cen_j - h * dc_val) > fl
+                    or abs(dp - h * dc_val) > fl
+                    or abs(dm + h * dc_val) > fl):
+                return False
+        if "derivative_along_step" in r and r["derivative_along_step"] is not None:
+            dp_val = float(r["derivative_along_step"])
+            if (not math.isfinite(dp_val) or abs(h * dp_val) > fl
+                    or abs(dp - h * dp_val) > fl
+                    or abs(dm + h * dp_val) > fl):
+                return False
+        if dp_val is not None and dc_val is not None:
+            # Exact negative-step realized prediction: rp = h*dp_val, rp - rm = 2*h*dc_val => rm = h*(dp_val - 2*dc_val)
+            rm_pred = h * (dp_val - 2.0 * dc_val)
+            if not math.isfinite(rm_pred) or abs(rm_pred) > fl or abs(dm - rm_pred) > fl:
+                return False
+    return True
+
+
+def branch_judged_ladder(full_ladder: dict, smooth_ladder: dict, branch_summary: dict, *,
+                         measure_weight_share: float, deriv_full: float, deriv_smooth: float,
+                         floor_smooth: float, bar: float, proof: bool = False,
+                         measure_value_share: float | None = None,
+                         measure_value_set_aside: float | None = None) -> dict:
+    """Combine a full-mesh ladder and a forward-branch-record smooth-columns ladder under the four strict rules:
+      1. Set-aside columns come ONLY from +h vs -h forward branch records (never gradient mismatch).
+      2. Full-mesh and smooth-columns ladders, per-scheme/switch counts, cell indices, measure weight/value/deriv
+         shares, and 1:1 per-size gap shares are all kept in the returned dict and strict JSON receipt.
+      3. Ordering (non-bypassable):
+         - --proof: unchanged full-mesh --proof verdict (never widened);
+         - K == 0: full-mesh verdict (no column changed branch);
+         - N == 0 (100% switched, e.g. TKE floor): NOT JUDGEABLE (exit 4; checked before smooth FAIL so 0/0 never
+           produces NaN or FAIL);
+         - smooth FAIL: FAIL (exit 3; checked BEFORE full-mesh agreement AND before the 5% cap so cancellation in
+           the full mean can NEVER hide a smooth-column error);
+         - K / M > 5%: NOT JUDGEABLE (exit 4; checked BEFORE full-mesh agreement so cancellation never bypasses 5%);
+         - finite full & smooth + smooth PASS/AGREES + strict noise-floor gap_explained:
+           AGREES ON N OF M COLUMNS; K COLUMNS CHANGE BRANCH (exit 0, offered as smooth-only; never unqualified
+           agreement when K > 0);
+         - otherwise: NOT JUDGEABLE (exit 4).
+      4. Set-aside columns are explicitly recorded as NOT JUDGED (never as agreeing)."""
+    full_rows = list(full_ladder.get("rows", []))
+    m = int(branch_summary["total_columns"])
+    k = int(branch_summary["changed_count"])
+    n = int(branch_summary["smooth_count"])
+    frac = float(branch_summary["changed_fraction"])
+    if n == 0:
+        smooth_ladder = _empty_smooth_doc(m)
+    elif _is_zero_smooth_signal(list(smooth_ladder.get("rows", [])), deriv_smooth, floor_smooth):
+        smooth_ladder = _zero_signal_smooth_doc(list(smooth_ladder.get("rows", [])), n, m)
+    smooth_rows = list(smooth_ladder.get("rows", []))
+    gap_rows = _gap_analysis(full_rows, smooth_rows, deriv_full, deriv_smooth, floor_smooth)
+    all_finite = bool(gap_rows) and all(r["finite"] for r in gap_rows)
+    df_ok = math.isfinite(float(deriv_full)) and abs(float(deriv_full)) > 1.0e-300
+    ds_ok = math.isfinite(float(deriv_smooth))
+    deriv_set_aside = (float(deriv_full) - float(deriv_smooth)) if (math.isfinite(float(deriv_full)) and ds_ok) else None
+    deriv_share_abs = (abs(deriv_set_aside) / abs(float(deriv_full))) if (df_ok and deriv_set_aside is not None and math.isfinite(deriv_set_aside)) else None
+    deriv_share_signed = (deriv_set_aside / float(deriv_full)) if (df_ok and deriv_set_aside is not None and math.isfinite(deriv_set_aside)) else None
+    full_v = full_ladder["verdict"]
+    smooth_v = smooth_ladder["verdict"]
+    explained = _gap_is_explained(smooth_ladder, gap_rows, floor_smooth)
+
+    if proof:
+        verdict = full_v
+        reason = full_ladder["reason"]
+    elif k == 0:
+        verdict = full_v
+        reason = full_ladder["reason"]
+    elif n == 0:
+        verdict = NOT_JUDGEABLE
+        reason = (f"{k} of {m} columns (100.00%) changed branch in the forward (0 smooth columns remain; "
+                  f"> {100.0 * MAX_SET_ASIDE_FRACTION:g}% limit); not judgeable at this window")
+    elif smooth_v == FAIL:
+        verdict = FAIL
+        reason = f"smooth columns ({n} of {m}) FAILED: {smooth_ladder['reason']}"
+    elif frac > MAX_SET_ASIDE_FRACTION:
+        verdict = NOT_JUDGEABLE
+        reason = (f"{k} of {m} columns ({100.0 * frac:.2f}%) changed branch in the forward "
+                  f"(> {100.0 * MAX_SET_ASIDE_FRACTION:g}% limit); not judgeable at this window")
+    elif not all_finite:
+        verdict = NOT_JUDGEABLE
+        reason = "a full-mesh or smooth-columns difference is not finite, so the full-mesh gap cannot be verified"
+    elif smooth_v in OFFERED and explained:
+        verdict = agrees_on_smooth(n, m, k)
+        reason = (f"smooth columns ({n} of {m}) {smooth_v} ({smooth_ladder['reason']}); "
+                  f"{k} of {m} columns ({100.0 * frac:.2f}%) changed branch in the forward and carry the full-mesh gap "
+                  "(listed; not judged there)")
+    elif smooth_v in OFFERED and not explained:
+        verdict = NOT_JUDGEABLE
+        reason = (f"smooth columns ({n} of {m}) read {smooth_v}, but the unexplained gap outside the {k} "
+                  "branch-changing columns exceeds the smooth noise floor")
+    else:
+        verdict = NOT_JUDGEABLE
+        reason = f"smooth columns ({n} of {m}) {smooth_v}: {smooth_ladder['reason']}"
+
+    branch_doc = sanitize_json({
+        "source": "forward branch records only (+h vs -h; never gradient mismatch)",
+        "total_columns": m,
+        "smooth_columns": n,
+        "set_aside_count": k,
+        "set_aside_fraction": frac,
+        "max_set_aside_fraction": MAX_SET_ASIDE_FRACTION,
+        "set_aside_cells": list(branch_summary["changed_cells"]),
+        "set_aside_not_judged": True,
+        "smooth_only": bool(isinstance(verdict, str) and verdict.startswith(AGREES_SMOOTH_PREFIX)),
+        "not_judged_note": (f"{k} columns changed branch in the forward and are NOT judged by this check"
+                            if k else "no column changed branch in the forward"),
+        "measure_weight_share": _finite_or_none(measure_weight_share),
+        "measure_value_set_aside": _finite_or_none(measure_value_set_aside),
+        "measure_value_share": _finite_or_none(measure_value_share),
+        "measure_derivative_share": _finite_or_none(deriv_share_abs),
+        "measure_derivative_share_signed": _finite_or_none(deriv_share_signed),
+        "deriv_full": _finite_or_none(deriv_full),
+        "deriv_smooth": _finite_or_none(deriv_smooth),
+        "deriv_set_aside": _finite_or_none(deriv_set_aside),
+        "gap_explained": bool(explained),
+        "by_scheme": _clean_by_scheme(branch_summary["by_scheme"]),
+        "by_size": list(branch_summary.get("by_size", [])),
+        "gap_by_size": gap_rows,
+    })
+    out = sanitize_json(dict(full_ladder))
+    out.update({
+        "verdict": verdict,
+        "reason": reason,
+        "full_mesh": sanitize_json(full_ladder),
+        "smooth_columns": sanitize_json(smooth_ladder),
+        "branch_record": branch_doc,
+    })
+    return out
+
+
+def branch_judged_multiplier(full_rows: list[dict], smooth_rows: list[dict], branch_summary: dict, *,
+                             measure_weight_share: float, deriv_full: float, deriv_smooth: float,
+                             floor_smooth: float, bar: float, proof: bool = False,
+                             measure_value_share: float | None = None,
+                             measure_value_set_aside: float | None = None) -> dict:
+    """Apply the same forward-branch-record judging rules to one param-grad tendency multiplier checked alone."""
+    full_doc = multiplier_verdict(full_rows, bar, proof=proof)
+    m = int(branch_summary["total_columns"])
+    n = int(branch_summary["smooth_count"])
+    if n == 0 or not smooth_rows:
+        smooth_doc = _empty_smooth_doc(m)
+    elif _is_zero_smooth_signal(smooth_rows, deriv_smooth, floor_smooth):
+        smooth_doc = _zero_signal_smooth_doc(smooth_rows, n, m)
+    else:
+        smooth_doc = multiplier_verdict(smooth_rows, bar, proof=proof)
+    return branch_judged_ladder(
+        full_doc, smooth_doc, branch_summary,
+        measure_weight_share=measure_weight_share, deriv_full=deriv_full, deriv_smooth=deriv_smooth,
+        floor_smooth=floor_smooth, bar=bar, proof=proof,
+        measure_value_share=measure_value_share, measure_value_set_aside=measure_value_set_aside,
+    )
+
+
 def print_rows(door: str, ladder: dict, unit: str = "") -> None:
+    if "smooth_columns" in ladder and "branch_record" in ladder:
+        print_side_by_side(door, ladder, unit=unit)
+        return
     for row in ladder.get("rows", []):
         order = row.get("order")
+        rat = row.get("ratio")
+        rat_s = f"{rat:.6f}" if rat is not None and math.isfinite(float(rat)) else "none"
         print(f"woof hex {door}: check h={row['h']:g}{unit}: dJ(+h)={row['dJ_plus']:.6e} dJ(-h)={row['dJ_minus']:.6e} "
               f"centred={row['centred']:.6e} predicted/h={row['predicted'] / row['h']:.6e} "
-              f"ratio={row.get('ratio', float('nan')):.6f}" + (f" order={order:.2f}" if order is not None else ""),
+              f"ratio={rat_s}" + (f" order={order:.2f}" if order is not None else ""),
               flush=True)
+
+
+def print_side_by_side(door: str, doc: dict, unit: str = "", label: str = "") -> None:
+    """Print full-mesh and smooth-columns ladders side by side with per-scheme/switch set-aside counts and shares."""
+    br = doc["branch_record"]
+    full_rows = doc.get("full_mesh", doc).get("rows", [])
+    sm_rows = doc["smooth_columns"].get("rows", [])
+    gap_by_size = {float(g["h"]): g for g in br.get("gap_by_size", [])}
+    size_counts = {float(s["h"]): int(s["changed_count"]) for s in br.get("by_size", [])}
+    tag = f" {label}" if label else ""
+    m, n, k = br["total_columns"], br["smooth_columns"], br["set_aside_count"]
+    def _fmt_pct(val, *, signed: bool = False) -> str:
+        if val is None:
+            return "n/a"
+        fv = float(val)
+        pct_v = 100.0 * fv
+        if not math.isfinite(pct_v):
+            return "n/a"
+        return f"{pct_v:+.1f}%" if signed else f"{pct_v:.2f}%"
+
+    print(f"woof hex {door}: check{tag} full-mesh vs smooth-columns ({n}/{m} smooth; {k} changed branch = "
+          f"{_fmt_pct(br.get('set_aside_fraction'))}):", flush=True)
+    for idx, rf in enumerate(full_rows):
+        h = float(rf["h"])
+        rs = sm_rows[idx] if idx < len(sm_rows) else None
+        fr = rf.get("ratio")
+        fr_s = f"{fr:.6f}" if fr is not None and math.isfinite(float(fr)) else "none"
+        fo = rf.get("order")
+        fo_s = f"{fo:.2f}" if fo is not None and math.isfinite(float(fo)) else "--"
+        if rs is not None:
+            sr = rs.get("ratio")
+            sr_s = f"{sr:.6f}" if sr is not None and math.isfinite(float(sr)) else "none"
+            so = rs.get("order")
+            so_s = f"{so:.2f}" if so is not None and math.isfinite(float(so)) else "--"
+        else:
+            sr_s, so_s = "none", "--"
+        g = gap_by_size.get(h, {})
+        gsh_s = _fmt_pct(g.get("set_aside_gap_share"), signed=True)
+        uof = g.get("unexplained_over_floor")
+        uof_s = f"{float(uof):.2f}x" if (uof is not None and math.isfinite(float(uof))) else "n/a"
+        ks = size_counts.get(h, k)
+        print(f"woof hex {door}:   h={h:g}{unit}: full ratio={fr_s} (ord={fo_s}) | "
+              f"smooth ratio={sr_s} (ord={so_s}) | "
+              f"K_sw={ks} gap_share={gsh_s} unexp/floor={uof_s}", flush=True)
+    print(f"woof hex {door}:   set-aside columns{tag}: {k}/{m} ({_fmt_pct(br.get('set_aside_fraction'))}, limit 5.0%), "
+          f"measure weight share={_fmt_pct(br.get('measure_weight_share'))}, "
+          f"measure J share={_fmt_pct(br.get('measure_value_share'))}, "
+          f"deriv share={_fmt_pct(br.get('measure_derivative_share'))} (NOT JUDGED there)", flush=True)
+    for scheme, sinfo in br.get("by_scheme", {}).items():
+        sw_txt = ", ".join(f"{sw}={wi['count']}" for sw, wi in sinfo.get("by_switch", {}).items())
+        print(f"woof hex {door}:     scheme {scheme}: {sinfo['count']} cols ({sw_txt})", flush=True)
+    if br.get("set_aside_cells"):
+        cells = br["set_aside_cells"]
+        shown = cells[:32]
+        more = f" ... (+{len(cells) - 32} more in receipt.json)" if len(cells) > 32 else ""
+        print(f"woof hex {door}:     set-aside mesh cells (not judged): {shown}{more}", flush=True)

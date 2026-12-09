@@ -1,6 +1,8 @@
 # Ensemble output contract
 
-Schema: `gpuwm-ensemble-output.v2`. Each forecast domain writes
+Schema: `gpuwm-ensemble-output.v2` (default) or `gpuwm-ensemble-output.v3`
+(when per-member perturbation provenance is attached; readers accept both `v2`
+and `v3`). Each forecast domain writes
 `<run>/<domain>/ensemble-manifest.json`. Paths in that manifest are relative
 to `<run>`. The worker reads the manifest after each atomic replacement.
 The run-level manifest may link these domain manifests.
@@ -8,7 +10,8 @@ The run-level manifest may link these domain manifests.
 | Entry | Meaning |
 | --- | --- |
 | `members_requested`, `member_order` | Complete roster, with zero-based stable member indices. Packing and device assignment never change this order. |
-| `products` | Field identifiers, stored units, float32 thresholds, comparison, paintball, spaghetti and postage-stamp requests. |
+| `products` | Field identifiers, stored units, float32 thresholds, comparison, `paintball`, `spaghetti`, `postage` (matching the CLI; legacy `postage_stamp` is still accepted on read), and optional neighbourhood fields (`nmep_km`, `lpmm_km`, `grid_spacing_m`). |
+| `member_metadata[].perturbation` | Optional per-member perturbation provenance object (`gpuwm-ensemble-output.v3`): generic keys such as `method`, `pair_id`, `sign`, `bg_seed`, `obs_seed`, and `rms_scale`. Omitting `perturbation` keeps `gpuwm-ensemble-output.v2` byte-identical. |
 | `events` | Named weather conjunctions, with every field, stored unit, float32 threshold and comparison declared. |
 | `unavailable_products` | Diagnostics missing from the configured physics or incomplete accumulation windows. This never changes physics. |
 | `frames[].valid_time`, `domain` | Exact output clock and forecast domain. Parent and child domains have separate grids. |
@@ -35,7 +38,17 @@ including sparse individual replay. The native reader keeps integer
 words exact, including bits above 53. Optional `*_spaghetti` stores four
 threshold corner bits per member cell. Optional `*_members` contains only
 the requested two-dimensional headline diagnostic, used for Rust postage
-stamp pages of up to 16 members. These planes exist only in the private
+stamp pages of up to 16 members. When member labels or `parent_family`
+metadata are present, `*_members` carries JSON string attributes
+`member_labels` and `member_families`: a stamp's title names the member
+and its subtitle line the family, falling back to `Member N` only when
+absent. A member that carries a `gpuwm-member-provenance` record (a
+`woof ensemble` run) is titled with its member ID (`m03`) and its
+subtitle gives the short recipe: source and source member, the cycle it
+started from (`12Z`, or `07/18Z` when members start on several days),
+a physics arm other than the base, and a perturbation
+(`gfs 06Z thompson-ysu wind 1.5 m/s`). The record's own `label`, its
+canonical JSON identity, is never a title. These planes exist only in the private
 render-source CDF5 cache and are removed after rendering and durable manifest
 publication. The public aggregate CDF5 omits them. These fields are not member wrfouts.
 

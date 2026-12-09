@@ -245,8 +245,8 @@ def ysu_output_plan(*, nz, ny, nx, members, reserved_bytes=0):
     """All-member one-launch YSU outputs plus its full launch workspace."""
     from woof.core.physics_inventory import ysu_workspace_floats
     nz, ny, nx, members = [_positive(v, n) for v, n in ((nz, "nz"), (ny, "ny"), (nx, "nx"), (members, "members"))]
-    if not 4 <= nz <= 128:
-        raise ValueError("YSU's vertical solve requires 4..128 levels")
+    if nz < 4:
+        raise ValueError("YSU's vertical solve requires at least 4 levels")
     specs = [BatchArraySpec(f"ysu:{name}", (nz, ny, nx), "member") for name in YSU_VOLUME_OUTPUTS]
     specs.extend(BatchArraySpec(f"ysu:{name}", (ny, nx), "member",
                                "int32" if name in ("kpbl", "cloudflg") else "float32")
@@ -274,6 +274,8 @@ def prepare_ysu_column_batch(inputs, *, members, ny, nx, dt, available_bytes,
     from woof.wrf_exact import ENABLED
     module, defines = ysu_kernel_selection(ysu_version, strict=ENABLED)
     members, ny, nx = _positive(members, "members"), _positive(ny, "ny"), _positive(nx, "nx")
+    from woof.core.ysu import ysu_level_defines
+    defines = tuple(defines) + ysu_level_defines(inputs["theta"].shape[0])
     if set(inputs) != set(YSU_COLUMNS + YSU_SURFACES):
         raise ValueError("YSU needs the complete named packed column/surface input inventory")
     theta = inputs["theta"]

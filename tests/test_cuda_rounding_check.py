@@ -1,5 +1,6 @@
 """Architecture rounding diagnostics retain local differences and coverage."""
 from pathlib import Path
+import hashlib
 import os
 import json
 import shutil
@@ -161,8 +162,13 @@ def test_debug_line_movement_inside_one_statement_is_not_arithmetic_drift():
                                  floating_signatures(right, source)) == []
 
 
-def test_inventory_names_every_cuda_file_and_dynamic_compiler_site():
-    found = inventory(ROOT)
+@pytest.fixture(scope="module")
+def _root_inventory():
+    return inventory(ROOT)
+
+
+def test_inventory_names_every_cuda_file_and_dynamic_compiler_site(_root_inventory):
+    found = _root_inventory
     # Recast WOOF: woof/hex is the folded gpuwm-hex, outside the engine's audit (tools.cuda_rounding_check)
     assert {row["file"] for row in found["cuda_files"]} == {
         path.relative_to(ROOT).as_posix()
@@ -225,9 +231,9 @@ def build():
     assert site["factory_sha256"] == "8f647e8f93899167824e8c30c37d26df54735a72c5c266a97495f88886502f13"
 
 
-def test_every_cuda_source_and_compiler_factory_is_bound_to_the_rounding_audit():
+def test_every_cuda_source_and_compiler_factory_is_bound_to_the_rounding_audit(_root_inventory):
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
-    changes = inventory_changes(audit_inventory(inventory(ROOT)), baseline["inventory"])
+    changes = inventory_changes(audit_inventory(_root_inventory), baseline["inventory"])
     assert not changes, (
         "CUDA source or compiler factory changed without a target-rounding audit. "
         "A new implicit multiply-add choice can change weather words on sm_100 versus sm_120. "
@@ -374,6 +380,221 @@ def test_actual_source_capture_keeps_options_and_restores_hooks_on_error(tmp_pat
     assert units[1]["options"] == ["-arch=compute_120", "--ftz=false"]
 
 
+def _rounding_workers() -> int:
+    """Bounded CPU worker count for NVRTC rounding compilation."""
+    default = min(16, max(4, (os.cpu_count() or 8) // 2))
+    raw = os.environ.get("WOOF_CUDA_ROUNDING_WORKERS")
+    if raw is not None and raw.strip():
+        workers = int(raw)
+    elif os.environ.get("WOOF_TEST_SERIAL", "").strip().lower() in ("1", "true", "yes"):
+        workers = 1
+    else:
+        workers = default
+    if workers < 1:
+        raise ValueError("WOOF_CUDA_ROUNDING_WORKERS must be >= 1")
+    return workers
+
+
+def _rounding_unit_cache_key(source_sha256: str, options, nvrtc_version) -> str:
+    """Deterministic memoization digest over (source_sha256, options, nvrtc_version)."""
+    payload = {
+        "source_sha256": source_sha256,
+        "options": options,
+        "nvrtc_version": list(nvrtc_version) if nvrtc_version is not None else None,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+#: The checker's own code: a change to how a unit is compiled or how its
+#: signatures are read must miss the cache, even when no unit source moved.
+_ROUNDING_CHECKER_FILES = (
+    "tools/cuda_rounding_check.py",
+    "tools/cuda_rounding_dataflow.py",
+    "tools/cuda_rounding_native.py",
+    "tools/literal_division_census.py",
+    "woof/nvrtc_cache_key.py",
+    "woof/cuda_subnormals.py",
+)
+
+
+def _file_identity(path) -> str | None:
+    """Name, size and modification time of a compiler file, or None when absent."""
+    if not path:
+        return None
+    candidate = Path(path)
+    try:
+        stat = candidate.stat()
+    except OSError:
+        return f"missing:{candidate}"
+    return f"{candidate.resolve()}:{stat.st_size}:{stat.st_mtime_ns}"
+
+
+def _rounding_compiler_identity(*, nvrtc_version, arches, native: bool,
+                                nvrtc_library: str | None = None,
+                                nvdisasm: str | None = None) -> dict:
+    """Everything outside the unit rows that can change a compiled signature.
+
+    The tool's own per-unit reuse test keys each row on the unit source
+    SHA-256 and the per-target options; this identity adds what that test
+    cannot see: the checker's code, the CuPy build that hosts NVRTC, every
+    NVRTC library under the toolkit (its patch level is not in
+    ``nvrtc.getVersion()``), the native compiler pair and the toolkit path
+    whose headers the kernels include.
+    """
+    from importlib import metadata
+
+    checker = hashlib.sha256()
+    for relative in _ROUNDING_CHECKER_FILES:
+        path = ROOT / relative
+        checker.update(relative.encode("utf-8") + b"\0")
+        checker.update(path.read_bytes() if path.is_file() else b"<absent>")
+        checker.update(b"\0")
+    cupy_builds = sorted(f"{dist.metadata['Name']}=={dist.version}"
+                         for dist in metadata.distributions()
+                         if (dist.metadata["Name"] or "").lower().startswith("cupy"))
+    toolkit = os.environ.get("CUDA_PATH") or os.environ.get("CUDA_HOME") or ""
+    toolkit_nvrtc = []
+    if toolkit:
+        for folder in ("lib", "lib64", "bin"):
+            base = Path(toolkit) / folder
+            if base.is_dir():
+                toolkit_nvrtc += [_file_identity(path) for path in sorted(base.glob("*nvrtc*"))]
+    return {
+        "checker_sha256": checker.hexdigest(),
+        "cupy": cupy_builds,
+        "nvrtc_version": list(nvrtc_version) if nvrtc_version is not None else None,
+        "architectures": list(arches),
+        "native": bool(native),
+        "nvrtc_library": _file_identity(nvrtc_library),
+        "nvdisasm": _file_identity(nvdisasm),
+        "toolkit": toolkit,
+        "toolkit_nvrtc": toolkit_nvrtc,
+    }
+
+
+def _identity_digest(identity: dict | None) -> str:
+    return hashlib.sha256(
+        json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _rounding_cache_path(
+    cache_dir: Path,
+    *,
+    nvrtc_version,
+    arches: tuple[int, ...],
+    native: bool,
+    nvrtc_library: str | None = None,
+    identity: dict | None = None,
+) -> Path:
+    ver = ".".join(str(x) for x in nvrtc_version) if nvrtc_version else "unknown"
+    arch_tag = "-".join(str(a) for a in arches)
+    mode = "native" if native else "ptx"
+    lib_tag = ""
+    if native and nvrtc_library:
+        lib_path = Path(nvrtc_library)
+        try:
+            stat = lib_path.stat()
+            lib_digest = hashlib.sha256(
+                f"{lib_path.name}:{stat.st_size}:{int(stat.st_mtime)}".encode("utf-8")
+            ).hexdigest()[:12]
+        except OSError:
+            lib_digest = hashlib.sha256(str(nvrtc_library).encode("utf-8")).hexdigest()[:12]
+        lib_tag = f"-{lib_digest}"
+    id_tag = f"-{_identity_digest(identity)[:16]}" if identity is not None else ""
+    return Path(cache_dir) / f"rounding-audit-nvrtc-{ver}-sm-{arch_tag}-{mode}{lib_tag}{id_tag}.json"
+
+
+def _usable_reuse_audit(
+    path: Path,
+    *,
+    nvrtc_version,
+    arches: list[int],
+    native: bool,
+    identity: dict | None = None,
+) -> bool:
+    """Return True iff ``path`` is a valid prior audit from the same compiler and checker.
+
+    An audit with no recorded NVRTC version, or (when ``identity`` is given)
+    a different or absent compiler identity, is never reused.
+    """
+    if not path.is_file():
+        return False
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(cached, dict):
+        return False
+    if cached.get("architectures") != list(arches):
+        return False
+    cached_nvrtc = cached.get("nvrtc_version")
+    if nvrtc_version is not None and (cached_nvrtc is None or list(cached_nvrtc) != list(nvrtc_version)):
+        return False
+    if native and cached.get("native") is not True:
+        return False
+    if identity is not None and cached.get("compiler_identity") != identity:
+        return False
+    return isinstance(cached.get("units"), list)
+
+
+def _write_rounding_cache(
+    cache_path: Path,
+    compiled: dict,
+    *,
+    nvrtc_version,
+    native: bool,
+    identity: dict | None = None,
+) -> None:
+    """Atomically store a completed rounding audit for future unchanged-unit reuse."""
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    stamped = dict(compiled, nvrtc_version=list(nvrtc_version), native=bool(native))
+    if identity is not None:
+        stamped["compiler_identity"] = identity
+    tmp_path = cache_path.with_name(f".{cache_path.name}.{os.getpid()}.tmp")
+    tmp_path.write_text(json.dumps(stamped, indent=1) + "\n", encoding="utf-8", newline="\n")
+    os.replace(tmp_path, cache_path)
+
+
+def test_rounding_cache_misses_when_the_checker_or_compiler_changes(tmp_path, monkeypatch):
+    fake_root = tmp_path / "root"
+    (fake_root / "tools").mkdir(parents=True)
+    checker = fake_root / "tools" / "cuda_rounding_check.py"
+    checker.write_text("A = 1\n", encoding="utf-8")
+    monkeypatch.setitem(globals(), "ROOT", fake_root)
+    monkeypatch.delenv("CUDA_PATH", raising=False)
+    monkeypatch.delenv("CUDA_HOME", raising=False)
+    arguments = dict(nvrtc_version=[13, 0], arches=[120, 100], native=False)
+    identity = _rounding_compiler_identity(**arguments)
+    cache_dir = tmp_path / "cache"
+    path = _rounding_cache_path(cache_dir, nvrtc_version=[13, 0], arches=(120, 100), native=False,
+                                identity=identity)
+    _write_rounding_cache(path, {"architectures": [120, 100], "units": []},
+                          nvrtc_version=[13, 0], native=False, identity=identity)
+    assert _usable_reuse_audit(path, **arguments, identity=identity)
+
+    checker.write_text("A = 2\n", encoding="utf-8")
+    changed = _rounding_compiler_identity(**arguments)
+    assert changed["checker_sha256"] != identity["checker_sha256"]
+    assert not _usable_reuse_audit(path, **arguments, identity=changed)
+    assert _rounding_cache_path(cache_dir, nvrtc_version=[13, 0], arches=(120, 100), native=False,
+                                identity=changed) != path
+
+    native_tool = tmp_path / "nvdisasm"
+    native_tool.write_bytes(b"x")
+    assert _rounding_compiler_identity(**arguments, nvdisasm=str(native_tool)) != changed
+
+    unstamped = tmp_path / "unstamped.json"
+    unstamped.write_text(json.dumps({"architectures": [120, 100], "units": [], "nvrtc_version": [13, 0]}),
+                         encoding="utf-8")
+    assert not _usable_reuse_audit(unstamped, **arguments, identity=changed)
+    no_version = tmp_path / "no-version.json"
+    no_version.write_text(json.dumps({"architectures": [120, 100], "units": []}), encoding="utf-8")
+    assert not _usable_reuse_audit(no_version, **arguments)
+
+
 @pytest.fixture(scope="module")
 def compiled_rounding_audit(tmp_path_factory):
     # Compilation is CPU-only and is enabled whenever a capable toolkit is
@@ -400,16 +621,48 @@ def compiled_rounding_audit(tmp_path_factory):
     if native_tool and not library:
         pytest.fail("nvdisasm is installed, but the matching NVRTC library was not found")
     result_file = temporary / "audit.json"
+    arches = [120, 100]
+    workers = str(_rounding_workers())
     command = [sys.executable, "-m", "tools.cuda_rounding_check", "--root", str(ROOT),
-               "--arch", "120", "--arch", "100", "--operations", "--workers", "4",
+               "--arch", "120", "--arch", "100", "--operations", "--workers", workers,
                "--json", str(result_file),
                "--report-only"]
     if native_tool:
         command += ["--nvrtc-library", library, "--nvdisasm", native_tool]
+    reuse_env = os.environ.get("WOOF_CUDA_ROUNDING_REUSE_AUDIT", "").strip()
+    cache_dir_env = os.environ.get("WOOF_CUDA_ROUNDING_CACHE_DIR", "").strip()
+    cache_path = None
+    identity = None
+    if reuse_env or cache_dir_env:
+        identity = _rounding_compiler_identity(
+            nvrtc_version=information["version"], arches=arches, native=bool(native_tool),
+            nvrtc_library=library if native_tool else None,
+            nvdisasm=native_tool or None)
+    if reuse_env:
+        reuse_path = Path(reuse_env)
+        if _usable_reuse_audit(reuse_path, nvrtc_version=information["version"],
+                               arches=arches, native=bool(native_tool), identity=identity):
+            command += ["--reuse-audit", str(reuse_path)]
+    elif cache_dir_env:
+        cache_path = _rounding_cache_path(
+            Path(cache_dir_env),
+            nvrtc_version=information["version"],
+            arches=tuple(arches),
+            native=bool(native_tool),
+            nvrtc_library=library,
+            identity=identity,
+        )
+        if _usable_reuse_audit(cache_path, nvrtc_version=information["version"],
+                               arches=arches, native=bool(native_tool), identity=identity):
+            command += ["--reuse-audit", str(cache_path)]
     process = subprocess.run(command, cwd=ROOT, env=environment, capture_output=True, text=True,
                              timeout=3600)
     assert process.returncode == 0, process.stderr[-4000:]
     compiled = json.loads(result_file.read_text(encoding="utf-8"))
+    if cache_path is not None:
+        _write_rounding_cache(cache_path, compiled,
+                              nvrtc_version=information["version"],
+                              native=bool(native_tool), identity=identity)
     results = [(row["unit"], audit_record(row)) for row in compiled["units"]]
     return baseline, results, bool(native_tool)
 

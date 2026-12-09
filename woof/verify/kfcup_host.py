@@ -46,15 +46,20 @@ def host_library(source: str | None = None) -> ctypes.CDLL:
         raise RuntimeError(
             "the KF-CuP CPU reference needs a host C++ compiler (g++); none is on PATH")
     work = _cache_dir() / digest
-    lib = work / "libkfcup_host.so"
+    suffix = ".dll" if os.name == "nt" else ".so"
+    lib = work / f"libkfcup_host{suffix}"
     if not lib.exists():
         work.mkdir(parents=True, exist_ok=True)
         (work / "kfcup_module_source.cuh").write_text(source, encoding="utf-8")
         (work / "kfcup_host.cpp").write_text(harness, encoding="utf-8")
-        tmp = work / f"libkfcup_host.{os.getpid()}.so"
+        tmp = work / f"libkfcup_host.{os.getpid()}{suffix}"
+        # On Windows (MinGW g++) the C++ runtime is linked in: Python 3.8+ does not search PATH for a
+        # library's dependencies, so a library needing libstdc++-6.dll did not load on the hosted
+        # Windows runner ("Could not find module ... or one of its dependencies").
+        static = ["-static", "-static-libgcc", "-static-libstdc++"] if os.name == "nt" else []
         subprocess.run(
             [cxx, "-std=c++17", "-O2", "-ffp-contract=off", "-fno-fast-math",
-             "-fPIC", "-shared", "-w", "-I", str(work), str(work / "kfcup_host.cpp"),
+             "-fPIC", "-shared", "-w", *static, "-I", str(work), str(work / "kfcup_host.cpp"),
              "-o", str(tmp)], check=True)
         os.replace(tmp, lib)
     handle = ctypes.CDLL(str(lib))

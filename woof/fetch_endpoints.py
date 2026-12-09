@@ -63,6 +63,7 @@ import json
 import os
 from pathlib import Path
 import re
+import threading
 import socket
 from types import MappingProxyType
 from typing import Mapping, Sequence
@@ -204,6 +205,13 @@ class Endpoint:
     #: GFS 06Z asked for at 07:29Z, before it posted, ended on NCAR GDEX's 404, an archive about two days behind.
     available_after_hours: float | None = None
     key_rewrite: tuple[str, str] | None = None
+    #: The cycles this host holds, ``(first, end)`` as ``YYYY-MM-DDTHH``,
+    #: end exclusive (a host row's ``cycle_window``).  A cycle outside it
+    #: is not asked of this host.  THE BREAKAGE THIS PREVENTS: the public
+    #: RRFS retrospectives sit in three season folders (summer 2023, winter
+    #: 2023-24, spring 2024) of one bucket, and a cycle asked of the wrong
+    #: folder is a 404 that reads as a missing cycle.
+    cycle_window: tuple[str, str] | None = None
 
     @property
     def host(self) -> str:
@@ -255,6 +263,9 @@ class Endpoint:
 
     def supports_cycle(self, cycle: datetime) -> bool:
         stamp = cycle.strftime("%Y-%m-%dT%H")
+        if self.cycle_window is not None and not (
+                self.cycle_window[0] <= stamp < self.cycle_window[1]):
+            return False
         return not self.layouts or any(
             stamp >= row["record_start"] and
             (not row.get("cycle_until") or stamp < row["cycle_until"])
@@ -286,6 +297,7 @@ def _endpoint(raw: Mapping[str, object], position: int) -> Endpoint:
         why=str(raw.get("why", "")),
         layouts=tuple(raw.get("layouts", ())),
         key_rewrite=(tuple(raw["key_rewrite"]) if raw.get("key_rewrite") else None),
+        cycle_window=(tuple(raw["cycle_window"]) if raw.get("cycle_window") else None),
         # No declared rank means "transfer in ladder order", which is
         # what every source outside the NCEP family does: the ladder
         # and the transfer order are then the same tuple, and nothing
@@ -645,6 +657,101 @@ def _confirms_by_get(host: str, status: int) -> bool:
     return policy is None or status not in policy.statuses
 
 
+#: The last thing each probed URL answered: an HTTP status (int), or
+#: the name of what went wrong before any status (a timeout, a refused
+#: connection).  Read by :func:`last_answer` so a stopped fetch can say
+#: WHAT the host said (HTTP 503 is an outage, 404 a missing object)
+#: instead of guessing from the clock.
+_LAST_ANSWERS: dict[str, int | str] = {}
+_LAST_ANSWERS_LOCK = threading.Lock()
+
+
+def _note_answer(url: str, answer: int | str) -> None:
+    with _LAST_ANSWERS_LOCK:
+        if len(_LAST_ANSWERS) > 4096:
+            _LAST_ANSWERS.clear()
+        _LAST_ANSWERS[url] = answer
+
+
+def alternatives_for(source: str, cycle: datetime, *,
+                     exclude_host: str | None = None,
+                     limit: int = 6) -> tuple[str, ...]:
+    """Other doors that hold ``cycle``, as the flags a user types.
+
+    This source's other archives first (its dated layout rows and its
+    archive windows), then other runnable sources whose archive record
+    reaches back to ``cycle``.  Read from the tables only; nothing is
+    asked of any host.  A door on ``exclude_host`` (the one that just
+    failed) is left out.
+    """
+
+    from woof import source_adapters
+    from woof.source_availability import parse_cycle
+
+    stamp = f"{cycle:%Y-%m-%dT%H}"
+    cycle_naive = cycle.replace(tzinfo=None)
+    found: list[str] = []
+
+    def add(text: str) -> None:
+        if text not in found:
+            found.append(text)
+
+    def held(window) -> bool:
+        if not window.start:
+            return False
+        try:
+            return parse_cycle(window.start).replace(tzinfo=None) <= cycle_naive
+        except ValueError:
+            return False
+
+    excluded = (exclude_host or "").lower()
+    # A transport served from the host that just failed is the same door.
+    gone = {str(row["transport"]) for row in archive_rows(source)
+            if excluded and urlsplit(str(row.get("base", ""))).netloc.lower() == excluded}
+    for row in archive_rows(source):
+        if str(row["transport"]) in gone:
+            continue
+        if stamp >= str(row["record_start"]) and (
+                not row.get("cycle_until") or stamp < str(row["cycle_until"])):
+            add(f"--source {source} --transport {row['transport']}")
+    try:
+        own = source_adapters.get_source_adapter(source)
+    except (KeyError, ValueError):
+        own = None
+    own_id = own.source_id if own is not None else source
+    if own is not None:
+        for window in own.archive_windows:
+            if held(window) and window.transport not in gone and not any(
+                    f"--transport {window.transport}" in text for text in found):
+                add(f"--source {own_id} --transport {window.transport}")
+    # Keyless reanalyses first (they reach furthest back), then the rest
+    # in registry order.
+    ordered = sorted(source_adapters.source_adapters(),
+                     key=lambda row: row.record_kind != "reanalysis")
+    for adapter in ordered:
+        if adapter.source_id == own_id or not adapter.runnable:
+            continue
+        if adapter.credentials and not any(
+                window.transport == "arco" for window in adapter.archive_windows):
+            continue
+        for window in adapter.archive_windows:
+            if held(window):
+                add(f"--source {adapter.source_id}"
+                    + (" --era5-provider arco" if window.transport == "arco"
+                       else f" --transport {window.transport}"))
+                break
+    return tuple(found[:limit])
+
+
+def last_answer(url: str | None) -> int | str | None:
+    """What ``url`` last answered a probe: an HTTP status, an error name, or None."""
+
+    if not url:
+        return None
+    with _LAST_ANSWERS_LOCK:
+        return _LAST_ANSWERS.get(url)
+
+
 def object_answer(url: str, *, timeout: float, max_wait_s: float | None = None,
                   opener=None, missing_path: bool = False) -> bool | str | None:
     """:func:`object_available`'s question with a third answer: no answer.
@@ -680,6 +787,7 @@ def object_answer(url: str, *, timeout: float, max_wait_s: float | None = None,
                     request, timeout=timeout, max_wait_s=max_wait_s,
                     **({"opener": opener} if opener is not None else {})
             ) as response:
+                _note_answer(url, int(response.status))
                 return 200 <= int(response.status) < 300
         except (KeyboardInterrupt, SystemExit, MemoryError):
             raise
@@ -687,6 +795,7 @@ def object_answer(url: str, *, timeout: float, max_wait_s: float | None = None,
             return None
         except HTTPError as error:
             status = int(error.code)
+            _note_answer(url, status)
             if status in (404, 410):
                 return False
             if missing_path and status in missing_path_statuses(host):
@@ -696,7 +805,9 @@ def object_answer(url: str, *, timeout: float, max_wait_s: float | None = None,
                     "User-Agent": PROBE_USER_AGENT, "Range": CONFIRM_RANGE}))
                 continue
             return None
-        except BaseException:                 # noqa: BLE001 - see docstring
+        except BaseException as error:        # noqa: BLE001 - see docstring
+            reason = getattr(error, "reason", None)
+            _note_answer(url, str(reason or error.__class__.__name__))
             return None
     return None
 

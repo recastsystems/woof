@@ -617,6 +617,42 @@ def resolve_child_streaming_options(child_config_path, flag_mode):
     return resolved
 
 
+def resolve_child_device_options(child_config_path, flag_count=None, *,
+                                 tiles=None, log=None):
+    """The ``[devices]`` split the child actually integrates under.
+
+    ONE resolution rule for the two doors (the plan review and the runner),
+    as for ``[tiles]``: the child config's ``[devices]`` table decides, and
+    ``--devices N`` replaces its count (the later and more specific
+    statement, said once).  A split beside an enabled ``[tiles]`` is refused
+    by name, as on every other route: one domain has one road.
+
+    Off (count 1, the default) is the object every config without the table
+    already carries, so a child that never mentions ``[devices]`` resolves
+    to exactly what it ran on before this door existed.
+    """
+    from woof.config import load_device_options
+    from woof.core.devices import (DevicesRefused, override_device_count,
+                                    validate_device_road)
+
+    options = load_device_options(child_config_path)
+    try:
+        if flag_count is not None:
+            options = override_device_count(
+                options, int(flag_count),
+                log=log or (lambda line: _warn_resolution_once(
+                    line, why="[devices] binds no restart identity")))
+        if tiles is None and options.enabled:
+            # The file's own [tiles], when the caller resolved none: a
+            # split and a streamed child cannot both be the road.
+            from woof.config import load_streaming_options
+            tiles = load_streaming_options(child_config_path)
+        validate_device_road(options, tiles)
+    except DevicesRefused as error:
+        raise OfflineChildContractError(str(error)) from error
+    return options
+
+
 def resolve_child_run_config(child_config_path, *, child_levels=None):
     """The child ``RunConfig`` the run is actually built on.
 
@@ -638,12 +674,9 @@ def resolve_child_run_config(child_config_path, *, child_levels=None):
 
     from woof.config import load_config, validate_run_config
 
-    from types import SimpleNamespace
-    from woof.config import load_device_options
-    from woof.core.devices import refuse_unrouted_devices
-    refuse_unrouted_devices(
-        SimpleNamespace(devices=load_device_options(child_config_path)),
-        "offline child and downscale")
+    # [devices] binds no RunConfig identity: it is resolved beside this
+    # config by resolve_child_device_options, and the runner routes a split
+    # child through the ranked road (woof.offline_child_run).
     # "auto" is admitted: this route carries the label to the floor
     # (adapt_child_acoustics reads it with child_epssm_is_auto).
     cfg = load_config(child_config_path, accept_epssm_auto=True,

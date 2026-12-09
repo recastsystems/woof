@@ -72,3 +72,27 @@ def test_held_zero_sources_preserve_coupling_composition_and_logical_inventory(m
     with pytest.raises(ValueError, match='active'):
         ph.couple_column_tendencies(state, cfg, rqv=rates,
                                     shared_zero_components=('rqv',))
+
+
+def test_inactive_les_tendencies_keep_optional_mass_and_face_shapes(monkeypatch):
+    from woof.config import RunConfig
+    from woof.core import physics as ph
+    from woof.core.physics_inventory import inactive_les_tendency_components
+
+    monkeypatch.setattr(ph, 'cp', np)
+    cfg = RunConfig(nx=5, ny=4, nz=3, dx=3000., dy=3000., dt=15., ztop=15000., run_seconds=60.,
+                    km_opt=2, ra_lw_physics=4, ra_sw_physics=4,
+                    bl_pbl_physics=0, cu_physics=0, shcu_physics=0)
+    state = SimpleNamespace(p=np.zeros((cfg.nz, cfg.ny, cfg.nx), np.float32))
+    components = inactive_les_tendency_components(cfg)
+    pbl = ph.PhysicsTendencies.zeros(state, shared_zero_components=components)
+    cu = ph.PhysicsTendencies.zeros(state, shared_zero_components=components,
+                                    optional_components=('rqi', 'rw'))
+    for name in ('ru', 'rv', 'rtheta', 'rqv', 'rqc'):
+        assert np.shares_memory(pbl.rv, getattr(pbl, name))
+        assert np.shares_memory(cu.rv, getattr(cu, name))
+        assert not np.any(getattr(cu, name))
+    assert not np.shares_memory(cu.rv, pbl.rv)
+    assert not np.shares_memory(cu.rv, cu.rqi)
+    assert cu.rqi.shape == (3, 4, 5)
+    assert cu.rw.shape == (4, 4, 5)

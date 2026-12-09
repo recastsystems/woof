@@ -29,12 +29,39 @@ fn main() {
     }
 }
 
+fn verify_sibling_abi(executable: &std::path::Path) -> Result<(), String> {
+    let output = std::process::Command::new(executable)
+        .arg("--abi-version")
+        .output()
+        .map_err(|error| format!("cannot query rw_wrfbatch --abi-version: {error}"))?;
+    let expected = cli_contracts::LAUNCHER_ABI_VERSION;
+    let actual_raw = if output.status.success() {
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    } else {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail: String = err.lines().next().unwrap_or("non-zero exit").chars().take(80).collect();
+        format!("{} ({detail})", output.status)
+    };
+    let actual = actual_raw.lines().next().unwrap_or("").trim();
+    if !output.status.success() || actual != expected {
+        return Err(format!(
+            "sibling rw_wrfbatch ABI/version mismatch (expected {expected}, got {actual}); rebuild or reinstall {} and rw_wrfbatch together",
+            env!("CARGO_BIN_NAME")
+        ));
+    }
+    Ok(())
+}
+
 fn launch() -> std::io::Result<()> {
     let executable = std::env::current_exe()?.with_file_name(if cfg!(windows) {
         "rw_wrfbatch.exe"
     } else {
         "rw_wrfbatch"
     });
+    if let Err(message) = verify_sibling_abi(&executable) {
+        eprintln!("{}: {message}", env!("CARGO_BIN_NAME"));
+        std::process::exit(1);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

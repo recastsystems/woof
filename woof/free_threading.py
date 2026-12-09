@@ -41,8 +41,9 @@ the forecast; the job lets the child's own children break away, so anything
 the forecast starts on purpose keeps its own lifetime.  Ctrl+C reaches both
 processes on one console; the child owns the interruption and this process
 only waits.  ``PYTHON_GIL`` is never set for the user's whole environment:
-every Python built with the lock refuses to start when it sees
-``PYTHON_GIL=0`` ("Disabling the GIL is not supported by this build").
+every Python 3.13 or later built with the lock refuses to start when it sees
+``PYTHON_GIL=0`` ("Disabling the GIL is not supported by this build"); 3.11
+and 3.12 ignore it.
 
 Nothing here changes arithmetic: the same kernels run in the same order on
 each card's streams, and cards still order against each other only through
@@ -75,18 +76,19 @@ def gil_enabled() -> bool:
     return True if probe is None else bool(probe())
 
 
-#: The sentence every multi-card door refuses with on an interpreter whose
-#: lock is on (:func:`multi_card_lock_reason`), and the remedy the doctor
-#: row prints.  THE BREAKAGE IT NAMES, measured 2026-10-08: on CPython 3.12
-#: two cards ran at 0.78x the speed of one, because every rank thread waits
-#: its turn on the interpreter lock; on free-threaded 3.14t 1/2/4 cards ran
-#: 33/20/17 s per forecast hour (2026-10-06).  Origin of the refusal: an
-#: 8-card box got the wheel installed by hand into a venv on the box's GIL
-#: Python and ``--devices 8`` was about to run with nothing said.
+#: The sentence every multi-card door prints on an interpreter whose lock is
+#: on (:func:`multi_card_lock_reason`), and the remedy the doctor row prints.
+#: What it reports, measured 2026-10-08: on CPython 3.12 two cards ran at
+#: 0.78x the speed of one, because every rank thread waits its turn on the
+#: interpreter lock; on free-threaded 3.14t 1/2/4 cards ran 33/20/17 s per
+#: forecast hour (2026-10-06).  It is speed only: histories are byte-identical
+#: with and without the lock, so the split runs and this line says why it is
+#: slower than it could be.
 MULTI_CARD_GIL_REFUSAL = (
     "multi-card stepping is serialised by the GIL: measured 2 cards 0.78x of "
     "1 card; install with install.sh (python3.14t, PYTHON_GIL=0) or run under "
     "python3.14t with PYTHON_GIL=0")
+MULTI_CARD_GIL_WARNING = MULTI_CARD_GIL_REFUSAL
 
 
 def multi_card_lock_reason() -> str | None:
@@ -106,22 +108,32 @@ def multi_card_lock_reason() -> str | None:
     return None
 
 
-def refuse_multi_card_under_gil(count: int, route: str) -> None:
-    """Refuse a ``count > 1`` card split on an interpreter whose lock is on.
-
-    Single-card runs (``count <= 1``) are never refused.  Raises
-    :class:`woof.core.devices.DevicesRefused`.
-    """
+def multi_card_gil_warning(count: int, route: str) -> str | None:
+    """The one line a ``count > 1`` split prints on an interpreter whose lock is on."""
     if int(count or 1) <= 1:
-        return
+        return None
     reason = multi_card_lock_reason()
     if reason is None:
+        return None
+    return (f"woof: {route}: a {int(count)}-card split on this interpreter "
+            f"({reason}) runs with its rank threads taking turns: "
+            f"{MULTI_CARD_GIL_REFUSAL}")
+
+
+def refuse_multi_card_under_gil(count: int, route: str) -> None:
+    """Warn, once, when a ``count > 1`` card split runs on an interpreter whose lock is on.
+
+    The split runs: the lock costs speed, never the answer (byte-identical
+    histories, CHANGELOG 2.8.6).  The name is kept for its callers.
+    """
+    line = multi_card_gil_warning(count, route)
+    if line is None or line in _WARNED:
         return
-    from woof.core.devices import DevicesRefused
-    raise DevicesRefused(
-        f"{route}: a {int(count)}-card split is refused on this interpreter "
-        f"({reason}): "
-        f"{MULTI_CARD_GIL_REFUSAL}")
+    _WARNED.add(line)
+    print(line, file=sys.stderr, flush=True)
+
+
+_WARNED: set[str] = set()
 
 
 def host_threads_report() -> dict:
@@ -276,8 +288,8 @@ def keep_gil_disabled() -> None:
     raise SystemExit(run_bound_child(command, env, job))
 
 
-__all__ = ["MULTI_CARD_GIL_REFUSAL", "NO_JOB_WARNING", "REEXEC_MARKER",
+__all__ = ["MULTI_CARD_GIL_REFUSAL", "MULTI_CARD_GIL_WARNING", "NO_JOB_WARNING", "REEXEC_MARKER",
            "free_threaded_build", "gil_enabled", "multi_card_lock_reason",
-           "refuse_multi_card_under_gil",
+           "multi_card_gil_warning", "refuse_multi_card_under_gil",
            "host_threads_report", "keep_gil_disabled", "reexec_command",
            "run_bound_child"]

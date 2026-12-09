@@ -316,6 +316,17 @@ fn panel_georeference_for_save(
             ),
         );
     };
+    if resolved_projection.is_cartesian() {
+        return (
+            None,
+            Some(
+                "the panel is drawn on a Cartesian model plane (an idealized grid, \
+                 MAP_PROJ = 0) on x/y kilometre axes; it has no place on the earth, so \
+                 no latitude/longitude transform exists to publish"
+                    .to_string(),
+            ),
+        );
+    }
     let Some(projected_domain) = request.projected_domain.as_ref() else {
         return (
             None,

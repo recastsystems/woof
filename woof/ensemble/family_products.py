@@ -22,7 +22,7 @@ import time
 
 import numpy as np
 
-from woof.ensemble.batch_products import (FieldProducts, apply_member_weights,
+from woof.ensemble.batch_products import (DEFAULT_THRESHOLDS, FieldProducts, apply_member_weights,
     default_product_requests, prepare_product_frame, write_product_frame)
 
 SCHEMA = "gpuwm-family-products.v1"
@@ -107,10 +107,18 @@ def reduce_family_frame(fields, requests, roster, *, available_bytes, array_modu
         selected = {field: xp.ascontiguousarray(values[indices]) for field, values in fields.items()}
         if any(values.shape[0] != len(members) for values in fields.values()):
             raise ValueError("diagnostic stack differs from the recorded family roster")
-        products = prepare_product_frame(selected, requests, available_bytes=available_bytes,
+        weights = [members[i]["weight" if name == "combined" else "conditional_weight"] for i in indices]
+        from woof.ensemble.member_weights import unequal_weights
+        group_requests = requests
+        if unequal_weights(weights):
+            group_requests = tuple(
+                replace(r, lpmm_km=None, grid_spacing_m=(r.grid_spacing_m if r.nmep_km else None))
+                if r.lpmm_km is not None else r
+                for r in requests
+            )
+        products = prepare_product_frame(selected, group_requests, available_bytes=available_bytes,
                                          array_module=xp)
         products()
-        weights = [members[i]["weight" if name == "combined" else "conditional_weight"] for i in indices]
         apply_member_weights(products, weights)
         attrs = {"family_product_schema": SCHEMA, "ensemble_family": name,
                  "family_weights": json.dumps(roster["family_weights"], sort_keys=True),
@@ -175,10 +183,100 @@ def _path(root, value):
 
 
 def _clock(value):
-    value = value[:10] + "T" + value[11:].replace("_", ":")
+    time_part = value[11:].replace("_", ":")
+    time_part = re.sub(r"^(\d\d)\.(\d\d)\.(\d\d)", r"\1:\2:\3", time_part)
+    value = value[:10] + "T" + time_part
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     parsed = parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
     return parsed.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def select_frame_keys(frames, *, hours=None, all_frames=False):
+    """Select sorted (domain, valid) keys according to hours / all_frames policy."""
+    normalized = None if hours is None else {_clock(h) for h in hours}
+    selected = []
+    for key in sorted(frames):
+        _, valid = key
+        if normalized is not None:
+            if valid not in normalized:
+                continue
+        elif not all_frames and valid[14:] != "00:00":
+            continue
+        selected.append(key)
+    return selected
+
+
+def manifest_product_requests(receipt, available_fields, *, dx_m=None, neighbourhood=False):
+    """Resolve family-product FieldProducts from manifest['products'] when declared.
+
+    Falls back identically to default_product_requests (with refl thresholds
+    including 30 and 40 dBZ) when the receipt omits a products declaration.
+    A declared refl row keeps the 30 and 40 dBZ comparison thresholds too, and
+    declared NMEP/LPMM radii are reduced only with ``neighbourhood=True``
+    (``--neighbourhood``). Breakage this prevents: every spool manifest declares
+    its products, so the family pass of a plain run lost its 30 dBZ
+    probabilities and gained NMEP/LPMM planes and maps nobody asked it for.
+    """
+    available = set(available_fields)
+    declared = receipt.get("products") if isinstance(receipt, dict) else None
+    if not declared:
+        requests, missing = default_product_requests(available, postage_stamp=False)
+        requests = tuple(
+            replace(r, paintball=False, spaghetti=False,
+                    thresholds=tuple(sorted(set(r.thresholds) | {30., 40.}))) if r.field == "refl"
+            else replace(r, paintball=False, spaghetti=False)
+            for r in requests
+        )
+        return requests, missing
+    if not isinstance(declared, list):
+        raise ValueError("manifest products declaration must be a list of product descriptors")
+    requests, missing = [], []
+    for row in declared:
+        if not isinstance(row, dict) or "field" not in row:
+            raise ValueError("each manifest product descriptor must be a mapping with a field name")
+        field = row["field"]
+        if field not in available:
+            missing.append(field)
+            continue
+        item = dict(row)
+        item["paintball"] = False
+        item["spaghetti"] = False
+        item["postage_stamp"] = False
+        item.pop("postage", None)
+        if field == "refl":
+            item["thresholds"] = sorted({float(t) for t in item.get("thresholds", ())} | {30., 40.})
+        has_nb = neighbourhood and (bool(item.get("nmep_km")) or item.get("lpmm_km") is not None)
+        if has_nb and item.get("grid_spacing_m") is None and dx_m is not None:
+            item["grid_spacing_m"] = float(dx_m)
+        if not has_nb:
+            for key in ("nmep_km", "lpmm_km", "grid_spacing_m"):
+                item.pop(key, None)
+        requests.append(FieldProducts.from_description(item))
+    return tuple(requests), tuple(missing)
+
+
+def should_render_family_field(request, *, from_manifest=False, render_fields=None):
+    """Decide whether a field is rendered into family maps and sheets."""
+    if request.field == "refl":
+        return True
+    if render_fields and request.field in render_fields:
+        return True
+    if request.field == "uh":
+        if request.nmep_km or request.lpmm_km is not None:
+            return True
+        if from_manifest and tuple(request.thresholds) != DEFAULT_THRESHOLDS["uh"][1]:
+            return True
+    return False
+
+
+def requested_render_products(request, *, outputs):
+    """Exact Rust renderer product slugs for one rendered family field."""
+    base = ["prob", "mean", "pmm"] if request.field == "refl" else ["prob", "mean", "max"]
+    if f"{request.field}:nmep" in outputs:
+        base.append("nmep")
+    if f"{request.field}:lpmm" in outputs:
+        base.append("lpmm")
+    return tuple(base)
 
 
 def _read_history(path):
@@ -237,7 +335,7 @@ def _input_frames(path):
         if [m.get("member_id", m.get("member")) for m in members] != receipt.get("member_order"):
             raise ValueError("member metadata must retain manifest member order")
         for row in receipt.get("member_files", []):
-            match = re.search(r"(\d{4}-\d\d-\d\d[_T]\d\d[:_]\d\d[:_]\d\d)", Path(row["path"]).name)
+            match = re.search(r"(\d{4}-\d\d-\d\d[_T]\d\d[:_.]\d\d[:_.]\d\d)", Path(row["path"]).name)
             if not match:
                 raise ValueError("native history receipt has no valid time")
             key = (row.get("domain", path.parent.name), _clock(match[1]))
@@ -288,9 +386,16 @@ def _read_input(item):
 
 
 def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
-                 mrms_cache=None, renderer=None, hours=None, half_widths=(0, 1, 3, 5, 10)):
-    import cupy as cp
+                 mrms_cache=None, renderer=None, hours=None, all_frames=False,
+                 render_fields=None, neighbourhood=False, half_widths=(0, 1, 3, 5, 10)):
     from woof import rustwx
+    renderer = rustwx.find_ensemble_product_renderer(renderer)
+    if renderer is None:
+        raise RuntimeError("family products require the installed Rust ensemble renderer")
+    # A mismatched rw_ensbatch / rw_wrfbatch pair is refused here, in the launcher's one line,
+    # before any member is read, reduced or written.
+    rustwx.require_matched_renderer_pair(renderer)
+    import cupy as cp
     from woof.obs.mrms_fetch import MrmsCompositeCache, bbox_around
     from woof.obs.obspack import read_geo_pack, read_grid_pack
     from woof.verify.obs.regrid import build_plan, apply_plan
@@ -300,9 +405,6 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
     order = [m["member_id"] for m in roster["members"]]
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    renderer = rustwx.find_ensemble_product_renderer(renderer)
-    if renderer is None:
-        raise RuntimeError("family products require the installed Rust ensemble renderer")
     result = dict(schema=SCHEMA, input_receipt=str(source.resolve()), roster=roster,
                   frames=[], scores=[], parallelism={"reducers": "GPU", "readers": available_cpu_count(),
                   "render": "Rust Rayon", "verification": "Rust Rayon"})
@@ -322,11 +424,9 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                         if key in array:
                             baseline = baseline + cp.asarray(array[key])
                     rain_origin[(domain, identity)] = (baseline, first_key[1])
-        for (domain, valid), rows in sorted(frames.items()):
-            if hours is not None and valid not in hours:
-                continue
-            if hours is None and valid[14:] != "00:00":
-                continue
+        selected_keys = select_frame_keys(frames, hours=hours, all_frames=all_frames)
+        for domain, valid in selected_keys:
+            rows = frames[(domain, valid)]
             if set(rows) != set(order):
                 raise ValueError(f"{domain} {valid}: missing members; partial-roster probabilities would change the denominator")
             started = time.perf_counter()
@@ -354,13 +454,12 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                     cache_root /= hashlib.sha256(bbox.encode()).hexdigest()[:16]
                 caches[bbox] = MrmsCompositeCache(cache_root, bbox=bbox, offline=offline)
             cache = caches[bbox]
-            requests, missing = default_product_requests(set.intersection(*(set(a) for a in arrays)), postage_stamp=False)
+            from_manifest = bool(isinstance(receipt, dict) and receipt.get("products"))
+            requests, missing = manifest_product_requests(receipt, set.intersection(*(set(a) for a in arrays)), dx_m=dx_m,
+                                                        neighbourhood=neighbourhood)
             if not any(request.field == "refl" for request in requests):
                 raise ValueError("family MRMS comparison requires retained composite or volume reflectivity")
-            requests = tuple(replace(r, paintball=False, spaghetti=False,
-                thresholds=tuple(sorted(set(r.thresholds) | {30., 40.}))) if r.field == "refl"
-                else replace(r, paintball=False, spaghetti=False) for r in requests)
-            forecasts, paths, maps = {}, {}, {}
+            forecasts, paths, maps, extra_maps = {}, {}, {}, {}
             for request in requests:
                 values = []
                 for index, array in enumerate(arrays):
@@ -386,17 +485,28 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
                     write_product_frame(path, products, valid_time=valid, latitude=lat, longitude=lon,
                                         global_attrs=dict(attrs, input_receipt=str(source.resolve())))
                     paths.setdefault(name, {})[request.field] = str(path)
-                    if request.field == "refl":
-                        for statistic in ("mean", "pmm"):
-                            forecasts[(name, statistic)] = cp.asnumpy(products.outputs[f"refl:{statistic}"])
+                    if should_render_family_field(request, from_manifest=from_manifest, render_fields=render_fields):
+                        render_slugs = requested_render_products(request, outputs=products.outputs)
+                        if request.field == "refl":
+                            for statistic in ("mean", "pmm"):
+                                forecasts[(name, statistic)] = cp.asnumpy(products.outputs[f"refl:{statistic}"])
                         drawn, _ = rustwx.run_ensemble_product_renderer(renderer, path, out_dir=out / "maps" / name,
-                            domain=domain, fields=("refl",), products=("prob", "mean", "pmm"),
+                            domain=domain, fields=(request.field,), products=render_slugs,
                             width=1000, height=700, source_label=(f"{name} mass {roster['family_weights'][name]:g}"
                                 if name != "combined" else "combined; masses in receipt"))
-                        maps[name] = [str(p) for p in drawn]
+                        if request.field == "refl":
+                            maps[name] = [str(p) for p in drawn]
+                        else:
+                            extra_maps.setdefault(request.field, {})[name] = [str(p) for p in drawn]
                 del stack, values, products
             frame = dict(domain=domain, valid_time=valid, products=paths, maps=maps,
                          unavailable_fields=missing, read_reduce_render_seconds=time.perf_counter() - started)
+            if extra_maps:
+                frame["field_maps"] = extra_maps
+                frame["field_sheets"] = {
+                    field: render_field_sheet(out, domain, valid, field, field_map_by_family, renderer)
+                    for field, field_map_by_family in sorted(extra_maps.items())
+                }
             # Archive errors remain explicit: never replace missing MRMS with zero.
             try:
                 scan = cache.ensure(valid)
@@ -421,7 +531,7 @@ def run_products(run, out, *, member_map=None, dx_m=3000., offline=False,
             result["frames"].append(frame)
             (out / "family-products.json").write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
     if not result["frames"]:
-        raise ValueError("no selected output hour; use --valid-time for a saved sub-hour frame")
+        raise ValueError("no selected output hour; use --all-frames or --valid-time for saved sub-hour frames")
     if result["scores"]:
         with (out / "scores.csv").open("w") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(result["scores"][0]))
@@ -458,6 +568,43 @@ def render_comparison(out, domain, valid, maps, observed, valid_mask, latitude, 
     sheet = out / domain / "family-comparison" / valid[:10] / f"{stamp}.png"
     rustwx.compose_ensemble_sheet(renderer, rows, sheet,
         title="MRMS | family probabilities | combined; final row: PMM (dBZ)", valid_time=valid)
+    sheets = [str(sheet)]
+    nmep_slugs = sorted({Path(p).parent.parent.name for p in maps["combined"] if "ens_nmep_" in Path(p).name})
+    if nmep_slugs and all(any("ens_nmep_" in Path(p).name for p in maps[name]) for name in names):
+        nmep_rows = [[str(panels[0])] + [next(p for p in maps[name] if Path(p).parent.parent.name == slug) for name in names]
+                     for slug in nmep_slugs]
+        nmep_sheet = out / domain / "family-comparison" / valid[:10] / f"{stamp}_nmep.png"
+        rustwx.compose_ensemble_sheet(renderer, nmep_rows, nmep_sheet,
+            title="MRMS | family NMEP | combined (dBZ)", valid_time=valid)
+        sheets.append(str(nmep_sheet))
+    if all(any("ens_lpmm_" in Path(p).name for p in maps[name]) for name in names):
+        lpmm_rows = [[str(panels[0])] + [next(p for p in maps[name] if "ens_lpmm_" in Path(p).name) for name in names]]
+        lpmm_sheet = out / domain / "family-comparison" / valid[:10] / f"{stamp}_lpmm.png"
+        rustwx.compose_ensemble_sheet(renderer, lpmm_rows, lpmm_sheet,
+            title="MRMS | family LPMM | combined (dBZ)", valid_time=valid)
+        sheets.append(str(lpmm_sheet))
+    return sheets
+
+
+def render_field_sheet(out, domain, valid, field, field_maps, renderer):
+    """Compose a family comparison sheet for non-MRMS headline fields (e.g. uh)."""
+    from woof import rustwx
+    stamp = valid.replace(":", "-")
+    names = [name for name in sorted(field_maps) if name != "combined"] + ["combined"]
+    rows = []
+    for prefix in ("ens_prob_", "ens_nmep_"):
+        slugs = sorted({Path(p).parent.parent.name for p in field_maps["combined"] if prefix in Path(p).name})
+        for slug in slugs:
+            if all(any(Path(p).parent.parent.name == slug for p in field_maps[name]) for name in names):
+                rows.append([next(p for p in field_maps[name] if Path(p).parent.parent.name == slug) for name in names])
+    for prefix in ("ens_lpmm_", "ens_max_", "ens_mean_"):
+        if all(any(prefix in Path(p).name for p in field_maps[name]) for name in names):
+            rows.append([next(p for p in field_maps[name] if prefix in Path(p).name) for name in names])
+    if not rows:
+        return []
+    sheet = out / domain / "family-comparison" / valid[:10] / f"{stamp}_{field}.png"
+    rustwx.compose_ensemble_sheet(renderer, rows, sheet,
+        title=f"Family {field} products | combined", valid_time=valid)
     return [str(sheet)]
 
 
@@ -470,14 +617,23 @@ def add_arguments(parser):
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--renderer", type=Path)
     parser.add_argument("--valid-time", action="append")
+    parser.add_argument("--all-frames", action="store_true",
+                        help="process every retained exact-clock frame, including sub-hourly times")
+    parser.add_argument("--render-fields", default=None,
+                        help="comma-separated headline fields to render in addition to refl (e.g. refl,uh)")
+    parser.add_argument("--neighbourhood", action="store_true",
+                        help="also reduce and draw the NMEP/LPMM products the manifest declares (off by default)")
     return parser
 
 
 def _run(args):
+    render_fields = ({token.strip() for token in args.render_fields.split(",") if token.strip()}
+                     if args.render_fields else None)
     result = run_products(args.run, args.out,
         member_map=json.loads(args.member_map.read_text()) if args.member_map else None,
         dx_m=args.dx_m, mrms_cache=args.mrms_cache, offline=args.offline,
-        renderer=args.renderer, hours=set(args.valid_time) if args.valid_time else None)
+        renderer=args.renderer, hours=set(args.valid_time) if args.valid_time else None,
+        all_frames=args.all_frames, render_fields=render_fields, neighbourhood=args.neighbourhood)
     print(json.dumps({"receipt": str(args.out / "family-products.json"), "frames": len(result["frames"]),
                       "scores": len(result["scores"])}))
     return 0 if all(f["status"] == "scored" for f in result["frames"]) else 2

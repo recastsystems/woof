@@ -31,7 +31,9 @@ it had nothing to do with.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import functools
+import os
 import pathlib
 import re
 import subprocess
@@ -273,9 +275,21 @@ def _tree_collect(selection: str | None) -> dict[str, frozenset[str]] | None:
     fallback is not decoration: a single module that raises at import turns
     a whole-tree collect into a partial answer, and a partial answer read as
     a complete one is exactly the vacuous green this file exists to prevent.
+
+    SINCE THE BATCHED ROUTE.  On an install that has the array library the
+    two whole-tree gates no longer come here: :func:`_collect_many` collects
+    only the cupy-importing modules, in bounded parallel batches, and that
+    route was measured equal to this one id for id on all 1,006 modules
+    (a development machine, bc54539157, 2026-12-08: 449 s here against 98 s batched).
+    This collection is still the first route on an install WITHOUT the
+    library, where :func:`_cannot_answer_a_whole_tree_question` reads it.
     """
 
+    # The zero-collect guard records only ``.py`` arguments, so for this one
+    # directory argument it never fires; it is blocked here for parity with
+    # :func:`_collect`, not because it ever turned this collection red.
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider",
+               "-p", "no:no_silent_deselection_guard",
                "--collect-only", "-q"]
     if selection is not None:
         command += ["-m", selection]
@@ -299,8 +313,29 @@ def _tree_collect(selection: str | None) -> dict[str, frozenset[str]] | None:
     if _ERRORS_IN_COLLECTION.search(proc.stdout):
         return None
 
+    by_file = _parse_collected_by_file(proc.stdout)
+    if not by_file:
+        return None
+    return by_file
+
+
+_COLLECTED_CACHE: dict[tuple[str | None, pathlib.Path], frozenset[str]] = {}
+_DEFAULT_BATCH_MAX = 64
+_MAX_BATCH_CMD_CHARS = 16_000
+
+
+def _clear_collection_cache() -> None:
+    """Reset memoized collection results (for tests that mutate inputs)."""
+    _COLLECTED_CACHE.clear()
+    _tree_collect.cache_clear()
+
+
+def _parse_collected_by_file(
+    stdout: str,
+    allowed_names: set[str] | frozenset[str] | None = None,
+) -> dict[str, frozenset[str]]:
     by_file: dict[str, set[str]] = {}
-    for line in proc.stdout.splitlines():
+    for line in stdout.splitlines():
         line = line.strip()
         if "::" not in line or line.startswith(("<", "=")):
             continue
@@ -308,24 +343,262 @@ def _tree_collect(selection: str | None) -> dict[str, frozenset[str]] | None:
         name = pathlib.PurePath(location).name
         if not name.startswith("test_") or not name.endswith(".py"):
             continue
+        if allowed_names is not None and name not in allowed_names:
+            continue
         by_file.setdefault(name, set()).add(_collected_test_name(rest))
-    if not by_file:
-        return None
     return {name: frozenset(ids) for name, ids in by_file.items()}
+
+
+def _marker_collection_workers(available: int | None = None) -> int:
+    """Bounded concurrency for pytest ``--collect-only`` subprocesses.
+
+    Honors ``WOOF_TEST_SERIAL=1`` (forces 1) and explicit
+    ``WOOF_MARKER_WORKERS``.  When running inside a parallel Stage 1 slot
+    (``PYTEST_XDIST_WORKER`` or ``STAGE1_SLOT``), caps inner workers cleanly so
+    sibling slots are not oversubscribed while preventing this single file from
+    stranding idle slots at the tail of Stage 1.
+    """
+    if available is None:
+        available = (
+            len(os.sched_getaffinity(0))
+            if hasattr(os, "sched_getaffinity")
+            else (os.cpu_count() or 1)
+        )
+    available = max(1, int(available))
+    if os.environ.get("WOOF_TEST_SERIAL", "").strip().lower() in (
+        "1", "true", "yes"
+    ):
+        return 1
+    raw = os.environ.get("WOOF_MARKER_WORKERS", "").strip()
+    if raw:
+        requested = int(raw)
+        if requested < 1:
+            raise ValueError("WOOF_MARKER_WORKERS must be >= 1")
+        return max(1, min(requested, available))
+    if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("STAGE1_SLOT"):
+        slots_raw = (
+            os.environ.get("STAGE1_SLOTS")
+            or os.environ.get("PYTEST_XDIST_WORKER_COUNT")
+            or ""
+        ).strip()
+        if slots_raw.isdigit() and int(slots_raw) > 0:
+            per_slot = available // int(slots_raw)
+            floor = min(4, max(1, available // 4)) if available >= 4 else 1
+            return max(1, min(8, available, max(floor, per_slot)))
+        return min(4, available)
+    return min(16, max(1, available // 2)) if available >= 4 else available
+
+
+def _marker_batch_size(total: int, workers: int) -> int:
+    """Files per batched ``pytest --collect-only`` subprocess.
+
+    Honors explicit ``WOOF_MARKER_BATCH_SIZE`` (``1`` forces strict per-file
+    subprocesses while still running them across the worker pool).
+    """
+    raw = os.environ.get("WOOF_MARKER_BATCH_SIZE", "").strip()
+    if raw:
+        requested = int(raw)
+        if requested < 1:
+            raise ValueError("WOOF_MARKER_BATCH_SIZE must be >= 1")
+        return requested
+    if total <= 1:
+        return 1
+    target_chunks = max(1, workers * 2)
+    return max(
+        1,
+        min(_DEFAULT_BATCH_MAX, (total + target_chunks - 1) // target_chunks),
+    )
+
+
+def _collection_arg(path: pathlib.Path) -> str:
+    try:
+        return path.resolve().relative_to(_ROOT).as_posix()
+    except ValueError:
+        return str(path)
+
+
+def _chunk_paths(
+    paths: list[pathlib.Path],
+    batch_size: int,
+    max_cmd_chars: int = _MAX_BATCH_CMD_CHARS,
+) -> list[tuple[pathlib.Path, ...]]:
+    """Split ``paths`` into chunks bounded by count and command-line length."""
+    chunks: list[tuple[pathlib.Path, ...]] = []
+    current: list[pathlib.Path] = []
+    current_chars = 0
+    for path in paths:
+        arg_len = len(_collection_arg(path)) + 1
+        if current and (
+            len(current) >= batch_size
+            or current_chars + arg_len > max_cmd_chars
+        ):
+            chunks.append(tuple(current))
+            current = []
+            current_chars = 0
+        current.append(path)
+        current_chars += arg_len
+    if current:
+        chunks.append(tuple(current))
+    return chunks
+
+
+def _collect_batch(
+    paths: tuple[pathlib.Path, ...],
+    selection: str | None,
+) -> dict[pathlib.Path, frozenset[str]] | None:
+    """Collect a batch of modules in one pytest subprocess, or None if untrusted.
+
+    Returns ``{path: frozenset(test_names)}`` only when pytest finishes cleanly
+    with zero collection errors: rc=0 with collected node ids, or rc=5 with
+    pytest's explicit ``no tests collected`` summary and zero node ids.  Any
+    error, unexpected exit status, basename collision, or ambiguous output
+    returns ``None`` so the caller bisects down to the exact failing module and
+    delegates to :func:`_collect` without ever trusting a partial result.
+    """
+    if not paths:
+        return {}
+    if len(paths) == 1:
+        return {paths[0]: frozenset(_collect(paths[0], selection))}
+    expected_names = {p.name for p in paths}
+    if len(expected_names) != len(paths):
+        return None
+    command = [
+        sys.executable, "-m", "pytest",
+        "-p", "no:cacheprovider",
+        "-p", "no:no_silent_deselection_guard",
+        "--collect-only", "-q",
+    ]
+    if selection is not None:
+        command += ["-m", selection]
+    command.extend(_collection_arg(path) for path in paths)
+    proc = subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        cwd=str(_ROOT),
+        env={**_environ(), "PYTHONPATH": str(_ROOT)},
+    )
+    if proc.returncode not in (0, 5):
+        return None
+    if _ERRORS_IN_COLLECTION.search(proc.stdout):
+        return None
+    by_name = _parse_collected_by_file(proc.stdout, allowed_names=expected_names)
+    if proc.returncode == 0:
+        if not by_name:
+            return None
+    elif "no tests collected" not in proc.stdout or by_name:
+        return None
+    return {path: by_name.get(path.name, frozenset()) for path in paths}
+
+
+def _collect_chunk_with_bisect(
+    paths: tuple[pathlib.Path, ...],
+    selection: str | None,
+) -> dict[pathlib.Path, frozenset[str]]:
+    """Collect ``paths`` in one batch, bisecting any untrusted chunk down to ``_collect``."""
+    if not paths:
+        return {}
+    if len(paths) == 1:
+        return {paths[0]: frozenset(_collect(paths[0], selection))}
+    batched = _collect_batch(paths, selection)
+    if batched is not None:
+        return batched
+    mid = len(paths) // 2
+    left = _collect_chunk_with_bisect(paths[:mid], selection)
+    right = _collect_chunk_with_bisect(paths[mid:], selection)
+    left.update(right)
+    return left
+
+
+def _collect_many(
+    selection: str | None,
+    paths: list[pathlib.Path] | tuple[pathlib.Path, ...],
+) -> dict[pathlib.Path, frozenset[str]]:
+    """Collect test ids for ``paths`` under ``selection`` via bounded parallel batches.
+
+    Replaces, on an install that has the array library, both the whole-tree
+    collection (three passes over all of tests/) and its serial per-file
+    fallback (one subprocess per module per selection, taken whenever any
+    module in the tree failed to collect): collects only the target modules
+    in bounded parallel chunks, bisects any failing chunk back to single-file
+    :func:`_collect` (which still raises on a module that cannot be
+    collected), and memoizes per ``(selection, resolved_path)`` so a later
+    check in the same process (``_node_ids`` in
+    ``test_a_module_that_only_stubs_cupy_keeps_its_cpu_coverage``) reuses
+    the same answer.
+    """
+    ordered = list(paths)
+    if not ordered:
+        return {}
+    resolved = {path: path.resolve() for path in ordered}
+    result: dict[pathlib.Path, frozenset[str]] = {}
+    uncached: list[pathlib.Path] = []
+    seen_uncached: set[pathlib.Path] = set()
+    for path in ordered:
+        key = (selection, resolved[path])
+        if key in _COLLECTED_CACHE:
+            result[path] = _COLLECTED_CACHE[key]
+        elif resolved[path] not in seen_uncached:
+            seen_uncached.add(resolved[path])
+            uncached.append(path)
+
+    if uncached:
+        if not CUPY_INSTALLED:
+            tree = _tree_collect(selection)
+            if tree is not None:
+                for path in uncached:
+                    _COLLECTED_CACHE[(selection, path.resolve())] = tree.get(
+                        path.name, frozenset()
+                    )
+                for path in ordered:
+                    if path not in result:
+                        result[path] = _COLLECTED_CACHE[(selection, resolved[path])]
+                return result
+        if len(uncached) == 1:
+            collected = {uncached[0]: frozenset(_collect(uncached[0], selection))}
+        else:
+            workers = _marker_collection_workers()
+            batch_size = _marker_batch_size(len(uncached), workers)
+            chunks = _chunk_paths(uncached, batch_size)
+            collected = {}
+            if workers <= 1 or len(chunks) <= 1:
+                for chunk in chunks:
+                    collected.update(_collect_chunk_with_bisect(chunk, selection))
+            else:
+                pool_size = min(workers, len(chunks))
+                with ThreadPoolExecutor(max_workers=pool_size) as pool:
+                    futures = [
+                        pool.submit(_collect_chunk_with_bisect, chunk, selection)
+                        for chunk in chunks
+                    ]
+                    try:
+                        for future in futures:
+                            collected.update(future.result())
+                    except BaseException:
+                        for future in futures:
+                            future.cancel()
+                        raise
+        for path, ids in collected.items():
+            _COLLECTED_CACHE[(selection, path.resolve())] = ids
+        for path in ordered:
+            if path not in result:
+                result[path] = _COLLECTED_CACHE[(selection, resolved[path])]
+    return result
 
 
 def _node_ids(selection: str | None, path: pathlib.Path) -> set[str]:
     """Test ids pytest would select from one file under one ``-m`` filter.
 
-    Served from the single whole-tree collection when that succeeded, and
-    from this file's original one-subprocess-per-file path when it did not.
-    Both routes answer the same question; only the cost differs.
+    Reuses any result already cached by :func:`_collect_many`, and otherwise
+    runs a single-file :func:`_collect` without paying for a whole-tree scan.
     """
-
-    tree = _tree_collect(selection)
-    if tree is None:
-        return _collect(path, selection)
-    return set(tree.get(path.name, frozenset()))
+    key = (selection, path.resolve())
+    cached = _COLLECTED_CACHE.get(key)
+    if cached is not None:
+        return set(cached)
+    ids = frozenset(_collect(path, selection))
+    _COLLECTED_CACHE[key] = ids
+    return set(ids)
 
 
 #: What both whole-tree gates below say when they cannot be answered.
@@ -368,10 +641,12 @@ def test_no_device_touching_test_survives_the_not_gpu_selection():
     unanswerable = _cannot_answer_a_whole_tree_question("not gpu")
     if unanswerable is not None:
         pytest.skip(unanswerable)
+    modules = _cupy_modules()
+    collected = _collect_many("not gpu", modules)
     leaked = {}
-    for path in _cupy_modules():
+    for path in modules:
         whole, functions = _cupy_scope(str(path))
-        surviving = _node_ids("not gpu", path)
+        surviving = collected[path]
         bad = surviving if whole else (surviving & set(functions))
         if bad:
             leaked[path.name] = sorted(bad)
@@ -399,12 +674,18 @@ def test_every_device_touching_test_is_selected_under_m_gpu():
     cannot = _cannot_answer_a_whole_tree_question("gpu")
     if cannot is not None:
         pytest.skip(cannot)
+    modules = _cupy_modules()
+    selected_by_path = _collect_many("gpu", modules)
+    zero_selected = [path for path in modules if not selected_by_path[path]]
+    unfiltered_by_path = (
+        _collect_many(None, zero_selected) if zero_selected else {}
+    )
     missing = {}
     unanswerable = []
-    for path in _cupy_modules():
+    for path in modules:
         whole, functions = _cupy_scope(str(path))
-        selected = _node_ids("gpu", path)
-        if not selected and not _node_ids(None, path):
+        selected = selected_by_path[path]
+        if not selected and not unfiltered_by_path.get(path):
             unanswerable.append(path.name)
             continue
         if whole:
@@ -418,7 +699,7 @@ def test_every_device_touching_test_is_selected_under_m_gpu():
         "these tests open a CUDA device but are selected by neither -m gpu nor"
         f" -m \"not gpu\", so they run on no machine: {missing}"
     )
-    if unanswerable and len(unanswerable) == len(_cupy_modules()):
+    if unanswerable and len(unanswerable) == len(modules):
         # Every module declined to collect: this host answered nothing at all,
         # and a green here would be pure vacuum.
         pytest.skip(
@@ -431,6 +712,82 @@ def test_every_device_touching_test_is_selected_under_m_gpu():
             f" this host: {sorted(unanswerable)}",
             stacklevel=2,
         )
+
+
+def _scratch_batch_tree(root: pathlib.Path) -> pathlib.Path:
+    """A self-contained tree whose conftest marks ``test_dev*`` items gpu."""
+    tests_dir = root / "tests"
+    tests_dir.mkdir(parents=True)
+    (tests_dir / "conftest.py").write_text(
+        "import pytest\n\n\n"
+        "def pytest_configure(config):\n"
+        "    config.addinivalue_line('markers', 'gpu: opens a CUDA device')\n"
+        "\n\n"
+        "def pytest_collection_modifyitems(config, items):\n"
+        "    for item in items:\n"
+        "        if item.name.startswith('test_dev'):\n"
+        "            item.add_marker(pytest.mark.gpu)\n",
+        encoding="utf-8")
+    for i in range(3):
+        (tests_dir / f"test_mixed_{i}.py").write_text(
+            f"def test_cpu_{i}():\n    pass\n\n\n"
+            f"def test_dev_{i}():\n    pass\n", encoding="utf-8")
+    for tag in ("a", "b"):
+        (tests_dir / f"test_device_only_{tag}.py").write_text(
+            f"def test_dev_only_{tag}():\n    pass\n", encoding="utf-8")
+    return tests_dir
+
+
+def _bind_to_scratch_tree(monkeypatch, root: pathlib.Path,
+                          tests_dir: pathlib.Path) -> None:
+    module = sys.modules[__name__]
+    monkeypatch.setattr(module, "_ROOT", root)
+    monkeypatch.setattr(module, "_TESTS", tests_dir)
+    monkeypatch.setattr(module, "CUPY_INSTALLED", True)
+    monkeypatch.setattr(module, "_COLLECTED_CACHE", {})
+    monkeypatch.setenv("WOOF_MARKER_WORKERS", "2")
+    monkeypatch.setenv("WOOF_MARKER_BATCH_SIZE", "2")
+
+
+def test_a_batched_collection_answers_exactly_as_one_file_collections_do(
+        tmp_path, monkeypatch):
+    """The batched route must give every file the ids its own collection gives.
+
+    Prevents a batch from answering for a file it did not see: each file's
+    set under each selection is compared with the one-file
+    :func:`_collect`, and a batch every test of which the selection removes
+    (rc=5) must read as empty, not as an error and not as a partial answer.
+    """
+    root = tmp_path.resolve()
+    tests_dir = _scratch_batch_tree(root)
+    _bind_to_scratch_tree(monkeypatch, root, tests_dir)
+    paths = sorted(tests_dir.glob("test_*.py"))
+    for selection in ("not gpu", "gpu", None):
+        assert _collect_many(selection, paths) == {
+            path: frozenset(_collect(path, selection)) for path in paths}
+    device_only = tuple(sorted(tests_dir.glob("test_device_only_*.py")))
+    assert _collect_batch(device_only, "not gpu") == {
+        path: frozenset() for path in device_only}
+
+
+def test_a_module_that_fails_to_collect_in_a_batch_still_fails_by_name(
+        tmp_path, monkeypatch):
+    """A collection error inside a batch must fail the gate, not shrink it.
+
+    Prevents the batched route from turning a module that cannot be
+    collected into an empty answer: the batch is refused whole, the bisect
+    reaches the one file, and :func:`_collect` raises naming it.
+    """
+    root = tmp_path.resolve()
+    tests_dir = _scratch_batch_tree(root)
+    (tests_dir / "test_mixed_broken.py").write_text(
+        "import gpuwm_no_such_module_for_the_batch_probe  # noqa: F401\n\n\n"
+        "def test_cpu_never_collected():\n    pass\n", encoding="utf-8")
+    _bind_to_scratch_tree(monkeypatch, root, tests_dir)
+    paths = sorted(tests_dir.glob("test_*.py"))
+    assert _collect_batch(tuple(paths), "not gpu") is None
+    with pytest.raises(AssertionError, match="test_mixed_broken.py"):
+        _collect_many("not gpu", paths)
 
 
 def test_a_module_that_only_stubs_cupy_keeps_its_cpu_coverage():

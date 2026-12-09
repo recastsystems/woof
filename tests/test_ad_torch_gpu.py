@@ -47,6 +47,34 @@ def test_torch_front_checks_one_step(tmp_path):
     assert proc.returncode == 0, proc.stdout[-4000:]
 
 
+def test_torch_front_checks_six_steps_on_the_radiation_case(tmp_path):
+    """The door as a user runs it (``--case storm32-radstep --steps 1,6``) ends PASS: G1 0 B in both windows (the
+    reference process runs the ordinary kernels the adjoint differentiates, not the fast numerics defaults) and
+    G3 judged first-order or Taylor at 6 steps.  Breakage this prevents: the 3.0.13 candidate's door ended
+    'verdict: FAIL' with G1 about 335,000 bytes differing in both windows and no gate ran it at 6 steps.
+    It runs in the numerics a user gets (fast, with its defaults), not the battery's strict numerics
+    (tests/conftest.py), under which the fast defaults are off and the defect cannot show."""
+    from woof.core import regional_speed
+    env = {k: v for k, v in os.environ.items()
+           if k not in (*regional_speed.FAST_DEFAULT_ENVS, regional_speed.FAST_DEFAULTS_ENV, "GPUWM_WRF_EXACT")}
+    env["GPUWM_NUMERICS"] = "fast"
+    out = tmp_path / "r.json"
+    cmd = [sys.executable, "-m", "woof.ad.torch.check", "--case", "storm32-radstep", "--steps", "1,6",
+           "--json", str(out), "--workdir", str(tmp_path / "work")]
+    ref = os.environ.get("WOOF_AD_REFERENCE_PYTHON")
+    if ref:
+        cmd += ["--reference-python", ref]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=2400, env=env)
+    assert out.exists(), proc.stdout[-4000:] + proc.stderr[-4000:]
+    r = json.loads(out.read_text())
+    for n in ("1", "6"):
+        win = r["windows"][n]
+        assert all(v["bytes_differing"] == 0 for v in win["g1"].values()), (n, win["g1"])
+        assert all(v["bytes_differing"] == 0 for v in win["parity"].values()), (n, win["parity"])
+    assert all(v["outcome"] in ("first-order", "taylor") for v in r["windows"]["6"]["g3"].values())
+    assert r["passed"] and proc.returncode == 0, proc.stdout[-4000:]
+
+
 _PROBE = """
 import json, torch, cupy as cp
 from woof import nvrtc_pairing as p

@@ -233,8 +233,7 @@ fn window_cached(
     }
     // Every history file is opened and checked at once; the records and
     // the first failure come out in path order, as one after another.
-    let reference_xlat = file.xlat(timeidx).map_err(|e| e.to_string())?;
-    let reference_xlong = file.xlong(timeidx).map_err(|e| e.to_string())?;
+    let reference_grid = grid_identity(file, timeidx)?;
     let scanned = {
         use rayon::prelude::*;
         history_paths(path)?
@@ -254,8 +253,7 @@ fn window_cached(
                     if r.valid_unix >= start && r.valid_unix <= now {
                         if a.reference_unix != axis.reference_unix
                             || (f.nz, f.ny, f.nx) != (file.nz, file.ny, file.nx)
-                            || f.xlat(r.time_index).map_err(|e| e.to_string())? != reference_xlat
-                            || f.xlong(r.time_index).map_err(|e| e.to_string())? != reference_xlong
+                            || grid_identity(&f, r.time_index)? != reference_grid
                         {
                             return Err(
                                 "snowfall history run origin or grid differs from current frame".into(),
@@ -523,6 +521,30 @@ pub(crate) fn history_source(field: CanonicalField) -> &'static str {
     }
 }
 
+/// What a "same grid" check between two history records compares: the
+/// frame's XLAT/XLONG, or, for a Cartesian model plane (an idealized
+/// history, which has no XLAT or has it all zero), the plane's spacing
+/// (the grid size is compared beside it).
+///
+/// THE BREAKAGE THIS PREVENTS (gpuwm 3.0.11 les-batch histories, 4 Dec
+/// 2026): every snowfall window of an idealized run was "unavailable:
+/// variable not found in WRF file: XLAT".
+#[derive(PartialEq)]
+enum GridIdentity {
+    Earth(Vec<f64>, Vec<f64>),
+    Plane(GridProjection),
+}
+
+fn grid_identity(file: &WrfFile, ti: usize) -> Result<GridIdentity, String> {
+    if let Some(plane) = crate::wrf_process::wrf_cartesian_plane(file, ti) {
+        return plane.map(GridIdentity::Plane);
+    }
+    Ok(GridIdentity::Earth(
+        file.xlat(ti).map_err(|e| e.to_string())?.to_vec(),
+        file.xlong(ti).map_err(|e| e.to_string())?.to_vec(),
+    ))
+}
+
 pub(crate) fn push(
     fields: &mut WrfHourFields,
     file: &WrfFile,
@@ -639,10 +661,7 @@ fn model_window(
                 }
                 if a.reference_unix != axis.reference_unix
                     || (f.ny, f.nx) != (file.ny, file.nx)
-                    || f.xlat(r.time_index).map_err(|e| e.to_string())?
-                        != file.xlat(ti).map_err(|e| e.to_string())?
-                    || f.xlong(r.time_index).map_err(|e| e.to_string())?
-                        != file.xlong(ti).map_err(|e| e.to_string())?
+                    || grid_identity(&f, r.time_index)? != grid_identity(file, ti)?
                 {
                     return Err("explicit snowfall baseline grid differs".into());
                 }
@@ -734,8 +753,7 @@ fn depth_window(file: &WrfFile, path: &Path, ti: usize, since: Option<&str>) -> 
             if r.valid_unix != start { continue; }
             if base.is_some() { return Err("duplicate snow depth baseline".into()); }
             if a.reference_unix != axis.reference_unix || (f.ny,f.nx)!=(file.ny,file.nx)
-                || f.xlat(r.time_index).map_err(|e|e.to_string())? != file.xlat(ti).map_err(|e|e.to_string())?
-                || f.xlong(r.time_index).map_err(|e|e.to_string())? != file.xlong(ti).map_err(|e|e.to_string())? {
+                || grid_identity(&f, r.time_index)? != grid_identity(file, ti)? {
                 return Err("snow depth baseline grid or run origin differs".into());
             }
             base=Some(plane(&f,"SNOWH",r.time_index)?);

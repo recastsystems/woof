@@ -1062,6 +1062,16 @@ Cargo per-file checksums:
   Finite inputs give the same bits.  Test:
   crates/rw-wrfbatch/tests/dp2m_missing.rs.  Same `cargo clean --release
   -p wrf-core` note as above.
+- `wrf-core/src/file.rs` (2026-12-04): `sinalpha`/`cosalpha` of a
+  `MAP_PROJ = 0` grid that carries no SINALPHA/COSALPHA are WRF's own
+  idealized values, 0 and 1 (`dyn_em/module_initialize_ideal.F` sets
+  `sina = 0`, `cosa = 1` on every ideal grid): a Cartesian model plane is
+  not rotated.  `woof les-batch` histories carry neither, and every
+  earth-relative wind, SRH, IVT and pressure-level product of them was
+  "variable not found in WRF file: SINALPHA".  Files that carry them and
+  every other projection read them as before.  Test:
+  crates/rw-wrfbatch/tests/plane_rotation.rs.  Same `cargo clean --release
+  -p wrf-core` note as above.
 - `wrf-core/src/file.rs`: the ML-export reader keeps its T-volume dimension
   probe and falls back to other mass volumes, then XLAT for surface-only
   selections. Histories carrying T keep the same dimension path.

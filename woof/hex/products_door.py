@@ -1203,7 +1203,8 @@ def forecast_receipt(forecast_dir: Path | None) -> dict:
     if isinstance(doc, dict):
         return doc
     # An MPAS suite run writes no forecast-receipt.json; its request names the same three things: the grid
-    # (else the init, which carries the whole mesh), the init its input stream read, and its start.
+    # (else the init, which carries the whole mesh), the init its input stream read, and its start; and the
+    # door's --init-source text, which the brand names (run_brand_metadata).
     request = native_request(forecast_dir)
     if not request:
         return {}
@@ -1212,11 +1213,13 @@ def forecast_receipt(forecast_dir: Path | None) -> dict:
     init = request.get("init") or init
     grid = request.get("grid") or init
     start = request.get("start")
+    source = request.get("init_source")
     synthesized: dict = {}
     if grid:
         synthesized["mesh"] = {"grid": str(grid)}
-    if init:
-        synthesized["init"] = {"path": str(init)}
+    if init or source:
+        synthesized["init"] = {**({"path": str(init)} if init else {}),
+                               **({"source": str(source)} if isinstance(source, str) and source else {})}
     if start:
         synthesized["schedule"] = {"start_time": str(start)}
     return synthesized
@@ -1581,6 +1584,10 @@ def fine_region_points(regions: list[dict]) -> list[tuple[str, float, float]]:
 FRAME_MEMORY_FACTOR = 8.0
 #: The share of the host's available memory frames in flight may plan on.
 FRAME_MEMORY_SHARE = 0.5
+#: Host memory one renderer pass (rw_wrfbatch) is planned at, at the least.  MEASURED (hex 0.7.6 walk, a test host,
+#: 31 GB host, 120 km global with the ocean, 8 Dec 2026): the renderers the kernel killed held 9.6 and 11.7 GB
+#: anonymous memory; one view at a time rendered all 3,401 maps at a 16,671 MiB peak for the whole stage.
+RENDERER_MEMORY_BYTES = 12 * 1024 ** 3
 #: The converter's own ceiling (``rw_mpas_convert --jobs`` takes 1-64). Memory and cores bound it before that.
 #: THE BREAKAGE THIS PREVENTS (an Arizona zoom globe, 8 x RTX PRO 6000, 192 vCPU, 2 TB, woof hex 0.4.10,
 #: 2026-10-30): a fixed ceiling of 8 held each view to 8 frames at a time on a host whose memory and cores carry
@@ -1623,6 +1630,25 @@ def auto_frame_jobs(histories: list[Path], view_jobs: int, *,
     by_memory = int(FRAME_MEMORY_SHARE * available // max(1.0, per_frame * view_jobs))
     by_cores = cpus // (2 * view_jobs)
     return max(1, min(by_memory, by_cores, len(histories), MAX_FRAME_JOBS))
+
+
+def auto_renderer_jobs(histories: list[Path], view_jobs: int, *, available: int | None = None) -> int:
+    """Renderer passes (rw_wrfbatch) the views may run at once.
+
+    Each renderer sizes its own import lanes from three quarters of the host's available memory (no flag sets a
+    smaller budget), so renderers side by side each plan on most of the host.  They are bounded here by half of what
+    is available (the share :func:`auto_frame_jobs` plans the conversions on) at :data:`RENDERER_MEMORY_BYTES` or
+    :data:`FRAME_MEMORY_FACTOR` history files each, whichever is more, and by the views drawn side by side.  One when
+    the host's memory cannot be read.  The conversions are not held by this: they run side by side as before."""
+
+    if available is None:
+        available = available_memory_bytes()
+    view_jobs = max(1, view_jobs)
+    if available is None or not histories:
+        return 1
+    per_renderer = max(float(RENDERER_MEMORY_BYTES),
+                       FRAME_MEMORY_FACTOR * max(Path(h).stat().st_size for h in histories))
+    return max(1, min(view_jobs, int(FRAME_MEMORY_SHARE * available // per_renderer)))
 
 
 #: The first look's receipt (woof/hex/first_look.py), read by ``--live-frames``.
@@ -2013,6 +2039,10 @@ def write_index(out_case: Path, case: str, start: str, first: dict | None = None
 
 
 def run_products(args) -> int:
+    if getattr(args, "ensemble", None):
+        # Experimental, opt-in: an ensemble's aggregate maps and scoring manifest (woof.hex.ensemble_products).
+        from .ensemble_products import run_from_args
+        return run_from_args(args)
     started = time.monotonic()
     named = getattr(args, "forecast", None)
     positional = getattr(args, "forecast_dir", None)
@@ -2224,8 +2254,11 @@ def run_products(args) -> int:
         frame_jobs = auto_frame_jobs(histories, jobs)
     else:
         frame_jobs = render_door.checked_frame_jobs(requested)
-    print(f"PRODUCTS views side by side={jobs} frames at a time per view={frame_jobs}",
-          flush=True)
+    renderer_jobs = auto_renderer_jobs(histories, jobs)
+    print(f"PRODUCTS views side by side={jobs} frames at a time per view={frame_jobs} "
+          f"renderer passes at a time={renderer_jobs}", flush=True)
+    renderer_gate = render_door.renderer_slots(renderer_jobs)
+    renderer_gate.__enter__()
     pool = ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="view")
     pending = []
     # A LIMITED-AREA run holds data inside its own domain only, and the mesh
@@ -2505,10 +2538,13 @@ def run_products(args) -> int:
     # The point pictures read the same frames as the views and wait on none
     # of them, so they draw beside the regional views.
     points_future = None if args.no_points else pool.submit(draw_points)
-    for future in pending:
-        future.result()
-    points_record = points_future.result() if points_future is not None else None
-    pool.shutdown()
+    try:
+        for future in pending:
+            future.result()
+        points_record = points_future.result() if points_future is not None else None
+        pool.shutdown()
+    finally:
+        renderer_gate.__exit__(None, None, None)
     store_summary = store_future.result() if store_future is not None else {"skipped": "--no-store"}
     order = ["global", "refined-core", *regions]
     views.sort(key=lambda v: order.index(v["view"]) if v["view"] in order else len(order))
@@ -2540,6 +2576,12 @@ def run_products(args) -> int:
     wave_products = None if forecast_dir is None else render_waves(forecast_dir, mesh, out_case,
         domain="mesh" if limited_area else "global",
         bounds=None if limited_area else (-180,180,-89.5,89.5))
+    from .coupled_ocean_products import render as render_ocean
+    # A coupled run's ocean state files live in <forecast>/coupled-ocean; an uncoupled run has none and draws nothing.
+    ocean_products = None if forecast_dir is None or limited_area else render_ocean(forecast_dir, out_case)
+    if ocean_products is not None:
+        print(f"PRODUCTS coupled ocean maps={len(ocean_products['maps'])} "
+              f"products={','.join(ocean_products['products'])}", flush=True)
     manifest = {
         "schema": MANIFEST_SCHEMA,
         "generated_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(),
@@ -2552,11 +2594,13 @@ def run_products(args) -> int:
         "remap": args.remap,
         "view_jobs": jobs,
         "frame_jobs": frame_jobs,
+        "renderer_jobs": renderer_jobs,
         "views": views,
         "tropical_cyclones": cyclones,
         "points": points_record,
         "chemistry_products": list(chemistry_products),
         "wave_products": wave_products,
+        **({"coupled_ocean_products": ocean_products} if ocean_products is not None else {}),
         "windows_not_requested": windows_not_requested,
         "maps_rendered": rendered,
         "first_maps": opening or None,
@@ -2656,7 +2700,10 @@ def add_products_arguments(parser) -> None:
     parser.add_argument("--regional-size", default="1400x1000")
     parser.add_argument("--jobs", type=int, default=3, metavar="N",
                         help="views drawn side by side (default 3; each is its own "
-                             "converter and renderer pass over the frames)")
+                             "converter and renderer pass over the frames). Their renderer "
+                             "passes run side by side only where the host's available memory "
+                             "carries them (12 GB each at the least); otherwise one at a time "
+                             "while the conversions stay side by side")
     parser.add_argument("--frame-jobs", default="auto", metavar="N|auto",
                         help="frames each view converts and imports at a time. auto "
                              "(default): from the host's available memory and cores "
@@ -2692,6 +2739,8 @@ def add_products_arguments(parser) -> None:
     parser.add_argument("--convert-exe", default=None, metavar="FILE")
     parser.add_argument("--renderer-exe", default=None, metavar="FILE")
     parser.add_argument("--points-exe", default=None, metavar="FILE")
+    from .ensemble_products import add_ensemble_arguments
+    add_ensemble_arguments(parser)
 
 
 def add_products_parser(commands) -> None:

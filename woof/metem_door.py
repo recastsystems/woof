@@ -157,6 +157,44 @@ def metem_coverage_seconds(paths, start_time):
     return (times[-1] - start_time).total_seconds()
 
 
+def metgrid_surface_pressure_route(attributes, sfcp_to_sfcp, name):
+    """Which of real.exe's three surface-pressure routes a met_em takes.
+
+    module_initialize_real.F:1392-1428 (identical in WRF 4.6.1 and 4.8.0):
+    sfcprs3 needs PSFC, SOILHGT and SLP; sfcprs2 (sfcp_to_sfcp) needs PSFC
+    and SOILHGT; otherwise sfcprs needs SLP alone; with none of those
+    real.exe stops ("not enough info for a p sfc computation").  SOILHGT
+    is optional there: a met_em made without the driving model's terrain
+    (ERA5 without its invariant geopotential) takes sfcprs.  PSFC stays
+    required here because WOOF-ArWen anchors every column's surface
+    pseudo-level on it (woof.ingest.metem proves PRES level 0 is PSFC).
+    """
+    operation = 'sfcprs2' if sfcp_to_sfcp else 'sfcprs3'
+    if attributes.get('FLAG_PSFC') != 1:
+        raise ValueError(
+            f'{name}: {operation} requires FLAG_PSFC=1: the met_em has no PSFC (the driving '
+            "model's surface pressure), which anchors the bottom of every column. Include "
+            "it in the ungrib input (ERA5: single-level 'surface_pressure', param 134) and "
+            'rerun metgrid')
+    if attributes.get('FLAG_SOILHGT') == 1:
+        if not sfcp_to_sfcp and attributes.get('FLAG_SLP') != 1:
+            raise ValueError(
+                f'{name}: sfcprs3 requires FLAG_SLP=1: the met_em has no PMSL (sea-level '
+                'pressure); real.exe stops here too ("not enough info for a p sfc '
+                "computation\"). Include it (ERA5: single-level 'mean_sea_level_pressure', "
+                'param 151) or set sfcp_to_sfcp = .true. in namelist.input')
+        return operation
+    if attributes.get('FLAG_SLP') != 1:
+        raise ValueError(
+            f"{name}: the met_em carries neither SOILHGT (the driving model's terrain) nor "
+            'PMSL (sea-level pressure), so there is no way to form the surface pressure on '
+            'the WRF terrain; real.exe stops here too ("not enough info for a p sfc '
+            "computation\"). Include PMSL (ERA5: 'mean_sea_level_pressure', param 151) "
+            "or the driving model's terrain (ERA5: the invariant surface geopotential, "
+            'param 129, which ungrib turns into SOILHGT), and rerun metgrid')
+    return 'sfcprs'
+
+
 def metgrid_initialization_controls(case, run, *, cfg=None):
     """Resolve WRF's actual preparation branches from controls and field flags."""
     from woof.ingest.real import DECLARED_ANALYZED_HYDROMETEORS
@@ -173,18 +211,20 @@ def metgrid_initialization_controls(case, run, *, cfg=None):
     # pressure stack. Use the file's actual order, before native sorting.
     ascending = bool(np.all(np.diff(case.snapshot.levels_hpa) > 0))
     sfcp = requested[0] or ascending
-    operation = 'sfcprs2' if sfcp else 'sfcprs3'
-    flags = ('PSFC', 'SOILHGT') if sfcp else ('PSFC', 'SOILHGT', 'SLP')
-    for flag in flags:
-        if case.attributes.get('FLAG_'+flag) != 1:
-            raise ValueError(f'{case.path.name}: {operation} requires FLAG_{flag}=1')
+    extra = {}
+    route = metgrid_surface_pressure_route(case.attributes, sfcp, case.path.name)
+    if route == 'sfcprs':
+        # module_initialize_real.F:1392-1428: without SOILHGT neither
+        # sfcprs3 nor sfcprs2 can run, whatever sfcp_to_sfcp says, and
+        # real.exe takes surface pressure from sea-level pressure.
+        sfcp = False
+        extra['flag_soilhgt'] = False
     if not sfcp and 'PMSL' not in case.snapshot.fields:
-        raise ValueError(f'{case.path.name}: sfcprs3 requires the declared PMSL field')
+        raise ValueError(f'{case.path.name}: {route} requires the declared PMSL field')
     if 'num_metgrid_levels' in values and values['num_metgrid_levels'] != [case.geometry['num_metgrid_levels']]:
         raise ValueError('num_metgrid_levels differs from the file vertical dimension')
     from woof.ingest.metem import RH_DERIVED_LANE
     lane = getattr(case, 'lane', None)
-    extra = {}
     if lane in ('rh', RH_DERIVED_LANE):
         # A file with RH and neither FLAG_QV nor FLAG_SH: real.exe sets
         # use_sh_qv = .FALSE. itself (module_initialize_real.F:1119), so
@@ -269,10 +309,20 @@ def metgrid_analysis_shapes(metadata):
             raise ValueError(f'{metadata.path.name}: {name} needs Time/level/y/x inventory for native initialization')
         shapes[name] = (shape[1]-1,*shape[2:])
         if surface is not None: shapes[surface] = tuple(shape[2:])
-    for name in ('PSFC','SOILHGT', *(('PMSL',) if attrs.get('FLAG_SLP') == 1 else ())):
+    # SOILHGT is optional, as it is to real.exe (flag_soilhgt): a met_em
+    # made without the driving model's terrain initializes through sfcprs
+    # (metgrid_surface_pressure_route).  Priced only when the file has it.
+    wanted = {'PSFC': "the driving model's surface pressure, which anchors every column",
+              'PMSL': 'sea-level pressure, declared by FLAG_SLP=1',
+              'SOILHGT': "the driving model's terrain"}
+    for name in ('PSFC', *(('SOILHGT',) if 'SOILHGT' in variables else ()),
+                 *(('PMSL',) if attrs.get('FLAG_SLP') == 1 else ())):
         shape=variables.get(name)
         if shape != (1,metadata.ny,metadata.nx):
-            raise ValueError(f'{metadata.path.name}: {name} requires the mass-grid surface inventory')
+            held = 'is absent' if shape is None else f'has shape {shape}'
+            raise ValueError(f'{metadata.path.name}: {name} ({wanted[name]}) {held}; it must be one '
+                             f'Time record on the {metadata.ny} x {metadata.nx} mass grid. Rerun '
+                             'metgrid with it in the ungrib input')
         shapes[name] = shape[1:]
     return shapes
 

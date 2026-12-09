@@ -142,9 +142,9 @@ def test_run_refuses_a_missing_runner_even_when_experimental(tmp_path, monkeypat
     assert "run-runner-importable" in capsys.readouterr().out
 
 
-def test_an_installed_hex_outside_the_pair_is_a_blocker(tmp_path_factory):
-    # woof hex 0.3.3 is the newest release on the index today; it ships neither
-    # runner and declares gpuwm>=2.8.0,<2.8.1.
+def test_an_installed_hex_without_runners_is_blocked_by_its_runners_alone(tmp_path_factory):
+    # woof hex 0.3.3 ships neither runner: that is what blocks it.  Its
+    # release number outside the measured range is one log line, not a blocker.
     site = _fake_hex(tmp_path_factory.mktemp("site") / "site", "0.3.3", runners=False)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1",
                PYTHONPATH=os.pathsep.join([str(site), str(ROOT)]))
@@ -154,7 +154,8 @@ def test_an_installed_hex_outside_the_pair_is_a_blocker(tmp_path_factory):
     document = json.loads(result.stdout)
     assert document["paired_package"]["installed"] == "0.3.3"
     assert {r["id"] for r in document["blockers"]} == {
-        "paired-package-release", "prepare-runner-importable", "run-runner-importable"}
+        "prepare-runner-importable", "run-runner-importable"}
+    assert "not among the measured ones" in result.stderr
     prepare = subprocess.run(
         [sys.executable, "-m", "woof.cli", "preset", "prepare", NAME, "--cycle",
          "2026101412", "--mesh", "conus12km", "--out", str(site / "out")],
@@ -162,6 +163,36 @@ def test_an_installed_hex_outside_the_pair_is_a_blocker(tmp_path_factory):
     assert prepare.returncode == 2
     assert "woof hex 0.3.3 is installed" in prepare.stderr + prepare.stdout
     assert not (site / "out").exists()
+
+
+def test_a_newer_hex_with_its_runners_is_launchable(tmp_path_factory):
+    # woof hex 0.7.2 ships both runners; the 0.4-only range refused it before.
+    site = _fake_hex(tmp_path_factory.mktemp("site") / "site", "0.7.2")
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES="", GPUWM_NO_LOCAL_GPU="1",
+               PYTHONPATH=os.pathsep.join([str(site), str(ROOT)]))
+    result = subprocess.run([sys.executable, "-m", "woof.cli", "preset", "check", NAME],
+                            cwd=ROOT, env=env, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    document = json.loads(result.stdout)
+    assert document["launchable"] is True and document["blockers"] == []
+    assert "woof hex 0.7.2 is installed" in result.stderr
+    assert "not among the measured ones" in result.stderr
+
+
+def test_another_mesh_runs_with_its_step_given(tmp_path, hex_040, capsys):
+    from argparse import Namespace
+    from woof.model_presets import launch_command
+    args = Namespace(mesh="na3km", card="RTX-PRO-6000", hours=1.,
+        start_time="2026-10-03_12:00:00", init_source="public source",
+        history_every_minutes=60, dt=None, **{k: tmp_path / k for k in
+        ("grid", "static", "init", "lbc_dir", "invariant", "out")})
+    with pytest.raises(ValueError, match="--dt"):
+        launch_command(preset(NAME), args)
+    args.dt = 18.0
+    argv = launch_command(preset(NAME), args)
+    assert argv[argv.index("--dt") + 1] == "18.0"
+    assert argv[argv.index("--convection") + 1] == "off"  # the 3 km row's options
+    assert "not among the measured ones" in capsys.readouterr().err
 
 
 def test_real_cli_check_reports_no_blocker_and_every_declared_divergence(tmp_path, hex_040):

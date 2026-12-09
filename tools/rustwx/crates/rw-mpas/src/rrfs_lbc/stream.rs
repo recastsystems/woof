@@ -182,7 +182,8 @@ pub fn memory_budget() -> u64 {
                 std::fs::read_to_string(dir.join("memory.max")),
                 std::fs::read_to_string(dir.join("memory.current")),
             ) {
-                if let Some(h) = cgroup_headroom(&max, &current) {
+                let stat = std::fs::read_to_string(dir.join("memory.stat")).unwrap_or_default();
+                if let Some(h) = cgroup_headroom_with_stat(&max, &current, &stat) {
                     tightest = Some(tightest.map_or(h, |t| t.min(h)));
                 }
             }
@@ -203,13 +204,31 @@ pub fn memory_budget() -> u64 {
 
 /// A cgroup v2 limit less its usage, or `None` when it has no limit ("max") or the files do not parse.
 pub fn cgroup_headroom(max: &str, current: &str) -> Option<u64> {
+    cgroup_headroom_with_stat(max, current, "")
+}
+
+/// A cgroup v2 limit less the usage the kernel cannot drop: `memory.current` counts the page cache of every file the
+/// cgroup has read or written, and its `inactive_file` pages are given back on demand, so they are not counted as used.
+///
+/// THE BREAKAGE THIS PREVENTS (single-thread fix verification, 1 Dec 2026): a container's limit is where this budget
+/// binds (the North America boxes: memory.max 725 GiB, MemAvailable is the host's), and the page cache of the files
+/// the start producer has just written is charged to it. Measured on conus3km (2.34 M cells, a cgroup scope): 21 GiB
+/// of file pages charged as the first boundary time ended, with 0.3 GiB of private memory. At 13.4 M cells the start
+/// alone is 190 GB, so counting its cache as used takes the three times the budget allows on that container down to
+/// one or two.
+pub fn cgroup_headroom_with_stat(max: &str, current: &str, stat: &str) -> Option<u64> {
     let max = max.trim();
     if max == "max" {
         return None;
     }
     let max: u64 = max.parse().ok()?;
     let current: u64 = current.trim().parse().ok()?;
-    Some(max.saturating_sub(current))
+    let reclaimable = stat
+        .lines()
+        .find_map(|l| l.strip_prefix("inactive_file "))
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    Some(max.saturating_sub(current.saturating_sub(reclaimable)))
 }
 
 #[cfg(test)]
@@ -244,5 +263,25 @@ mod tests {
 "), None);
         assert_eq!(cgroup_headroom("10", "20"), Some(0));
         assert_eq!(cgroup_headroom("x", "1"), None);
+    }
+
+    #[test]
+    fn cgroup_page_cache_is_not_counted_as_used() {
+        // A 725 GiB container that has just written a 190 GB start: 300 GB charged, 250 GB of it inactive page cache.
+        let stat = "anon 40000000000
+file 260000000000
+active_file 10000000000
+inactive_file 250000000000
+";
+        assert_eq!(cgroup_headroom_with_stat("778630594560
+", "300000000000
+", stat), Some(728_630_594_560));
+        // Without a memory.stat the old answer stands; cache never makes the headroom pass the limit.
+        assert_eq!(cgroup_headroom_with_stat("778630594560
+", "300000000000
+", ""), Some(478_630_594_560));
+        assert_eq!(cgroup_headroom_with_stat("100", "50", "inactive_file 80
+"), Some(100));
+        assert_eq!(cgroup_headroom_with_stat("max", "50", stat), None);
     }
 }

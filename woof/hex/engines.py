@@ -528,6 +528,15 @@ def _gpuwm_package_dir() -> Path | None:
     return Path(location).resolve().parent if location else None
 
 
+def _staging_dir() -> Path | None:
+    """Where the installed woof's ``fetch-bridges`` stages (its release's own folder), or None without one."""
+    try:
+        from woof.bridges import default_bridge_dir  # noqa: PLC0415 - lazy on purpose
+        return Path(default_bridge_dir())
+    except Exception:  # pragma: no cover - depends on the installed estate
+        return None
+
+
 def _directory_candidates(spec: EngineSpec) -> tuple[Path, ...]:
     """The rungs that survive woof being absent or old."""
     import sysconfig
@@ -543,8 +552,16 @@ def _directory_candidates(spec: EngineSpec) -> tuple[Path, ...]:
     purelib = sysconfig.get_path("purelib")
     if purelib:
         candidates.append(Path(purelib) / "woof" / "libexec" / "bridges" / filename)
+    # The installed woof release's OWN staging folder (woof.bridges.default_bridge_dir, ~/.woof/bridges/
+    # <release>-<bundle digest>), for an artifact that release's bundle carries.  THE BREAKAGE THIS PREVENTS (0.7.6
+    # walk, sdist install): doctor offered `woof fetch-bridges` for rw_soundings, which woof bundles but whose
+    # ladder (woof.mpas_mesh.BRIDGES) has no row for it; fetch-bridges staged it into that folder, this ladder never
+    # read it, and the refusal stayed.  Only this release's folder is read, never another release's (below).
+    staged = _staging_dir() if gpuwm_bundles(spec) else None
+    if staged is not None:
+        candidates.append(staged / filename)
     candidates.append(USER_BRIDGE_DIR / filename)
-    # The versioned folders ~/.woof/bridges/v<release>-<pins>/ are NOT read here: each holds what one woof
+    # Other versioned folders ~/.woof/bridges/v<release>-<pins>/ are NOT read here: each holds what one woof
     # release staged on demand, and only that release's own ladder (_gpuwm_module_candidates) names its folder.
     # THE BREAKAGE THIS PREVENTS (0.7.0 candidate, 1 Dec 2026): every v*/ folder was listed, newest name first,
     # so with an older release's rw_mpas_init_v831 left in v3.0.7-.../ a run on gpuwm 3.0.8 took that worker
@@ -658,7 +675,7 @@ def remedy(spec: EngineSpec) -> str:
     staged = [
         f"  {FETCH_COMMAND}",
         f"      # stages the prebuilt bundle -- which carries {spec.name} --",
-        f"      # into {USER_BRIDGE_DIR}, where the ladder above reads it.",
+        f"      # into {_staging_dir() or USER_BRIDGE_DIR}, where the ladder above reads it.",
         "      # Requires a published bundle for this platform.",
     ]
 

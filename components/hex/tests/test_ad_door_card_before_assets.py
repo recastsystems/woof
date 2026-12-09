@@ -37,6 +37,9 @@ def no_fetch(monkeypatch, tmp_path):
 
 
 def test_an_unreadable_card_is_refused_before_any_download(no_fetch, tmp_path, monkeypatch):
+    # G0's card leg runs inside a lease that sets CUDA_VISIBLE_DEVICES to one card; this test names card indexes
+    # of its own, so it starts from a process that sees every card (it failed under the lease, 3 Dec 2026).
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     monkeypatch.setattr(d, "compute_capability", lambda card: None)
     with pytest.raises(d.AdDoorError, match="cannot read card 7 .*before it fetches"):
         d.Context(_parse(["tangent", "--card", "7", "--out", str(tmp_path / "o")]), "tangent")

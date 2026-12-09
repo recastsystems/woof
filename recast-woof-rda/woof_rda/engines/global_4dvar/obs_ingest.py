@@ -1,0 +1,1542 @@
+#!/usr/bin/env python3
+"""
+Standalone, lean, 100% free-data global observation ingester for WOOF-RDA global_4dvar.
+
+Decodes native NCEP DX-table BUFR feeds (GFS/GDAS prepbufr.nr, RAP prepbufr.nr,
+and GFS/GDAS gpsro.tm00.bufr_d.nr) plus optional NDBC marine text feeds using
+ecCodes (for embedded DX table metadata) and an inline compiled C bitstream
+decoder (zero external DA frameworks).
+
+Produces five compact, station/profile-ID-disjoint (75% train / 25% withheld,
+overlap == 0) global observation bundles inside the output directory:
+  - global_raob.npz
+  - global_aircraft.npz
+  - global_sfc.npz
+  - global_satwnd.npz
+  - global_gpsro.npz
+and a full verification manifest:
+  - global_obs_manifest.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import hashlib
+import json
+import math
+import subprocess
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import eccodes
+import numpy as np
+
+# ---------------------------------------------------------------------------
+# Inline standalone C engine for NCEP DX-table BUFR bitstream decoding
+# ---------------------------------------------------------------------------
+_C_SOURCE = r"""
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <stdio.h>
+
+#define MAX_CHILDREN 64
+#define MISSING_DBL 1e30
+
+typedef struct {
+    int kind;       // 0=TableB, 1=TableD, 2=Op(F=2), 3=DRP(360001..360004)
+    int fxy;
+    int scale;
+    int64_t ref;
+    int bw;
+    int is_char;
+    int is_code_flag;
+    int tag;        // semantic tag for fast extraction
+    int drp_bits;   // for kind==3: 1, 8, or 16
+    int op_x;
+    int op_y;
+    int n_children;
+    int children[MAX_CHILDREN];
+} Node;
+
+// Semantic tags
+enum {
+    TAG_NONE = 0,
+    TAG_SID, TAG_XOB, TAG_YOB, TAG_DHR, TAG_ELV, TAG_TYP, TAG_CAT, TAG_SAID, TAG_ACID,
+    TAG_POB, TAG_PQM, TAG_QOB, TAG_QQM, TAG_TOB, TAG_TQM, TAG_TPC,
+    TAG_ZOB, TAG_ZQM, TAG_UOB, TAG_VOB, TAG_WQM, TAG_PRSS, TAG_PMO,
+    // Table D structural markers
+    TAG_SEQ_PRSLEVEL, TAG_SEQ_PEV, TAG_SEQ_QEV, TAG_SEQ_TEV, TAG_SEQ_ZEV, TAG_SEQ_WEV,
+    // GPSRO tags
+    TAG_YEAR, TAG_MNTH, TAG_DAYS, TAG_HOUR, TAG_MINU, TAG_SECO,
+    TAG_CLATH, TAG_CLONH, TAG_HEIT, TAG_ARFR, TAG_GPHTST, TAG_PRES,
+    TAG_FOST, TAG_PTID, TAG_QFRO, TAG_PCCF,
+    TAG_SEQ_ROSEQ1, TAG_SEQ_ROSEQ3, TAG_SEQ_ROSEQ4
+};
+
+typedef struct {
+    const uint8_t *buf;
+    size_t nbytes;
+    size_t bitpos;
+} BitReader;
+
+static inline uint64_t read_bits(BitReader *br, int n) {
+    if (n <= 0) return 0;
+    uint64_t val = 0;
+    int rem = n;
+    while (rem > 0) {
+        size_t bi = br->bitpos >> 3;
+        int bo = (int)(br->bitpos & 7);
+        if (bi >= br->nbytes) {
+            br->bitpos += rem;
+            return (n < 64) ? ((1ULL << n) - 1ULL) : ~0ULL;
+        }
+        int take = 8 - bo;
+        if (take > rem) take = rem;
+        uint8_t byte = br->buf[bi];
+        val = (val << take) | ((byte >> (8 - bo - take)) & ((1U << take) - 1U));
+        br->bitpos += take;
+        rem -= take;
+    }
+    return val;
+}
+
+static inline void read_str(BitReader *br, int nbytes, char *out, int out_cap) {
+    int i;
+    for (i = 0; i < nbytes; i++) {
+        uint8_t c = (uint8_t)read_bits(br, 8);
+        if (i < out_cap - 1) out[i] = (char)c;
+    }
+    int end = (nbytes < out_cap - 1) ? nbytes : (out_cap - 1);
+    out[end] = '\0';
+    while (end > 0 && (out[end - 1] == ' ' || out[end - 1] == '\0')) {
+        out[--end] = '\0';
+    }
+}
+
+static const double POW10_NEG[] = {
+    1e0, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 1e-11, 1e-12
+};
+static const double POW10_POS[] = {
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12
+};
+static inline double scale_pow10(int sc) {
+    if (sc >= 0 && sc <= 12) return POW10_NEG[sc];
+    if (sc < 0 && -sc <= 12) return POW10_POS[-sc];
+    return pow(10.0, (double)(-sc));
+}
+static inline int64_t ipow10(int p) {
+    int64_t r = 1;
+    for (int i = 0; i < p; i++) r *= 10;
+    return r;
+}
+
+typedef struct {
+    int32_t fam;       // 0=RAOB, 1=AIRCRAFT, 2=SFC, 3=SATWND
+    double lat;
+    double lon;
+    double p_pa;
+    double z_m;
+    double elev_m;
+    double T_k;
+    double qv;
+    double u;
+    double v;
+    double epoch;
+    char station[16];
+} PrepRec;
+
+typedef struct {
+    double lat;
+    double lon;
+    double z_m;
+    double p_pa;
+    double N_obs;
+    double epoch;
+    char station[24];
+} RoRec;
+
+typedef struct {
+    PrepRec *data;
+    size_t len;
+    size_t cap;
+} PrepVec;
+
+typedef struct {
+    RoRec *data;
+    size_t len;
+    size_t cap;
+} RoVec;
+
+static void prep_push(PrepVec *v, const PrepRec *r) {
+    if (v->len == v->cap) {
+        size_t nc = v->cap ? v->cap * 2 : 16384;
+        v->data = (PrepRec *)realloc(v->data, nc * sizeof(PrepRec));
+        v->cap = nc;
+    }
+    v->data[v->len++] = *r;
+}
+
+static void ro_push(RoVec *v, const RoRec *r) {
+    if (v->len == v->cap) {
+        size_t nc = v->cap ? v->cap * 2 : 16384;
+        v->data = (RoRec *)realloc(v->data, nc * sizeof(RoRec));
+        v->cap = nc;
+    }
+    v->data[v->len++] = *r;
+}
+
+typedef struct {
+    int add_w;
+    int add_s;
+    int op207;
+    int fam;
+    double cycle_epoch;
+    double tmin;
+    double tmax;
+    char sid[16];
+    char acid[16];
+    double xob, yob, dhr, elv, typ, said;
+    double cat;
+    int in_pev, in_qev, in_tev, in_zev, in_wev;
+    int pev_idx, qev_idx, tev_idx, zev_idx, wev_idx;
+    double cur_pob, cur_pqm;
+    double cur_qob, cur_qqm;
+    double cur_tob, cur_tqm, cur_tpc;
+    double cur_zob, cur_zqm;
+    double cur_uob, cur_vob, cur_wqm;
+    double cur_prss, cur_pmo;
+    double lvl_pob, lvl_pqm;
+    double lvl_qob, lvl_qqm;
+    double lvl_tob, lvl_tqm, lvl_tpc;
+    double lvl_tob_sens, lvl_tqm_sens;
+    double lvl_zob, lvl_zqm;
+    double lvl_uob, lvl_vob, lvl_wqm;
+    PrepVec *out;
+} PrepCtx;
+
+static void reset_level(PrepCtx *c) {
+    c->cat = MISSING_DBL;
+    c->lvl_pob = c->lvl_pqm = MISSING_DBL;
+    c->lvl_qob = c->lvl_qqm = MISSING_DBL;
+    c->lvl_tob = c->lvl_tqm = c->lvl_tpc = MISSING_DBL;
+    c->lvl_tob_sens = c->lvl_tqm_sens = MISSING_DBL;
+    c->lvl_zob = c->lvl_zqm = MISSING_DBL;
+    c->lvl_uob = c->lvl_vob = c->lvl_wqm = MISSING_DBL;
+    c->cur_prss = c->cur_pmo = MISSING_DBL;
+    c->pev_idx = c->qev_idx = c->tev_idx = c->zev_idx = c->wev_idx = 0;
+}
+
+static void emit_prep_level(PrepCtx *c) {
+    if (c->yob >= MISSING_DBL * 0.5 || c->xob >= MISSING_DBL * 0.5 || c->dhr >= MISSING_DBL * 0.5) return;
+    double epoch = c->cycle_epoch + c->dhr * 3600.0;
+    if (epoch < c->tmin || epoch > c->tmax) return;
+
+    double lon = c->xob;
+    while (lon > 180.0) lon -= 360.0;
+    while (lon < -180.0) lon += 360.0;
+    double lat = c->yob;
+    if (lat < -90.0 || lat > 90.0) return;
+
+    // Pressure (Pa)
+    double p_pa = NAN;
+    if (c->lvl_pob < MISSING_DBL * 0.5 && (c->lvl_pqm >= MISSING_DBL * 0.5 || c->lvl_pqm <= 3.0)) {
+        p_pa = c->lvl_pob * 100.0;
+    } else if (c->cur_prss < MISSING_DBL * 0.5) {
+        p_pa = c->cur_prss;
+    }
+    if (isfinite(p_pa) && (p_pa < 100.0 || p_pa > 110000.0)) p_pa = NAN;
+    if (c->fam == 2 && isfinite(p_pa) && (p_pa < 48000.0 || p_pa > 108500.0)) p_pa = NAN;
+
+    // Specific humidity (kg/kg) from mg/kg
+    double qv = NAN;
+    if (c->lvl_qob < MISSING_DBL * 0.5 && (c->lvl_qqm >= MISSING_DBL * 0.5 || c->lvl_qqm <= 3.0)) {
+        double qv_try = c->lvl_qob * 1e-6;
+        if (qv_try >= 0.0 && qv_try <= 0.05) qv = qv_try;
+    }
+
+    // Sensible temperature (K): avoid virtual temp (TPC==8) if sensible event exists, else convert Tv -> T
+    double T_k = NAN;
+    if (c->lvl_tob_sens < MISSING_DBL * 0.5 && (c->lvl_tqm_sens >= MISSING_DBL * 0.5 || c->lvl_tqm_sens <= 3.0)) {
+        T_k = c->lvl_tob_sens + 273.15;
+    } else if (c->lvl_tob < MISSING_DBL * 0.5 && (c->lvl_tqm >= MISSING_DBL * 0.5 || c->lvl_tqm <= 3.0)) {
+        double t_raw = c->lvl_tob + 273.15;
+        if (c->lvl_tpc < MISSING_DBL * 0.5 && fabs(c->lvl_tpc - 8.0) < 0.5) {
+            double qv_use = isfinite(qv) ? qv : 0.0;
+            T_k = t_raw / (1.0 + 0.608 * qv_use);
+        } else {
+            T_k = t_raw;
+        }
+    }
+    if (isfinite(T_k) && (T_k < 170.0 || T_k > 340.0)) T_k = NAN;
+
+    // Geopotential height (m)
+    double z_m = NAN;
+    if (c->lvl_zob < MISSING_DBL * 0.5 && (c->lvl_zqm >= MISSING_DBL * 0.5 || c->lvl_zqm <= 3.0)) {
+        if (c->lvl_zob >= -500.0 && c->lvl_zob <= 60000.0) z_m = c->lvl_zob;
+    }
+
+    // Wind (m/s)
+    double u = NAN, v = NAN;
+    if (c->lvl_uob < MISSING_DBL * 0.5 && c->lvl_vob < MISSING_DBL * 0.5 &&
+        (c->lvl_wqm >= MISSING_DBL * 0.5 || c->lvl_wqm <= 3.0)) {
+        if (fabs(c->lvl_uob) <= 160.0 && fabs(c->lvl_vob) <= 160.0) {
+            u = c->lvl_uob;
+            v = c->lvl_vob;
+        }
+    }
+
+    if (c->fam == 0) { // RAOB
+        if (!isfinite(p_pa)) return;
+        if (!isfinite(T_k) && !isfinite(qv) && !isfinite(u) && !isfinite(z_m)) return;
+    } else if (c->fam == 1) { // AIRCRAFT
+        if (!isfinite(p_pa)) return;
+        if (!isfinite(T_k) && !isfinite(u)) return;
+    } else if (c->fam == 2) { // SFC
+        if (!isfinite(p_pa) && !isfinite(T_k) && !isfinite(qv) && !isfinite(u)) return;
+    } else if (c->fam == 3) { // SATWND
+        if (!isfinite(p_pa) || !isfinite(u) || !isfinite(v)) return;
+    }
+
+    PrepRec rec;
+    rec.fam = c->fam;
+    rec.lat = lat;
+    rec.lon = lon;
+    rec.p_pa = p_pa;
+    rec.z_m = z_m;
+    rec.elev_m = (c->elv < MISSING_DBL * 0.5 && c->elv >= -450.0 && c->elv <= 6000.0) ? c->elv : NAN;
+    rec.T_k = T_k;
+    rec.qv = qv;
+    rec.u = u;
+    rec.v = v;
+    rec.epoch = epoch;
+    const char *st = c->sid;
+    if (c->fam == 1 && c->acid[0] != '\0') st = c->acid;
+    if (st[0] == '\0') {
+        snprintf(rec.station, sizeof(rec.station), "S%d_%04d", c->fam, (int)(fabs(lat * 10.0) * 100.0 + fabs(lon * 10.0)) % 9999);
+    } else {
+        strncpy(rec.station, st, sizeof(rec.station) - 1);
+        rec.station[sizeof(rec.station) - 1] = '\0';
+    }
+    prep_push(c->out, &rec);
+}
+
+static void exec_prep(const Node *nodes, int node_idx, BitReader *br, PrepCtx *c) {
+    const Node *nd = &nodes[node_idx];
+    if (nd->kind == 2) {
+        if (nd->op_x == 1) c->add_w = (nd->op_y == 0) ? 0 : (nd->op_y - 128);
+        else if (nd->op_x == 2) c->add_s = (nd->op_y == 0) ? 0 : (nd->op_y - 128);
+        else if (nd->op_x == 7) c->op207 = nd->op_y;
+        return;
+    }
+    if (nd->kind == 0) {
+        if (nd->is_char) {
+            char tmp[32];
+            read_str(br, nd->bw / 8, tmp, sizeof(tmp));
+            if (nd->tag == TAG_SID) { strncpy(c->sid, tmp, 15); c->sid[15] = '\0'; }
+            else if (nd->tag == TAG_ACID) { strncpy(c->acid, tmp, 15); c->acid[15] = '\0'; }
+            return;
+        }
+        int w = nd->bw;
+        int sc = nd->scale;
+        int64_t rf = nd->ref;
+        if (!nd->is_code_flag) {
+            w += c->add_w + (c->op207 > 0 ? ((10 * c->op207 + 2) / 3) : 0);
+            sc += c->add_s + c->op207;
+            if (c->op207 > 0) rf *= ipow10(c->op207);
+        }
+        uint64_t raw = read_bits(br, w);
+        int is_miss = (w > 1 && w < 64 && raw == ((1ULL << w) - 1ULL));
+        double val = is_miss ? MISSING_DBL : ((double)((int64_t)raw + rf) * scale_pow10(sc));
+        switch (nd->tag) {
+            case TAG_XOB: c->xob = val; break;
+            case TAG_YOB: c->yob = val; break;
+            case TAG_DHR: c->dhr = val; break;
+            case TAG_ELV: c->elv = val; break;
+            case TAG_TYP: c->typ = val; break;
+            case TAG_CAT: c->cat = val; break;
+            case TAG_SAID: c->said = val; break;
+            case TAG_PRSS: c->cur_prss = val; break;
+            case TAG_PMO: c->cur_pmo = val; break;
+            case TAG_POB: if (c->in_pev) c->cur_pob = val; break;
+            case TAG_PQM: if (c->in_pev) c->cur_pqm = val; break;
+            case TAG_QOB: if (c->in_qev) c->cur_qob = val; break;
+            case TAG_QQM: if (c->in_qev) c->cur_qqm = val; break;
+            case TAG_TOB: if (c->in_tev) c->cur_tob = val; break;
+            case TAG_TQM: if (c->in_tev) c->cur_tqm = val; break;
+            case TAG_TPC: if (c->in_tev) c->cur_tpc = val; break;
+            case TAG_ZOB: if (c->in_zev) c->cur_zob = val; break;
+            case TAG_ZQM: if (c->in_zev) c->cur_zqm = val; break;
+            case TAG_UOB: if (c->in_wev) c->cur_uob = val; break;
+            case TAG_VOB: if (c->in_wev) c->cur_vob = val; break;
+            case TAG_WQM: if (c->in_wev) c->cur_wqm = val; break;
+            default: break;
+        }
+        return;
+    }
+    if (nd->kind == 1) {
+        if (nd->tag == TAG_SEQ_PRSLEVEL) {
+            reset_level(c);
+        } else if (nd->tag == TAG_SEQ_PEV) {
+            c->in_pev = 1; c->cur_pob = c->cur_pqm = MISSING_DBL;
+        } else if (nd->tag == TAG_SEQ_QEV) {
+            c->in_qev = 1; c->cur_qob = c->cur_qqm = MISSING_DBL;
+        } else if (nd->tag == TAG_SEQ_TEV) {
+            c->in_tev = 1; c->cur_tob = c->cur_tqm = c->cur_tpc = MISSING_DBL;
+        } else if (nd->tag == TAG_SEQ_ZEV) {
+            c->in_zev = 1; c->cur_zob = c->cur_zqm = MISSING_DBL;
+        } else if (nd->tag == TAG_SEQ_WEV) {
+            c->in_wev = 1; c->cur_uob = c->cur_vob = c->cur_wqm = MISSING_DBL;
+        }
+
+        int i = 0;
+        while (i < nd->n_children) {
+            int ch = nd->children[i];
+            if (nodes[ch].kind == 3) {
+                uint64_t rep = read_bits(br, nodes[ch].drp_bits);
+                if (i + 1 < nd->n_children) {
+                    int target = nd->children[i + 1];
+                    for (uint64_t r = 0; r < rep; r++) {
+                        exec_prep(nodes, target, br, c);
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else {
+                exec_prep(nodes, ch, br, c);
+                i += 1;
+            }
+        }
+
+        if (nd->tag == TAG_SEQ_PEV) {
+            if (c->pev_idx == 0) { c->lvl_pob = c->cur_pob; c->lvl_pqm = c->cur_pqm; }
+            c->pev_idx++; c->in_pev = 0;
+        } else if (nd->tag == TAG_SEQ_QEV) {
+            if (c->qev_idx == 0) { c->lvl_qob = c->cur_qob; c->lvl_qqm = c->cur_qqm; }
+            c->qev_idx++; c->in_qev = 0;
+        } else if (nd->tag == TAG_SEQ_TEV) {
+            if (c->tev_idx == 0) { c->lvl_tob = c->cur_tob; c->lvl_tqm = c->cur_tqm; c->lvl_tpc = c->cur_tpc; }
+            if (c->lvl_tob_sens >= MISSING_DBL * 0.5 && c->cur_tob < MISSING_DBL * 0.5) {
+                if (c->cur_tpc >= MISSING_DBL * 0.5 || fabs(c->cur_tpc - 8.0) > 0.5) {
+                    c->lvl_tob_sens = c->cur_tob;
+                    c->lvl_tqm_sens = c->cur_tqm;
+                }
+            }
+            c->tev_idx++; c->in_tev = 0;
+        } else if (nd->tag == TAG_SEQ_ZEV) {
+            if (c->zev_idx == 0) { c->lvl_zob = c->cur_zob; c->lvl_zqm = c->cur_zqm; }
+            c->zev_idx++; c->in_zev = 0;
+        } else if (nd->tag == TAG_SEQ_WEV) {
+            if (c->wev_idx == 0) { c->lvl_uob = c->cur_uob; c->lvl_vob = c->cur_vob; c->lvl_wqm = c->cur_wqm; }
+            c->wev_idx++; c->in_wev = 0;
+        } else if (nd->tag == TAG_SEQ_PRSLEVEL) {
+            emit_prep_level(c);
+        }
+    }
+}
+
+#define MAX_RO_LVLS 2048
+typedef struct {
+    int add_w, add_s, op207;
+    double tmin, tmax;
+    int yr, mo, dy, hr, mn;
+    double sec;
+    double said, ptid, qfro;
+    double lat, lon;
+    int got_hdr_latlon;
+    int in_roseq1, in_roseq3, in_roseq4;
+    int seen_fost;
+    double cur_heit, cur_arfr, cur_pccf;
+    double cur_gpht, cur_pres;
+    int n3;
+    double r3_z[MAX_RO_LVLS];
+    double r3_n[MAX_RO_LVLS];
+    double r3_pccf[MAX_RO_LVLS];
+    int n4;
+    double r4_z[MAX_RO_LVLS];
+    double r4_p[MAX_RO_LVLS];
+    RoVec *out;
+} RoCtx;
+
+static double utc_to_epoch(int y, int m, int d, int H, int M, double S) {
+    int yy = y - (m <= 2 ? 1 : 0);
+    int era = (yy >= 0 ? yy : yy - 399) / 400;
+    int yoe = yy - era * 400;
+    int doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    int64_t days = (int64_t)era * 146097 + doe - 719468;
+    return (double)days * 86400.0 + H * 3600.0 + M * 60.0 + S;
+}
+
+static void exec_ro(const Node *nodes, int node_idx, BitReader *br, RoCtx *c) {
+    const Node *nd = &nodes[node_idx];
+    if (nd->kind == 2) {
+        if (nd->op_x == 1) c->add_w = (nd->op_y == 0) ? 0 : (nd->op_y - 128);
+        else if (nd->op_x == 2) c->add_s = (nd->op_y == 0) ? 0 : (nd->op_y - 128);
+        else if (nd->op_x == 7) c->op207 = nd->op_y;
+        return;
+    }
+    if (nd->kind == 0) {
+        if (nd->is_char) {
+            char tmp[32];
+            read_str(br, nd->bw / 8, tmp, sizeof(tmp));
+            return;
+        }
+        int w = nd->bw;
+        int sc = nd->scale;
+        int64_t rf = nd->ref;
+        if (!nd->is_code_flag) {
+            w += c->add_w + (c->op207 > 0 ? ((10 * c->op207 + 2) / 3) : 0);
+            sc += c->add_s + c->op207;
+            if (c->op207 > 0) rf *= ipow10(c->op207);
+        }
+        uint64_t raw = read_bits(br, w);
+        int is_miss = (w > 1 && w < 64 && raw == ((1ULL << w) - 1ULL));
+        double val = is_miss ? MISSING_DBL : ((double)((int64_t)raw + rf) * scale_pow10(sc));
+        switch (nd->tag) {
+            case TAG_YEAR: if (!is_miss) c->yr = (int)llround(val); break;
+            case TAG_MNTH: if (!is_miss) c->mo = (int)llround(val); break;
+            case TAG_DAYS: if (!is_miss) c->dy = (int)llround(val); break;
+            case TAG_HOUR: if (!is_miss) c->hr = (int)llround(val); break;
+            case TAG_MINU: if (!is_miss) c->mn = (int)llround(val); break;
+            case TAG_SECO: if (!is_miss) c->sec = val; break;
+            case TAG_SAID: if (!is_miss) c->said = val; break;
+            case TAG_PTID: if (!is_miss) c->ptid = val; break;
+            case TAG_QFRO: if (!is_miss) c->qfro = val; break;
+            case TAG_CLATH: if (!is_miss && !c->in_roseq1 && !c->got_hdr_latlon) c->lat = val; break;
+            case TAG_CLONH: if (!is_miss && !c->in_roseq1 && !c->got_hdr_latlon) { c->lon = val; c->got_hdr_latlon = 1; } break;
+            case TAG_FOST: c->seen_fost = 1; break;
+            case TAG_HEIT: if (c->in_roseq3 && !c->seen_fost) c->cur_heit = val; break;
+            case TAG_ARFR: if (c->in_roseq3 && !c->seen_fost) c->cur_arfr = val; break;
+            case TAG_PCCF: if (c->in_roseq3) c->cur_pccf = val; break;
+            case TAG_GPHTST: if (c->in_roseq4 && !c->seen_fost) c->cur_gpht = val; break;
+            case TAG_PRES: if (c->in_roseq4 && !c->seen_fost) c->cur_pres = val; break;
+            default: break;
+        }
+        return;
+    }
+    if (nd->kind == 1) {
+        if (nd->tag == TAG_SEQ_ROSEQ1) c->in_roseq1 = 1;
+        else if (nd->tag == TAG_SEQ_ROSEQ3) {
+            c->in_roseq3 = 1; c->seen_fost = 0;
+            c->cur_heit = c->cur_arfr = c->cur_pccf = MISSING_DBL;
+        } else if (nd->tag == TAG_SEQ_ROSEQ4) {
+            c->in_roseq4 = 1; c->seen_fost = 0;
+            c->cur_gpht = c->cur_pres = MISSING_DBL;
+        }
+
+        int i = 0;
+        while (i < nd->n_children) {
+            int ch = nd->children[i];
+            if (nodes[ch].kind == 3) {
+                uint64_t rep = read_bits(br, nodes[ch].drp_bits);
+                if (i + 1 < nd->n_children) {
+                    int target = nd->children[i + 1];
+                    for (uint64_t r = 0; r < rep; r++) {
+                        exec_ro(nodes, target, br, c);
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else {
+                exec_ro(nodes, ch, br, c);
+                i += 1;
+            }
+        }
+
+        if (nd->tag == TAG_SEQ_ROSEQ1) c->in_roseq1 = 0;
+        else if (nd->tag == TAG_SEQ_ROSEQ3) {
+            if (c->cur_heit < MISSING_DBL * 0.5 && c->cur_arfr < MISSING_DBL * 0.5 && c->n3 < MAX_RO_LVLS) {
+                c->r3_z[c->n3] = c->cur_heit;
+                c->r3_n[c->n3] = c->cur_arfr;
+                c->r3_pccf[c->n3] = c->cur_pccf;
+                c->n3++;
+            }
+            c->in_roseq3 = 0;
+        } else if (nd->tag == TAG_SEQ_ROSEQ4) {
+            if (c->cur_gpht < MISSING_DBL * 0.5 && c->cur_pres < MISSING_DBL * 0.5 && c->cur_pres > 0.0 && c->n4 < MAX_RO_LVLS) {
+                c->r4_z[c->n4] = c->cur_gpht;
+                c->r4_p[c->n4] = c->cur_pres;
+                c->n4++;
+            }
+            c->in_roseq4 = 0;
+        }
+    }
+}
+
+static double interp_logp(const double *zs, const double *ps, int n, double z) {
+    if (n <= 0) return NAN;
+    int best_lo = -1, best_hi = -1;
+    double d_lo = 1e30, d_hi = 1e30;
+    for (int i = 0; i < n; i++) {
+        double dz = zs[i] - z;
+        if (dz <= 0.0 && -dz < d_lo) { d_lo = -dz; best_lo = i; }
+        if (dz >= 0.0 && dz < d_hi) { d_hi = dz; best_hi = i; }
+    }
+    if (best_lo >= 0 && best_hi >= 0) {
+        if (best_lo == best_hi || fabs(zs[best_hi] - zs[best_lo]) < 1e-6) return ps[best_lo];
+        double w = (z - zs[best_lo]) / (zs[best_hi] - zs[best_lo]);
+        return exp((1.0 - w) * log(ps[best_lo]) + w * log(ps[best_hi]));
+    }
+    if (best_lo >= 0 && d_lo < 1000.0) return ps[best_lo];
+    if (best_hi >= 0 && d_hi < 1000.0) return ps[best_hi];
+    return NAN;
+}
+
+static int parse_msg_header(const uint8_t *msg, size_t mlen, int *out_cat, int *out_nsub,
+                            int *out_a_fxy, double *out_cycle_epoch,
+                            const uint8_t **out_s4, size_t *out_s4_len) {
+    if (mlen < 24) return -1;
+    int ed = msg[7];
+    size_t off = 8;
+    size_t s1_len = ((size_t)msg[off] << 16) | ((size_t)msg[off+1] << 8) | msg[off+2];
+    if (off + s1_len > mlen) return -1;
+    const uint8_t *s1 = msg + off;
+    int has_s2, cat, yr, mo, dy, hr, mn;
+    if (ed == 3) {
+        has_s2 = (s1[7] & 0x80) != 0;
+        cat = s1[8];
+        yr = s1[12];
+        yr = (yr < 80) ? (2000 + yr) : (1900 + yr);
+        mo = s1[13]; dy = s1[14]; hr = s1[15]; mn = s1[16];
+    } else {
+        has_s2 = (s1[9] & 0x80) != 0;
+        cat = s1[10];
+        yr = ((int)s1[15] << 8) | s1[16];
+        mo = s1[17]; dy = s1[18]; hr = s1[19]; mn = s1[20];
+    }
+    off += s1_len;
+    if (has_s2) {
+        if (off + 3 > mlen) return -1;
+        size_t s2_len = ((size_t)msg[off] << 16) | ((size_t)msg[off+1] << 8) | msg[off+2];
+        off += s2_len;
+    }
+    if (off + 9 > mlen) return -1;
+    size_t s3_len = ((size_t)msg[off] << 16) | ((size_t)msg[off+1] << 8) | msg[off+2];
+    if (off + s3_len > mlen) return -1;
+    const uint8_t *s3 = msg + off;
+    int nsub = ((int)s3[4] << 8) | s3[5];
+    int ndesc = (int)(s3_len - 7) / 2;
+    int a_fxy = 0;
+    if (ndesc >= 2) {
+        int w = ((int)s3[9] << 8) | s3[10];
+        int f = (w >> 14) & 3, x = (w >> 8) & 0x3F, y = w & 0xFF;
+        a_fxy = f * 100000 + x * 1000 + y;
+    }
+    off += s3_len;
+    if (off + 4 > mlen) return -1;
+    size_t s4_len = ((size_t)msg[off] << 16) | ((size_t)msg[off+1] << 8) | msg[off+2];
+    if (off + s4_len > mlen || s4_len < 4) return -1;
+    *out_cat = cat;
+    *out_nsub = nsub;
+    *out_a_fxy = a_fxy;
+    *out_cycle_epoch = utc_to_epoch(yr, mo, dy, hr, mn, 0.0);
+    *out_s4 = msg + off + 4;
+    *out_s4_len = s4_len - 4;
+    return 0;
+}
+
+int decode_prepbufr_file(
+    const char *path,
+    const Node *nodes,
+    int n_nodes,
+    const int *wanted_fxy,
+    const int *wanted_fam,
+    int n_wanted,
+    double tmin,
+    double tmax,
+    PrepRec **out_recs,
+    size_t *out_count,
+    int *out_subsets_decoded,
+    int *out_align_mismatches
+) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+    fseek(fp, 0, SEEK_END);
+    size_t fsz = (size_t)ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *buf = (uint8_t *)malloc(fsz);
+    if (!buf) { fclose(fp); return -2; }
+    if (fread(buf, 1, fsz, fp) != fsz) { free(buf); fclose(fp); return -3; }
+    fclose(fp);
+
+    PrepVec vec = {NULL, 0, 0};
+    int subsets_ok = 0;
+    int align_bad = 0;
+
+    size_t pos = 0;
+    while (pos + 8 <= fsz) {
+        if (memcmp(buf + pos, "BUFR", 4) != 0) { pos++; continue; }
+        size_t mlen = ((size_t)buf[pos+4] << 16) | ((size_t)buf[pos+5] << 8) | buf[pos+6];
+        if (mlen < 24 || pos + mlen > fsz) break;
+        int cat, nsub, a_fxy;
+        double cyc_epoch;
+        const uint8_t *s4;
+        size_t s4_len;
+        if (parse_msg_header(buf + pos, mlen, &cat, &nsub, &a_fxy, &cyc_epoch, &s4, &s4_len) == 0) {
+            if (cat != 11 && nsub > 0) {
+                int fam = -1;
+                for (int k = 0; k < n_wanted; k++) {
+                    if (wanted_fxy[k] == a_fxy) { fam = wanted_fam[k]; break; }
+                }
+                if (fam >= 0) {
+                    int root_idx = -1;
+                    for (int ni = 0; ni < n_nodes; ni++) {
+                        if (nodes[ni].kind == 1 && nodes[ni].fxy == a_fxy) { root_idx = ni; break; }
+                    }
+                    if (root_idx >= 0) {
+                        BitReader br = {s4, s4_len, 0};
+                        for (int s = 0; s < nsub; s++) {
+                            size_t sub_start_bit = br.bitpos;
+                            uint64_t bytcnt = read_bits(&br, 16);
+                            size_t next_sub_bit = sub_start_bit + (size_t)bytcnt * 8;
+                            if (next_sub_bit > s4_len * 8 || bytcnt < 2) break;
+
+                            PrepCtx ctx;
+                            memset(&ctx, 0, sizeof(ctx));
+                            ctx.fam = fam;
+                            ctx.cycle_epoch = cyc_epoch;
+                            ctx.tmin = tmin;
+                            ctx.tmax = tmax;
+                            ctx.xob = ctx.yob = ctx.dhr = ctx.elv = ctx.typ = ctx.said = MISSING_DBL;
+                            ctx.out = &vec;
+                            reset_level(&ctx);
+
+                            exec_prep(nodes, root_idx, &br, &ctx);
+
+                            if (fam == 2) {
+                                emit_prep_level(&ctx);
+                            }
+
+                            if (br.bitpos > next_sub_bit + 16) align_bad++;
+                            br.bitpos = next_sub_bit;
+                            subsets_ok++;
+                        }
+                    }
+                }
+            }
+        }
+        pos += mlen;
+    }
+
+    free(buf);
+    *out_recs = vec.data;
+    *out_count = vec.len;
+    *out_subsets_decoded = subsets_ok;
+    *out_align_mismatches = align_bad;
+    return 0;
+}
+
+int decode_gpsro_file(
+    const char *path,
+    const Node *nodes,
+    int n_nodes,
+    int target_fxy,
+    double tmin,
+    double tmax,
+    RoRec **out_recs,
+    size_t *out_count,
+    int *out_profiles_kept,
+    int *out_align_mismatches
+) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+    fseek(fp, 0, SEEK_END);
+    size_t fsz = (size_t)ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *buf = (uint8_t *)malloc(fsz);
+    if (!buf) { fclose(fp); return -2; }
+    if (fread(buf, 1, fsz, fp) != fsz) { free(buf); fclose(fp); return -3; }
+    fclose(fp);
+
+    int root_idx = -1;
+    for (int ni = 0; ni < n_nodes; ni++) {
+        if (nodes[ni].kind == 1 && nodes[ni].fxy == target_fxy) { root_idx = ni; break; }
+    }
+    if (root_idx < 0) { free(buf); return -4; }
+
+    RoVec vec = {NULL, 0, 0};
+    int profs_kept = 0;
+    int align_bad = 0;
+    int prof_seq = 0;
+
+    size_t pos = 0;
+    while (pos + 8 <= fsz) {
+        if (memcmp(buf + pos, "BUFR", 4) != 0) { pos++; continue; }
+        size_t mlen = ((size_t)buf[pos+4] << 16) | ((size_t)buf[pos+5] << 8) | buf[pos+6];
+        if (mlen < 24 || pos + mlen > fsz) break;
+        int cat, nsub, a_fxy;
+        double cyc_epoch;
+        const uint8_t *s4;
+        size_t s4_len;
+        if (parse_msg_header(buf + pos, mlen, &cat, &nsub, &a_fxy, &cyc_epoch, &s4, &s4_len) == 0) {
+            if (cat != 11 && nsub > 0 && a_fxy == target_fxy) {
+                BitReader br = {s4, s4_len, 0};
+                for (int s = 0; s < nsub; s++) {
+                    size_t sub_start_bit = br.bitpos;
+                    uint64_t bytcnt = read_bits(&br, 16);
+                    size_t next_sub_bit = sub_start_bit + (size_t)bytcnt * 8;
+                    if (next_sub_bit > s4_len * 8 || bytcnt < 2) break;
+
+                    RoCtx ctx;
+                    memset(&ctx, 0, sizeof(ctx));
+                    ctx.tmin = tmin; ctx.tmax = tmax;
+                    ctx.lat = ctx.lon = ctx.said = ctx.ptid = ctx.qfro = MISSING_DBL;
+                    ctx.out = &vec;
+                    exec_ro(nodes, root_idx, &br, &ctx);
+
+                    if (br.bitpos > next_sub_bit + 16) align_bad++;
+                    br.bitpos = next_sub_bit;
+
+                    if (ctx.yr >= 2000 && ctx.yr <= 2100 && ctx.mo >= 1 && ctx.mo <= 12 &&
+                        ctx.dy >= 1 && ctx.dy <= 31 && ctx.got_hdr_latlon && ctx.n3 > 0) {
+                        double ep = utc_to_epoch(ctx.yr, ctx.mo, ctx.dy, ctx.hr, ctx.mn, ctx.sec);
+                        if (ep >= tmin && ep <= tmax && ctx.lat >= -90.0 && ctx.lat <= 90.0) {
+                            double lon = ctx.lon;
+                            while (lon > 180.0) lon -= 360.0;
+                            while (lon < -180.0) lon += 360.0;
+                            char pid[24];
+                            int sid_i = (ctx.said < MISSING_DBL * 0.5) ? (int)llround(ctx.said) : 0;
+                            prof_seq++;
+                            snprintf(pid, sizeof(pid), "RO%03d_%02d%02d%02d_%04d",
+                                     sid_i, ctx.hr, ctx.mn, (int)ctx.sec, prof_seq % 10000);
+                            int emitted = 0;
+                            double last_z = -1e9;
+                            for (int i = 0; i < ctx.n3; i++) {
+                                double z = ctx.r3_z[i];
+                                double N = ctx.r3_n[i];
+                                if (z < 200.0 || z > 35000.0) continue;
+                                if (N <= 0.01 || N > 500.0) continue;
+                                if (fabs(z - last_z) < 400.0) continue;
+                                double p_pa = interp_logp(ctx.r4_z, ctx.r4_p, ctx.n4, z);
+                                if (!isfinite(p_pa) || p_pa < 50.0 || p_pa > 110000.0) {
+                                    p_pa = 101325.0 * exp(-z / 7200.0);
+                                }
+                                RoRec r;
+                                r.lat = ctx.lat;
+                                r.lon = lon;
+                                r.z_m = z;
+                                r.p_pa = p_pa;
+                                r.N_obs = N;
+                                r.epoch = ep;
+                                strncpy(r.station, pid, sizeof(r.station) - 1);
+                                r.station[sizeof(r.station) - 1] = '\0';
+                                ro_push(&vec, &r);
+                                last_z = z;
+                                emitted++;
+                            }
+                            if (emitted > 0) profs_kept++;
+                        }
+                    }
+                }
+            }
+        }
+        pos += mlen;
+    }
+
+    free(buf);
+    *out_recs = vec.data;
+    *out_count = vec.len;
+    *out_profiles_kept = profs_kept;
+    *out_align_mismatches = align_bad;
+    return 0;
+}
+
+void free_buf(void *p) { free(p); }
+"""
+
+TAG = {
+    "NONE": 0,
+    "SID": 1, "XOB": 2, "YOB": 3, "DHR": 4, "ELV": 5, "TYP": 6, "CAT": 7, "SAID": 8, "ACID": 9,
+    "POB": 10, "PQM": 11, "QOB": 12, "QQM": 13, "TOB": 14, "TQM": 15, "TPC": 16,
+    "ZOB": 17, "ZQM": 18, "UOB": 19, "VOB": 20, "WQM": 21, "PRSS": 22, "PMO": 23,
+    "SEQ_PRSLEVEL": 24, "SEQ_PEV": 25, "SEQ_QEV": 26, "SEQ_TEV": 27, "SEQ_ZEV": 28, "SEQ_WEV": 29,
+    "YEAR": 30, "MNTH": 31, "DAYS": 32, "HOUR": 33, "MINU": 34, "SECO": 35,
+    "CLATH": 36, "CLONH": 37, "HEIT": 38, "ARFR": 39, "GPHTST": 40, "PRES": 41,
+    "FOST": 42, "PTID": 43, "QFRO": 44, "PCCF": 45,
+    "SEQ_ROSEQ1": 46, "SEQ_ROSEQ3": 47, "SEQ_ROSEQ4": 48,
+}
+
+
+class CNode(ctypes.Structure):
+    _fields_ = [
+        ("kind", ctypes.c_int),
+        ("fxy", ctypes.c_int),
+        ("scale", ctypes.c_int),
+        ("ref", ctypes.c_int64),
+        ("bw", ctypes.c_int),
+        ("is_char", ctypes.c_int),
+        ("is_code_flag", ctypes.c_int),
+        ("tag", ctypes.c_int),
+        ("drp_bits", ctypes.c_int),
+        ("op_x", ctypes.c_int),
+        ("op_y", ctypes.c_int),
+        ("n_children", ctypes.c_int),
+        ("children", ctypes.c_int * 64),
+    ]
+
+
+class CPrepRec(ctypes.Structure):
+    _fields_ = [
+        ("fam", ctypes.c_int32),
+        ("lat", ctypes.c_double),
+        ("lon", ctypes.c_double),
+        ("p_pa", ctypes.c_double),
+        ("z_m", ctypes.c_double),
+        ("elev_m", ctypes.c_double),
+        ("T_k", ctypes.c_double),
+        ("qv", ctypes.c_double),
+        ("u", ctypes.c_double),
+        ("v", ctypes.c_double),
+        ("epoch", ctypes.c_double),
+        ("station", ctypes.c_char * 16),
+    ]
+
+
+class CRoRec(ctypes.Structure):
+    _fields_ = [
+        ("lat", ctypes.c_double),
+        ("lon", ctypes.c_double),
+        ("z_m", ctypes.c_double),
+        ("p_pa", ctypes.c_double),
+        ("N_obs", ctypes.c_double),
+        ("epoch", ctypes.c_double),
+        ("station", ctypes.c_char * 24),
+    ]
+
+
+def _compile_helper() -> ctypes.CDLL:
+    src_hash = hashlib.sha256(_C_SOURCE.encode("utf-8")).hexdigest()[:12]
+    so_path = Path(tempfile.gettempdir()) / f"woof_gda_dxbufr_{src_hash}.so"
+    if not so_path.is_file():
+        c_path = so_path.with_suffix(".c")
+        c_path.write_text(_C_SOURCE, encoding="utf-8")
+        subprocess.run(
+            ["gcc", "-O3", "-shared", "-fPIC", str(c_path), "-lm", "-o", str(so_path)],
+            check=True,
+        )
+    lib = ctypes.CDLL(str(so_path))
+    lib.decode_prepbufr_file.argtypes = [
+        ctypes.c_char_p, ctypes.POINTER(CNode), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.c_int,
+        ctypes.c_double, ctypes.c_double,
+        ctypes.POINTER(ctypes.POINTER(CPrepRec)), ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.decode_prepbufr_file.restype = ctypes.c_int
+    lib.decode_gpsro_file.argtypes = [
+        ctypes.c_char_p, ctypes.POINTER(CNode), ctypes.c_int,
+        ctypes.c_int, ctypes.c_double, ctypes.c_double,
+        ctypes.POINTER(ctypes.POINTER(CRoRec)), ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.decode_gpsro_file.restype = ctypes.c_int
+    lib.free_buf.argtypes = [ctypes.c_void_p]
+    lib.free_buf.restype = None
+    return lib
+
+
+def extract_dx_tables(path: Path) -> tuple[dict[str, int], dict[str, tuple], dict[str, tuple]]:
+    """Extract embedded NCEP DX Table A, B, D from the leading cat=11 BUFR messages."""
+    tab_a_by_mnem: dict[str, int] = {}
+    tab_b: dict[str, tuple] = {}
+    tab_d: dict[str, tuple] = {}
+    with open(path, "rb") as f:
+        while True:
+            bid = eccodes.codes_bufr_new_from_file(f)
+            if bid is None:
+                break
+            cat = eccodes.codes_get(bid, "dataCategory")
+            nsub = eccodes.codes_get(bid, "numberOfSubsets")
+            if cat != 11:
+                eccodes.codes_release(bid)
+                break
+            if nsub == 0:
+                eccodes.codes_release(bid)
+                continue
+            eccodes.codes_set(bid, "unpack", 1)
+            try:
+                for c, l1 in zip(
+                    eccodes.codes_get_array(bid, "tableAEntry"),
+                    eccodes.codes_get_array(bid, "tableALine1"),
+                ):
+                    mnem = str(l1)[:8].strip()
+                    tab_a_by_mnem[mnem] = int(str(c).strip())
+            except Exception:
+                pass
+            try:
+                for f_, x_, y_, e1, u_, s1, s2, r1, r2, w_ in zip(
+                    eccodes.codes_get_array(bid, "fDescriptorToBeAddedOrDefined"),
+                    eccodes.codes_get_array(bid, "xDescriptorToBeAddedOrDefined"),
+                    eccodes.codes_get_array(bid, "yDescriptorToBeAddedOrDefined"),
+                    eccodes.codes_get_array(bid, "elementNameLine1"),
+                    eccodes.codes_get_array(bid, "unitsName"),
+                    eccodes.codes_get_array(bid, "unitsScaleSign"),
+                    eccodes.codes_get_array(bid, "unitsScale"),
+                    eccodes.codes_get_array(bid, "unitsReferenceSign"),
+                    eccodes.codes_get_array(bid, "unitsReferenceValue"),
+                    eccodes.codes_get_array(bid, "elementDataWidth"),
+                ):
+                    if str(f_).strip() == "0":
+                        fxy = f"0{int(x_):02d}{int(y_):03d}"
+                        sc = int(str(s2).strip() or "0") * (-1 if str(s1).strip() == "-" else 1)
+                        rf = int(str(r2).strip() or "0") * (-1 if str(r1).strip() == "-" else 1)
+                        tab_b[fxy] = (str(e1)[:8].strip(), sc, rf, int(str(w_).strip() or "0"), str(u_).strip())
+            except Exception:
+                pass
+
+            it = eccodes.codes_bufr_keys_iterator_new(bid)
+            cur_f = cur_x = cur_y = cur_name = None
+            cur_seq: list[str] = []
+            in_d = False
+            while eccodes.codes_bufr_keys_iterator_next(it):
+                k = eccodes.codes_bufr_keys_iterator_get_name(it)
+                if not k.startswith("#"):
+                    continue
+                base = k.split("#", 2)[2]
+                if base == "fDescriptorToBeAddedOrDefined":
+                    v = str(eccodes.codes_get(bid, k)).strip()
+                    if cur_f == "3" and cur_seq and cur_x is not None:
+                        tab_d[f"3{int(cur_x):02d}{int(cur_y):03d}"] = (cur_name, list(cur_seq))
+                    if v == "3":
+                        cur_f = "3"; cur_x = cur_y = None; cur_name = ""; cur_seq = []; in_d = True
+                    else:
+                        in_d = False; cur_f = None
+                elif in_d:
+                    if base == "xDescriptorToBeAddedOrDefined":
+                        cur_x = str(eccodes.codes_get(bid, k)).strip()
+                    elif base == "yDescriptorToBeAddedOrDefined":
+                        cur_y = str(eccodes.codes_get(bid, k)).strip()
+                    elif base in ("elementNameLine1", "text") and not cur_name:
+                        cur_name = str(eccodes.codes_get(bid, k)).strip()[:8].strip()
+                    elif base == "descriptorDefiningSequence":
+                        cur_seq.append(str(eccodes.codes_get(bid, k)).strip())
+            if cur_f == "3" and cur_seq and cur_x is not None:
+                tab_d[f"3{int(cur_x):02d}{int(cur_y):03d}"] = (cur_name, list(cur_seq))
+            eccodes.codes_bufr_keys_iterator_delete(it)
+            eccodes.codes_release(bid)
+    return tab_a_by_mnem, tab_b, tab_d
+
+
+def build_c_nodes(tab_b: dict[str, tuple], tab_d: dict[str, tuple]) -> tuple[ctypes.Array, dict[str, int]]:
+    """Compile DX Table B/D into a flat CNode graph for the C bitstream interpreter."""
+    fxy_to_idx: dict[str, int] = {}
+    node_list: list[CNode] = []
+
+    def get_or_add(fxy_str: str) -> int:
+        if fxy_str in fxy_to_idx:
+            return fxy_to_idx[fxy_str]
+        idx = len(node_list)
+        fxy_to_idx[fxy_str] = idx
+        nd = CNode()
+        nd.fxy = int(fxy_str)
+        node_list.append(nd)
+
+        if fxy_str.startswith("2"):
+            nd.kind = 2
+            nd.op_x = int(fxy_str[1:3])
+            nd.op_y = int(fxy_str[3:6])
+        elif fxy_str in ("360001", "360002", "360003", "360004"):
+            nd.kind = 3
+            nd.drp_bits = {"360001": 16, "360002": 8, "360003": 8, "360004": 1}[fxy_str]
+        elif fxy_str in tab_b:
+            mnem, sc, rf, bw, units = tab_b[fxy_str]
+            nd.kind = 0
+            nd.scale = sc
+            nd.ref = rf
+            nd.bw = bw
+            nd.is_char = 1 if "IA5" in units.upper() else 0
+            nd.is_code_flag = 1 if ("CODE" in units.upper() or "FLAG" in units.upper()) else 0
+            nd.tag = TAG.get(mnem, 0)
+        elif fxy_str in tab_d:
+            mnem, seq = tab_d[fxy_str]
+            nd.kind = 1
+            if mnem in ("PRSLEVEL", "PRSLEVLA"):
+                nd.tag = TAG["SEQ_PRSLEVEL"]
+            elif mnem == "P__EVENT":
+                nd.tag = TAG["SEQ_PEV"]
+            elif mnem == "Q__EVENT":
+                nd.tag = TAG["SEQ_QEV"]
+            elif mnem == "T__EVENT":
+                nd.tag = TAG["SEQ_TEV"]
+            elif mnem == "Z__EVENT":
+                nd.tag = TAG["SEQ_ZEV"]
+            elif mnem == "W__EVENT":
+                nd.tag = TAG["SEQ_WEV"]
+            elif mnem == "ROSEQ1":
+                nd.tag = TAG["SEQ_ROSEQ1"]
+            elif mnem == "ROSEQ3":
+                nd.tag = TAG["SEQ_ROSEQ3"]
+            elif mnem == "ROSEQ4":
+                nd.tag = TAG["SEQ_ROSEQ4"]
+            child_ids = [get_or_add(ch) for ch in seq]
+            nd.n_children = len(child_ids)
+            for ci, cid in enumerate(child_ids):
+                nd.children[ci] = cid
+        else:
+            nd.kind = 2
+            nd.op_x = 0
+            nd.op_y = 0
+        return idx
+
+    for fxy in tab_b:
+        get_or_add(fxy)
+    for fxy in tab_d:
+        get_or_add(fxy)
+
+    arr = (CNode * len(node_list))(*node_list)
+    return arr, fxy_to_idx
+
+
+def assign_disjoint_split(family: str, stations: np.ndarray, withheld_pct: int = 25) -> np.ndarray:
+    """Deterministic station/profile-ID-disjoint holdout (guaranteed overlap == 0)."""
+    uniq = np.unique(stations)
+    withheld_set = set()
+    for s in uniq:
+        h = int(hashlib.sha256(f"{family}:{s}".encode("utf-8")).hexdigest()[:8], 16)
+        if (h % 100) < withheld_pct:
+            withheld_set.add(s)
+    mask = np.array([s in withheld_set for s in stations], dtype=bool)
+    train_st = set(stations[~mask].tolist())
+    with_st = set(stations[mask].tolist())
+    assert len(train_st & with_st) == 0, f"Leakage in {family}: overlap={len(train_st & with_st)}"
+    return mask
+
+
+def classify_region(lat: np.ndarray, lon: np.ndarray) -> dict[str, int]:
+    """Coarse continental / oceanic breakdown for manifest diagnostics."""
+    counts = {
+        "North_America": 0,
+        "South_America": 0,
+        "Europe": 0,
+        "Africa": 0,
+        "Asia": 0,
+        "Oceania_Australia": 0,
+        "Antarctica": 0,
+        "Global_Oceans_Other": 0,
+    }
+    for la, lo in zip(lat, lon):
+        if la <= -60.0:
+            counts["Antarctica"] += 1
+        elif 15.0 <= la <= 75.0 and -170.0 <= lo <= -50.0:
+            counts["North_America"] += 1
+        elif -60.0 < la < 15.0 and -90.0 <= lo <= -30.0:
+            counts["South_America"] += 1
+        elif 35.0 <= la <= 72.0 and -12.0 <= lo <= 42.0:
+            counts["Europe"] += 1
+        elif -36.0 <= la < 35.0 and -20.0 <= lo <= 52.0:
+            counts["Africa"] += 1
+        elif 5.0 <= la <= 78.0 and 42.0 < lo <= 180.0:
+            counts["Asia"] += 1
+        elif -50.0 <= la <= 5.0 and 105.0 <= lo <= 180.0:
+            counts["Oceania_Australia"] += 1
+        else:
+            counts["Global_Oceans_Other"] += 1
+    return counts
+
+
+def parse_ndbc_latest(path: Path, tmin: float, tmax: float) -> list[dict[str, Any]]:
+    """Parse free NDBC global buoy/ship latest_obs.txt into surface records."""
+    recs = []
+    if not path.is_file():
+        return recs
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if not line.strip() or line.startswith("#"):
+                continue
+            parts = line.split()
+            if len(parts) < 18:
+                continue
+            try:
+                stn = "NDBC_" + parts[0]
+                lat = float(parts[1])
+                lon = float(parts[2])
+                yr, mo, dy, hr, mn = map(int, parts[3:8])
+                ep = datetime(yr, mo, dy, hr, mn, tzinfo=timezone.utc).timestamp()
+                if ep < tmin or ep > tmax:
+                    continue
+                wdir = np.nan if parts[8] == "MM" else float(parts[8])
+                wspd = np.nan if parts[9] == "MM" else float(parts[9])
+                pres = np.nan if parts[14] == "MM" else float(parts[14]) * 100.0
+                if np.isfinite(pres) and not (48000.0 <= pres <= 108500.0):
+                    pres = np.nan
+                atmp = np.nan if parts[16] == "MM" else float(parts[16]) + 273.15
+                if np.isfinite(atmp) and not (180.0 <= atmp <= 335.0):
+                    atmp = np.nan
+                dewp = np.nan if (len(parts) <= 18 or parts[18] == "MM") else float(parts[18]) + 273.15
+                u10 = v10 = np.nan
+                if np.isfinite(wdir) and np.isfinite(wspd) and 0.0 <= wspd <= 90.0:
+                    rad = math.radians(wdir)
+                    u10 = -wspd * math.sin(rad)
+                    v10 = -wspd * math.cos(rad)
+                qv2m = np.nan
+                if np.isfinite(dewp) and np.isfinite(pres) and pres > 50000.0:
+                    td_c = dewp - 273.15
+                    es = 611.2 * math.exp(17.67 * td_c / (td_c + 243.5))
+                    qv2m = 0.622 * es / max(pres - 0.378 * es, 1000.0)
+                if np.isfinite(pres) or np.isfinite(atmp) or np.isfinite(u10):
+                    recs.append({
+                        "lat": lat, "lon": lon, "elev_m": 0.0,
+                        "psfc_pa": pres, "T2m_k": atmp, "qv2m": qv2m,
+                        "u10": u10, "v10": v10, "epoch": ep, "station": stn,
+                    })
+            except Exception:
+                continue
+    return recs
+
+
+def decode_prepbufr(lib: ctypes.CDLL, path: Path, tmin: float, tmax: float) -> tuple[dict[int, dict], dict]:
+    tab_a, tab_b, tab_d = extract_dx_tables(path)
+    nodes, _ = build_c_nodes(tab_b, tab_d)
+    fxy_by_mnem = {mnem: int(fxy) for fxy, (mnem, _) in tab_d.items()}
+    fam_map = {
+        "ADPUPA": 0,
+        "AIRCFT": 1,
+        "AIRCAR": 1,
+        "ADPSFC": 2,
+        "SFCSHP": 2,
+        "SATWND": 3,
+    }
+    wfxy, wfam = [], []
+    for mnem, fid in fam_map.items():
+        if mnem in fxy_by_mnem:
+            wfxy.append(fxy_by_mnem[mnem])
+            wfam.append(fid)
+
+    c_wfxy = (ctypes.c_int * len(wfxy))(*wfxy)
+    c_wfam = (ctypes.c_int * len(wfam))(*wfam)
+    out_ptr = ctypes.POINTER(CPrepRec)()
+    out_cnt = ctypes.c_size_t(0)
+    sub_ok = ctypes.c_int(0)
+    align_bad = ctypes.c_int(0)
+    rc = lib.decode_prepbufr_file(
+        str(path).encode("utf-8"), nodes, len(nodes),
+        c_wfxy, c_wfam, len(wfxy), tmin, tmax,
+        ctypes.byref(out_ptr), ctypes.byref(out_cnt),
+        ctypes.byref(sub_ok), ctypes.byref(align_bad),
+    )
+    if rc != 0:
+        raise RuntimeError(f"decode_prepbufr_file({path}) failed with rc={rc}")
+
+    n = out_cnt.value
+    dtype = np.dtype([
+        ("fam", "<i4"), ("_pad", "<i4"),
+        ("lat", "<f8"), ("lon", "<f8"), ("p_pa", "<f8"), ("z_m", "<f8"),
+        ("elev_m", "<f8"), ("T_k", "<f8"), ("qv", "<f8"), ("u", "<f8"),
+        ("v", "<f8"), ("epoch", "<f8"), ("station", "S16"),
+    ])
+    assert dtype.itemsize == ctypes.sizeof(CPrepRec), (dtype.itemsize, ctypes.sizeof(CPrepRec))
+    by_fam: dict[int, dict[str, np.ndarray]] = {}
+    if n > 0:
+        raw_arr = np.ctypeslib.as_array(
+            ctypes.cast(out_ptr, ctypes.POINTER(ctypes.c_uint8)), shape=(n * dtype.itemsize,)
+        ).view(dtype).copy()
+        lib.free_buf(out_ptr)
+        for fid in (0, 1, 2, 3):
+            sub = raw_arr[raw_arr["fam"] == fid]
+            st_u = np.array([b.split(b"\x00", 1)[0].decode("ascii", "replace").strip() for b in sub["station"]], dtype="<U16")
+            by_fam[fid] = {
+                "lat": sub["lat"].astype(np.float32),
+                "lon": sub["lon"].astype(np.float32),
+                "p_pa": sub["p_pa"].astype(np.float32),
+                "z_m": sub["z_m"].astype(np.float32),
+                "elev_m": sub["elev_m"].astype(np.float32),
+                "T_k": sub["T_k"].astype(np.float32),
+                "qv": sub["qv"].astype(np.float32),
+                "u": sub["u"].astype(np.float32),
+                "v": sub["v"].astype(np.float32),
+                "epoch": sub["epoch"].astype(np.float64),
+                "station": st_u,
+            }
+    else:
+        for fid in (0, 1, 2, 3):
+            by_fam[fid] = {k: np.array([], dtype=np.float32) for k in ("lat", "lon", "p_pa", "z_m", "elev_m", "T_k", "qv", "u", "v")}
+            by_fam[fid]["epoch"] = np.array([], dtype=np.float64)
+            by_fam[fid]["station"] = np.array([], dtype="<U16")
+
+    return by_fam, {"subsets_decoded": sub_ok.value, "align_mismatches": align_bad.value, "records": n}
+
+
+def decode_gpsro(lib: ctypes.CDLL, path: Path, tmin: float, tmax: float) -> tuple[dict[str, np.ndarray], dict]:
+    tab_a, tab_b, tab_d = extract_dx_tables(path)
+    nodes, _ = build_c_nodes(tab_b, tab_d)
+    fxy_by_mnem = {mnem: int(fxy) for fxy, (mnem, _) in tab_d.items()}
+    target_fxy = fxy_by_mnem.get("NC003010", 361160)
+
+    out_ptr = ctypes.POINTER(CRoRec)()
+    out_cnt = ctypes.c_size_t(0)
+    profs_kept = ctypes.c_int(0)
+    align_bad = ctypes.c_int(0)
+    rc = lib.decode_gpsro_file(
+        str(path).encode("utf-8"), nodes, len(nodes),
+        target_fxy, tmin, tmax,
+        ctypes.byref(out_ptr), ctypes.byref(out_cnt),
+        ctypes.byref(profs_kept), ctypes.byref(align_bad),
+    )
+    if rc != 0:
+        raise RuntimeError(f"decode_gpsro_file({path}) failed with rc={rc}")
+
+    n = out_cnt.value
+    dtype = np.dtype([
+        ("lat", "<f8"), ("lon", "<f8"), ("z_m", "<f8"),
+        ("p_pa", "<f8"), ("N_obs", "<f8"), ("epoch", "<f8"),
+        ("station", "S24"),
+    ])
+    assert dtype.itemsize == ctypes.sizeof(CRoRec), (dtype.itemsize, ctypes.sizeof(CRoRec))
+    if n > 0:
+        raw_arr = np.ctypeslib.as_array(
+            ctypes.cast(out_ptr, ctypes.POINTER(ctypes.c_uint8)), shape=(n * dtype.itemsize,)
+        ).view(dtype).copy()
+        lib.free_buf(out_ptr)
+        st_u = np.array([b.split(b"\x00", 1)[0].decode("ascii", "replace").strip() for b in raw_arr["station"]], dtype="<U24")
+        out = {
+            "lat": raw_arr["lat"].astype(np.float32),
+            "lon": raw_arr["lon"].astype(np.float32),
+            "z_m": raw_arr["z_m"].astype(np.float32),
+            "p_pa": raw_arr["p_pa"].astype(np.float32),
+            "N_obs": raw_arr["N_obs"].astype(np.float32),
+            "epoch": raw_arr["epoch"].astype(np.float64),
+            "station": st_u,
+        }
+    else:
+        out = {
+            "lat": np.array([], dtype=np.float32),
+            "lon": np.array([], dtype=np.float32),
+            "z_m": np.array([], dtype=np.float32),
+            "p_pa": np.array([], dtype=np.float32),
+            "N_obs": np.array([], dtype=np.float32),
+            "epoch": np.array([], dtype=np.float64),
+            "station": np.array([], dtype="<U24"),
+        }
+    return out, {"profiles_kept": profs_kept.value, "align_mismatches": align_bad.value, "records": n}
+
+
+def concat_dicts(dicts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    keys = list(dicts[0].keys())
+    return {k: np.concatenate([d[k] for d in dicts]) for k in keys}
+
+
+def ingest_global_obs(
+    raw_dir: Path,
+    out_dir: Path,
+    start_utc: str = "2026-12-08T00:00:00Z",
+    end_utc: str = "2026-12-08T06:00:00Z",
+    mesh_archive_bytes: int = 106099154,
+) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmin = datetime.fromisoformat(start_utc.replace("Z", "+00:00")).timestamp()
+    tmax = datetime.fromisoformat(end_utc.replace("Z", "+00:00")).timestamp()
+    tmid = 0.5 * (tmin + tmax)
+
+    lib = _compile_helper()
+    source_stats: dict[str, Any] = {}
+    prep_by_fam: dict[int, list[dict[str, np.ndarray]]] = {0: [], 1: [], 2: [], 3: []}
+
+    for fn in sorted(raw_dir.glob("*prepbufr*")):
+        by_fam, st = decode_prepbufr(lib, fn, tmin, tmax)
+        source_stats[fn.name] = {**st, "bytes": fn.stat().st_size}
+        for fid in (0, 1, 2, 3):
+            prep_by_fam[fid].append(by_fam[fid])
+
+    ndbc_path = raw_dir / "ndbc_latest.txt"
+    if ndbc_path.is_file():
+        ndbc_recs = parse_ndbc_latest(ndbc_path, tmin, tmax)
+        source_stats[ndbc_path.name] = {"records": len(ndbc_recs), "bytes": ndbc_path.stat().st_size}
+        if ndbc_recs:
+            prep_by_fam[2].append({
+                "lat": np.array([r["lat"] for r in ndbc_recs], dtype=np.float32),
+                "lon": np.array([r["lon"] for r in ndbc_recs], dtype=np.float32),
+                "p_pa": np.array([r["psfc_pa"] for r in ndbc_recs], dtype=np.float32),
+                "z_m": np.full(len(ndbc_recs), np.nan, dtype=np.float32),
+                "elev_m": np.array([r["elev_m"] for r in ndbc_recs], dtype=np.float32),
+                "T_k": np.array([r["T2m_k"] for r in ndbc_recs], dtype=np.float32),
+                "qv": np.array([r["qv2m"] for r in ndbc_recs], dtype=np.float32),
+                "u": np.array([r["u10"] for r in ndbc_recs], dtype=np.float32),
+                "v": np.array([r["v10"] for r in ndbc_recs], dtype=np.float32),
+                "epoch": np.array([r["epoch"] for r in ndbc_recs], dtype=np.float64),
+                "station": np.array([r["station"] for r in ndbc_recs], dtype="<U16"),
+            })
+
+    raob_raw = concat_dicts(prep_by_fam[0])
+    acft_raw = concat_dicts(prep_by_fam[1])
+    sfc_raw = concat_dicts(prep_by_fam[2])
+    satwnd_raw = concat_dicts(prep_by_fam[3])
+
+    gpsro_list = []
+    for fn in sorted(raw_dir.glob("*gpsro*")):
+        d_ro, st = decode_gpsro(lib, fn, tmin, tmax)
+        source_stats[fn.name] = {**st, "bytes": fn.stat().st_size}
+        gpsro_list.append(d_ro)
+    gpsro_raw = concat_dicts(gpsro_list) if gpsro_list else {
+        "lat": np.array([], dtype=np.float32), "lon": np.array([], dtype=np.float32),
+        "z_m": np.array([], dtype=np.float32), "p_pa": np.array([], dtype=np.float32),
+        "N_obs": np.array([], dtype=np.float32), "epoch": np.array([], dtype=np.float64),
+        "station": np.array([], dtype="<U24"),
+    }
+
+    bundles: dict[str, dict[str, np.ndarray]] = {
+        "global_raob": {
+            "lat": raob_raw["lat"], "lon": raob_raw["lon"],
+            "p_pa": raob_raw["p_pa"], "z_m": raob_raw["z_m"],
+            "T_k": raob_raw["T_k"], "qv": raob_raw["qv"],
+            "u": raob_raw["u"], "v": raob_raw["v"],
+            "epoch": raob_raw["epoch"], "station": raob_raw["station"],
+        },
+        "global_aircraft": {
+            "lat": acft_raw["lat"], "lon": acft_raw["lon"],
+            "p_pa": acft_raw["p_pa"], "T_k": acft_raw["T_k"],
+            "u": acft_raw["u"], "v": acft_raw["v"],
+            "epoch": acft_raw["epoch"], "station": acft_raw["station"],
+        },
+        "global_sfc": {
+            "lat": sfc_raw["lat"], "lon": sfc_raw["lon"],
+            "elev_m": sfc_raw["elev_m"], "psfc_pa": sfc_raw["p_pa"],
+            "T2m_k": sfc_raw["T_k"], "qv2m": sfc_raw["qv"],
+            "u10": sfc_raw["u"], "v10": sfc_raw["v"],
+            "epoch": sfc_raw["epoch"], "station": sfc_raw["station"],
+        },
+        "global_satwnd": {
+            "lat": satwnd_raw["lat"], "lon": satwnd_raw["lon"],
+            "p_pa": satwnd_raw["p_pa"], "u": satwnd_raw["u"], "v": satwnd_raw["v"],
+            "epoch": satwnd_raw["epoch"], "station": satwnd_raw["station"],
+        },
+        "global_gpsro": {
+            "lat": gpsro_raw["lat"], "lon": gpsro_raw["lon"],
+            "z_m": gpsro_raw["z_m"], "p_pa": gpsro_raw["p_pa"],
+            "N_obs": gpsro_raw["N_obs"],
+            "epoch": gpsro_raw["epoch"], "station": gpsro_raw["station"],
+        },
+    }
+
+    manifest_fams: dict[str, Any] = {}
+    for name, data in bundles.items():
+        st = data["station"]
+        if name == "global_satwnd" and len(st) > 0:
+            if len(np.unique(st)) < 200:
+                lat_b = np.floor(data["lat"] / 2.0).astype(np.int32)
+                lon_b = np.floor(data["lon"] / 2.0).astype(np.int32)
+                st = np.array([f"{s}_{la:+03d}_{lo:+04d}" for s, la, lo in zip(st, lat_b, lon_b)], dtype="<U24")
+                data["station"] = st
+
+        split_w = assign_disjoint_split(name, st, withheld_pct=25)
+        data["split_withheld"] = split_w
+
+        npz_path = out_dir / f"{name}.npz"
+        np.savez_compressed(npz_path, **data)
+
+        n_tot = int(len(st))
+        n_w = int(split_w.sum())
+        n_tr = n_tot - n_w
+        tr_ids = set(st[~split_w].tolist())
+        wi_ids = set(st[split_w].tolist())
+        overlap = len(tr_ids & wi_ids)
+        assert overlap == 0
+
+        if n_tot > 0:
+            _, first_idx = np.unique(st, return_index=True)
+            st_regions = classify_region(data["lat"][first_idx], data["lon"][first_idx])
+            obs_regions = classify_region(data["lat"], data["lon"])
+            ep = data["epoch"]
+            min_utc = datetime.fromtimestamp(float(ep.min()), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            max_utc = datetime.fromtimestamp(float(ep.max()), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            n_first_half = int((ep <= tmid).sum())
+            n_second_half = int((ep > tmid).sum())
+        else:
+            st_regions = {}
+            obs_regions = {}
+            min_utc = max_utc = None
+            n_first_half = n_second_half = 0
+
+        phys_stats = {}
+        for k, arr in data.items():
+            if k in ("station", "split_withheld", "epoch"):
+                continue
+            fin = arr[np.isfinite(arr)]
+            if len(fin) > 0:
+                phys_stats[k] = {
+                    "finite": int(len(fin)),
+                    "min": round(float(fin.min()), 5),
+                    "median": round(float(np.median(fin)), 5),
+                    "max": round(float(fin.max()), 5),
+                }
+            else:
+                phys_stats[k] = {"finite": 0}
+
+        manifest_fams[name] = {
+            "path": str(npz_path),
+            "size_bytes": npz_path.stat().st_size,
+            "obs_total": n_tot,
+            "obs_train": n_tr,
+            "obs_withheld": n_w,
+            "unique_ids_total": len(tr_ids) + len(wi_ids),
+            "unique_ids_train": len(tr_ids),
+            "unique_ids_withheld": len(wi_ids),
+            "station_id_overlap": overlap,
+            "window_utc": {"min": min_utc, "max": max_utc, "count_00_03Z": n_first_half, "count_03_06Z": n_second_half},
+            "unique_ids_by_region": st_regions,
+            "obs_by_region": obs_regions,
+            "field_stats": phys_stats,
+        }
+
+    raw_files = {p.name: p.stat().st_size for p in sorted(raw_dir.iterdir()) if p.is_file()}
+    obs_dl_bytes = sum(raw_files.values())
+    total_dl_bytes = obs_dl_bytes + mesh_archive_bytes
+
+    manifest = {
+        "schema": "woof-gda.global-obs-manifest/v1",
+        "created_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "window_utc": {"start": start_utc, "end": end_utc},
+        "bandwidth_accounting": {
+            "mesh_archive_bytes": mesh_archive_bytes,
+            "mesh_archive_mb": round(mesh_archive_bytes / 1e6, 3),
+            "obs_raw_files_bytes": raw_files,
+            "obs_downloaded_bytes": obs_dl_bytes,
+            "obs_downloaded_mb": round(obs_dl_bytes / 1e6, 3),
+            "gfs_init_downloaded_bytes": 0,
+            "grand_total_downloaded_bytes": total_dl_bytes,
+            "grand_total_downloaded_mb": round(total_dl_bytes / 1e6, 3),
+            "under_120mb_obs_cap": obs_dl_bytes < 120_000_000,
+            "under_250mb_total_cap": total_dl_bytes < 250_000_000,
+        },
+        "sources": source_stats,
+        "families": manifest_fams,
+        "all_families_overlap_zero": all(v["station_id_overlap"] == 0 for v in manifest_fams.values()),
+    }
+
+    manifest_path = out_dir / "global_obs_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    return manifest
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="WOOF-RDA global_4dvar standalone global observation ingester")
+    ap.add_argument("--raw-dir", type=Path, default=Path("<work_dir>"))
+    ap.add_argument("--out-dir", type=Path, default=Path("<work_dir>"))
+    ap.add_argument("--start-utc", default="2026-12-08T00:00:00Z")
+    ap.add_argument("--end-utc", default="2026-12-08T06:00:00Z")
+    ap.add_argument("--mesh-bytes", type=int, default=0)
+    args = ap.parse_args()
+    manifest = ingest_global_obs(args.raw_dir, args.out_dir, args.start_utc, args.end_utc, mesh_archive_bytes=args.mesh_bytes)
+    print(json.dumps({
+        "bandwidth": manifest["bandwidth_accounting"],
+        "sources": manifest["sources"],
+        "all_overlap_zero": manifest["all_families_overlap_zero"],
+        "summary": {
+            k: {
+                "obs": f"{v['obs_train']}/{v['obs_withheld']} (tot {v['obs_total']})",
+                "ids": f"{v['unique_ids_train']}/{v['unique_ids_withheld']} (overlap={v['station_id_overlap']})",
+                "window": v["window_utc"],
+            }
+            for k, v in manifest["families"].items()
+        }
+    }, indent=2))
+
+
+if __name__ == "__main__":
+    main()

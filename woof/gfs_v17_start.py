@@ -12,7 +12,8 @@ What it does, on the card (``woof/core/kernels/gfs_v17_start.cu``):
   type, vfrac, shdmin, shdmax, snoalb, the four albedo climatologies, facsf, facwf), roughness per surface, canopy
   water, the surface diagnostics a cold start reads (f10m, ffmm, ffhh, uustar, t2m, q2m, tprcp, srflag);
 * remapped surface-type aware (masked bilinear, then nearest same-type point), categorical fields by nearest
-  same-type point;
+  same-type point; land fields of a glacier cell from glacier points and of every other land cell from non-glacier
+  land points, and soil moisture held at or below the cell's own porosity;
 * prognostic ozone o3mr on the MPAS layers from the analysis O3MR on its 41 isobaric levels (0.01 to 1000 hPa),
   bilinear on the 0.25 degree grid then linear in ln p;
 * the Noah-MP prognostic state by the GFS cold start (ccpp-physics GFS_phys_time_vary.fv3.F90, ``noahmp_init``),
@@ -41,6 +42,14 @@ ZS = (-0.1, -0.4, -1.0, -2.0)   # GFS four-layer soil interfaces (lsoil_lsm 4)
 DZS = (0.1, 0.3, 0.6, 1.0)
 
 SEA, LAND, ICE = 1, 2, 4    # source class bits (1 << slmsk)
+# A GFS land point whose vegetation type is the Noah-MP table's permanent ice (IGBP 15, glacier) carries its own class
+# bit, so land fields reach a glacier cell from glacier points only and every other land cell from non-glacier land
+# points only.  THE BREAKAGE THIS PREVENTS (60 and 15 km, GFS 8 Dec 2026 00Z): bilinear weights mixed glacier soil
+# moisture (1.0, all of it frozen) into the land cells beside Greenland's and Antarctica's ice, above their soil
+# type's porosity; Noah-MP then made soil moisture above 1 within about ten steps and the run stopped on its soil range
+# check.  Categorical fields still look at every land point (LAND | LANDICE), as before.
+LANDICE = 8
+LAND_ANY = LAND | LANDICE
 OZONE_SLAB_CELLS = 262144
 _GPU_CHESSBOARD_MAX_NX = 6000
 _D2R = 0.017453292519943295
@@ -302,13 +311,25 @@ __global__ void remap_gauss_masked_indexed(int n, const double* __restrict__ cla
 """
 
 
-def _start_speed_enabled() -> bool:
-    """The faster start build (indexed ring search, land-only categorical remap, ozone in slabs) is opt-in.
+START_FAST_ENV = "WOOF_GFS_V17_START_FAST"
 
-    It is on under ``GPUWM_FWD_SPEED=1`` (experimental) and off otherwise, so a plain run builds its start
-    exactly the way 3.0.8 did until a fresh start build at both versions is shown byte-identical.
+
+def _start_speed_enabled() -> bool:
+    """The faster start build: indexed ring search, land-only categorical remap, ozone in slabs.
+
+    Its own switch, ``WOOF_GFS_V17_START_FAST`` (experimental): ``1`` builds the start the faster way on any run,
+    ``0`` builds it the way 3.0.8 did. Unset, it follows ``GPUWM_FWD_SPEED`` as in 3.0.9 (faster only in fast mode),
+    so a plain run builds its start exactly as before: the two builds are meant to write the same bytes, and that
+    is not yet measured on a full start (sha256 of the start files with the switch at 0 and 1).
     """
-    return os.environ.get("GPUWM_FWD_SPEED", "").strip().lower() in ("1", "true", "yes", "on")
+    raw = os.environ.get(START_FAST_ENV, "").strip().lower()
+    if raw == "":
+        return os.environ.get("GPUWM_FWD_SPEED", "").strip().lower() in ("1", "true", "yes", "on")
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{START_FAST_ENV} must be 0 or 1, got {raw!r}")
 
 
 def _indexed_remap_enabled() -> bool:
@@ -715,6 +736,50 @@ def read_noahmp_table(path):
             "dwsat": soilv["SATDW"], "dksat": soilv["SATDK"], "psisat": soilv["SATPSI"]}
 
 
+# ------------------------------------------------------------------------------------------------ glacier and porosity
+def glacier_vtype(table) -> int:
+    """The vegetation type Noah-MP treats as permanent ice (noahmptable.tbl ISICE; 15 in the IGBP/MODIS table)."""
+    return int(table["isice"]) if table and "isice" in table else 15
+
+
+def split_glacier_points(stype: np.ndarray, vtype: np.ndarray, ice_vtype: int) -> np.ndarray:
+    """Source class bits with every land point of vegetation type ``ice_vtype`` moved from LAND to LANDICE."""
+    vt = np.rint(np.nan_to_num(np.asarray(vtype, dtype=np.float64), nan=0.0)).reshape(stype.shape)
+    out = np.asarray(stype, dtype=np.uint8).copy()
+    out[(out == LAND) & (vt == ice_vtype)] = LANDICE
+    return out
+
+
+POROSITY_SLACK = 1e-6
+
+
+def clamp_soil_to_porosity(smc, slc, vtype, stype, is_land, table):
+    """Total soil moisture of every non-glacier land cell held at or below its soil type's porosity (MAXSMC; 0.45 on
+    urban cells, as the cold start and Noah-MP take it), liquid at or below total.  Returns (smc, slc, cells changed).
+
+    THE BREAKAGE THIS PREVENTS: Noah-MP's soil water step starts from a column above porosity and makes soil moisture
+    above 1 within about ten steps (60 and 15 km, GFS 8 Dec 2026 00Z, before the glacier class split); the run stops
+    on the soil range check.  After the split it guards the other way a cell can start above its porosity: a soil
+    type at the cell wetter than the porosity of the soil type at the source points.  A column within a millionth of
+    its porosity keeps its value: the analysis stores a saturated column's porosity in binary32, a hair above the
+    table's binary64 value (0.43900001 for 0.439 at 688 cells of the 60 km mesh, GFS 8 Dec 2026 00Z), and Noah-MP has
+    always run from it."""
+    smc = np.array(smc, dtype=np.float64, copy=True)
+    slc = np.array(slc, dtype=np.float64, copy=True)
+    vtype = np.asarray(vtype).astype(np.int64)
+    stype = np.asarray(stype).astype(np.int64)
+    smcmax_t = np.asarray(table["smcmax"], dtype=np.float64)
+    soil = is_land & (vtype != glacier_vtype(table)) & (stype >= 1) & (stype <= smcmax_t.size)
+    cap = np.full(smc.shape[-1], np.inf)
+    cap[soil] = smcmax_t[stype[soil] - 1]
+    cap[soil & (vtype == int(table["isurban"]))] = 0.45
+    over = smc > cap[None, :] + POROSITY_SLACK
+    changed = int(over.any(axis=0).sum())
+    smc = np.where(over, cap[None, :], smc)
+    slc = np.where(over & (slc > smc), smc, slc)
+    return smc, slc, changed
+
+
 # ------------------------------------------------------------------------------------------------ Noah-MP cold start
 def noahmp_cold_start(inputs, table, month, precision="double"):
     """GPU Noah-MP cold start.  ``inputs``: dict of numpy arrays landfrac, tsfcl, snowd, canopy, weasd, vtype, stype,
@@ -917,6 +982,8 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     ny, nx = fields["land"].shape
     dlon = 360.0 / nx
     stype = (1 << np.clip(np.rint(np.nan_to_num(fields["land"], nan=0.0)), 0, 2).astype(np.uint8)).astype(np.uint8)
+    ice_vtype = glacier_vtype(table)
+    stype = split_glacier_points(stype, fields["vtype"], ice_vtype)
     times["read_sfcanl_s"] = time.perf_counter() - t0
 
     t0 = time.perf_counter()
@@ -928,7 +995,8 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     # the nearest same-type search is not bounded: a mesh land cell on an island GFS's C768 mask leaves as sea
     # (15 km, Tahiti: the nearest GFS land point is 30.6 degrees away) takes the nearest GFS land point there is,
     # as every other land cell does, instead of no value (THE BREAKAGE: three NaN land cells at 15 km)
-    def run(names, want, categorical=False, want_masks=None):
+    def run(names, want, categorical=False, want_masks=None, cells=None):
+        # ``cells``: the mesh cells to remap (all when None); ``want`` then holds one entry per listed cell
         stack = np.stack([fields[v] for v in names]).reshape(len(names), -1)
         valid = np.isfinite(stack).all(axis=0)
         if categorical:
@@ -936,26 +1004,34 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
         masked_stype = np.where(valid, stype.ravel(), 0).astype(np.uint8)
         g_type = cp.asarray(masked_stype)
         src = cp.asarray(np.where(valid, stack, 0.0))
-        o = cp.empty((len(names), n), dtype=cp.float64)
-        how = cp.empty(n, dtype=cp.int32)
+        if cells is None:
+            m, c_lat, c_lon, c_grid = n, g_lat, g_lon, grid
+        else:
+            g_cells = cp.asarray(cells)
+            m, c_lat, c_lon = int(cells.size), g_lat[g_cells], g_lon[g_cells]
+            c_grid = ((max(m, 1) + block - 1) // block,)
+        o = cp.empty((len(names), m), dtype=cp.float64)
+        how = cp.empty(m, dtype=cp.int32)
+        if m == 0:
+            return o, how
         maxr = max(nx, ny)
         if use_indexed and want_masks is not None:
             multi = 1 if len(want_masks) > 1 else 0
             start_ring = _gpu_start_ring(cp, imod, g_type, masked_stype.reshape(ny, nx), nx, ny, want_masks, maxr)
-            remap(grid, (block,), (np.int32(n), g_lat, g_lon, want, np.int32(nx), np.int32(ny), g_slat,
-                                   np.float64(slon[0]), np.float64(dlon), g_type, np.int32(len(names)), src,
-                                   np.int32(1 if categorical else 0), np.int32(maxr),
-                                   start_ring, np.int32(multi), o, how))
+            remap(c_grid, (block,), (np.int32(m), c_lat, c_lon, want, np.int32(nx), np.int32(ny), g_slat,
+                                     np.float64(slon[0]), np.float64(dlon), g_type, np.int32(len(names)), src,
+                                     np.int32(1 if categorical else 0), np.int32(maxr),
+                                     start_ring, np.int32(multi), o, how))
         else:
             mod.get_function("remap_gauss_masked")(
-                grid, (block,), (np.int32(n), g_lat, g_lon, want, np.int32(nx), np.int32(ny), g_slat,
-                                 np.float64(slon[0]), np.float64(dlon), g_type, np.int32(len(names)), src,
-                                 np.int32(1 if categorical else 0), np.int32(maxr), o, how))
+                c_grid, (block,), (np.int32(m), c_lat, c_lon, want, np.int32(nx), np.int32(ny), g_slat,
+                                   np.float64(slon[0]), np.float64(dlon), g_type, np.int32(len(names)), src,
+                                   np.int32(1 if categorical else 0), np.int32(maxr), o, how))
         return o, how
 
     is_land = landmask == 1
     # first pass: ice concentration over water decides which water cells are ice-covered
-    want_water = cp.asarray(np.where(is_land, LAND, SEA | ICE).astype(np.uint8))
+    want_water = cp.asarray(np.where(is_land, LAND_ANY, SEA | ICE).astype(np.uint8))
     fice_o, _ = run(["icec"], want_water, want_masks=None)
     fice = cp.asnumpy(fice_o[0])
     fice = np.where(is_land, 0.0, fice)
@@ -965,10 +1041,20 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
     own = np.where(is_land, LAND, np.where(is_ice, ICE, SEA)).astype(np.uint8)
     wants = {"land": np.full(n, LAND, np.uint8), "water": np.full(n, SEA | ICE, np.uint8),
              "sea": np.full(n, SEA, np.uint8), "ice": np.full(n, ICE, np.uint8), "own": own,
-             "any": np.full(n, SEA | LAND | ICE, np.uint8)}
+             "any": np.full(n, SEA | LAND_ANY | ICE, np.uint8)}
     class_masks = {"land": (LAND,), "water": (SEA | ICE,), "sea": (SEA,), "ice": (ICE,),
-                   "own": (SEA, LAND, ICE), "any": (SEA | LAND | ICE,)}
+                   "own": (SEA, LAND, ICE), "any": (SEA | LAND_ANY | ICE,)}
     out_fields, how_counts = {}, {}
+    # each category from the nearest land point (glacier or not) where that category itself is valid; first, because
+    # the cell's vegetation type decides which land points its land fields come from
+    g_want_land_any = cp.asarray(np.full(n, LAND_ANY, np.uint8))
+    for r in CATEGORICAL_ROWS:
+        o, how = run([r[1]], g_want_land_any, categorical=True, want_masks=(LAND_ANY,))
+        out_fields[r[0]] = np.rint(cp.asnumpy(o)[0])
+        h = cp.asnumpy(how)
+        how_counts["categorical_" + r[1]] = {"nearest": int((h == 1).sum()),
+                                             "none": int(((h == 2) & is_land).sum())}
+    glacier_cells = np.flatnonzero(is_land & (out_fields["gfs_vtype"] == ice_vtype)).astype(np.int64)
     for cls in ("land", "water", "sea", "ice", "own", "any"):
         rows = [r for r in SURFACE_ROWS if r[2] == cls]
         if not rows:
@@ -977,16 +1063,18 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
         o = cp.asnumpy(o)
         h = cp.asnumpy(how)
         how_counts[cls] = {"bilinear": int((h == 0).sum()), "nearest": int((h == 1).sum()), "none": int((h == 2).sum())}
+        if cls in ("land", "own") and glacier_cells.size:
+            # a glacier cell's land fields from glacier points (masked bilinear, then the nearest glacier point)
+            og, hg = run([r[1] for r in rows], cp.asarray(np.full(glacier_cells.size, LANDICE, np.uint8)),
+                         want_masks=(LANDICE,), cells=glacier_cells)
+            og, hg = cp.asnumpy(og), cp.asnumpy(hg)
+            took = hg != 2       # no glacier point with these fields at all: the cell keeps its land value
+            o[:, glacier_cells[took]] = og[:, took]
+            h[glacier_cells[took]] = hg[took]
+            how_counts[cls + "_glacier"] = {"cells": int(glacier_cells.size), "bilinear": int((hg == 0).sum()),
+                                            "nearest": int((hg == 1).sum()), "none": int((hg == 2).sum())}
         for i, r in enumerate(rows):
             out_fields[r[0]] = o[i]
-    # each category from the nearest land point where that category itself is valid
-    g_want_land = cp.asarray(wants["land"])
-    for r in CATEGORICAL_ROWS:
-        o, how = run([r[1]], g_want_land, categorical=True, want_masks=(LAND,))
-        out_fields[r[0]] = np.rint(cp.asnumpy(o)[0])
-        h = cp.asnumpy(how)
-        how_counts["categorical_" + r[1]] = {"nearest": int((h == 1).sum()),
-                                             "none": int(((h == 2) & is_land).sum())}
     cp.cuda.Stream.null.synchronize()
     times["remap_surface_gpu_s"] = time.perf_counter() - t0
 
@@ -1049,6 +1137,9 @@ def build_start(init, sfcanl, ozone_met, out, month, *, precision="double", tabl
                          + ", ".join(f"lat {np.degrees(lat[i]):.3f} lon {np.degrees(lon[i]):.3f} vtype "
                                      f"{nmp_in['vtype'][i]} stype {nmp_in['stype'][i]}" for i in idx)
                          + f" (remap {json.dumps({k: v for k, v in how_counts.items() if k.startswith('categorical')})})")
+    nmp_in["smc"], nmp_in["slc"], clamped = clamp_soil_to_porosity(nmp_in["smc"], nmp_in["slc"], nmp_in["vtype"],
+                                                                   nmp_in["stype"], is_land, table)
+    how_counts["soil_moisture_above_porosity_cells_clamped"] = clamped
     nmp = noahmp_cold_start(nmp_in, table, month, precision=precision)
     if nmp["errflg"]:
         raise RuntimeError("Noah-MP cold start: snow-layer logic failed on a column (ccpp errflg 1)")

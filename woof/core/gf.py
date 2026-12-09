@@ -188,6 +188,15 @@ def _gf_module(nz: int, *, spp_conv: int = 0):
     if spp_conv:
         from woof.core.spp_kernel_sources import load_spp_module
         return load_spp_module("gf", gf_kernel_capacity(nz))
+    from woof.core import regional_speed
+    if regional_speed.fast_libm_enabled():
+        # WOOF_REGIONAL_FAST_LIBM (3.0.12): the unit's round-to-nearest operator words
+        # become plain operators (kernels/fast/gf.cu.diff), under their own define.
+        from woof.core import physics_fast
+        defs = (("GF_FAST_MATH", 1),)
+        if nz > _GF_KMAX_DEFAULT:
+            defs = (("GF_KMAX", int(nz)),) + defs
+        return physics_fast.load_module("gf", defs)
     if nz <= _GF_KMAX_DEFAULT:
         from woof.core.kernels import load_module
 

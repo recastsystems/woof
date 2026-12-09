@@ -990,8 +990,44 @@ def test_a_platform_wheel_beside_the_pair_is_measured_not_ignored(
     assert measured["published"] is False
     assert measured["cap_verdict"] == "OVER"
     assert measured["bytes"] == platform_wheel.stat().st_size
-    assert measured["headroom_bytes_vs_100e6"] < 0
+    assert measured["headroom_bytes"] < 0
     assert receipt["pypi_file_cap_bytes"] == 100_000
+
+
+def test_the_cap_is_pypis_own_100_mib() -> None:
+    """warehouse's MAX_FILESIZE = 100 * ONE_MIB, refused only above it."""
+
+    assert verify_release_artifacts.PYPI_FILE_CAP_BYTES == 100 * 1024 * 1024
+    assert verify_release_artifacts.PYPI_FILE_DECIMAL_LINE_BYTES == 100_000_000
+
+
+def test_a_wheel_past_the_decimal_line_but_under_the_cap_warns_and_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """3.0.11's Linux wheel shape, in miniature: 100,343,524 B is past
+    100,000,000 B and under PyPI's 104,857,600 B, so the dry run passes and
+    says what the next release must move."""
+
+    bundles, pins, manifest = _pack_and_pin(tmp_path, monkeypatch)
+    wheel, sdist = _build_dists(tmp_path, pins)
+    size = wheel.stat().st_size
+    monkeypatch.setattr(verify_release_artifacts,
+                        "PYPI_FILE_DECIMAL_LINE_BYTES", size - 1)
+    monkeypatch.setattr(verify_release_artifacts, "PYPI_FILE_CAP_BYTES",
+                        max(size, sdist.stat().st_size) + 1)
+
+    receipt = json.loads(
+        _dry_run(tmp_path, bundles, pins, manifest, wheel, sdist).read_text(
+            encoding="utf-8"))
+
+    by_name = {row["filename"]: row for row in receipt["distributions"]}
+    assert by_name[wheel.name]["cap_verdict"] == "PASS"
+    assert by_name[wheel.name]["headroom_bytes_vs_100e6"] == -1
+    assert by_name[wheel.name]["headroom_bytes"] > 0
+    warning = capsys.readouterr().err
+    assert f"WARNING: {wheel.name}" in warning, warning
+    assert "companion" in warning, warning
 
 
 # ---------------------------------------------------------------------

@@ -268,14 +268,15 @@ def test_the_separation_gate_declines_by_name(tmp_path, history, metrics, policy
     assert any("refine the same ground twice" in reason for reason in reasons)
 
 
-def test_the_capacity_gate_declines_by_name(tmp_path, history, metrics, policy) -> None:
+def test_a_swath_over_the_policy_ceiling_is_planned_with_a_line(tmp_path, history, metrics, policy, capsys) -> None:
+    # 0.7.4: the ceiling is a constant, not a price on the granted card; it was a decline
     small = _policy_from(
         tmp_path, policy, budget={"maximum_cells_per_swath": 100.0}
     )
     document = _plan(history, metrics, small)
-    assert document["admitted"] == []
-    reasons = [row["reason"] for row in document["declined"]]
-    assert any("SWATH-CAPACITY" in reason for reason in reasons)
+    assert document["admitted"] != []
+    assert not any("SWATH-CAPACITY" in row["reason"] for row in document["declined"])
+    assert capsys.readouterr().out
 
 
 def test_a_cycle_that_places_nothing_still_produces_a_document(

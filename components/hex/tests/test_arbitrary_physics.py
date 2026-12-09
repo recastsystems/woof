@@ -209,7 +209,15 @@ def test_a_registry_cumulus_scheme_gets_its_names_without_a_row():
     assert convection_admission.label("cu_test_only_scheme") == "Test Only"
     assert convection_admission.gf_ishallow("cu_test_only_scheme") == 0
     decision = convection_admission.convection_decision(nominal_dx_m=30_000.0, requested="test-only")
-    assert decision["scheme"] == "cu_test_only_scheme" and decision["source"] == "explicit"
+    # A suite's own engine cumulus (gfs_v17's GFS SAS) is not an A/B arm overriding the ruling (0.7.6 walk), on a
+    # uniform mesh or a variable one.
+    assert decision["scheme"] == "cu_test_only_scheme" and decision["source"] == "suite"
+    assert "A/B" not in decision["note"] and "Test Only" in decision["note"]
+    variable = convection_admission.convection_decision(
+        nominal_dx_m=15_000.0, requested="test-only", coarsest_dx_m=60_000.0)
+    assert variable["source"] == "suite" and "A/B" not in variable["note"]
+    # A user's own pick among the ruled schemes stays an A/B arm.
+    assert convection_admission.convection_decision(nominal_dx_m=1_000.0, requested="gf")["source"] == "explicit"
     with pytest.raises(convection_admission.ConvectionAdmissionError, match="already registered"):
         convection_admission.register_engine_scheme(
             "cu_test_only_scheme", constructor_name="other", cu_physics=1, label="x")

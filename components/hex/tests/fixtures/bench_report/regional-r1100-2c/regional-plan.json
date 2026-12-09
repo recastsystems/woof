@@ -1,0 +1,11 @@
+{
+ "mesh": {
+  "cells": 558999
+ },
+ "vertical": {
+  "n_vert_levels": 59
+ },
+ "physics": {
+  "suite": "hrrrv5"
+ }
+}

@@ -11,7 +11,7 @@ small ``.idx`` object.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -437,10 +437,12 @@ def test_latest_refuses_an_undeclared_source_by_naming_the_absence():
     """Not "it is not on the list" -- what the row does not declare."""
 
     with pytest.raises(ValueError) as refusal:
-        fetch.resolve_latest_cycle("nam", 6,
+        # nam was the example until 3.0.10 declared its schedule (and its
+        # archive's last cycle, 2026-11-03 06Z); sref declares none.
+        fetch.resolve_latest_cycle("sref", 6,
                                    now=datetime(2026, 7, 28, 5, 30))
     text = str(refusal.value)
-    assert "nam" in text
+    assert "sref" in text
     assert "declares when that source initializes" in text
     # And it must not name any other source as the reason.
     assert "gfs/gdas/hrrr" not in text
@@ -486,6 +488,20 @@ def _eras_outside(source, now):
         or era.valid_from > now for era in eras)
 
 
+def _era_refused_at(source, now):
+    """The prep_refusal of the dated era open at ``now``, or None: a layout the route names and this release
+    refuses by its own row (nam218 after the archive's 2017-03-21 renaming)."""
+
+    from woof import fetch_routes
+
+    if source not in fetch_routes.route_ids():
+        return None
+    for era in fetch_routes.route_for(source).publication_eras:
+        if era.valid_from <= now and (era.valid_until is None or now < era.valid_until):
+            return era.prep_refusal or None
+    return None
+
+
 def test_every_registered_source_resolves_latest_or_says_what_it_lacks():
     """THE GATE THAT PREVENTS THE NEXT TRIO.
 
@@ -527,6 +543,12 @@ def test_every_registered_source_resolves_latest_or_says_what_it_lacks():
                     probe=lambda url: True, source_parameters=given)
                 assert cycle <= now
                 resolved.append(source)
+                continue
+            era_refusal = _era_refused_at(source, now)
+            if era_refusal:
+                # The era open at `now` is refused by its own row, and the refusal says so in that row's words.
+                assert era_refusal in str(refusal), f"{source} was refused by something other than its row"
+                refused.append(source)
                 continue
             if _eras_outside(source, now):
                 # A dated route with no era open at `now` -- an archive that
@@ -2908,13 +2930,19 @@ def test_cli_fetch_hrrr_wait_timeout_is_an_orderly_exit(tmp_path,
     # hosts say yes), so the window is not taken as posted whole.
     monkeypatch.setattr(fetch_endpoints, "object_answer",
                         lambda url, **kwargs: False)
+    # A cycle inside its posting window: once the window has ended, a host
+    # that says no is MISSING the object, not late (3.0.10), and waiting
+    # is not the answer.  The hour before now has not ended its window.
+    cycle = (datetime.now(timezone.utc).replace(tzinfo=None, minute=0, second=0,
+                                                microsecond=0) - timedelta(hours=1))
+    stamp = f"{cycle:%Y-%m-%dT%H}"
     out = tmp_path / "hrrr"
     rc = cli.main(["fetch", "--source", "hrrr", "--engine", "python", "--cycle",
-                   "2026-07-28T05", "--hours", "1", "--out", str(out),
+                   stamp, "--hours", "1", "--out", str(out),
                    "--wait-for", "--wait-timeout-minutes", "0.005"])
     assert rc == 75
     err = capsys.readouterr().err
-    assert "f000 of the 2026-07-28T05 cycle" in err
+    assert f"f000 of the {stamp} cycle" in err
     assert "resumes from the fetched prefix" in err
     assert "Traceback" not in err
     failed = json.loads((out / "posting" / "failed.json").read_text())

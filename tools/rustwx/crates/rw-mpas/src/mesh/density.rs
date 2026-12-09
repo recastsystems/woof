@@ -1126,7 +1126,19 @@ pub fn declared_finest_m_of(field: &impl DensityField, p: V3) -> f64 {
 /// inside it is reported as UNMEASURED ([`Coverage::Partial`]) rather than
 /// silently truncated to a max over whatever was reached. A truncated max is a
 /// second way to under-read with no signature at all.
-pub const PROBE_BUDGET: usize = 4_000_000;
+///
+/// RAISED 2026-11-18 from 4,000,000. MEASURED that day on the line: one
+/// ordinary drawn zone -- an ellipse of 900 by 550 km at 3 km on a 96 km
+/// globe, five rings, 76 vertices on the fine one -- spent 3.84 million and
+/// was refused as unmeasured in 2 s, while the same ellipse at 64 vertices
+/// measured whole at 3.63 million; two such zones on one mesh, or one drawn
+/// with more corners, could not be built at all. The walk spends only what a
+/// spec needs and its points do not depend on the ceiling until it is hit,
+/// so every spec that measured whole under the old ceiling reads the same
+/// points and the same bits under this one. At 24 bytes a candidate the
+/// ceiling is 768 MB, on a generator whose meshes of this size hold several
+/// GB.
+pub const PROBE_BUDGET: usize = 32_000_000;
 
 /// How much of a ramp's own peak gradient the shell is allowed to omit. One
 /// ramp's peak per-cell gradient sits at signed distance `W ln(rho) / 2`; the
@@ -1876,7 +1888,29 @@ impl MeshSpec {
     /// The field is evaluated WHOLE at that point, so an overlapping finer
     /// region is credited rather than ignored.
     pub fn region_attainment(&self, samples: usize) -> Vec<RegionAttainment> {
+        self.region_attainment_under(samples, |s| s.prepared())
+    }
+
+    /// [`MeshSpec::region_attainment`] read on the field a build actually
+    /// runs under: `field_of` turns a spec into that field, and is called
+    /// again for each trial transition width the bisection asks about.
+    ///
+    /// THE BREAKAGE THIS PREVENTS (mesh-studio fold, 2026-11-29): geometry 2
+    /// builds under its own ramp (`mesh::ramp`), which holds the fine spacing
+    /// to the line asked, but its receipt read the attainment off version 1's
+    /// `tanh` blend. A 2.25 / 3 / 3 km request built to medians of 2.246 /
+    /// 3.006 / 2.986 km reported 3.071 / 3.894 / 3.966 km, every region
+    /// flagged unmet, so a caller refusing on this row refused good meshes.
+    /// The deepest point is found exactly as before (the field does not enter
+    /// that search), and `|s| s.prepared()` is version 1's arithmetic to the
+    /// bit.
+    pub fn region_attainment_under<F: DensityField>(
+        &self,
+        samples: usize,
+        field_of: impl Fn(&MeshSpec) -> F,
+    ) -> Vec<RegionAttainment> {
         const TOLERANCE: f64 = 0.05;
+        let field = field_of(self);
         let lattice: Vec<V3> = fibonacci_lattice(samples).collect();
         let mut out = Vec::with_capacity(self.regions.len());
         for (i, r) in self.regions.iter().enumerate() {
@@ -1892,7 +1926,7 @@ impl MeshSpec {
                     deep = p;
                 }
             }
-            let attained_m = self.spacing_m(deep);
+            let attained_m = field.spacing_m(deep);
             let requested_m = r.spacing_km * 1000.0;
             out.push(RegionAttainment {
                 requested_spacing_km: r.spacing_km,
@@ -1900,7 +1934,7 @@ impl MeshSpec {
                 attained_over_requested: attained_m / requested_m,
                 interior_depth_km: -depth * EARTH_RADIUS_M / 1000.0,
                 transition_km: r.transition.width_rad(r.spacing_km) * EARTH_RADIUS_M / 1000.0,
-                widest_transition_km: self.widest_transition_km(i, deep, TOLERANCE),
+                widest_transition_km: self.widest_transition_km(i, deep, TOLERANCE, &field_of),
                 tolerance: TOLERANCE,
             });
         }
@@ -1913,12 +1947,18 @@ impl MeshSpec {
     /// bisection is exact to the bracket. Solved against the real field
     /// evaluation, never against an inverted closed form, so this stays
     /// correct if the ramp's shape changes.
-    fn widest_transition_km(&self, i: usize, deep: V3, tolerance: f64) -> Option<f64> {
+    fn widest_transition_km<F: DensityField>(
+        &self,
+        i: usize,
+        deep: V3,
+        tolerance: f64,
+        field_of: &impl Fn(&MeshSpec) -> F,
+    ) -> Option<f64> {
         let target_m = self.regions[i].spacing_km * 1000.0 * (1.0 + tolerance);
         let attained_with = |km: f64| -> f64 {
             let mut trial = self.clone();
             trial.regions[i].transition = TransitionField::Km(km);
-            trial.spacing_m(deep)
+            field_of(&trial).spacing_m(deep)
         };
 
         // A ramp narrower than the requested spacing itself puts the whole
@@ -2014,6 +2054,44 @@ impl MeshSpec {
         }
         let k = (lo * hi).sqrt();
         Ok((self.scaled(k), k))
+    }
+
+    /// [`MeshSpec::fitted_to`] under any count: the scale factor that brings
+    /// `count(spec * k)` to `target`, every ratio kept. Geometry 2 sizes its
+    /// ramp, which needs more cells than version 1's steps for the same
+    /// spacings, so fitting it by `predicted_cells` built a mesh coarser than
+    /// the spec it reported (mesh-check's item 7, 2026-11-18). Stops when the
+    /// bracket is a part in a billion: the ramp's count costs more to read.
+    pub fn fitted_to_count(
+        &self,
+        target: usize,
+        count: impl Fn(&MeshSpec) -> f64,
+    ) -> MpasResult<(MeshSpec, f64)> {
+        if target < 12 {
+            return Err(MpasError::Refusal(format!(
+                "a target of {target} cells cannot carry the twelve pentagons every triangulated sphere must have"
+            )));
+        }
+        let (mut lo, mut hi) = (1e-3f64, 1e3f64);
+        if count(&self.scaled(hi)) > target as f64 {
+            return Err(MpasError::Refusal(format!(
+                "even at a thousand times the requested spacing this spec needs more than {target} cells; the region geometry, not the resolution, is what does not fit"
+            )));
+        }
+        for _ in 0..200 {
+            if hi / lo - 1.0 < 1e-9 {
+                break;
+            }
+            let mid = (lo * hi).sqrt();
+            if count(&self.scaled(mid)) > target as f64 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        // The upper end of the bracket: its count is at or under the target,
+        // so a budget stays a ceiling.
+        Ok((self.scaled(hi), hi))
     }
 
     /// The steepest per-cell spacing change the spec asks for, with the

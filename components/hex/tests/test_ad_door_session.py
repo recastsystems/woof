@@ -613,17 +613,21 @@ def test_the_sensitivity_parser_has_the_session_words():
 
 def test_memory_the_session_holds_is_counted_as_the_commands_own(box, table, monkeypatch, tmp_path):
     monkeypatch.setattr(d, "process_card_mib", lambda pid: {"0000:01:00.0": 89396})
+    monkeypatch.setattr(d, "total_mib", lambda card: None)   # the real card use is not read on a shared host
     one = _command(box, table)
     _gradient(box, table, one)
     one.session.finish()
     assert d._SESSION_HELD == {"card": {}, "host": 0}
-    two = _command(box, table, "second")
-    assert d._SESSION_HELD["card"] == {"0": 89396} and d._SESSION_HELD["host"] >= 0
+    # The card readings come from this test's nvidia-smi before the second command counts what its session holds:
+    # the count takes the larger of the program's own memory and the card's total less its free memory, and on a
+    # host whose real card 0 had more than 89,396 MiB in use (a busy 96 GB card, 3 Dec 2026) the test read 92,007.
     smi = tmp_path / "bin" / "nvidia-smi"
     smi.parent.mkdir()
     smi.write_text("#!/bin/sh\necho 7856\n")
     smi.chmod(0o755)
     monkeypatch.setenv("PATH", f"{smi.parent}{os.pathsep}{os.environ['PATH']}")
+    two = _command(box, table, "second")
+    assert d._SESSION_HELD["card"] == {"0": 89396} and d._SESSION_HELD["host"] >= 0
     assert d.free_mib("0") == 7856 + 89396 and d.free_mib("1") == 7856
     two.session.finish()
     assert d.free_mib("0") == 7856

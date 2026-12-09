@@ -103,8 +103,12 @@ def _as_f64_contig(arr: cp.ndarray) -> cp.ndarray:
 def _as_f64_table(arr: cp.ndarray) -> cp.ndarray:
     # Thompson lookup tables in live woof are Fortran-contiguous (order='F');
     # preserving exact memory layout avoids transposing table indices!
+    # THE BREAKAGE THIS PREVENTS: a binary32 Fortran-order table was converted to C order, so the kernel's flat
+    # offsets read other coefficients than the forward's.  The conversion keeps the table's own order.
     if arr.dtype == cp.float64 and (arr.flags.c_contiguous or arr.flags.f_contiguous):
         return arr
+    if arr.flags.f_contiguous and not arr.flags.c_contiguous:
+        return cp.asfortranarray(arr, dtype=cp.float64)
     return cp.ascontiguousarray(arr, dtype=cp.float64)
 
 

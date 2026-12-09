@@ -293,6 +293,23 @@
           "staggering": "none",
           "units": "m s-1"
         },
+        "pressure_vertical_velocity": {
+          "axes": [
+            "vertical",
+            "y",
+            "x"
+          ],
+          "location": "mass",
+          "missing_count": 0,
+          "sha256": "1743f5728b0861812c5d119097562288af2052cd3935ae849146e22d186ea20d",
+          "shape": [
+            50,
+            337,
+            451
+          ],
+          "staggering": "none",
+          "units": "Pa s-1"
+        },
         "rain_number": {
           "axes": [
             "vertical",
@@ -538,7 +555,7 @@
         "sha256": "2af84214f0bfc4d363d551b7131d5bac5bb1099188fa661b27f12635248123c2"
       },
       "member": null,
-      "portable_header_sha256": "8a72b1fb24c45c1751bf8564a24fb648b275567220bed255faf56f4766219ce6",
+      "portable_header_sha256": "5e6aa230078d3d3e84b8efdeb41663e3c9d32133b4c2f3194071e11b26d81147",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T00:00:00",
       "vertical": {
@@ -797,6 +814,23 @@
           "staggering": "none",
           "units": "m s-1"
         },
+        "pressure_vertical_velocity": {
+          "axes": [
+            "vertical",
+            "y",
+            "x"
+          ],
+          "location": "mass",
+          "missing_count": 0,
+          "sha256": "9164a6a02355297ac1e8a6c7125947c4af420bc5930c378da2c2ca6ad657bfde",
+          "shape": [
+            50,
+            337,
+            451
+          ],
+          "staggering": "none",
+          "units": "Pa s-1"
+        },
         "rain_number": {
           "axes": [
             "vertical",
@@ -1042,7 +1076,7 @@
         "sha256": "2af84214f0bfc4d363d551b7131d5bac5bb1099188fa661b27f12635248123c2"
       },
       "member": null,
-      "portable_header_sha256": "19acc6f7812d0e6f7ae5185334f50d8ad78096f61f1757f422337564813d069f",
+      "portable_header_sha256": "8a81672e892904b03b94d15fb380234bac65fe6abd91e65e57d3d9f54f3ff3c7",
       "source_cycle": "2026-08-16T00:00:00",
       "valid_time": "2026-08-16T01:00:00",
       "vertical": {
@@ -1056,7 +1090,7 @@
   "header_rule": "gpuwm-portable-frame-header-v1",
   "mapping": {
     "name": "rw-wps-rap-native-grib2.mapping.json",
-    "sha256": "6a94ace93fff992657cf70122dd4934762df50b9a1babae03d7b575b28f6621f"
+    "sha256": "dac1731f40e9a2334dc48d690419880f0ea01434a6a8f15a955cb1de8b197b27"
   },
   "measured_on": {
     "machine": "x86_64",

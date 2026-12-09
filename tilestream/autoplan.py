@@ -389,6 +389,9 @@ class Footprint:
     # (nz, pressure top, selected common column cap), resolved by the owning
     # experiment. The base measured rung still supplies all other prices.
     classic_lw_context: tuple[int, float, int] | None = None
+    #: False when neither radiation stream is RTE+RRTMGP: the measured
+    #: transient below is the RRTMGP call's, so it is not reserved then.
+    rrtmgp: bool = True
     prepared_memory: object | None = None
 
     def classic_call_bytes(self, window_cells: int) -> int:
@@ -511,6 +514,15 @@ class Footprint:
         if self.prepared_memory is not None:
             # Its independently retained unfused LW/SW storage is already
             # inside vram_bytes, including the actual radiation peak.
+            return 0
+        if not self.rrtmgp:
+            # The 2.74 GiB is the RRTMGP call's working set.  A run on RRTM
+            # longwave and Dudhia shortwave (NCEP HiresW's ra_lw/ra_sw 1/1)
+            # makes no RRTMGP call; its classic LW call is priced from its
+            # own window (classic_call_bytes).  Breakage this prevents: the
+            # HiresW HI row (399 x 319 x 50, 2.17 GiB prepared) was priced
+            # at 8.95 GiB resident on a 16 GiB card and sent to the host
+            # tile store and CPU preparation (2.9.12, 2026-11-06).
             return 0
         return int(RADIATION_TRANSIENT_BYTES.get(self.rung, 0))
 
@@ -690,6 +702,8 @@ def footprint_for(cfg, *, rung: str | None = None, radiation_context=None,
                      store_bytes_per_cell=fp.store_bytes_per_cell + carried,
                      source=fp.source + "; derived CAM ozone allocation bound")
     from woof.config import DEFAULT_COLUMN_CHUNK, radiation_scheme_ids
+    if 4 not in radiation_scheme_ids(cfg):
+        fp = replace(fp, rrtmgp=False)
     if radiation_scheme_ids(cfg)[0] == 1:
         # Bare RunConfig callers retain the preflight API's shared defaults;
         # experiment routes supply their validated explicit vertical/cap pair.

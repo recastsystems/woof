@@ -328,6 +328,7 @@ def test_chemistry_converter_prebuilt_matches_source_and_binary(hexsetup, tmp_pa
            "hailcast_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch"),
            "globe_line_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-globe-line.patch"),
            "levels_mpas_winds_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch"),
+           "snowfallac_units_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-snowfallac-units.patch"),
            "keepplan_sha256": sha(keepplan), "levels_sha256": sha(levels)}
     receipt = tmp_path / "provenance.json"
     receipt.write_text(json.dumps({"chemistry_converter": row}))
@@ -378,6 +379,7 @@ def test_the_prebuilts_must_carry_the_globe_lines_four_programs(hexsetup, tmp_pa
               "hailcast_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch"),
               "globe_line_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-globe-line.patch"),
               "levels_mpas_winds_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch"),
+              "snowfallac_units_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-snowfallac-units.patch"),
               "keepplan_sha256": sha(tmp_path / "rw_mpas_keepplan"), "levels_sha256": sha(tmp_path / "rw_mpas_levels")}
     receipt = {"bridges": {"rw_wrfbatch": _renderer_row(tmp_path, binary), "rw_mpas_convert": record}}
     (tmp_path / "provenance.json").write_text(json.dumps(receipt))
@@ -391,6 +393,11 @@ def test_the_prebuilts_must_carry_the_globe_lines_four_programs(hexsetup, tmp_pa
     stale = dict(record, levels_mpas_winds_patch_sha256="0" * 64)
     (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_convert": stale}}))
     with pytest.raises(SystemExit, match="MPAS-route level winds"):
+        hexsetup.chemistry_converter_bridge(ROOT)
+    # hex 0.7.6: a converter built without the RUC snowfall depth in mm left the snowfall_window maps empty.
+    stale = dict(record, snowfallac_units_patch_sha256="0" * 64)
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_convert": stale}}))
+    with pytest.raises(SystemExit, match="RUC snowfall depth in mm"):
         hexsetup.chemistry_converter_bridge(ROOT)
     (tmp_path / "provenance.json").write_text(json.dumps(receipt))
     for program in ("rw_mpas_keepplan", "rw_mpas_levels"):
@@ -710,3 +717,22 @@ def test_the_pinned_boundary_producer_reads_negative_relative_humidity_as_zero()
     assert re.fullmatch(r"[0-9a-f]{64}", row["floor_source_sha256"])
     assert row["release_tag"] == "engine-bridges-v0.7.0"
     assert "IN6" in row["holds"] and "exact mode keeps native case 9" in row["holds"]
+
+
+def test_the_pinned_stream_bounds_its_chunks_and_the_pinned_cut_maps_its_parent():
+    """hex 0.7.4: rw_mpas_stream from gpuwm 5c0788584 (no NetCDF-4 chunk past 4 MiB) and rw_mpas_mesh from woof
+    96eedf6efa (the mapped, parallel, bounded cut), both under their own release engine-bridges-v0.7.4.
+    THE BREAKAGE THIS PREVENTS: the 0.7.1 stream (80c332bd..., 4846fcbb05) chunked a field on its last two axes only,
+    so the North America ozone climatology was two 20.7 GB chunks and the history write was killed at a 56 GiB limit
+    with no file; the 0.7.1 cut (d67b9e14..., 63c195dd69) read a 190 GB parent whole. Re-pinning either from an
+    engine without the fix brings its defect back; re-using the public engine-bridges-v0.7.0 tag for these bytes
+    would make the release fetch the old files."""
+    rows = json.loads(PINS.read_text(encoding="utf-8"))["bridges"]
+    stream, mesh = rows["rw_mpas_stream"], rows["rw_mpas_mesh"]
+    assert stream["sha256"] != "80c332bd9fdc15a6a6e02eb10da4f0995ed4a0a88cb887e5de0e32adb1890888"
+    assert stream["gpuwm_source_rev"] == stream["built_source_rev"] == "5c0788584beb4016c9d8cfb88caf3518baef34af"
+    assert mesh["sha256"] != "d67b9e144f14021610d521c8672e348045ff0994764da046e74591684cc84e53"
+    assert mesh["gpuwm_source_rev"] == mesh["built_source_rev"] == "96eedf6efab916ecac957d3c9bbb36da511d0906"
+    assert "--cull-parent-sha256" in mesh["required_markers"]
+    assert stream["release_tag"] == mesh["release_tag"] == "engine-bridges-v0.7.4"
+    assert "4 MiB" in stream["holds"] and "RW_MPAS_CULL_BUFFER_GIB" in mesh["holds"]

@@ -1,17 +1,13 @@
-diff --git a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
-index 1e7ab771..1b3ae18e 100644
 --- a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
 +++ b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
 @@ -1 +1 @@
--{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"eac91e2a583b9f89883bcdaebf2f80884e466e3c6c311de526e52f01ed11b706","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+-{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"a605c8088aaf259c92d4f3ede3ed35a9281ebdaa2382e4aa29dd95bd52787136","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"eac91e2a583b9f89883bcdaebf2f80884e466e3c6c311de526e52f01ed11b706","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
 \ No newline at end of file
-+{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"30d55b995b4e95fc414eac1f7112aceb4ac3534c64b17c7fa4211bdb67e42ac1","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
++{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"a605c8088aaf259c92d4f3ede3ed35a9281ebdaa2382e4aa29dd95bd52787136","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"30d55b995b4e95fc414eac1f7112aceb4ac3534c64b17c7fa4211bdb67e42ac1","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
 \ No newline at end of file
-diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
-index 430b6a78..6b2749ec 100644
 --- a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
 +++ b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
-@@ -193,9 +193,16 @@ pub fn get_env_at_pres(
+@@ -193,9 +193,16 @@
  
  // --- Parcel Selectors ---
  
@@ -31,7 +27,7 @@ index 430b6a78..6b2749ec 100644
  pub fn get_mixed_layer_parcel(
      p_prof: &[f64],
      t_prof: &[f64],
-@@ -204,53 +211,72 @@ pub fn get_mixed_layer_parcel(
+@@ -204,53 +211,72 @@
  ) -> (f64, f64, f64) {
      let sfc_p = p_prof[0];
      let top_p = sfc_p - depth;
@@ -139,8 +135,6 @@ index 430b6a78..6b2749ec 100644
  /// Returns Most Unstable Parcel (highest theta-e in the lowest `depth` hPa).
  /// Returns (p, t, td) all in (hPa, Celsius, Celsius).
  pub fn get_most_unstable_parcel(
-diff --git a/tools/rustwx/vendor/crates-io/wx-math/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wx-math/.cargo-checksum.json
-index 625c13c1..966e0e93 100644
 --- a/tools/rustwx/vendor/crates-io/wx-math/.cargo-checksum.json
 +++ b/tools/rustwx/vendor/crates-io/wx-math/.cargo-checksum.json
 @@ -1 +1 @@
@@ -148,11 +142,9 @@ index 625c13c1..966e0e93 100644
 \ No newline at end of file
 +{"files":{"Cargo.toml":"97b85d2387934216ed3f30bdd17550e1f64901fcd5c89b47aceadc8235676011","src/composite.rs":"f9646ad5704c1291b86c471dd31e6961a531237a6dddcf34412ca01b454d7495","src/dynamics.rs":"5314eac2a08759ee33b332205c71d1a7ae41eafdb579abd39904de9c75bbe595","src/gridmath.rs":"bff2304f6f3eccb174693faa122c004d5f701636d230390a2079b29808bcd287","src/interpolate.rs":"017f9051ce28ec48d03976d7e481bc745568dacf2b40d5179cc7df9da598f972","src/lib.rs":"69374d5baa2a6a87e5d4955a16e511ce8b52bcd03e30cd1f7d0307a501161e21","src/regrid.rs":"8d44d8e15a207723dc0ac1a7e71f6223416e6495b8cb894706ddc11cd985b12d","src/thermo.rs":"e1d5812fad158695f2cebe7e9193d80fc5b7d6db54b3260358e41f5a4f6422f0"},"package":null}
 \ No newline at end of file
-diff --git a/tools/rustwx/vendor/crates-io/wx-math/src/thermo.rs b/tools/rustwx/vendor/crates-io/wx-math/src/thermo.rs
-index d66a2487..fce1b57e 100644
 --- a/tools/rustwx/vendor/crates-io/wx-math/src/thermo.rs
 +++ b/tools/rustwx/vendor/crates-io/wx-math/src/thermo.rs
-@@ -227,9 +227,16 @@ pub fn get_env_at_pres(
+@@ -227,9 +227,16 @@
  
  // --- Parcel Selectors ---
  
@@ -172,7 +164,7 @@ index d66a2487..fce1b57e 100644
  pub fn get_mixed_layer_parcel(
      p_prof: &[f64],
      t_prof: &[f64],
-@@ -238,53 +245,72 @@ pub fn get_mixed_layer_parcel(
+@@ -238,53 +245,72 @@
  ) -> (f64, f64, f64) {
      let sfc_p = p_prof[0];
      let top_p = sfc_p - depth;
@@ -280,11 +272,9 @@ index d66a2487..fce1b57e 100644
  /// Returns Most Unstable Parcel (highest theta-e in the lowest `depth` hPa).
  /// Returns (p, t, td) all in (hPa, Celsius, Celsius).
  pub fn get_most_unstable_parcel(
-diff --git a/tools/rustwx/vendor/wx-math/src/thermo.rs b/tools/rustwx/vendor/wx-math/src/thermo.rs
-index 74f3032f..9bb37463 100644
 --- a/tools/rustwx/vendor/wx-math/src/thermo.rs
 +++ b/tools/rustwx/vendor/wx-math/src/thermo.rs
-@@ -219,9 +219,16 @@ pub fn get_env_at_pres(
+@@ -219,9 +219,16 @@
  
  // --- Parcel Selectors ---
  
@@ -304,7 +294,7 @@ index 74f3032f..9bb37463 100644
  pub fn get_mixed_layer_parcel(
      p_prof: &[f64],
      t_prof: &[f64],
-@@ -230,53 +237,72 @@ pub fn get_mixed_layer_parcel(
+@@ -230,53 +237,72 @@
  ) -> (f64, f64, f64) {
      let sfc_p = p_prof[0];
      let top_p = sfc_p - depth;

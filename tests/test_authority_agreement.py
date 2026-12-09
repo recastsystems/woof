@@ -535,18 +535,53 @@ def _core_walk_slice(bounds):
     return _CORE_WALK(*bounds)
 
 
-def _walk_across_cores(walk, total: int) -> tuple[int, list[str]]:
-    """Run ``walk(start, stop)`` over ``[0, total)`` on every core, in order."""
-    global _CORE_WALK
-    import multiprocessing
+def _authority_workers(available: int | None = None) -> int:
+    """Bounded worker count for :func:`_walk_across_cores`.
+
+    Honors ``WOOF_TEST_SERIAL=1`` (forces 1) and explicit
+    ``WOOF_AUTHORITY_WORKERS``. When running inside a parallel Stage 1 slot
+    (``PYTEST_XDIST_WORKER`` or ``STAGE1_SLOT``), caps inner workers cleanly so
+    parallel slots do not oversubscribe the host.
+    """
     import os
 
-    workers = min(os.cpu_count() or 1, 32)
-    if os.environ.get("PYTEST_XDIST_WORKER"):
-        # Under pytest -n N this worker is already one of N: a 24-process fork pool here
-        # multiplied one -n 2 run into 26 processes on a shared 24-core box (slim campaign, 2026-10-20).
-        workers = min(workers, 2)
-    if total < 2 * workers or "fork" not in multiprocessing.get_all_start_methods():
+    if available is None:
+        available = (
+            len(os.sched_getaffinity(0))
+            if hasattr(os, "sched_getaffinity")
+            else (os.cpu_count() or 1)
+        )
+    available = max(1, int(available))
+    if os.environ.get("WOOF_TEST_SERIAL", "").strip().lower() in ("1", "true", "yes"):
+        return 1
+    raw = os.environ.get("WOOF_AUTHORITY_WORKERS", "").strip()
+    if raw:
+        requested = int(raw)
+        if requested < 1:
+            raise ValueError("WOOF_AUTHORITY_WORKERS must be >= 1")
+        return max(1, min(requested, available))
+    if os.environ.get("PYTEST_XDIST_WORKER") or os.environ.get("STAGE1_SLOT"):
+        # Under pytest -n N or a multi-slot Stage 1 runner this worker is
+        # already one of N: spawning 32 forked processes here oversubscribed
+        # the host alongside sibling Stage 1 slots.
+        slots_raw = (
+            os.environ.get("STAGE1_SLOTS")
+            or os.environ.get("PYTEST_XDIST_WORKER_COUNT")
+            or ""
+        ).strip()
+        if slots_raw.isdigit() and int(slots_raw) > 0:
+            return max(1, min(4, available // int(slots_raw)))
+        return min(2, available)
+    return min(16, max(1, available // 2)) if available >= 4 else available
+
+
+def _walk_across_cores(walk, total: int) -> tuple[int, list[str]]:
+    """Run ``walk(start, stop)`` over ``[0, total)`` across bounded cores, in order."""
+    global _CORE_WALK
+    import multiprocessing
+
+    workers = _authority_workers()
+    if workers <= 1 or total < 2 * workers or "fork" not in multiprocessing.get_all_start_methods():
         return walk(0, total)
     slices = max(1, workers * 4)
     size = -(-total // slices)

@@ -264,6 +264,11 @@ def availability(source: str, hours: float, *, now: datetime | None = None,
     from woof.domain_wizard import fetch_window
     cadence, last_hour = fetch_window(source, hours, 0, None if cadence is None else int(cadence))
     route = fetch_routes.table_route(source)
+    if cadence is None and route is not None and route.default_cadence:
+        # A download-only route the planner does not emit for (NARR, refused
+        # for preparation in 3.0.10) still fetches on its route's spacing: a
+        # 1-hour window from 3-hourly analyses downloads hours 0 and 3.
+        cadence, last_hour = fetch_window(source, hours, 0, int(route.default_cadence))
     ladder_step = None if route is None else (cadence or route.default_cadence)
     # The same back-off the acquisition resolver applies, from the same
     # function, so the date this calendar PUBLISHES as the boundary and the

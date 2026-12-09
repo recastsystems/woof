@@ -357,6 +357,10 @@ def static_job(row: Mapping[str, Any], *, grid: Path, geog: Path, out: Path, val
     datasets = static_geog_datasets(row, deep_soil)
     stage_missing_static_geog(row, geog, deep_soil)
     refuse_missing_static_geog(row, geog, deep_soil)
+    # MODIS land-use pixels are half the width of the 30-second terrain pixels.
+    # The 250 m regional mesh needs four samples per side to give every cell a
+    # land-use fraction. Keep the producer's factor on meshes that need no more.
+    supersample_landuse = max(int(recipe["supersample_landuse"]), (supersample_30s + 1) // 2)
     return {"stage": "static", "config": {
         "nvegopt": recipe["nvegopt"], "gwd_topo_shift": recipe["gwd_topo_shift"],
         "gwd_cell_scaling": recipe["gwd_cell_scaling"], "grid_path": str(grid), "out_path": str(out),
@@ -364,7 +368,7 @@ def static_job(row: Mapping[str, Any], *, grid: Path, geog: Path, out: Path, val
         "stages": {"vegetation_ncep": False, "albedo_ncep": False, "snow_ncep": False,
                    "noahmp": recipe["noahmp"], "gwd": recipe["gwd"],
                    "landuse_label": recipe["landuse_label"], "native_init": True},
-        "supersample": recipe["supersample"], "supersample_landuse": recipe["supersample_landuse"],
+        "supersample": recipe["supersample"], "supersample_landuse": supersample_landuse,
         "supersample_30s": max(int(recipe["supersample_30s"]), supersample_30s), "host_memory_limit_bytes": None,
         "tile_workers": tile_workers, "receipt_path": str(out.with_name(out.name + ".build.json")),
         "provenance": f"woof hex init, RRFS producer {row['source_pin'][:8]} static",

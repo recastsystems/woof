@@ -119,12 +119,13 @@ def test_one_rank_takes_nothing_and_a_mesh_without_areas_stops_gfs_v17_only_by_n
         _gfs_v17_whole_mesh(_Group(layouts, np.ones((5, 12), dtype=np.float32)), layouts, None, first_step=True)
 
 
-def test_a_limited_area_gfs_v17_run_on_ranks_stops_by_name():
+def test_a_limited_area_gfs_v17_run_on_ranks_runs_with_one_line(capsys):
+    """0.7.3: it runs (it was refused); the line says the coordinate leaves out the one-card garbage column."""
     layouts = base._layouts(2)
     group = _Group(layouts, np.zeros((5, 12), dtype=np.float32))
-    with pytest.raises(RuntimeError, match="limited-area mesh runs on one card"):
-        _gfs_v17_whole_mesh(group, layouts, np.arange(1.0, 13.0), first_step=True, regional=True)
-    assert [name for name, _ in group.calls] == ["gfs_v17_interface_pressure"]
+    _gfs_v17_whole_mesh(group, layouts, np.arange(1.0, 13.0), first_step=True, regional=True)
+    assert [name for name, _ in group.calls] == ["gfs_v17_interface_pressure", "gfs_v17_whole_mesh"]
+    assert "garbage column" in capsys.readouterr().out
 
 
 def test_a_limited_area_run_of_another_suite_is_untouched():
@@ -151,15 +152,23 @@ def test_the_driver_binds_every_name_it_reads_for_the_areas():
     assert used <= bound | local
 
 
-def test_a_run_on_ranks_says_the_gfs_format_files_are_a_one_card_output():
-    """THE BREAKAGE THIS PREVENTS: a gfs_v17 run on several ranks wrote its model history and no gfs-sfcf file
-    (the GFS-format stream is wired in the one-card driver), and nothing in its output said so."""
+def test_a_run_on_ranks_says_whether_it_writes_the_gfs_format_files():
+    """THE BREAKAGE THIS PREVENTS: a gfs_v17 run on several ranks wrote its model history and no gfs-sfcf file, and
+    nothing in its output said so.  The ranks now write them (gfs_history.rank_take, gathered by the coordinator); the
+    run's line says which, right where the ranks are known to run gfs_v17."""
     import inspect
 
-    words = driver.GFS_HISTORY_ON_RANKS
-    assert "gfs-sfcf" in words and "one-card" in words and words.startswith("not written")
+    assert driver.GFS_HISTORY_ON_RANKS.startswith("written") and "gfs-sfcf" in driver.GFS_HISTORY_ON_RANKS
+    assert driver.GFS_HISTORY_OFF_ON_RANKS.startswith("not written")
     source = inspect.getsource(driver._execute_samehost)
     call = source.index("gfs_ranks = _gfs_v17_whole_mesh(")
-    said = source.index('"gfs_history_files": GFS_HISTORY_ON_RANKS')
-    assert call < said < call + 700          # said right where the ranks are known to run gfs_v17
+    said = source.index('"gfs_history_files": gfs_ranks_status')
+    assert call < said < call + 900
+    # the status names what happened: written (every rank armed), off, or armed on some ranks only
+    assert source.index("gfs_ranks_status = GFS_HISTORY_OFF_ON_RANKS") < source.index(
+        "gfs_ranks_status = GFS_HISTORY_ON_RANKS") < call
+    assert "GFS_HISTORY_PARTIAL_ON_RANKS.format(armed=armed)" in source
+    assert driver.GFS_HISTORY_PARTIAL_ON_RANKS.startswith("not written")
     assert "if gfs_ranks is not None:" in source[call:said]
+    assert source.index('group.call("gfs_geometry")') < call
+    assert 'group.call("gfs_take", step=step)' in source

@@ -261,6 +261,36 @@ def test_two_threads_fetching_the_same_day_each_get_the_file(tmp_path, monkeypat
     assert not list(tmp_path.glob("*.part"))
 
 
+def test_a_publish_refused_once_as_windows_refuses_it_still_lands_the_day(tmp_path, monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: on Windows the second of two members moving the same day into place at once
+    was refused (PermissionError 13, public ci 48102746724, cpu windows-2025) by Path.replace, and its lake
+    state failed.  _fetch publishes through woof.filesystem_paths.replace_file_with_retry; the refusal is
+    played here, once, on every platform."""
+    import os
+
+    from woof.ingest import lake_state
+
+    class Body(io.BytesIO):
+        def __exit__(self, *exc):
+            return False
+
+    real_replace = os.replace
+    refused = []
+
+    def replace(src, dst):
+        if not refused:
+            refused.append(dst)
+            raise PermissionError(13, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(lake_state, "urlopen", lambda url, timeout=30: Body(b"CDF" + b"\0" * 64))
+    monkeypatch.setattr(os, "replace", replace)
+    path = tmp_path / "day.nc"
+    lake_state._fetch("https://example.invalid/day.nc", path)
+    assert refused and path.read_bytes().startswith(b"CDF")
+    assert not list(tmp_path.glob("*.part"))
+
+
 def test_a_read_that_times_out_resumes_where_it_stopped(tmp_path, monkeypatch):
     """NOAA STAR's ACSPO lake file is about 420 MB. Three reads timed out and each retry began again
     from byte 0 while the run held its card (1,110 s against 167 s, 28 Nov). A retry now asks for the
@@ -320,7 +350,7 @@ _BOX = dict(south=42., north=43., west=-81., east=-80.)
 
 
 @pytest.mark.parametrize('reason', [
-    ConnectionRefusedError(111, 'Connection refused'),
+    ConnectionRefusedError(errno.ECONNREFUSED, 'Connection refused'),  # 111 on Linux, 10061 on Windows
     socket.gaierror(-3, 'Temporary failure in name resolution'),
     OSError(errno.ENETUNREACH, 'Network is unreachable'),
 ], ids=['refused', 'no-name', 'no-route'])

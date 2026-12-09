@@ -177,10 +177,21 @@ def test_helper_passes_final_fields_and_processes_raw_only(monkeypatch, processe
     assert driver.noah_mosaic.xice_threshold == 0.5
 
 
-def test_domain_cli_writes_mosaic_to_every_grid(tmp_path):
+def test_domain_cli_writes_mosaic_to_every_grid(tmp_path, capsys):
     from test_domain_wizard import _run_wizard
     from woof.experiment import load_experiment
+    from woof.physics_menu import default_profile_for
+    # A 12-3 ladder's finest grid is below the 4 km storm-scale line, so a
+    # plain draft takes the RUC suite, which has no tiles: refused before
+    # anything is written, with the Noah suite named.
+    noah = default_profile_for("era5")
     rc, path = _run_wizard(tmp_path, "--sf-surface-mosaic", "1", "--mosaic-cat", "5", point="40,10", card="24gb")
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "this grid's default suite" in err and f"--physics-profile {noah}" in err, err
+    assert not path.exists()
+    rc, path = _run_wizard(tmp_path, "--sf-surface-mosaic", "1", "--mosaic-cat", "5",
+                           "--physics-profile", noah, point="40,10", card="24gb")
     assert rc == 0
     assert all((dc.run.sf_surface_mosaic, dc.run.mosaic_cat) == (1, 5)
                for dc in load_experiment(path).domains)
@@ -331,9 +342,10 @@ def test_registry_row_and_plan_pairing_for_the_canopy_rule():
 
 # ---------------------------------------------------------------------------
 # What Noah mosaic cannot run is refused by name before anything is prepared:
-# a nest whose physics a move or a spawn rebuilds, and a streamed domain.
-# Both rebuild a physics driver without a door, and only the doors build the
-# land-use tiles (woof/core/noah_mosaic_door.py).
+# a nest whose physics a move or a spawn rebuilds without a door, and only
+# the doors build the land-use tiles from LANDUSEF (woof/core/
+# noah_mosaic_door.py).  Streamed and ranked domains run it: their buffers
+# take the door's builder (tests/test_mosaic_tofd_streamed_roads.py).
 # ---------------------------------------------------------------------------
 
 _RELOCATION_TABLES = """
@@ -396,19 +408,6 @@ def test_the_toml_door_refuses_a_moving_mosaic_nest(tmp_path):
     off, _ = _import_with(tmp_path)
     moving = _load(tmp_path, off + _RELOCATION_TABLES, name="moving-off.toml")
     assert moving.relocation.enabled and int(moving.relocation.grid_id) == 2
-
-
-def test_a_streamed_domain_refuses_mosaic_by_name():
-    from woof.core.streaming import StreamingRefused, attach
-    cfg = SimpleNamespace(grid_id=3, slope_rad=0, sf_surface_mosaic=1)
-    with pytest.raises(StreamingRefused,
-                       match=r"grid_id = 3 sets sf_surface_mosaic = 1.*cannot "
-                             r"run streamed.*mode = 'off'.*sf_surface_mosaic = 0"):
-        attach(None, cfg, SimpleNamespace(stream=True), tile_state_factory=None)
-    # Mosaic off reaches attach's own checks, past this refusal.
-    off = SimpleNamespace(grid_id=3, slope_rad=0, sf_surface_mosaic=0)
-    with pytest.raises(StreamingRefused, match="does not stream"):
-        attach(None, off, SimpleNamespace(stream=False), tile_state_factory=None)
 
 
 # ---------------------------------------------------------------------------

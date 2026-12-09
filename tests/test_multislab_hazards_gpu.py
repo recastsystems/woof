@@ -177,6 +177,39 @@ def test_radiation_chunk_scratch_stream_ownership():
             assert np.all(buffers[rank].get() == rank + 1)
 
 
+def test_gfl_column_counter_and_scratch_stream_ownership():
+    """Each queue on a card owns the Grell-Freitas-Li launch's mutable words.
+
+    The breakage it prevents: one column counter and one column scratch per
+    card, shared by concurrent slabs (or ensemble members) on their own
+    streams.  The second queue's counter reset and column workspaces landed in
+    the first queue's running launch and rthcuten came back non-finite
+    ([False-gf-91] above, R6 on the RTX PRO 6000, 8 Dec 2026).
+    """
+    import cupy as cp
+    from woof.core import gfl_873b414 as gfl
+
+    device = cp.cuda.runtime.getDevice()
+    kernel = gfl._module(device).get_function("gfl_lane_columns")
+    capacity = gfl._share_bytes(51, 50)
+    streams = [cp.cuda.Stream(non_blocking=True) for _ in range(2)]
+    counters, scratch = [], []
+    for stream in streams:
+        with stream:
+            counters.append(gfl._next_column(device))
+            scratch.append(gfl._column_scratch(device, kernel, 8, capacity)[1])
+            # The same queue gets its own words back, not fresh ones.
+            assert gfl._next_column(device).data.ptr == counters[-1].data.ptr
+            assert gfl._column_scratch(device, kernel, 8, capacity)[1].data.ptr == scratch[-1].data.ptr
+    assert counters[0].data.ptr != counters[1].data.ptr
+    assert scratch[0].data.ptr != scratch[1].data.ptr
+    for stream in streams:
+        assert gfl.release_gfl_stream_scratch(device_id=device, stream=stream) == {
+            "column_scratch": 1, "column_counter": 1}
+        assert (device, int(stream.ptr)) not in gfl._SCRATCH
+        assert (device, int(stream.ptr)) not in gfl._NEXT
+
+
 @pytest.mark.parametrize("two_devices", [False, True])
 def test_uploaded_table_eviction_waits_for_readers(two_devices):
     """Eviction cannot recycle a table still being read on another stream."""

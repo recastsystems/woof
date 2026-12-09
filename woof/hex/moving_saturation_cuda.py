@@ -117,25 +117,59 @@ def adjustment(vapor,cloud,rho,heat,zz,donor,total,threshold):
     """
     import cupy as cp
     from .moving_balance import DRY_RGAS,DRY_CP,VAPOR_RGAS,LATENT_HEAT
-    fixed,evaporated,_ = _device_evaporation(rho,heat,zz,vapor/rho,cloud/rho)
-    dv,dc,dd = (cp.asarray(np.ascontiguousarray(x,dtype=np.float64)) for x in (vapor,cloud,donor))
-    result = cp.empty((5,*rho.shape),dtype=cp.float64)
-    _adjust_kernel()(((rho.size+127)//128,),(128,),(
-        fixed[0],fixed[1],dv,dc,dd,fixed[4],evaporated,result,np.float64(threshold),
-        np.float64(LATENT_HEAT/DRY_CP),np.float64(VAPOR_RGAS/DRY_RGAS),np.int64(rho.size)))
+    # Compute mixing ratios on GPU from uploaded vapor/cloud/rho instead of
+    # allocating and uploading duplicate host ratio arrays.
+    d_rho = cp.asarray(np.ascontiguousarray(rho, dtype=np.float64))
+    d_heat = cp.asarray(np.ascontiguousarray(heat, dtype=np.float64))
+    dv = cp.asarray(np.ascontiguousarray(vapor, dtype=np.float64))
+    dc = cp.asarray(np.ascontiguousarray(cloud, dtype=np.float64))
+    dd = cp.asarray(np.ascontiguousarray(donor, dtype=np.float64))
+    d_qv = dv / d_rho
+    d_qc = dc / d_rho
+    if os.environ.get('WOOF_HEX_MOVING_POW_GPU', '1') != '0':
+        from .moving_math_cuda import exner_pressure
+        dz = cp.asarray(np.ascontiguousarray(zz, dtype=np.float64))
+        exner, pressure = exner_pressure(dz, d_heat)
+    else:
+        zz64 = np.asarray(zz, dtype=np.float64)
+        heat64 = np.asarray(heat, dtype=np.float64)
+        exner_h = np.float_power(zz64 * (DRY_RGAS / 1.e5) * heat64, DRY_RGAS / (DRY_CP - DRY_RGAS))
+        pressure_h = 1.e5 * np.float_power(exner_h, DRY_CP / DRY_RGAS)
+        exner = cp.asarray(np.ascontiguousarray(exner_h))
+        pressure = cp.asarray(np.ascontiguousarray(pressure_h))
+    evaporated = cp.empty((2, *rho.shape), dtype=cp.float64)
+    _kernel()(((rho.size + 127) // 128,), (128,), (
+        d_rho, d_heat, d_qv, d_qc, exner, pressure, evaporated,
+        np.float64(VAPOR_RGAS / DRY_RGAS), np.float64(LATENT_HEAT / DRY_CP), np.int64(rho.size)))
+    result = cp.empty((5, *rho.shape), dtype=cp.float64)
+    _adjust_kernel()(((rho.size + 127) // 128,), (128,), (
+        d_rho, d_heat, dv, dc, dd, exner, evaporated, result, np.float64(threshold),
+        np.float64(LATENT_HEAT / DRY_CP), np.float64(VAPOR_RGAS / DRY_RGAS), np.int64(rho.size)))
     moved = result[3]
-    positive = moved>0
-    stats = cp.asnumpy(cp.stack((cp.count_nonzero(cp.any(positive,axis=0)),cp.count_nonzero(positive),
-                                  cp.maximum(cp.max(moved/fixed[0]),0.),cp.max(result[4]))))
-    host = cp.asnumpy(result[:4]) if stats[1] else None
-    transferred = float(total(cp.asnumpy(moved) if host is None else host[3]))
+    positive = moved > 0
+    stats = cp.asnumpy(cp.stack((cp.count_nonzero(cp.any(positive, axis=0)), cp.count_nonzero(positive),
+                                  cp.maximum(cp.max(moved / d_rho), 0.), cp.max(result[4]))))
+    if not stats[1]:
+        # Match CPU moving_balance.adjustment: whenever zero layers have moved > 0,
+        # return (vapor, cloud, heat) unchanged; only skip the moved D2H download
+        # when threshold is finite and nonnegative (guaranteeing moved == 0.0).
+        if np.isfinite(threshold) and threshold >= 0.0:
+            transferred = 0.0
+        else:
+            transferred = float(total(cp.asnumpy(moved)))
+        receipt = dict(method="target saturation adjustment of the cloud water the remap left subsaturated beyond "
+                              "the donors' own; latent cooling applied before the balanced initialization",
+                       cells=0, layers=0, cloud_to_vapor_kg=transferred,
+                       cloud_total_kg=float(total(cloud)),
+                       largest_mixing_ratio=float(stats[2]),
+                       theta_mass_change_kg_kelvin=0., largest_cooling_k=0.)
+        return vapor, cloud, heat, receipt
+    host = cp.asnumpy(result[:4])
+    transferred = float(total(host[3]))
     receipt = dict(method="target saturation adjustment of the cloud water the remap left subsaturated beyond "
                           "the donors' own; latent cooling applied before the balanced initialization",
-                   cells=int(stats[0]),layers=int(stats[1]),cloud_to_vapor_kg=transferred,
+                   cells=int(stats[0]), layers=int(stats[1]), cloud_to_vapor_kg=transferred,
                    cloud_total_kg=float(total(cloud)),
-                   largest_mixing_ratio=float(stats[2]))
-    if not stats[1]:
-        receipt.update(theta_mass_change_kg_kelvin=0.,largest_cooling_k=0.)
-        return vapor,cloud,heat,receipt
-    receipt.update(theta_mass_change_kg_kelvin=float(total(host[2]-heat)),largest_cooling_k=float(stats[3]))
-    return host[0],host[1],host[2],receipt
+                   largest_mixing_ratio=float(stats[2]),
+                   theta_mass_change_kg_kelvin=float(total(host[2] - heat)), largest_cooling_k=float(stats[3]))
+    return host[0], host[1], host[2], receipt

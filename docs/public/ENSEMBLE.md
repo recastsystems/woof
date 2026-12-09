@@ -16,7 +16,7 @@ woof ensemble regional.toml --recipe wofs --members 36
 woof go regional.toml --recipe wofs --members 36
 ```
 
-The generated config and its `.ladder.json` explain the complete roster before acquisition. `--dry-run` prints the executable plan without downloading forcing or integrating a member. Existing explicitly selected ensemble recipes remain available.
+The generated config and its `.ladder.json` explain the complete roster before acquisition; a real run writes them beside CONFIG as `CONFIG-STEM.wofs-ID.toml` and `CONFIG-STEM.wofs-ID.ladder.json`, a new `ID` each run, and its receipt names that config. `--dry-run` prints the executable plan without downloading forcing or integrating a member, and leaves nothing beside CONFIG: it names on stderr the two files a real run would write and removes its own. A run refused before it claims its run folder leaves nothing there either. Existing explicitly selected ensemble recipes remain available.
 
 A config may request a fractional-hour duration, such as `run_seconds = 600`. The WoFS recipe preserves that end time and acquires source knots enclosing it for native temporal interpolation. Restart snapshots retain full byte-hash verification; independent files are checked concurrently within the host's CPU allocation.
 
@@ -85,7 +85,7 @@ These are not interchangeable one-shot callbacks: SPPT/SKEBS/SPP run at the mode
 
 ## Products
 
-This door enables `nwp_diagnostics = 1` by default, retains member histories and diagnostics, and generates in-run mean/spread, exceedance probability, paintball, spaghetti and postage maps. Reflectivity and total precipitation also have a probability-matched mean (PMM), with equal mean ranks sharing their matched intensities. Reductions and plots run through the parallel Rust product engine. UH uses the model's `UP_HELI_MAX` diagnostic with the ensemble product threshold 75 m² s⁻². Explicit config settings remain selectable. A rolling QPF window appears once the run has accumulated that duration; unavailable fields are listed in the receipt.
+This door enables `nwp_diagnostics = 1` by default, retains member histories and diagnostics, and generates in-run mean/spread, exceedance probability, paintball, spaghetti and postage maps. Reflectivity and total precipitation also have a probability-matched mean (PMM), with equal mean ranks sharing their matched intensities. Reductions and plots run through the parallel Rust product engine. UH uses the model's `UP_HELI_MAX` diagnostic with the ensemble product threshold 75 m² s⁻². Explicit config settings remain selectable. A rolling QPF window appears once the run has accumulated that duration; unavailable fields are listed in the receipt. A postage stamp of a member whose grid has more points than the stamp has pixels (a 3 km CONUS member in a 480 x 360 stamp) still shows an echo of a few points: a lone point that takes a colour keeps one pixel. A stamp with nothing on its colour scale carries "No values to plot".
 
 These probabilities describe this roster's members; they are not an observation-calibrated probability forecast. Four-member validation maps therefore have probabilities in quarter-member increments.
 

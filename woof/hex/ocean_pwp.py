@@ -30,7 +30,7 @@ def hex_owns_ice():
     ice model would then be a second owner writing XICE after the hook.
     """
     from .ocean_mixed_layer import mode
-    return mode() in ("pwp", "prognostic") or os.environ.get(ICE_ENV, "published") == "hex"
+    return mode() in ("pwp", "prognostic", "coupled") or os.environ.get(ICE_ENV, "published") == "hex"
 
 
 def select_ice_owner(driver):
@@ -170,6 +170,38 @@ def forecast_environment(args):
     if (options is not None or profile is not None or analysis is not None) and selected != "pwp":
         raise ValueError("--pwp-options, --pwp-profile and --pwp-analysis require --ocean-mode pwp")
     updates = {}
+    coupled = {k: getattr(args, "coupled_ocean_" + k, None)
+               for k in ("grid", "init", "seconds", "device", "sst_match", "subcells", "cache_dir", "books", "sea_ice",
+                         "start_currents")}
+    if any(v is not None for k, v in coupled.items() if k != "sst_match") and selected != "coupled":
+        raise ValueError("--coupled-ocean-* options require --ocean-mode coupled")
+    if selected == "coupled":
+        import json as _json
+        from pathlib import Path
+        if coupled["grid"] is None or coupled["init"] is None:
+            raise ValueError("--ocean-mode coupled needs --coupled-ocean-grid GRID.npz and --coupled-ocean-init "
+                             "INIT.npz (woof global ocean build-grid / build-init)")
+        value = {"grid": str(Path(coupled["grid"]).resolve(strict=True)),
+                 "init": str(Path(coupled["init"]).resolve(strict=True))}
+        if coupled["seconds"] is not None:
+            value["coupling_seconds"] = float(coupled["seconds"])
+        for key in ("device", "subcells"):
+            if coupled[key] is not None:
+                value[key] = int(coupled[key])
+        if coupled["sst_match"] is not None:
+            value["sst_match"] = bool(coupled["sst_match"])
+        for key in ("cache_dir", "books"):
+            if coupled[key] is not None:
+                value[key] = str(Path(coupled[key]).resolve())
+        if coupled["sea_ice"] is not None:
+            value["sea_ice"] = str(coupled["sea_ice"])
+        if coupled["start_currents"] is not None:
+            value["start_currents"] = str(coupled["start_currents"])
+        if getattr(args, "out", None) is not None:
+            # the run's ocean files (books, 6-hourly forcing, daily state) beside its history
+            value["out"] = str(Path(args.out).resolve() / "coupled-ocean")
+        from .ocean_coupled import ENV as _COUPLED_ENV
+        updates[_COUPLED_ENV] = _json.dumps(value, sort_keys=True)
     if ice_owner is not None:
         updates[ICE_ENV] = ice_owner
     if selected is not None:

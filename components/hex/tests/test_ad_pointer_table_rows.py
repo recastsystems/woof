@@ -82,15 +82,27 @@ def test_the_species_tendencies_carry_their_tangent_through_the_coupling(card):
     np.testing.assert_allclose(tl_q, want, rtol=2e-6, atol=0)
 
 
-def test_the_reverse_gives_each_species_tendency_its_gradient_and_reads_no_kept_pointer(card):
+@pytest.mark.parametrize("offload", [False, True])
+def test_the_reverse_gives_each_species_tendency_its_gradient_and_reads_no_kept_pointer(card, offload, monkeypatch):
     cp = card
     from woof.hex.ad.compiled import engine as E
     rng = np.random.default_rng(12)
     kernel, grid, block, args, rates, outs, _q = _launch_args(cp, rng)
     w = rng.standard_normal(outs[2].shape)
-    with E.NativeCompiledAdjointEngine(use_fast_gather=False, precision="f32", pointer_tables=True) as eng:
-        for r in rates:
-            eng.pin(r)   # as the launch that wrote the row pins it
+    if offload:
+        dispatch = E.fast_gather.dispatch_fast_gather_bwd
+
+        def check_rows(*args, ptr_rows, **kwargs):
+            stacked, targets = ptr_rows[8]
+            for i, row in enumerate(targets):
+                assert isinstance(row, cp.ndarray)
+                np.testing.assert_array_equal(cp.asnumpy(row), cp.asnumpy(stacked[i]))
+            return dispatch(*args, ptr_rows=ptr_rows, **kwargs)
+
+        monkeypatch.setattr(E.fast_gather, "dispatch_fast_gather_bwd", check_rows)
+    with E.NativeCompiledAdjointEngine(use_fast_gather=offload, precision="f32", pointer_tables=True,
+                                      offload_intermediates=offload, offload_inputs=offload) as eng:
+        eng.protect_state({str(i): row for i, row in enumerate(rates)})
         eng.active = True
         eng.record_cuda_launch(kernel, "couple_cells_v841_f32", grid, block, args, {})
         eng.active = False

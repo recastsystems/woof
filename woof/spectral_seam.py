@@ -21,20 +21,16 @@ CONTRACTS HELD HERE (the operator package holds the arithmetic ones):
   complete target planes are NOT resident at the hook seam -- shadow would
   receipt the initial condition under later timestamps and apply would
   mutate planes the sweep never reads back.  The sentence lives in ONE
-  place, :func:`streamed_spectral_refusal`.  ONE door reads it today, and
-  it is a late one: :meth:`SpectralSeam.validate_domain` raises it at
-  attach.  :func:`refuse_streamed_spectral_numerics` answers the same
-  question from the configuration alone, out of that same sentence, but
-  NO caller invokes it -- not in this module, not anywhere in the tree --
-  so plan review carries no refusal for this combination and attach is
-  the only door standing.  The three call sites that would change that
-  are outside this lane's boundary and are handed back, with their exact
-  lines, on the strict xfail in ``tests/test_spectral_seam.py``
-  (``test_plan_review_carries_the_streamed_spectral_sentence``):
-  ``_streaming_refusal`` in ``woof/runplan.py``, the shared config-load
-  door in ``woof/experiment.py``, and ``woof check`` in
-  ``woof/core/preflight.py``.  One residue stays genuinely late even
-  after those land, and is not hoistable: a spawn-born nest joins after
+  place, :func:`streamed_spectral_refusal`.
+  :func:`refuse_streamed_spectral_numerics` answers the question from the
+  configuration alone, out of that same sentence, and plan review asks it
+  before any fetch: ``_streaming_refusal`` in ``woof/runplan.py``
+  (``woof go``, its ``--dry-run`` and ``woof run-plan``) and ``woof
+  check`` in ``woof/core/preflight.py``.  It is not asked at config load,
+  because the loaded experiment is what both of those doors read.
+  :meth:`SpectralSeam.validate_domain` raises the same sentence at attach
+  as the backstop.  One residue stays late, and is not hoistable: a
+  spawn-born nest joins after
   the plan is reviewed, and under ``[tiles] mode = "auto"`` its
   streamed-ness is the planner's run-time answer, so that domain is
   validated at its first committed step (:meth:`after_step`) with the
@@ -129,16 +125,15 @@ def _declared_streamed_grid_ids(exp) -> tuple[int, ...]:
 def refuse_streamed_spectral_numerics(exp, streamed_grid_ids=None) -> None:
     """Refuse [spectral_numerics] x a streamed domain from the config alone.
 
-    NO CALLER INVOKES THIS YET.  Both halves of the combination are
-    legible in the experiment TOML, so the question belongs at plan
-    review (config load, dry run, ``woof check``) rather than at attach,
-    and answering it from the configuration alone is what lets it be
-    asked there.  The three doors that would ask it live in files outside
-    this lane's boundary; they are named, with their lines, on the strict
-    xfail ``test_plan_review_carries_the_streamed_spectral_sentence`` in
-    ``tests/test_spectral_seam.py``.  Until one of them calls this, the
-    attach-time raise in :meth:`SpectralSeam.validate_domain` is the only
-    door this combination meets, and plan review says nothing about it.
+    Both halves of the combination are legible in the experiment TOML, so
+    the question is asked at plan review rather than at attach: by
+    :func:`woof.runplan.streaming_decision` (``woof run-plan``,
+    ``woof go`` and its ``--dry-run``, before any fetch) and by
+    ``woof check`` (:func:`woof.core.preflight.check_main`).  The
+    attach-time raise in :meth:`SpectralSeam.validate_domain` stays as the
+    backstop.  It is not asked at config load (``build_experiment``):
+    the loaded experiment is what both doors read, and a tree that loads
+    is what lets them name the combination in their own records.
 
     Pass ``streamed_grid_ids`` when the caller already knows which grids
     stream, parent first; otherwise the declared ids are read off the

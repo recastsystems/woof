@@ -259,10 +259,11 @@ CENTROID_TOLERANCE_CELLS = 0.02
 COMPETING_CENTRE_FRACTION = 0.6
 
 #: Admissible ``radius_km``.  The floor is two cells at any sane
-#: spacing; the ceiling is wider than any vortex a nest would follow,
-#: and a value beyond it is asking for the unbounded behaviour back.
+#: spacing.  There is no ceiling: a radius wider than any vortex a nest
+#: would follow named no failure (the centroid draws from a wider region,
+#: which is what the user asked for).
 RADIUS_KM_MIN = 1.0
-RADIUS_KM_MAX = 500.0
+RADIUS_KM_MAX = float("inf")
 
 #: Keys of ``[relocation.follow]``.  All required; unknown keys refuse.
 FOLLOW_KEYS = ATTRIBUTE_KEYS | frozenset({
@@ -443,10 +444,10 @@ class FollowConfig:
                         f"report_level_hpa = {level!r} is outside "
                         f"{LEVEL_HPA_MIN}-{LEVEL_HPA_MAX} hPa")
         object.__setattr__(self, "report_level_hpa", report)
-        if not (RADIUS_KM_MIN <= float(self.radius_km) <= RADIUS_KM_MAX):
+        if not (RADIUS_KM_MIN <= float(self.radius_km) < RADIUS_KM_MAX):
             raise ValueError(
                 f"follow radius_km = {self.radius_km!r} is outside "
-                f"{RADIUS_KM_MIN}-{RADIUS_KM_MAX} km. It is how far from "
+                f"a finite radius of at least {RADIUS_KM_MIN} km. It is how far from "
                 "the signal's extremum the centroid may draw -- the size "
                 "of the vortex, not of the domain. A tropical cyclone's "
                 "core is 20-100 km; the default is "

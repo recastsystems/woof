@@ -797,7 +797,7 @@ def test_public_tree_dispatch_reaches_lifecycle_admission(monkeypatch, tmp_path)
     monkeypatch.setattr(streaming, "cold_planning_machine", lambda got_exp: None)
     monkeypatch.setattr(runtime, "resolved_tree_config_report", lambda *_: "")
     monkeypatch.setattr(runtime, "build_real_relocation_runners", lambda *_: None)
-    monkeypatch.setattr(runtime, "build_real_spawn_runner", lambda *_: None)
+    monkeypatch.setattr(runtime, "build_real_spawn_runner", lambda *_, **_kw: None)
     class AdmissionReached(Exception):
         pass
     def admission(got_exp, got_restart):

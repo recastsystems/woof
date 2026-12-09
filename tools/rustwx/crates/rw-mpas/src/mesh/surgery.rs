@@ -413,6 +413,10 @@ pub struct StubbornSite {
 pub struct SurgeryLedger {
     pub rounds: usize,
     pub flagged_initial: usize,
+    /// Quads repaired per round and the round cap this drain ran with (they
+    /// follow the flagged count above 2,047; see `drain`).
+    pub batch_cap_used: usize,
+    pub max_rounds_used: usize,
     pub inserted: usize,
     pub deleted: usize,
     pub cavity_resamples: usize,
@@ -750,8 +754,34 @@ pub fn drain<F: DensityField + Sync>(
     {
         ledger.flagged_initial = quads_below(points, &rings, opts.flag_floor).len();
     }
+    // THE BUDGET FOLLOWS THE WORK (2026-11-17). `max_rounds` x `batch_cap` =
+    // 40 x 64 = 2,560 operations was the whole budget whatever the mesh, and
+    // the work is proportional to the flagged quads, which is proportional to
+    // the cells in the transition bands. MEASURED on V76: a 2.5 km / 80 km
+    // CONUS ladder drains level 3 (455 k cells; 524 flagged) in 24 to 26
+    // rounds and about 1,100 operations, and then refuses level 4 (1.5 M
+    // cells) in five of five builds with 1 to 3 cells still below five edges
+    // after all 40 rounds -- not a stubborn site, an unfinished queue.
+    //
+    // So the first `max_rounds` rounds run exactly as they always have (every
+    // mesh that builds today builds to the same bytes, because it never
+    // reaches the lines below), and a drain that is still working after them
+    // gets OVERTIME: up to nine times as many rounds again, each taking a
+    // quarter of what is still flagged when that is more than `batch_cap`.
+    // The halting argument is unchanged -- rounds are still capped, sites
+    // still run out of operations, drift is still bounded -- and a queue that
+    // overtime does not finish is still a refusal.
+    // RW_MPAS_SURGERY_BATCH and RW_MPAS_SURGERY_ROUNDS state either number
+    // outright (the batch then holds from round 0).
+    let env_usize = |k: &str| std::env::var(k).ok().and_then(|v| v.trim().parse::<usize>().ok());
+    let batch_env = env_usize("RW_MPAS_SURGERY_BATCH").map(|b| b.max(1));
+    let max_rounds = env_usize("RW_MPAS_SURGERY_ROUNDS")
+        .unwrap_or(10 * opts.max_rounds)
+        .max(1);
+    ledger.batch_cap_used = batch_env.unwrap_or(opts.batch_cap);
+    ledger.max_rounds_used = max_rounds;
 
-    for round in 0..opts.max_rounds {
+    for round in 0..max_rounds {
         // ---- detect, worst first, canonical order ------------------------
         let mut flagged: Vec<QuadReading> = crate::mesh::profile::timed(
             &crate::mesh::profile::QUAD_SCAN,
@@ -808,6 +838,12 @@ pub fn drain<F: DensityField + Sync>(
         });
 
         // ---- batch selection: worst-first, non-overlapping ---------------
+        let batch_cap = match batch_env {
+            Some(b) => b,
+            None if round < opts.max_rounds => opts.batch_cap,
+            None => opts.batch_cap.max(flagged.len() / 4),
+        };
+        ledger.batch_cap_used = ledger.batch_cap_used.max(batch_cap);
         let mut used = vec![false; points.len()];
         let mut batch: Vec<QuadReading> = Vec::new();
         for r in &flagged {
@@ -819,7 +855,7 @@ pub fn drain<F: DensityField + Sync>(
                 used[c] = true;
             }
             batch.push(*r);
-            if batch.len() >= opts.batch_cap {
+            if batch.len() >= batch_cap {
                 break;
             }
         }
@@ -1100,7 +1136,7 @@ pub fn drain<F: DensityField + Sync>(
         let (lat, lon) = crate::mesh::geom::lat_lon(points[c]);
         return Err(MpasError::Refusal(format!(
             "surgery used its whole budget of {} rounds and {} cell(s) are still below {MIN_COORDINATION} edges -- the first is cell {c} with {} edges at lat/lon ({:.3}, {:.3}) deg. A Goldberg mesh has pentagons, hexagons and heptagons; a quadrilateral is not a cell of this family, and no closure identity catches one because the same operation makes two heptagons and sum(6 - nEdgesOnCell) still reads 12. MEASURED COST OF SHIPPING ONE (2026-08-26, gpuwm-hex evidence/graded-blowup-20260826/): the single 4-coordinated cell in v16.66.195630 was the worst-shaped and stiffest cell in that mesh, carried a ~197 K standing potential-temperature error at the model top that a 5x smaller timestep did not remove, and ended the forecast in a vertical-velocity runaway at that cell -- 38 minutes of model time at dt 100 s, 2 h 45 m at dt 20 s. {} re-anneal round(s) and {} coordination deletion(s) were spent trying. Refused, never shipped",
-            opts.max_rounds,
+            max_rounds,
             left.len(),
             rings.ring(c).len(),
             lat.to_degrees(),
@@ -1111,7 +1147,7 @@ pub fn drain<F: DensityField + Sync>(
     }
     Err(MpasError::Refusal(format!(
         "surgery used its whole budget of {} rounds and the mesh still reads min dv/dc = {qf:.3e} at edge ({}, {}) against a ship floor of {}. {} operations were spent ({} deletions, {} insertions, {} cavity resamples). The repair loop is not converging on this configuration; shipping it would hand the TRiSK operators a {:.0}x tangential amplification, and an oscillating repair is the D2 limit-cycle class relocated into surgery -- it is refused, not waited out",
-        opts.max_rounds,
+        max_rounds,
         we.0,
         we.1,
         opts.ship_floor,

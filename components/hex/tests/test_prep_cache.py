@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
+import shutil
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -19,6 +22,7 @@ from test_mesh_validation import graded_sphere_mesh
 def cache_root(tmp_path, monkeypatch):
     root = tmp_path / "prep"
     monkeypatch.setenv(prep_cache.ENVIRONMENT, str(root))
+    monkeypatch.setenv(prep_cache.CAP_ENVIRONMENT, '48')
     prep_cache._memory.clear()
     prep_cache._ledger.clear()
     yield root
@@ -442,6 +446,76 @@ def test_the_disk_layer_keeps_to_its_cap(cache_root, monkeypatch):
     prep_cache._memory.clear()
     assert probe(4)[0] == 4.0
     assert _events("unit-cap")[-1] == "hit-disk"
+
+
+@pytest.mark.parametrize('total_gib, reserve_gib', [(64, 10), (160, 16)])
+def test_default_prep_cache_skips_when_disk_has_only_its_reserve(cache_root, monkeypatch, capsys,
+                                                           total_gib, reserve_gib):
+    gib = 1 << 30
+    monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
+    monkeypatch.setattr(shutil, 'disk_usage', lambda path: SimpleNamespace(total=total_gib * gib, free=reserve_gib * gib))
+
+    @prep_cache.cached('reserve-probe')
+    def probe():
+        return np.arange(5)
+
+    np.testing.assert_array_equal(probe(), np.arange(5))
+    assert not list(cache_root.rglob('*.npy'))
+    assert capsys.readouterr().err.count('prep cache skipped reserve-probe') == 1
+    np.testing.assert_array_equal(probe(), np.arange(5))
+    assert _events('reserve-probe')[-1] == 'hit-memory'
+
+    monkeypatch.setenv(prep_cache.CAP_ENVIRONMENT, 'off')
+    prep_cache._memory.clear()
+    np.testing.assert_array_equal(probe(), np.arange(5))
+    assert len(list(cache_root.rglob('manifest.json'))) == 1
+
+
+def test_default_prep_cache_evicts_only_the_needed_old_entry(cache_root, monkeypatch):
+    gib = 1 << 30
+
+    @prep_cache.cached('reserve-eviction')
+    def probe(n):
+        return np.full(64 * 1024, n, dtype=np.float64)
+
+    probe(0)
+    older, = cache_root.rglob('manifest.json')
+    os.utime(older, (1_000, 1_000))
+    probe(1)
+    newer, = set(cache_root.rglob('manifest.json')) - {older}
+    prep_cache._memory.clear()
+    monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
+
+    def disk_usage(path):
+        assert path == cache_root
+        free = 10 * gib + (0 if older.exists() else (1 << 20))
+        return SimpleNamespace(total=64 * gib, free=free)
+
+    monkeypatch.setattr(shutil, 'disk_usage', disk_usage)
+    assert probe(2)[0] == 2
+    assert not older.exists()
+    assert newer.exists()
+    assert len(list(cache_root.rglob('manifest.json'))) == 2
+
+
+def test_default_prep_cache_discards_staging_if_free_space_falls(cache_root, monkeypatch, capsys):
+    gib = 1 << 30
+    monkeypatch.delenv(prep_cache.CAP_ENVIRONMENT)
+
+    def disk_usage(path):
+        free = 9 * gib if list(path.rglob('*.npy')) else 11 * gib
+        return SimpleNamespace(total=64 * gib, free=free)
+
+    monkeypatch.setattr(shutil, 'disk_usage', disk_usage)
+
+    @prep_cache.cached('reserve-between-staging-and-publish')
+    def probe():
+        return np.arange(5)
+
+    np.testing.assert_array_equal(probe(), np.arange(5))
+    assert not list(cache_root.rglob('*.npy'))
+    assert not list(cache_root.rglob('manifest.json'))
+    assert capsys.readouterr().err.count('prep cache skipped') == 1
 
 
 def test_eviction_never_removes_an_entry_this_process_holds(cache_root, monkeypatch):

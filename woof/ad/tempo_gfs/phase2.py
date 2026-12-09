@@ -19,7 +19,6 @@ the clamp) is differentiated here line by line.  Nothing in the forecast imports
 """
 from __future__ import annotations
 
-import os
 import numpy as np
 
 from . import runtime as R
@@ -27,13 +26,89 @@ from . import runtime as R
 SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
 SURFACE = ("rain_precip", "ice_liquid_equiv_precip", "snow_liquid_equiv_precip", "graupel_liquid_equiv_precip",
            "frozen_fraction")
+AD_MODES = ("full", "damped", "passthrough")
+
+#: Reference per-step activity scales for ``ad_mode="damped"`` trajectory-frozen
+#: smooth damping ``w = 1 / (1 + sum_k (dq_k / (s_k * scale))^2)`` (pure FP32).
+DEFAULT_AD_DAMPING_SCALES: tuple[tuple[str, float], ...] = (
+    ("theta", 0.5),
+    ("qv", 3.0e-4),
+    ("qc", 1.0e-4),
+    ("qr", 5.0e-5),
+    ("qi", 5.0e-5),
+    ("qs", 1.0e-4),
+    ("qg", 1.0e-4),
+    ("ni", 1.0e5),
+    ("nr", 1.0e5),
+)
+
+
+def _xp_of(arr):
+    """Return cupy if ``arr`` is a cupy ndarray, else numpy (without eagerly importing cupy)."""
+    if type(arr).__module__.startswith("cupy"):
+        import cupy as cp
+        return cp
+    return np
+
+
+def _safe_mul(w, x, xp):
+    """Multiply ``w * x`` while guaranteeing exact ``0`` wherever ``w == 0`` (no ``0 * Inf = NaN``)."""
+    z_w = xp.zeros((), dtype=w.dtype)
+    z_x = xp.zeros((), dtype=x.dtype)
+    mask = (w == z_w)
+    x_safe = xp.where(mask, z_x, x)
+    return xp.where(mask, z_x, w * x_safe)
+
+
+def compute_ad_damping_weights(
+    theta0,
+    theta_out,
+    species_in: dict,
+    species_out: dict,
+    *,
+    scale: float = 1.0,
+    scales: tuple[tuple[str, float], ...] = DEFAULT_AD_DAMPING_SCALES,
+):
+    """Compute pure-FP32 trajectory-frozen smooth activity weights ``w = 1 / (1 + r^2)``.
+
+    Weights depend strictly on the nonlinear forward trajectory (never on ``dx`` or cotangents),
+    so ``L = (1 - W) I + W J`` and ``L^T y = (1 - W) y + J^T (W y)`` are exact linear transposes.
+    """
+    sc = float(scale)
+    if not np.isfinite(sc) or sc <= 0.0:
+        raise ValueError(f"Invalid ad_damping_scale={scale!r}; expected finite > 0")
+    xp = _xp_of(theta0)
+    f32 = xp.float32
+    sc32 = f32(sc)
+    scale_map = dict(scales)
+    dth = xp.asarray(theta_out, dtype=f32) - xp.asarray(theta0, dtype=f32)
+    s_th = f32(scale_map["theta"]) * sc32
+    r2 = (dth / s_th) ** f32(2.0)
+    for name in SPECIES:
+        if name in species_in and name in species_out and name in scale_map:
+            s_q = f32(scale_map[name]) * sc32
+            dq = xp.asarray(species_out[name], dtype=f32) - xp.asarray(species_in[name], dtype=f32)
+            r2 = r2 + (dq / s_q) ** f32(2.0)
+    r2_safe = xp.where(xp.isfinite(r2) & (r2 >= f32(0.0)), r2, f32(np.inf))
+    w_mp = f32(1.0) / (f32(1.0) + r2_safe)
+    w_mp = xp.where(xp.isfinite(w_mp), w_mp, f32(0.0)).astype(f32, copy=False)
+    w_sfc = xp.min(w_mp, axis=0) if w_mp.ndim >= 2 else w_mp
+    return w_mp, w_sfc
 
 
 class TempoPhase2:
     """Forward, tangent-linear and adjoint of gfs_v17's phase-two TEMPO on ``(nz, ncol)`` float32 columns."""
 
     def __init__(self, nz: int, dt: float, *, inner_seconds: float = 0.0, mp_tend_lim: float = 10.0,
-                 tile: int = 512, runtime=None, stabilize_policy=None):
+                 tile: int = 512, runtime=None, stabilize_policy=None,
+                 ad_mode: str = "full", ad_damping_scale: float = 1.0):
+        if ad_mode not in AD_MODES:
+            raise ValueError(f"Invalid ad_mode={ad_mode!r}; expected one of {AD_MODES}")
+        damping_scale = float(ad_damping_scale)
+        if not np.isfinite(damping_scale) or damping_scale <= 0.0:
+            raise ValueError(f"Invalid ad_damping_scale={ad_damping_scale!r}; expected finite > 0")
+        self.ad_mode = str(ad_mode)
+        self.ad_damping_scale = damping_scale
         from types import SimpleNamespace
         from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
         from woof.core import constants as c
@@ -54,15 +129,11 @@ class TempoPhase2:
         self.rt = runtime if runtime is not None else TempoRuntime(
             table_dir=ensure_tempo_tables(), nz_max=self.nz, hailaware=False, version="v3.2.5",
             precision="auto", host_constants="gfs", max_work_bytes=256 << 20)
-        use_fast = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
-        if use_fast:
-            from woof.ad.gfs_v17.analytical.tempo325_ad_fast import Tempo325AnalyticalF32Twin
-            self.tw = Tempo325AnalyticalF32Twin(self.rt, self.nz)
+        # the stabilisation policy decides the twin (R.twin_choice): held precipitation takes the regularized twin
+        # with or without WOOF_GFS_V17_ANALYTICAL_AD
+        self.tw, self.twin_choice = R.build_twin(self.rt, self.nz, self.stabilize_policy)
+        if self.twin_choice == "analytical":
             self.tile = max(self.tile, 163842)
-        else:
-            self.tw = R.TempoGfsTwin(
-                self.rt, self.nz, regularized=bool(self.stabilize_policy.tempo_held_precip)
-            )
         self.cfg = R.gfs_v17_config()
         self.ctx = R.ctx_for(self.rt, self.cfg, self.sub_dt)
         self.g = np.float32(c.G)
@@ -83,15 +154,33 @@ class TempoPhase2:
         self.tw._slab_ops = self.tw._slab_nb = self.tw._slab_np = 0
         cp.get_default_memory_pool().free_all_blocks()
 
+    def _resolve_ad_damping_weights(self, rec: dict):
+        w_mp = rec.get("ad_damping_w_mp")
+        w_sfc = rec.get("ad_damping_w_sfc")
+        if w_mp is not None:
+            if w_sfc is None:
+                xp = _xp_of(w_mp)
+                w_sfc = xp.min(w_mp, axis=0) if w_mp.ndim >= 2 else w_mp
+            return w_mp, w_sfc
+        calls = rec.get("calls")
+        species_in = calls[0][0] if calls else rec["species"]
+        return compute_ad_damping_weights(
+            rec["theta0"],
+            rec["theta"],
+            species_in,
+            rec["species"],
+            scale=getattr(self, "ad_damping_scale", 1.0),
+        )
+
     # -- the forward ------------------------------------------------------------------------------------------
     def _exner(self, p32):
-        import cupy as cp
+        cp = _xp_of(p32)
         pii = cp.empty_like(p32)
         self.rt.exner(cp.ascontiguousarray(p32), pii)
         return pii
 
     def _dz(self, z32):
-        import cupy as cp
+        cp = _xp_of(z32)
         php = cp.multiply(z32, self.g)                   # run_phase2: state.php = z * G
         z8w = cp.divide(cp.add(cp.float32(0.0), php), self.g)   # tempo.apply: (phb + php) / G, phb = 0
         return cp.ascontiguousarray(z8w[1:] - z8w[:-1])
@@ -103,7 +192,7 @@ class TempoPhase2:
         surface amounts (mm; the frozen fraction of the last call).  Gates only: ``log_branches`` keeps every call's
         branch and integer logs in the record (``logs``); ``held`` (such a record's ``logs``) imposes them, the
         house's branch-held forward."""
-        import cupy as cp
+        cp = _xp_of(theta)
         nz, ncol = theta.shape
         th0 = cp.ascontiguousarray(theta, dtype=cp.float32).copy()
         p32 = cp.ascontiguousarray(pressure, dtype=cp.float32).copy()
@@ -140,16 +229,23 @@ class TempoPhase2:
         if pol is not None and pol.enabled and pol.tempo_increment_damping:
             from woof.ad.gfs_v17.stabilize import compute_phase2_weights
             w_mp, w_sfc = compute_phase2_weights(th0, theta_out, q32_in, q32, pol)
-        return {"theta0": th0, "p": p32, "pii": pii, "dz": dz32, "w": w32, "calls": calls, "theta_phy": th,
-                "inside": cp.abs(th - th0) <= lim, "theta": theta_out, "species": q32, "surface": sfc,
-                "stab_w_mp": w_mp, "stab_w_sfc": w_sfc,
-                "stab_policy_key": pol.cache_key() if pol is not None else None,
-                "logs": logs if (log_branches or held is not None) else None}
+        rec = {"theta0": th0, "p": p32, "pii": pii, "dz": dz32, "w": w32, "calls": calls, "theta_phy": th,
+               "inside": cp.abs(th - th0) <= lim, "theta": theta_out, "species": q32, "surface": sfc,
+               "stab_w_mp": w_mp, "stab_w_sfc": w_sfc,
+               "stab_policy_key": pol.cache_key() if pol is not None else None,
+               "logs": logs if (log_branches or held is not None) else None}
+        if getattr(self, "ad_mode", "full") == "damped":
+            dw_mp, dw_sfc = compute_ad_damping_weights(
+                th0, theta_out, q32_in, q32, scale=getattr(self, "ad_damping_scale", 1.0)
+            )
+            rec["ad_damping_w_mp"] = dw_mp
+            rec["ad_damping_w_sfc"] = dw_sfc
+        return rec
 
     def _run(self, f: dict, held=None, log: bool = False) -> dict:
         """One TEMPO call on binary64 packed fields, through the twin's record (its primal is the forward's own,
         word for word: G1 of tools/ad_tempo_gfs/gate.py)."""
-        import cupy as cp
+        cp = _xp_of(f["t"])
         nz, ncol = f["t"].shape
         out = {k: cp.empty((nz, ncol), dtype=cp.float64) for k in R.OUT_FIELDS}
         sfc = {k: cp.empty(ncol, dtype=cp.float64) for k in R.OUT_SURFACE}
@@ -202,7 +298,7 @@ class TempoPhase2:
     def _sweep(self, f, x: dict, adjoint: bool):
         """One call's twin sweep over tiles: tangent (x = input tangents, returns output tangents) or adjoint
         (x = output adjoints incl. 'sfc', returns input adjoints)."""
-        import cupy as cp
+        cp = _xp_of(f["t"])
         nz, ncol = f["t"].shape
         fields = {k: cp.ascontiguousarray(f[k]) for k in R.IN_FIELDS}
         res = ({k: cp.empty((nz, ncol), dtype=cp.float64) for k in R.IN_FIELDS} if adjoint else
@@ -233,7 +329,21 @@ class TempoPhase2:
         return res
 
     def tl(self, rec: dict, dtheta, dpressure, dz_interface, dw_interface, dspecies: dict) -> dict:
-        import cupy as cp
+        cp = _xp_of(rec["pii"])
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and "stab_policy_key" in rec and rec["stab_policy_key"] != pol.cache_key():
+            raise ValueError("TempoPhase2.tl received a trajectory record built under a different AdStabilizationPolicy")
+        ad_mode = getattr(self, "ad_mode", "full")
+        if ad_mode not in AD_MODES:
+            raise ValueError(f"Invalid ad_mode={ad_mode!r}; expected one of {AD_MODES}")
+        if ad_mode == "passthrough":
+            dth_in = cp.asarray(dtheta)
+            ncol = rec["pii"].shape[1]
+            return {
+                "theta": dth_in.copy(),
+                "species": {k: cp.asarray(dspecies[k]).copy() for k in SPECIES},
+                "surface": {k: cp.zeros(ncol, dtype=dth_in.dtype) for k in SURFACE},
+            }
         pii = rec["pii"].astype(cp.float64)
         p = rec["p"].astype(cp.float64)
         dp = cp.asarray(dpressure, dtype=cp.float64)
@@ -260,28 +370,69 @@ class TempoPhase2:
             dsfc["frozen_fraction"] = yd["sfc"]["frozen_fraction"]
         dtheta_out = cp.where(rec["inside"], dth, dth0)
         raw_out = {"theta": dtheta_out, "species": dq, "surface": dsfc}
-        pol = getattr(self, "stabilize_policy", None)
-        if pol is not None and "stab_policy_key" in rec and rec["stab_policy_key"] != pol.cache_key():
-            raise ValueError("TempoPhase2.tl received a trajectory record built under a different AdStabilizationPolicy")
         w_mp = rec.get("stab_w_mp")
         if pol is not None and pol.enabled and pol.tempo_increment_damping and w_mp is None:
             raise ValueError("TempoPhase2.tl expected trajectory-frozen stab_w_mp weights under active damping")
         if w_mp is not None:
             from woof.ad.gfs_v17.stabilize import apply_phase2_damping_tl
             dq0 = {k: cp.asarray(dspecies[k], dtype=cp.float64) for k in SPECIES}
-            return apply_phase2_damping_tl(dth0, dq0, raw_out, w_mp, rec.get("stab_w_sfc"))
+            raw_out = apply_phase2_damping_tl(dth0, dq0, raw_out, w_mp, rec.get("stab_w_sfc"))
+        if ad_mode == "damped":
+            dw_mp, dw_sfc = self._resolve_ad_damping_weights(rec)
+            w_f = cp.asarray(dw_mp, dtype=cp.float32)
+            om_f = cp.float32(1.0) - w_f
+            ws_f = cp.asarray(dw_sfc, dtype=cp.float32)
+            w = w_f.astype(cp.float64)
+            om = om_f.astype(cp.float64)
+            ws = ws_f.astype(cp.float64)
+            dq0 = {k: cp.asarray(dspecies[k], dtype=cp.float64) for k in SPECIES}
+            return {
+                "theta": _safe_mul(om, dth0, cp) + _safe_mul(w, raw_out["theta"], cp),
+                "species": {k: _safe_mul(om, dq0[k], cp) + _safe_mul(w, raw_out["species"][k], cp) for k in SPECIES},
+                "surface": {k: _safe_mul(ws, raw_out["surface"][k], cp) for k in SURFACE},
+            }
         return raw_out
 
     # -- adjoint ----------------------------------------------------------------------------------------------
     def ad(self, rec: dict, atheta, aspecies: dict, asurface: dict | None = None) -> dict:
-        import cupy as cp
+        cp = _xp_of(rec["pii"])
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and "stab_policy_key" in rec and rec["stab_policy_key"] != pol.cache_key():
+            raise ValueError("TempoPhase2.ad received a trajectory record built under a different AdStabilizationPolicy")
+        ad_mode = getattr(self, "ad_mode", "full")
+        if ad_mode not in AD_MODES:
+            raise ValueError(f"Invalid ad_mode={ad_mode!r}; expected one of {AD_MODES}")
+        if ad_mode == "passthrough":
+            at_in = cp.asarray(atheta)
+            nz, ncol = rec["pii"].shape
+            return {
+                "theta": at_in.copy(),
+                "pressure": cp.zeros((nz, ncol), dtype=at_in.dtype),
+                "z_interface": cp.zeros((nz + 1, ncol), dtype=at_in.dtype),
+                "w_interface": cp.zeros((nz + 1, ncol), dtype=at_in.dtype),
+                "species": {k: cp.asarray(aspecies[k]).copy() for k in SPECIES},
+            }
         pii = rec["pii"].astype(cp.float64)
         p = rec["p"].astype(cp.float64)
         ncol = pii.shape[1]
         asurface = asurface or {}
-        pol = getattr(self, "stabilize_policy", None)
-        if pol is not None and "stab_policy_key" in rec and rec["stab_policy_key"] != pol.cache_key():
-            raise ValueError("TempoPhase2.ad received a trajectory record built under a different AdStabilizationPolicy")
+        d_at_byp = None
+        d_aq_byp: dict = {}
+        if ad_mode == "damped":
+            dw_mp, dw_sfc = self._resolve_ad_damping_weights(rec)
+            w_f = cp.asarray(dw_mp, dtype=cp.float32)
+            om_f = cp.float32(1.0) - w_f
+            ws_f = cp.asarray(dw_sfc, dtype=cp.float32)
+            w = w_f.astype(cp.float64)
+            om = om_f.astype(cp.float64)
+            ws = ws_f.astype(cp.float64)
+            at_in64 = cp.asarray(atheta, dtype=cp.float64)
+            aq_in64 = {k: cp.asarray(aspecies[k], dtype=cp.float64) for k in SPECIES}
+            d_at_byp = _safe_mul(om, at_in64, cp)
+            d_aq_byp = {k: _safe_mul(om, v, cp) for k, v in aq_in64.items()}
+            atheta = _safe_mul(w, at_in64, cp)
+            aspecies = {k: _safe_mul(w, v, cp) for k, v in aq_in64.items()}
+            asurface = {k: _safe_mul(ws, cp.asarray(v, dtype=cp.float64), cp) for k, v in asurface.items()}
         w_mp = rec.get("stab_w_mp")
         if pol is not None and pol.enabled and pol.tempo_increment_damping and w_mp is None:
             raise ValueError("TempoPhase2.ad expected trajectory-frozen stab_w_mp weights under active damping")
@@ -330,6 +481,10 @@ class TempoPhase2:
             ath0 = ath0 + at_byp
             for k in SPECIES:
                 aq[k] = aq[k] + aq_byp[k]
+        if d_at_byp is not None:
+            ath0 = ath0 + d_at_byp
+            for k in SPECIES:
+                aq[k] = aq[k] + d_aq_byp[k]
         ap += apii * self.rcp * pii / p
         az = cp.zeros((pii.shape[0] + 1, ncol), dtype=cp.float64)
         az[1:] += adz

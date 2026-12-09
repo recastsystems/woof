@@ -644,7 +644,20 @@ def member_label(member) -> str:
             + ("" if trajectory.member is None else f" member {trajectory.member}") + ")")
 
 
-def member_configuration(raw, config, wps, recipe, member, directory):
+def _names_folder(experiment, directory) -> bool:
+    """Whether a loaded member experiment carries its own folder's path.
+
+    The loader anchors relative file paths to the config's folder; an
+    experiment that names no part of its folder is the same object for the
+    same document in any sibling folder, so its load can be shared.
+    """
+    text = repr(experiment)
+    directory = Path(directory)
+    return any(str(path) in text for path in {directory, directory.resolve()})
+
+
+def member_configuration(raw, config, wps, recipe, member, directory, *, original=None,
+                         loaded=None):
     """Write the config and WPS namelist that prepare one member's trajectory.
 
     The domain and clock remain the original document. Source recipes
@@ -654,6 +667,18 @@ def member_configuration(raw, config, wps, recipe, member, directory):
     forcing cadence, and its WPS namelist is rewritten for it by the
     ordinary writer. A named member roster also sets that member's existing
     land selectors before the ordinary source preparation reads them.
+
+    ``original`` is ``load_experiment(config)``, loaded once by a caller
+    that configures every member of one recipe (:func:`review_members`,
+    the run's own member loop).  ``config`` carries the whole roster in
+    its ``[ensemble]`` table, so loading it again for each member made a
+    1,000-member dry run spend about 10 min reading the same file.  A
+    member with its own selected configuration always loads that file.
+
+    ``loaded`` (document text -> loaded experiment) lets a review share
+    one load among members whose written documents are byte-identical (a
+    physics ladder of 1,000 members has a few dozen); a document whose
+    load names its own folder is never shared (:func:`_names_folder`).
     """
     from woof.experiment import load_experiment
     from woof.toml_document import emit_experiment_toml
@@ -670,7 +695,9 @@ def member_configuration(raw, config, wps, recipe, member, directory):
             raise RecipeRefusal("member configuration differs from the selected cyclone-setup bytes")
         config = chosen
         raw = tomllib.loads(chosen.read_text(encoding="utf-8"))
-    original = load_experiment(config)
+        original = None
+    if original is None:
+        original = load_experiment(config)
     if selected.get("configuration"):
         from woof.ensemble.recipes import SourceTrajectory
         fetch = raw.get("fetch", {})
@@ -681,11 +708,12 @@ def member_configuration(raw, config, wps, recipe, member, directory):
         if (original.start_time.replace(tzinfo=timezone.utc) != recipe.start
                 or original.run_seconds != (recipe.end-recipe.start).total_seconds()):
             raise RecipeRefusal("member configuration belongs to another forecast window")
-    changed = deepcopy(raw)
+    # The [ensemble] table (the whole roster) is dropped before the copy,
+    # not after it: copying it once per member was quadratic in members.
+    changed = deepcopy({key: value for key, value in raw.items() if key != "ensemble"})
     if recipe.member_variants:
         from woof.ensemble.member_variants import variant_configuration
         changed = variant_configuration(changed, recipe.member_variants[member.index])
-    changed.pop("ensemble", None)
     changed["fetch"] = member_fetch(raw, original, recipe, member)
     from woof.ensemble.wofs_recipe import per_member_route, selection_owner
     from woof.source_adapters import get_source_adapter
@@ -732,8 +760,15 @@ def member_configuration(raw, config, wps, recipe, member, directory):
         from importlib import import_module
         import_module(adapter.ensemble_preparation_owner).configure_member(
             changed, target=target, original=Path(config))
-    target.write_text(emit_experiment_toml(changed), encoding="utf-8")
-    experiment = load_experiment(target)
+    text = emit_experiment_toml(changed)
+    target.write_text(text, encoding="utf-8")
+    shareable = (loaded is not None and not adapter.ensemble_preparation_owner
+                 and not selected.get("configuration"))
+    experiment = loaded.get(text) if shareable else None
+    if experiment is None:
+        experiment = load_experiment(target)
+        if shareable and not _names_folder(experiment, directory):
+            loaded[text] = experiment
     namelist = directory / "experiment.namelist.wps"
     if selected.get("configuration"):
         from woof.companion_domains import configuration_wps_namelist
@@ -781,7 +816,7 @@ def _posting(options) -> dict:
             if options.get(key) is not None}
 
 
-def review_members(raw, config, wps, recipe, *, scratch, options=None):
+def review_members(raw, config, wps, recipe, *, scratch, options=None, original=None):
     """Build every member's config and ask its chain's own plan, before any fetch.
 
     Breakage it prevents: a member its chain cannot prepare (a table its
@@ -803,32 +838,57 @@ def review_members(raw, config, wps, recipe, *, scratch, options=None):
     chains = regional_preparation.preparation_chains()
     scratch = Path(scratch)
     plans = []
+    # Members whose written documents are byte-identical (one physics arm on
+    # one cycle, under many seeds) share one load, one chain review and one
+    # binding: each is a function of the document alone once its load names
+    # no member folder (member_configuration's ``loaded``).  Reviewing every
+    # copy again made a 1,000-member dry run take minutes.
+    loaded, reviewed, bindings = {}, set(), {}
+    from woof.ensemble.member_variants import preparation_binding_key, preparation_binding_parts
     for member in recipe.members:
         source = member.trajectory.source
         try:
-            target, _namelist, experiment = member_configuration(
-                raw, config, wps, recipe, member, scratch / f"member-{member.index:03d}")
-            document = tomllib.loads(target.read_text(encoding="utf-8"))
+            if original is None:
+                from woof.experiment import load_experiment
+                original = load_experiment(config)
+            target, namelist, experiment = member_configuration(
+                raw, config, wps, recipe, member, scratch / f"member-{member.index:03d}",
+                original=original, loaded=loaded)
+            text = target.read_text(encoding="utf-8")
+            shared = loaded.get(text) is experiment
+            document = tomllib.loads(text)
             table = document["fetch"]
             chain = regional_preparation.member_preparation_chain(source)
             if chain not in chains:
                 raise RecipeRefusal(f"its source's route ({chain}) has no prepare-only chain")
             pinned_transport(table, posting.get("transport"))
-            uncovered = config_source_coverage_refusal(experiment, source)
-            if uncovered is not None:
-                raise RecipeRefusal(uncovered)
-            # The chain's own review of the config, read from its row: for
-            # the native chain its planner (the keys its stages need, the
-            # preparation preconditions and the profile), for the hourly
-            # chain the namelists it runs from.
-            review = regional_preparation.preparation_chain_reviews().get(chain)
-            if review is not None:
-                review(target, experiment, raw=document, scratch=scratch, posting=posting)
+            seen = (chain, source, text, Path(namelist).read_bytes()) if shared else None
+            if seen is None or seen not in reviewed:
+                uncovered = config_source_coverage_refusal(experiment, source)
+                if uncovered is not None:
+                    raise RecipeRefusal(uncovered)
+                # The chain's own review of the config, read from its row: for
+                # the native chain its planner (the keys its stages need, the
+                # preparation preconditions and the profile), for the hourly
+                # chain the namelists it runs from.
+                review = regional_preparation.preparation_chain_reviews().get(chain)
+                if review is not None:
+                    review(target, experiment, raw=document, scratch=scratch, posting=posting)
+                if seen is not None:
+                    reviewed.add(seen)
         except ValueError as error:
             raise RecipeRefusal(
                 f"{member_label(member)} cannot be prepared: {error}") from error
-        from woof.ensemble.member_variants import preparation_binding_key, preparation_binding_parts
-        binding = preparation_binding_parts(member.trajectory.identity, document, experiment=experiment)
+        key = (member.trajectory.identity, source, text) if shared else None
+        if key is None or key not in bindings:
+            binding = preparation_binding_parts(member.trajectory.identity, document, experiment=experiment)
+            memory_key = preparation_binding_key(source,
+                {name: value for name, value in document.items() if name != "fetch"},
+                experiment=experiment)
+            if key is not None:
+                bindings[key] = (binding, memory_key)
+        else:
+            binding, memory_key = bindings[key]
         variant_name = None
         if recipe.member_variants:
             variant = recipe.member_variants[member.index]
@@ -836,9 +896,7 @@ def review_members(raw, config, wps, recipe, *, scratch, options=None):
         plans.append(MemberPlan(member, table, chain,
                                  recipe.acquisition_window(member.trajectory)[0],
                                  experiment, target, binding.key, variant_name,
-                                 preparation_binding_key(source,
-                                     {key: value for key, value in document.items() if key != "fetch"},
-                                     experiment=experiment), binding.source_key, binding.physics_tail))
+                                 memory_key, binding.source_key, binding.physics_tail))
     if recipe.member_variants:
         from woof.ensemble.member_variants import require_distinct_variants
         try:
@@ -1417,7 +1475,8 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         config.parent / f"{config.stem}-go")
     with tempfile.TemporaryDirectory(prefix="gpuwm-recipe-") as scratch:
         wps = companion_wps(Path(scratch) / "route-inputs")
-        plans = review_members(raw, config, wps, recipe, scratch=scratch, options=options)
+        plans = review_members(raw, config, wps, recipe, scratch=scratch, options=options,
+                               original=experiment)
         _say(f"{recipe.kind} recipe, {len(recipe.members)} members, valid "
              f"{recipe.start:%Y-%m-%dT%H:%M}Z to {recipe.end:%Y-%m-%dT%H:%M}Z")
         for plan in plans:
@@ -1438,6 +1497,9 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         # Admitted: the hydro door now builds the covering fabric.
         from woof.hydro.runtime import rebind_launch
         rebind_launch(args, admitted=True)
+    # The run folder is claimed: its receipt names this (expanded) config.
+    from woof.ensemble.wofs_recipe import expansion_claimed
+    expansion_claimed()
     root = run_stamp.resolve(case_root, init=str(raw["fetch"]["cycle"]),
                              enabled=run_stamp.run_stamp_enabled(args), create=True)
     root = Path(root)
@@ -1622,7 +1684,7 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
                 member = plan.member
                 directory = root / "members" / f"member-{member.index:03d}"
                 member_config, member_wps, member_experiment = member_configuration(
-                    raw, config, wps, recipe, member, directory / "source")
+                    raw, config, wps, recipe, member, directory / "source", original=experiment)
                 from woof.ensemble.member_variants import preparation_binding_parts
                 member_document = tomllib.loads(Path(member_config).read_text(encoding="utf-8"))
                 lineage_fetches[member.index] = member_document["fetch"]

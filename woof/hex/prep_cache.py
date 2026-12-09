@@ -46,6 +46,10 @@ Two layers:
   its copy, because both copies are the same bytes.
 
 ``WOOF_HEX_PREP_CACHE=off`` disables both layers.
+By default the disk layer leaves at least 10 GiB or 10% of the cache
+filesystem free, whichever is larger, and evicts the least recently used
+entries before storing a new one. An explicit ``WOOF_HEX_PREP_CACHE_MAX_GB``
+sets the disk policy instead.
 
 WHAT IS IN THE KEY BESIDES THE ARGUMENTS.
 
@@ -108,14 +112,17 @@ THE GUARDS, AND THE BREAKAGE EACH PREVENTS.
 from __future__ import annotations
 
 import concurrent.futures
+from contextlib import contextmanager, nullcontext
 import dataclasses
 import dis
 import enum
+import errno
 import functools
 import hashlib
 import importlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path, PurePath
 import platform
@@ -129,7 +136,7 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping
 
 import numpy as np
-from . import time_ledger
+from . import file_lock, time_ledger
 
 SCHEMA = "gpuwm-hex.prep-cache/v2"
 ENVIRONMENT = "WOOF_HEX_PREP_CACHE"
@@ -816,35 +823,61 @@ def _entry_dir(root: Path, key: str) -> Path:
     return root / key[:2] / key
 
 
-def _store(root: Path, key: str, label: str, structure: Any, arrays: list[np.ndarray], digests: list[str]) -> None:
+@contextmanager
+def _staging_entry(root: Path, key: str, arrays: list[np.ndarray], manifest: str, *, cache_label: str | None):
+    """Make room and publish atomically. Required exports pass no cache label."""
+
     final = _entry_dir(root, key)
-    if final.exists():
-        return
-    final.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{key[:12]}.", dir=final.parent))
+    guarded = cache_label is not None and _declared_cap_gb() is None
     try:
+        with file_lock.held(root / ".store.lock") if guarded else nullcontext():
+            if final.exists():
+                yield None
+                return
+            if guarded:
+                reserve = _make_store_room(root, _staged_bytes(root, arrays, manifest))
+            final.parent.mkdir(parents=True, exist_ok=True)
+            staging = Path(tempfile.mkdtemp(prefix=f".{key[:12]}.", dir=final.parent))
+            try:
+                yield staging
+                if guarded:
+                    _require_free_space(shutil.disk_usage(root).free, reserve)
+                try:
+                    os.rename(staging, final)
+                except OSError:
+                    if not final.exists():
+                        raise
+            finally:
+                if staging.exists():
+                    shutil.rmtree(staging, ignore_errors=True)
+    except OSError as error:
+        if guarded and error.errno == errno.ENOSPC:
+            print(f"woof hex: prep cache skipped {cache_label}: {error.strerror}", file=sys.stderr, flush=True)
+        raise
+
+
+def _store(root: Path, key: str, label: str, structure: Any, arrays: list[np.ndarray], digests: list[str],
+           *, optional_cache: bool = False) -> None:
+    if _entry_dir(root, key).exists():
+        return
+    manifest = json.dumps({
+        "schema": SCHEMA,
+        "key": key,
+        "label": label,
+        "producer_digest": producer_digest(),
+        "structure": structure,
+        "arrays": [
+            {"dtype": a.dtype.str, "shape": list(a.shape), "sha256": d}
+            for a, d in zip(arrays, digests)
+        ],
+        "written_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }, sort_keys=True)
+    with _staging_entry(root, key, arrays, manifest, cache_label=label if optional_cache else None) as staging:
+        if staging is None:
+            return
         for index, array in enumerate(arrays):
             np.save(staging / f"{index}.npy", array, allow_pickle=False)
-        manifest = {
-            "schema": SCHEMA,
-            "key": key,
-            "label": label,
-            "producer_digest": producer_digest(),
-            "structure": structure,
-            "arrays": [
-                {"dtype": a.dtype.str, "shape": list(a.shape), "sha256": d}
-                for a, d in zip(arrays, digests)
-            ],
-            "written_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
-        (staging / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
-        try:
-            os.rename(staging, final)
-        except OSError:
-            pass  # another writer published the same key first; same bytes
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        (staging / "manifest.json").write_text(manifest, encoding="utf-8")
 
 
 def _load(root: Path, key: str) -> tuple[Any, list[np.ndarray]] | None:
@@ -890,16 +923,22 @@ def _map(path: Path) -> np.ndarray:
         return np.load(path, allow_pickle=False)
 
 
+def _declared_cap_gb() -> float | None:
+    declared = os.environ.get(CAP_ENVIRONMENT, "").strip().lower()
+    if declared in ("off", "none"):
+        return 0.0
+    try:
+        gigabytes = float(declared)
+    except ValueError:
+        return None
+    return gigabytes if math.isfinite(gigabytes) else None
+
+
 def cap_bytes() -> int | None:
     """The disk layer's size cap in bytes, or None when uncapped (``0`` or ``off``)."""
 
-    declared = os.environ.get(CAP_ENVIRONMENT, "").strip().lower()
-    if declared in ("off", "none"):
-        return None
-    try:
-        gigabytes = float(declared) if declared else DEFAULT_CAP_GB
-    except ValueError:
-        gigabytes = DEFAULT_CAP_GB
+    declared = _declared_cap_gb()
+    gigabytes = DEFAULT_CAP_GB if declared is None else declared
     return None if gigabytes <= 0 else int(gigabytes * (1 << 30))
 
 
@@ -920,6 +959,51 @@ def _entries(root: Path) -> list[tuple[float, int, Path]]:
                 continue
             rows.append((used, size, entry))
     return rows
+
+
+def _staged_bytes(root: Path, arrays: list[np.ndarray], manifest: str) -> int:
+    block = (os.statvfs(root).f_frsize or 4096) if hasattr(os, 'statvfs') else 4096
+    sizes = [len(manifest.encode('utf-8'))]
+    for array in arrays:
+        header = np.lib.format.header_data_from_array_1_0(array)
+        sizes.append(array.nbytes + len(repr(header).encode('utf-8')) + 256)
+    return sum((size + block - 1) // block * block for size in sizes) + 2 * block
+
+
+def _require_free_space(free: int, needed: int) -> None:
+    if free < needed:
+        raise OSError(errno.ENOSPC, f"{free} bytes free, {needed} needed to keep the filesystem reserve")
+
+
+def _make_store_room(root: Path, needed: int) -> int:
+    disk = shutil.disk_usage(root)
+    free = disk.free
+    reserve = max(10 << 30, (disk.total + 9) // 10)
+    cap = int(DEFAULT_CAP_GB * (1 << 30))
+    _require_free_space(disk.total, needed + reserve)
+    if needed > cap:
+        raise OSError(errno.ENOSPC, f"the entry needs {needed} bytes, above the {cap}-byte cache cap")
+    rows = _entries(root)
+    used = sum(size for _, size, _ in rows)
+    with _lock:
+        protect = set(_memory)
+    removed = 0
+    for _, size, entry in sorted(rows):
+        if free >= needed + reserve and used + needed <= cap:
+            break
+        if entry.name in protect:
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+        if not entry.exists():
+            used -= size
+            removed += 1
+            free = shutil.disk_usage(root).free
+    if removed:
+        _note({"event": "evicted", "entries": removed, "remaining_bytes": used, "cap_bytes": cap})
+    _require_free_space(free, needed + reserve)
+    if used + needed > cap:
+        raise OSError(errno.ENOSPC, f"{used + needed} bytes including active entries, above the {cap}-byte cache cap")
+    return reserve
 
 
 def evict(root: Path, protect: set[str] | frozenset[str] = frozenset()) -> list[str]:
@@ -1037,7 +1121,7 @@ def cached(label: str, salt: Callable[[], str] | None = None,
             # written into these arrays yet; held in process as the entry.
             try:
                 digests = [d.hex() for d in _array_digests(arrays)]
-                _store(root, key, label, structure, arrays, digests)
+                _store(root, key, label, structure, arrays, digests, optional_cache=True)
                 stored = True
                 with _lock:
                     _memory[key] = {"structure": structure, "disk": True}

@@ -114,7 +114,8 @@ def small(monkeypatch, tmp_path):
 def test_the_table_names_the_storm_box_companion_with_its_default_native_and_one_shown_target():
     section = d.load_table()["gradient_meshes"]
     assert section["doors_carried"] == ["sensitivity"]
-    assert set(section["doors_refused"]) == {"tangent", "adjoint-test", "param-grad"}   # the other three, by name
+    assert set(section["doors_refused"]) == {"tangent", "adjoint-test"}   # the other two, by name
+    assert set(section["doors_on_companion"]) == {"param-grad"}   # 0.7.4: runs on the companion itself, labelled
     entry = section["by_mesh"][STORM]
     assert entry["default"] == "native"   # until the speed lead's tests read: then one entry changes
     comp = entry["companions"]["6km"]
@@ -182,15 +183,25 @@ def test_changing_the_default_is_one_table_entry(storm, small, tmp_path, monkeyp
 
 # ------------------------------------------------------------------------------------------- refusals by name
 @pytest.mark.parametrize("door,said", [("tangent", "a tangent is a forecast change"),
-                                       ("adjoint-test", "it checks the operator it runs"),
-                                       ("param-grad", "dJ/dln p on a companion mesh")])
-def test_the_three_doors_with_no_coarse_route_refuse_a_companion_by_name(door, said, storm, no_fetch, tmp_path):
+                                       ("adjoint-test", "it checks the operator it runs")])
+def test_the_two_doors_with_no_coarse_route_refuse_a_companion_by_name(door, said, storm, no_fetch, tmp_path):
     args = _parse([door, *storm, "--gradient-mesh", "6km", "--out", str(tmp_path / "o")])
     with pytest.raises(d.AdDoorError, match=rf"--gradient-mesh 6km: the {door} door is not carried between meshes: "
                                             rf"{said}.*--gradient-mesh native runs it on the mesh itself\. Nothing "
                                             r"was downloaded"):
         args.handler.__wrapped__(args)
     assert no_fetch == [] and not (tmp_path / "o").exists()
+
+
+def test_param_grad_on_a_companion_runs_there_labelled_as_the_companions_number(storm, small, tmp_path, capsys):
+    """0.7.4: it was refused; a constant is the same number on both meshes, so the run is the companion model's own
+    sensitivity, said in the receipt's gradient block and in one line."""
+    route = d.gradient_route(_parse(["param-grad", *storm, *SHOWN, "--gradient-mesh", "6km", "--assets",
+                                     str(small["root"]), "--out", str(tmp_path / "o")]), "param-grad")
+    assert route["carried"] is False and route["on_companion"] is True
+    assert "run on companion mesh 6km" in route["why"] and "nothing is carried" in route["why"]
+    assert route["coarse_args"].gradient_mesh == "native" and route["coarse_args"].row is None
+    assert "the companion model's own number" in capsys.readouterr().out
 
 
 def test_a_mesh_with_no_companion_row_is_refused_by_name(no_fetch, tmp_path):
@@ -216,8 +227,9 @@ def test_a_companion_name_the_mesh_lacks_is_refused_with_its_companions(storm, n
     (["--levels", "1-10"], r"levels 1-10 \(shown on every level\)"),
     (["--steps", "3"], r"a 45 s window \(shown: 885 to 885 s\)"),
 ])
-def test_a_target_the_route_was_not_shown_on_is_refused_naming_what_was_shown(change, said, storm, no_fetch,
-                                                                              tmp_path):
+def test_a_target_the_route_was_not_shown_on_runs_with_a_line_naming_what_was_shown(change, said, storm, no_fetch,
+                                                                                    tmp_path, capsys):
+    """0.7.4: a target off the shown list is a line, not a refusal; the route goes on to its downloads."""
     argv = list(SHOWN)
     for k in range(0, len(change), 2):
         if change[k] in argv:
@@ -227,12 +239,15 @@ def test_a_target_the_route_was_not_shown_on_is_refused_naming_what_was_shown(ch
     if "--box" in argv:
         i = argv.index("--circle")
         del argv[i:i + 2]
-    with pytest.raises(d.AdDoorError, match=rf"the coarse route was not shown on this target: .*{said}.*It was shown "
-                                            r"on: mean modified potential temperature \(theta_m\) over the 150 km "
-                                            r"circle at 40\.6N 91\.3W"):
+    with pytest.raises(AssertionError, match="the asset root was resolved"):
         d.gradient_route(_parse(["sensitivity", *storm, *argv, "--gradient-mesh", "6km", "--out", "o"]),
                          "sensitivity")
-    assert no_fetch == []
+    import re
+    out = capsys.readouterr().out
+    assert "this target is not among the shown ones" in out and re.search(said, out)
+    assert re.search(r"shown on: mean modified potential temperature \(theta_m\) over the 150 km circle at "
+                     r"40\.6N 91\.3W", out)
+    assert no_fetch == ["asset_root"]
 
 
 def test_the_shown_target_s_companion_files_are_in_the_pinned_downloads(storm, no_fetch):
@@ -255,7 +270,7 @@ def test_init_is_refused_on_the_coarse_route(storm, no_fetch, tmp_path):
                                  "--gradient-mesh", "6km", "--out", "o"]), "sensitivity")
 
 
-def test_another_start_is_refused(storm, small, tmp_path):
+def test_another_start_is_refused(storm, small, tmp_path, capsys):
     native = write_plan(tmp_path / "plan3", start="2024-05-22_15:00:00", dt=15.0)
     with pytest.raises(d.AdDoorError, match=r"the native plan starts at 2024-05-22T15:00:00 and the companion's plan "
                                             r"at 2024-05-21T15:00:00"):
@@ -263,10 +278,10 @@ def test_another_start_is_refused(storm, small, tmp_path):
                                  "--gradient-mesh", "6km", "--out", "o"]), "sensitivity")
     other = write_plan(tmp_path / "plan6", start="2024-05-22_15:00:00")   # both on another day: not shown
     native = write_plan(tmp_path / "plan3b", start="2024-05-22_15:00:00", dt=15.0)
-    with pytest.raises(d.AdDoorError, match=r"start 2024-05-22T15:00:00 \(shown: 2024-05-21T15:00:00\)"):
-        d.gradient_route(_parse(["sensitivity", *storm, *SHOWN, "--plan", str(native), "--gradient-plan", str(other),
-                                 "--assets", str(small["root"]), "--gradient-mesh", "6km", "--out", "o"]),
-                         "sensitivity")
+    # 0.7.4: both on another day is a start off the shown list: one line, not a refusal
+    d.gradient_route(_parse(["sensitivity", *storm, *SHOWN, "--plan", str(native), "--gradient-plan", str(other),
+                             "--assets", str(small["root"]), "--gradient-mesh", "6km", "--out", "o"]), "sensitivity")
+    assert "start 2024-05-22T15:00:00 (shown: 2024-05-21T15:00:00)" in capsys.readouterr().out
 
 
 def test_a_map_that_is_not_the_tables_is_refused(storm, small, tmp_path):

@@ -22,6 +22,8 @@ class CyclingExecution:
 
     #: One card, no dycore of its own: the runtime builds the plain (or regional) dycore for it (runtime_v842).
     single_card = True
+    # This extension reads output state only when publication_required is true.
+    history_writer_checks = True
 
     def __init__(self, arguments, layout, inputs):
         self.arguments, self.layout, self.inputs = arguments, layout, inputs

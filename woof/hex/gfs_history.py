@@ -69,6 +69,14 @@ FRAME_INST = {"tmp2m": "t2", "ugrd10m": "u10", "vgrd10m": "v10", "tmpsfc": "tsk"
               "lhtfl": "lh", "dswrf": "swdown", "dlwrf": "glw", "weasd": "snow", "snod": "snowh", "icec": "xice"}
 
 
+#: Sources a coupled ocean publishes through ``drv.gfs_diagnostics`` (:mod:`woof.hex.ocean_coupled`, mEVP sea ice on
+#: the gfs_v17 route): the ice concentration and thickness the GFS physics ran on.  A row filled from one of them is
+#: not replaced by the history frame's own ``xice``, which on that route is the start's analysis ice.
+#: THE BREAKAGE THIS PREVENTS (0.7.6 fold B, coupled 120 km gfs_v17 + mEVP): gfs-sfcf ``icec`` kept the static
+#: analysis ice at every hour while the physics ran on the coupled ice, and ``icetk`` was absent.
+COUPLED_ICE_SOURCES = frozenset(("coupled_sea_ice_fraction", "coupled_sea_ice_thickness"))
+
+
 def enabled(suite_enabled: bool | None = None) -> bool:
     """True when armed by WOOF_HEX_GFS_HISTORY (explicit override) or by the suite row's gfs_history key."""
     raw = os.environ.get(ENV)
@@ -108,6 +116,117 @@ def _due(t: float, period: float) -> bool:
         return False
     k = round(t / period)
     return k > 0 and abs(t - k * period) < 1.0e-6 * max(1.0, period)
+
+
+_FOLD_KERNELS: dict[int, Any] = {}
+_FOLD_SOURCE = r"""
+extern "C" __global__ void gfs_history_fold_f32(
+    const unsigned long long* __restrict__ ave_src, const unsigned long long* __restrict__ ave_dst, const int n_ave,
+    const unsigned long long* __restrict__ init_src, const unsigned long long* __restrict__ init_dst, const int n_init,
+    const unsigned long long* __restrict__ max_src, const unsigned long long* __restrict__ max_dst, const int n_max,
+    const unsigned long long* __restrict__ min_src, const unsigned long long* __restrict__ min_dst, const int n_min,
+    const unsigned long long* __restrict__ copy_src, const unsigned long long* __restrict__ copy_dst, const int n_copy,
+    const float* __restrict__ u10, const float* __restrict__ v10, float* __restrict__ wmax,
+    float* __restrict__ umax, float* __restrict__ vmax, const int wind_mode, const float dt, const int n)
+{
+    const int i = (int)((long long)blockIdx.x * blockDim.x + threadIdx.x);
+    if (i >= n) return;
+    for (int j = 0; j < n_ave; ++j) {
+        float* d = reinterpret_cast<float*>(ave_dst[j]);
+        d[i] = fmaf(reinterpret_cast<const float*>(ave_src[j])[i], dt, d[i]);
+    }
+    for (int j = 0; j < n_init; ++j)
+        reinterpret_cast<float*>(init_dst[j])[i] = reinterpret_cast<const float*>(init_src[j])[i] * dt;
+    for (int j = 0; j < n_max; ++j) {
+        const float s = reinterpret_cast<const float*>(max_src[j])[i];
+        float* d = reinterpret_cast<float*>(max_dst[j]);
+        if (s > d[i] || isnan(s)) d[i] = s;
+    }
+    for (int j = 0; j < n_min; ++j) {
+        const float s = reinterpret_cast<const float*>(min_src[j])[i];
+        float* d = reinterpret_cast<float*>(min_dst[j]);
+        if (s < d[i] || isnan(s)) d[i] = s;
+    }
+    for (int j = 0; j < n_copy; ++j)
+        reinterpret_cast<float*>(copy_dst[j])[i] = reinterpret_cast<const float*>(copy_src[j])[i];
+    if (wind_mode > 0) {
+        const float u = u10[i], v = v10[i];
+        const float speed = sqrtf(u * u + v * v);
+        if (wind_mode == 1 || speed > wmax[i]) { wmax[i] = speed; umax[i] = u; vmax[i] = v; }
+    }
+}
+"""
+
+
+def _fold_binary32(stream: "GfsHistory", fields: Mapping[str, Any], dt: float) -> set[str]:
+    """The experimental WOOF_HEX_FAST_GFS_FOLD: one binary32 kernel a step folds every averaged, extreme and 10 m
+    wind-maximum row whose field is a C-ordered float32 array on the card, where the default folds each row with its
+    own CuPy launches and keeps the averages in binary64 (about 90 launches a step at 60 km). Returns the rows it
+    folded; the caller folds the rest as before."""
+    xp, n = stream.xp, int(stream.n)
+    from . import turbo_controls as _tc
+
+    def plain(a: Any) -> bool:
+        return a is not None and a.dtype == xp.float32 and a.flags.c_contiguous and int(a.size) == n
+
+    lists: dict[str, list[int]] = {k: [] for k in ("ave_s", "ave_d", "init_s", "init_d", "max_s", "max_d", "min_s",
+                                                    "min_d", "copy_s", "copy_d")}
+    folded: set[str] = set()
+    wind_mode, wind = 0, None
+    for row in stream.rows:
+        op, name = row["op"], row["name"]
+        if op not in ("ave", "max", "min"):
+            continue
+        _src, value = stream._pick(row, fields)
+        if _src is None:
+            continue
+        if name in ("u10m_max", "v10m_max"):
+            continue
+        if name == "wind10m_max":
+            u, v = fields.get("u10"), fields.get("v10")
+            have = stream.ext.get(name)
+            if plain(u) and plain(v) and (have is None or plain(have)):
+                if have is None:
+                    stream.ext[name] = xp.empty(n, dtype=xp.float32)
+                    stream.wind_at_max = {"u10m_max": xp.empty(n, dtype=xp.float32),
+                                          "v10m_max": xp.empty(n, dtype=xp.float32)}
+                    wind_mode = 1
+                else:
+                    wind_mode = 2
+                wind = (u, v, stream.ext[name], stream.wind_at_max["u10m_max"], stream.wind_at_max["v10m_max"])
+                stream.found["u10m_max"] = stream.found["v10m_max"] = "u10,v10 at the hourly maximum speed"
+                folded.add(name)
+            continue
+        if not plain(value):
+            continue
+        store = stream.ave if op == "ave" else stream.ext
+        have = store.get(name)
+        if have is None:
+            store[name] = dst = xp.empty(n, dtype=xp.float32)
+            kind = "init" if op == "ave" else "copy"
+        elif plain(have):
+            dst, kind = have, {"ave": "ave", "max": "max", "min": "min"}[op]
+        else:
+            continue          # a binary64 sum from before (a restart): kept as it was
+        lists[kind + "_s"].append(int(value.data.ptr))
+        lists[kind + "_d"].append(int(dst.data.ptr))
+        folded.add(name)
+    if not folded:
+        return folded
+    dev = int(xp.cuda.runtime.getDevice())
+    kernel = _FOLD_KERNELS.get(dev)
+    if kernel is None:
+        kernel = _FOLD_KERNELS[dev] = xp.RawModule(code=_FOLD_SOURCE).get_function("gfs_history_fold_f32")
+    empty = _tc.cached_uint64_table(xp, (0,))
+    table = lambda key: _tc.cached_uint64_table(xp, lists[key]) if lists[key] else empty    # noqa: E731
+    zero = _tc.cached_zero_plane(xp, (1,))
+    u, v, wmax, umax, vmax = wind if wind is not None else (zero,) * 5
+    args = []
+    for kind in ("ave", "init", "max", "min", "copy"):
+        args += [table(kind + "_s"), table(kind + "_d"), np.int32(len(lists[kind + "_s"]))]
+    kernel(((n + 255) // 256,), (256,), (*args, u, v, wmax, umax, vmax, np.int32(wind_mode), np.float32(dt),
+                                         np.int32(n)))
+    return folded
 
 
 class GfsHistory:
@@ -151,6 +270,8 @@ class GfsHistory:
         dt = float(dt_seconds)
         for key in self.seconds:
             self.seconds[key] += dt
+        from . import turbo_controls as _tc
+        folded = _fold_binary32(self, fields, dt) if (xp is not np and _tc.fast_gfs_fold_enabled()) else set()
         for row in self.rows:
             op = row["op"]
             if op not in ("ave", "max", "min"):
@@ -160,6 +281,8 @@ class GfsHistory:
                 continue
             self.found[row["name"]] = src
             name = row["name"]
+            if name in folded:
+                continue
             if op == "ave":
                 v = value.astype(xp.float64) * dt
                 self.ave[name] = v if name not in self.ave else self.ave[name] + v
@@ -272,10 +395,11 @@ class GfsHistory:
             self.found["tprcp"] = "run-total precipitation, last step's increment, mm -> m"
         if "xland" in f:
             land = xp.where(f["xland"] < 1.5, 1.0, 0.0)
-            if "xice" in f:
-                land = xp.where(f["xice"] >= 0.15, 2.0, land)
+            ice_key = "coupled_sea_ice_fraction" if "coupled_sea_ice_fraction" in f else "xice"
+            if ice_key in f:
+                land = xp.where(f[ice_key] >= 0.15, 2.0, land)
             out["land"] = land
-            self.found["land"] = "xland, xice (min_seaice 0.15)"
+            self.found["land"] = f"xland, {ice_key} (min_seaice 0.15)"
         return out
 
     def _reset_after(self, t_seconds: float) -> None:
@@ -357,6 +481,20 @@ def rows_from_block(names: list[str], block: np.ndarray, short: Mapping[str, np.
 # ------------------------------------------------------------------------------------------------------------
 # step fields from the ArWen-physics route's engine driver
 
+#: Engine-driver fields the gfs_v17 physics group never writes: on that route they keep the ArWen surface driver's
+#: launch fill (zeros, and shdmax 90 / shdmin 10), so a row reading them would carry a placeholder, not the suite's
+#: value.  On the gfs_v17 route step_fields leaves them out, so each row falls through to the next source the suite
+#: does publish (ulwrf_avetoa to olr, dswrf and dlwrf to swdown and glw) or is left out of the file and named in
+#: ``gfs_absent``.  A gfs_v17 scheme that does produce one publishes it through ``drv.gfs_diagnostics``, which
+#: still fills its row.
+#: THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 user walk, 60 km global gfs_v17 from GFS): gfs-sfcf files carried 21
+#: all-zero fields at every hour (ulwrf_avetoa 0 while the history olr read 78-409 W/m2, every radiation mean, the
+#: clear-sky fluxes, gflux, albdo_ave, cnwat) and shdmax 90 / shdmin 10 in every cell.
+GFS_V17_UNPUBLISHED = frozenset(("qfx", "canwat", "grdflx", "shdmax", "shdmin",
+                                 *(side + suffix for side in ("sw", "lw")
+                                   for suffix in ("upt", "uptc", "dnt", "dntc", "upb", "upbc", "dnb", "dnbc"))))
+
+
 def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
     """The committed fields of the step that just ended, by our names, as device views (no copies, no sync)."""
     seam = getattr(backend, "_seam", None)
@@ -365,6 +503,7 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
         raise RuntimeError("the backend holds no engine driver (no _seam._driver)")
     out: dict[str, Any] = {}
     fields = getattr(drv, "fields", None) or {}
+    skip = GFS_V17_UNPUBLISHED if getattr(seam, "gfs_physics_group", False) else frozenset()
     for name in ("t2", "q2", "u10", "v10", "hfx", "lh", "qfx", "tsk", "pblh", "ust", "znt", "xland", "xice",
                  "snow", "snowh", "vegfra", "canwat", "grdflx", "ivgtyp", "isltyp", "tmn", "shdmax", "shdmin",
                  "landfrac", "swdown", "glw", "psfc", "sh2o",
@@ -372,7 +511,7 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
                  # RADIATION_BOUNDARY_FLUXES), held between radiation calls as GFS holds its fluxes
                  *(side + suffix for side in ("sw", "lw")
                    for suffix in ("upt", "uptc", "dnt", "dntc", "upb", "upbc", "dnb", "dnbc"))):
-        if name in fields and fields[name] is not None:
+        if name in fields and fields[name] is not None and name not in skip:
             value = fields[name]
             if getattr(value, "size", 0) and value.size % max(1, value.shape[-1]) == 0 and value.ndim <= 3:
                 out[name] = value.reshape(-1) if value.size == value.shape[-1] else value
@@ -380,7 +519,8 @@ def step_fields(backend: Any, xp: Any) -> dict[str, Any]:
     names = getattr(getattr(drv, "radiation_callable", None), "diagnostics", ()) or ()
     if rad is not None:
         for index, name in enumerate(names):
-            out[name.lower()] = rad[index].reshape(-1)
+            if name.lower() not in skip:
+                out[name.lower()] = rad[index].reshape(-1)
     olr = getattr(drv, "olr", None)
     if olr is not None:
         out["olr"] = olr.reshape(-1)
@@ -577,7 +717,7 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
     # step (measured on the 60 km 24 h set), and at f000 only the frame holds them (the history takes the first
     # physics call's surface diagnostics while the driver's surface fields are still unset).
     for name, src in FRAME_INST.items():
-        if src in arrays:
+        if src in arrays and found.get(name) not in COUPLED_ICE_SOURCES:
             values[name] = np.asarray(arrays[src], dtype=np.float32)
     if "q2" in arrays:
         q2 = np.asarray(arrays["q2"], dtype=np.float64)
@@ -602,19 +742,15 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
     with _WRITE_LOCK, _encoder_session(encode, ncell=ncell, nlev=nlev, fast_io=_fast_io) as session:
         if session is not None and timings is not None:
             timings["encoder"] = session
-        if _fast_io and session is not None:
-            from . import history_encode as _he
-            _act = _he.active()
-            if _act is not None:
-                for _row in rows:
-                    _d = values.get(_row["name"])
-                    if _d is None:
-                        continue
-                    _a = np.ascontiguousarray(_d, dtype=np.float32)
-                    if _a.ndim == 1 and _a.size == ncell:
-                        _act.prefetch(_row["name"], _a, ("Time", "nCells"), transposed=False)
-                    elif _a.ndim == 2:
-                        _act.prefetch(_row["name"], _a, ("Time", "nCells", "nVertLevels"), transposed=True)
+        from . import history_encode as _he
+        active = _he.active() if session is not None else None
+        if _fast_io and active is not None:
+            prefetch_rows(active, rows, values, ncell)
+        # As write_snapshot_netcdf does: after each definition the chunks the previous variable left in HDF5's cache
+        # go in (flush_point), and before the file closes the last variable's (settle). THE BREAKAGE THIS PREVENTS
+        # (60 km L127, published 0.7.5): a variable whose last chunks wait for the next definition stopped the next
+        # variable's write ("cached chunks were never flushed"), and the GFS writer process gave up for the run.
+        flush = active.flush_point if active is not None else (lambda: None)
         ds = netCDF4.Dataset(tmp, "w", format="NETCDF4")
         try:
             ds.createDimension("Time", None)
@@ -642,18 +778,16 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
                                        "why": f"size {data.size} != nCells {ncell}"})
                         continue
                     v = ds.createVariable(name, "f4", ("Time", "nCells"), zlib=True, complevel=1)
+                    flush()
+                    _row_attributes(v, row, found)
                     if not _encoded(v, data[None, :]):
                         v[0, :] = data
                 else:
                     v = ds.createVariable(name, "f4", ("Time", "nCells", "nVertLevels"), zlib=True, complevel=1)
+                    flush()
+                    _row_attributes(v, row, found)
                     if not _encoded(v, data.T[None]):
                         v[0, :, :] = data.T
-                v.units = row["units"]
-                v.long_name = row["long_name"]
-                v.gfs_time_operation = row["op"] + ("" if row["reset"] == "none" else f" ({row['reset']})")
-                v.gfs_diag_table_line = int(row["line"])
-                v.gfs_level = row["level"]
-                v.source = found.get(name, "frame state")
                 present.append(name)
             ds.title = "GFS v17 history stream (gfs-sfcf) of a woof hex forecast"
             ds.gfs_diag_table = table["authority"]["diag_table"]
@@ -661,13 +795,53 @@ def write_frame(path: Path, *, step_rows: Mapping[str, np.ndarray], arrays: Mapp
             ds.fhzero_b = float(settings["fhzero_b_hours"])
             ds.forecast_hour = float(lead_hours)
             ds.gfs_absent = "; ".join(f"{a['name']} (line {a['line']}, {a['owner']})" for a in absent)
+            if active is not None and active.pending() is not None:
+                active.settle()
         finally:
             ds.close()
+        if active is not None and active.pending() is not None:
+            raise RuntimeError(f"history encoder: {active.pending()}'s last chunks were never written")
         os.replace(tmp, path)
     if timings is not None:
         timings["file_seconds"] = round(time.perf_counter() - file_started, 4)
     return {"schema": SCHEMA, "file": str(path), "present": present, "absent": absent,
             "lines_total": len(table["rows"]), "names_total": len(rows)}
+
+
+def _row_attributes(v: Any, row: Mapping[str, Any], found: Mapping[str, str]) -> None:
+    """A row's attributes, set before its data as write_snapshot_netcdf sets them (the encoder's straight chunk
+    writes and the flush that follows them leave the variable's definition finished)."""
+    v.units = row["units"]
+    v.long_name = row["long_name"]
+    v.gfs_time_operation = row["op"] + ("" if row["reset"] == "none" else f" ({row['reset']})")
+    v.gfs_diag_table_line = int(row["line"])
+    v.gfs_level = row["level"]
+    v.source = found.get(row["name"], "frame state")
+
+
+def prefetch_rows(session: Any, rows: list, values: dict, ncell: int) -> None:
+    """Start every row's chunks in the open encoder session, in the order the writer writes them.
+
+    Each value is replaced by the float32 C-ordered array that was prefetched, so the writer hands the session
+    that same buffer, and a field on cells is prefetched as the (1, nCells) payload the writer passes
+    (``Session.write`` reads it as transposed).  THE BREAKAGE THIS PREVENTS (4 Dec 2026, a 24-core host, a 60 km gfs_v17
+    run with GPUWM_FWD_SPEED=1): every field on cells was prefetched with transposed=False and every float64 field
+    from a copy, so the writer found each prefetched job unlike its payload, dropped it and pushed it again behind
+    every other prefetched job.  Once more fields were prefetched than the encoder's window (3 per worker: 4 to
+    72 on a 24-core node), the workers held built chunks nobody would take and the writer waited on a chunk no
+    worker would build: the f000 gfs-sfcf file never closed and the forecast stopped at its first hour."""
+    for row in rows:
+        name = row["name"]
+        data = values.get(name)
+        if data is None:
+            continue
+        array = np.ascontiguousarray(data, dtype=np.float32)
+        if array.ndim == 1 and array.size == ncell:
+            values[name] = array
+            session.prefetch(name, array, ("Time", "nCells"), transposed=True)
+        elif array.ndim == 2:
+            values[name] = array
+            session.prefetch(name, array, ("Time", "nCells", "nVertLevels"), transposed=True)
 
 
 @contextlib.contextmanager
@@ -684,7 +858,10 @@ def _encoder_session(encode: bool, *, ncell: int = 0, nlev: int | None = None, f
     layouts = None
     codec = "deflate"
     if fast_io and ncell > 0:
-        lengths = {"Time": 1, "nCells": ncell}
+        # The file's Time is unlimited (write_frame), and netCDF-C chunks an unlimited Time's fields differently
+        # from a fixed Time of 1: THE BREAKAGE THIS PREVENTS (30 km, 655,362 cells): the probe's [1, 218454, 19]
+        # against the file's [1, 218454, 14] dropped every 3-D prefetched field and the frame never closed.
+        lengths = {"Time": None, "nCells": ncell}
         dims_list = [("Time", "nCells")]
         if nlev is not None and nlev > 0:
             lengths["nVertLevels"] = int(nlev)
@@ -873,6 +1050,13 @@ class GfsWriter:
         self._pump = threading.Thread(target=self._run, name="hex-gfs-writer", daemon=True)
         self._pump.start()
 
+    def write_now(self, job: dict[str, Any]) -> None:
+        """Submit one frame and return once its file is written (or its write failed and was recorded): for a
+        caller whose frame arrays are released when it returns (the several-rank history build)."""
+        done = threading.Event()
+        self.submit({**job, "_done": done})
+        done.wait()
+
     def submit(self, job: dict[str, Any]) -> None:
         mark = time.perf_counter()
         with self._cv:
@@ -906,6 +1090,7 @@ class GfsWriter:
                 job = self._queue.popleft()
             if job is None:
                 break
+            done = job.pop("_done", None)
             try:
                 self._write(job)
             except Exception as error:  # noqa: BLE001 - an optional stream never stops the forecast
@@ -914,6 +1099,8 @@ class GfsWriter:
                 with self._cv:
                     self._pending -= 1
                     self._cv.notify_all()
+                if done is not None:
+                    done.set()
         if self._child is not None:
             try:
                 self._child.stdin.close()  # type: ignore[union-attr]
@@ -963,6 +1150,155 @@ def open_writer(stream: GfsHistory | None, receipts: dict, geometry: Mapping[str
     if os.environ.get("WOOF_HEX_GFS_WRITER", "on").strip().lower() in ("off", "0", "no", "false"):
         return None
     return GfsWriter(stream, receipts, geometry, output_root)
+
+
+# ------------------------------------------------------------------------------------------------------------
+# several ranks: each rank folds its own owned cells; the coordinator gathers the rows and writes one file
+#
+# THE BREAKAGE THIS PREVENTS (gfs_v17 on two cards at 30 km, 1 Dec 2026; docs/gfs-v17.md): a run on several ranks
+# wrote every model history frame and no gfs-sfcf file.  Every row is a function of its own column (a per-cell fold
+# of that cell's step fields, or a per-column formula of the frame), so each rank folds its owned cells exactly as
+# one card folds them, and the coordinator's file holds the one-card file's values.
+
+def attach_rank(stack: dict[str, Any], cp: Any, *, mesh: Any, n_owned: int, suite_enabled: bool | None,
+                initial: bool, t_seconds: float, dt_seconds: float,
+                restart: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Arm the stream on one rank (its owned cells, which lead its local ordering), or leave it off.
+
+    ``initial``: seed now (a run from its start).  ``restart``: on a resume, this rank's checkpoint entry; its
+    ``CHECKPOINT_KEY`` record (written by :func:`rank_checkpoint`) continues the buckets, as one card does.
+
+    THE BREAKAGE THIS PREVENTS (gfs_v17 on several ranks, resumed, 4 Dec 2026): the rank checkpoints did not carry
+    the stream, so a resumed run on several ranks started its running averages, extremes and bucket amounts again at
+    the resume and its gfs-sfcf files after the resume differed from the one-card files of the same run."""
+    stream = for_arwen(cp, n_cells=int(n_owned), suite_enabled=suite_enabled)
+    stack["gfs_history"] = stream
+    if stream is None:
+        return None
+    try:
+        geometry = arwen_geometry(mesh, stack["driver"], cp)
+        n = int(n_owned)
+        stack["gfs_geometry"] = {"latCell": np.ascontiguousarray(geometry["lat"][:n]),
+                                 "lonCell": np.ascontiguousarray(geometry["lon"][:n]),
+                                 "zgrid": (None if geometry["zgrid"] is None
+                                           else np.ascontiguousarray(geometry["zgrid"][..., :n]))}
+    except Exception as error:  # noqa: BLE001 -- an optional stream never stops the forecast
+        stream.fail("rank geometry", error)
+        return {"armed": False, "error": stream.error}
+    update_from_backend(stream, stack["backend"], t_seconds=t_seconds, dt_seconds=dt_seconds, seed=True)
+    if not initial:
+        # After the seed, as on one card: the checkpointed buckets replace the seed's (a checkpoint written before
+        # the ranks carried the stream keeps the seed, and restore_stream says so).
+        restore_stream(stream, None if restart is None else restart.get(CHECKPOINT_KEY))
+    return {"armed": stream.error is None, "n_owned": n, "error": stream.error}
+
+
+def rank_checkpoint(stack: Mapping[str, Any]) -> dict[str, Any] | None:
+    """This rank's stream state for its checkpoint entry (None: the stream is off or has stopped).
+
+    Taken after the frame's :func:`rank_take` and its resets, as the one-card checkpoint is."""
+    stream = stack.get("gfs_history")
+    return None if stream is None else export_stream(stream)
+
+
+def rank_update(stack: Mapping[str, Any], *, t_seconds: float, dt_seconds: float) -> None:
+    """Fold this rank's committed step (after its step, inside its device scope)."""
+    stream = stack.get("gfs_history")
+    if stream is not None:
+        update_from_backend(stream, stack["backend"], t_seconds=t_seconds, dt_seconds=dt_seconds)
+
+
+def rank_take(stack: Mapping[str, Any], t_seconds: float) -> dict[str, Any] | None:
+    """This rank's rows at a frame (host float32, its owned cells) and the stream's state the file names.
+
+    Called at every frame, in step order, like :func:`take_frame` on one card (it applies the frame's resets).
+    A rank whose stream stopped hands None: the coordinator then writes no file for any later frame."""
+    stream = stack.get("gfs_history")
+    if stream is None:
+        return None
+    if stream.error is not None:
+        return {"error": stream.error}
+    try:
+        pending = take_frame(stream, t_seconds)
+        rows = pending.result() if hasattr(pending, "result") else pending
+        return {"rows": {k: np.array(v, dtype=np.float32, copy=True) for k, v in rows.items()},
+                "found": dict(stream.found), "settings": dict(stream.settings), "steps": int(stream.steps),
+                "error": None}
+    except Exception as error:  # noqa: BLE001
+        stream.fail("rank rows", error)
+        return {"error": stream.error}
+
+
+class RanksStream:
+    """The coordinator's view of the several-rank stream: the table and settings the writer reads, and its fault.
+
+    Every rank folds with the same table and the same settings (the same environment), so these are the file's."""
+
+    xp = np
+
+    def __init__(self) -> None:
+        self.table = load_table()
+        self.settings = settings_from_env(self.table)
+        self.error: str | None = None
+        self.found: dict[str, str] = {}
+        self.steps = 0
+
+    def fail(self, where: str, error: BaseException | str) -> None:
+        self.error = f"{where}: {error if isinstance(error, str) else f'{type(error).__name__}: {error}'}"
+        print(f"gfs_history: stopped ({self.error}); the forecast goes on without the GFS stream",
+              file=sys.stderr, flush=True)
+
+
+def ranks_geometry(layouts: Any, per_rank: list[Mapping[str, Any]], assemble: Any) -> dict[str, Any]:
+    """The whole mesh's geometry from each rank's owned slices (``assemble`` = assemble_owned_arrays)."""
+    names = ["latCell", "lonCell"] + (["zgrid"] if per_rank[0].get("zgrid") is not None else [])
+    whole = assemble(layouts, [{n: rank[n] for n in names} for rank in per_rank],
+                     kinds={n: "cell" for n in names}, native_pads=())
+    zgrid = whole.get("zgrid")
+    return {"lat": np.asarray(whole["latCell"]).reshape(-1), "lon": np.asarray(whole["lonCell"]).reshape(-1),
+            "zgrid": None if zgrid is None else np.asarray(zgrid, dtype=np.float64),
+            "ter": None if zgrid is None else np.asarray(zgrid, dtype=np.float64)[0]}
+
+
+def ranks_frame_job(stream: RanksStream, layouts: Any, per_rank: list[Mapping[str, Any] | None], assemble: Any,
+                    output_root: Path, label: str, step: int, dt_seconds: float,
+                    arrays: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One frame's job from every rank's rows (None, and the stream stopped, when a rank's stream failed)."""
+    if stream.error is not None:
+        return None
+    failed = [rank for rank, item in enumerate(per_rank) if item is None or item.get("error")]
+    if failed:
+        stream.fail("rank rows", "; ".join(f"rank {rank}: {(per_rank[rank] or {}).get('error') or 'not armed'}"
+                                           for rank in failed))
+        return None
+    names = sorted(set.intersection(*(set(item["rows"]) for item in per_rank)))
+    rows = assemble(layouts, [{n: item["rows"][n] for n in names} for item in per_rank],
+                    kinds={n: "cell" for n in names}, native_pads=()) if names else {}
+    found: dict[str, str] = {}
+    for item in per_rank:
+        for key, value in item["found"].items():
+            found.setdefault(key, value)
+    stream.found, stream.steps = found, int(per_rank[0]["steps"])
+    day, clock = label.split("_", 1)
+    return {"path": str(Path(output_root) / f"gfs-sfcf.{label}.nc"), "step": int(step),
+            "rows": {k: np.asarray(v, dtype=np.float32) for k, v in rows.items()},
+            "arrays": {k: arrays[k] for k in FRAME_SOURCES if k in arrays},
+            "xtime": f"{day}_{clock.replace('.', ':')}", "lead_hours": step * dt_seconds / 3600.0,
+            "found": dict(found), "settings": dict(per_rank[0]["settings"]), "steps": int(per_rank[0]["steps"])}
+
+
+def detached_job(job: Mapping[str, Any]) -> dict[str, Any]:
+    """A frame job that owns its arrays, so the GFS writer can write it after the frame's buffers are let go.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm-hex 0.7.6 on 8 cards, the paper box, 9 Dec 2026): the several-rank history
+    build handed each frame's gfs-sfcf job to the writer with ``write_now``, because the job's ``arrays`` are views of
+    the frame's own buffers; rank 0 then waited for the file at every history frame: the hour-2 capture of a 60 km
+    gfs_v17 run took 1.87 s against 0.07 s on 0.7.3 (which wrote no gfs-sfcf on ranks), and the hours-2-to-4
+    statistic read 1.68 s a forecast hour where the step itself runs at 1.0. The rows are already the job's own
+    float32 arrays; the frame sources (a few surface fields) are copied here, a few MB at 60 km."""
+
+    return {**job, "arrays": {name: np.array(value, copy=True) for name, value in (job.get("arrays") or {}).items()},
+            "rows": {name: np.array(value, dtype=np.float32, copy=True) for name, value in (job.get("rows") or {}).items()}}
 
 
 def _serve() -> int:

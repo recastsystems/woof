@@ -942,11 +942,18 @@ class FirstProducts:
             # 3 km CONUS run (77 to 82 s against 14 s).
             if context and not self._requests_windows():
                 context = []
+            # The run's colour scales are held in the render folder, not
+            # this scratch (woof.colour_scales): the first frame sets them
+            # for every later one.
+            from woof.colour_scales import hold_folder
+            hold = hold_folder(render_dir)
             command = render_command(
-                {**self._plan, "render": scratch}, [frame], context_frames=context)
+                {**self._plan, "render": scratch, "scale_hold": hold}, [frame],
+                context_frames=context)
             if len(subprocess.list2cmdline(command)) > COMMAND_LINE_BUDGET:
                 command = render_command(
-                    {**self._plan, "render": scratch}, [frame], context_frames=context,
+                    {**self._plan, "render": scratch, "scale_hold": hold}, [frame],
+                    context_frames=context,
                     inputs_file=scratch / "restart-render-inputs.json")
             completed = (self._runner(command, own_group=True)
                          if self._own_group else self._runner(command))

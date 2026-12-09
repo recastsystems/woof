@@ -827,6 +827,11 @@ def _score_frame_rows(index, frame, context):
 
 def score(run, *, config=None, out=None, timeout=180, budget=1800, leads=None):
     config, frames = discover(run, config)
+    if out is None and not Path(run).is_dir():
+        # THE BREAKAGE THIS PREVENTS (60 km case, 1 Dec 2026): a scorer still at work after its run folder was removed
+        # made <run>/observation-scorecard again, and the next forecast into that folder stopped on "output root must
+        # be absent". A run folder that is gone gets no scorecard; the scorer never makes the run folder itself.
+        raise FileNotFoundError(f"{run} is gone (removed or moved aside); its scorecard is not written")
     out = Path(out or Path(run) / "observation-scorecard").resolve()
     out.mkdir(parents=True, exist_ok=True)
     from woof.verification_visuals import _run_lock
@@ -1030,9 +1035,17 @@ def forecast_hook(output, *, init, grid, start, config_path=None):
         # the same request and join it instead of scoring the run twice (join_automatic_scorer).
         atomic_json(target / SOURCE_CONFIG, {"path": str(provided) if source is not None else None,
                                              "sha256": hashlib.sha256(source).hexdigest() if source is not None else None})
-        queue_retry(output, config)
+        pid = queue_retry(output, config)
         print(f"OBSERVATIONS QUEUED {target / 'scorecard.json'}", flush=True)
-        return {"status": "QUEUED", "path": str(target / "scorecard.json")}
+        if future:
+            # THE BREAKAGE THIS PREVENTS (a fresh install of 0.7.5): a plain run left a CPU scorer waiting about 6.5 h
+            # for its last frame's observations after the command returned, said only in the run's log file.
+            until = max(future.values())
+            print(f"woof hex: a CPU scorer (pid {pid}, no card) keeps running after this command returns, until the "
+                  f"observations of the last frame are in (from {until}); `kill {pid}` stops it, `--skip score` runs "
+                  f"without it, and `woof hex score {output}` scores the run later", file=sys.stderr, flush=True)
+            return {"status": "QUEUED", "path": str(target / "scorecard.json"), "pid": pid, "until": until}
+        return {"status": "QUEUED", "path": str(target / "scorecard.json"), "pid": pid}
     except BlockingIOError:
         return {"status": "IN_PROGRESS", "path": str(Path(output) / "observation-scorecard/scorecard.json")}
     except Exception as error:
@@ -1068,6 +1081,10 @@ def queue_retry(run, config):
     """A finite CPU-only waiter scores the run again after observations arrive."""
     root = Path(run) / "observation-scorecard"
     plan = root / "automatic-retry.json"
+    # The watcher's own mark in its plan: a run folder removed or replaced while it waits no longer holds this plan,
+    # and the watcher then stops without writing (watch, _plan_still_ours).
+    import uuid
+    config = {**config, WATCHER_TOKEN: uuid.uuid4().hex}
     atomic_json(plan, config)
     log = open(root / "automatic-retry.log", "ab")
     # CUDA_VISIBLE_DEVICES set and EMPTY is the contract the card-lease runners read (the GPU pool runner,
@@ -1081,12 +1098,45 @@ def queue_retry(run, config):
         atomic_json(root / "automatic-retry-receipt.json", {"pid": process.pid, "config": str(plan), "status": "QUEUED"})
     finally:
         log.close()
+    return process.pid
+
+
+#: The plan key that marks which queued watcher a plan belongs to (queue_retry).
+WATCHER_TOKEN = "watcher_token"
+
+
+def _plan_still_ours(plan, token) -> bool:
+    """Whether the plan this watcher was started with is still in its run folder (a plan written before the token
+    existed is taken as ours)."""
+    if token is None:
+        return True
+    try:
+        return json.loads(Path(plan).read_text(encoding="utf-8")).get(WATCHER_TOKEN) == token
+    except (OSError, ValueError):
+        return False
 
 
 def watch(run, plan):
+    """The queued CPU scorer: score each frame once its observations are in, then write the retry receipt.
+
+    THE BREAKAGE THIS PREVENTS (a 60 km case run on 1 Dec 2026): a watcher still fetching observations
+    after its run folder was removed (a second arm into the same work folder) wrote into it again, and the next
+    forecast there stopped on "output root must be absent". The watcher now checks, before each scoring pass and
+    before its receipt, that its plan is still in the run folder, and stops without writing when it is not."""
     from woof.verification_visuals import _run_lock
     config = json.loads(Path(plan).read_text(encoding="utf-8"))
+    token = config.get(WATCHER_TOKEN)
     root = Path(run) / "observation-scorecard"
+
+    def gone() -> bool:
+        if _plan_still_ours(plan, token):
+            return False
+        print(f"the run folder {run} was removed or replaced after this scorer was queued; it stops and writes "
+              "nothing", flush=True)
+        return True
+
+    if gone():
+        return 0
     # OS ownership releases on process death. A repeated forecast hook cannot
     # leave two waiters scoring the same output.
     with _run_lock(root, name=".automatic-retry.lock"):
@@ -1108,9 +1158,19 @@ def watch(run, plan):
             if not ready:
                 time.sleep(min(60, max(1, (min(remaining.values()) - now).total_seconds())))
                 continue
-            card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", 3600)), leads=ready)
+            if gone():
+                return 0
+            try:
+                card = score(run, config=config, budget=float(config.get("acquisition_budget_seconds", 3600)),
+                             leads=ready)
+            except FileNotFoundError:
+                if gone():
+                    return 0
+                raise
             for lead in ready:
                 remaining.pop(lead)
+        if gone():
+            return 0
         ready_at = instant(frames[-1]["valid_time"]) + delay
         receipt = {"status": card["status"], "completed_after": stamp(ready_at)}
         if future:
@@ -1236,6 +1296,8 @@ def stages_done_text(stages, scoring):
         holder = f"pid {scoring['pid']}" if scoring.get("pid") else "a CPU worker"
         tail = (f"score STILL RUNNING in the background ({holder}, no card held): {scoring.get('path')} is "
                 f"complete when its status is no longer {status}")
+        if scoring.get("until"):
+            tail += f"; it waits for observations until {scoring['until']} (--skip score runs without it)"
     elif scoring.get("joined") == "skipped" or status == "SKIPPED":
         tail = "score skipped"
     else:
@@ -1285,6 +1347,7 @@ def join_automatic_scorer(run, config_path, *, poll_seconds=10.0):
     when = (f"each lead as its observations arrive, the last after {stamp(last)}" if last > datetime.now(timezone.utc)
             else "now, every lead's observations being in")
     return {"joined": "automatic", "status": "QUEUED", "pid": state.get("pid"), "path": str(card_path),
+            **({"until": stamp(last)} if last > datetime.now(timezone.utc) else {}),
             "note": f"the forecast's automatic scorer (pid {state.get('pid')}) owns this run and scores it on the "
                     f"CPU, {when}; no card is held for it: {card_path}"}
 

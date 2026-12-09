@@ -2,7 +2,7 @@
 //! can write, with its WMO FM 92 identity (discipline, category, parameter,
 //! fixed surfaces) and the method string the manifest records.
 //!
-//! Identities come from the WOOF clean-room post specification (sections 4
+//! Identities come from the WOOF post specification (sections 4
 //! to 8) and WMO-No. 306 code tables 4.1, 4.2 and 4.5; the local parameters
 //! and level types (192+, 200, 204, 214, 215, 224, 234) are the NCEP local
 //! entries the specification names [R10].  Method strings cite the

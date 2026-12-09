@@ -95,8 +95,9 @@ def test_the_route_lays_the_forms_images_over_the_rows_bundle(tmp_path, monkeypa
         assert (out / rel).read_bytes() == b"pinned-" + rel.encode()
         assert (base / rel).read_bytes() == b"held-" + rel.encode()
     (root / spec["images"]["p3/rel.1.cubin"]["path"]).write_bytes(b"other")
-    with pytest.raises(d.AdDoorError, match="is not the build the table pins for --boundary-layer tape-free"):
-        d.route_scheme_bundle(ctx, "--boundary-layer", "tape-free", route)
+    # 0.7.3: an image rebuilt for this card runs, its digest recorded
+    rebuilt = d.route_scheme_bundle(ctx, "--boundary-layer", "tape-free", route)
+    assert (rebuilt / "p3/rel.1.cubin").read_bytes() == b"other" and ctx.rebuilt_images
 
 
 def test_the_printed_words_say_what_the_form_differentiates_and_print_no_figure_of_another_form():

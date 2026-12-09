@@ -114,9 +114,24 @@ def card_index():
     return int(value) if value.isdecimal() else None
 
 
+def _accepted(stage):
+    """Whether the installed engine's C1 taxonomy takes this stage name.
+
+    A name it rejects (forecast.graph_fallback under gpuwm 3.0.13/3.0.14) made the ledger print "time ledger: cannot
+    append ... unknown C1 stage" in the forecast log and drop the event; the same facts are in the forecast summary
+    (cuda_graphs.subcycles.fallback_reasons and .fallbacks), so such an event is left out of the ledger quietly."""
+    try:
+        from woof.timeline.taxonomy import valid_stage
+    except ImportError:
+        return True
+    return bool(valid_stage(stage))
+
+
 def emit(stage, phase="mark", *, attrs=None, root=None, t_mono=None, t_unix=None):
     """Retain early clocks until the driver's exclusive destination exists."""
     global _root
+    if not _accepted(stage):
+        return
     attrs = _cpu_attrs(attrs, phase, t_mono)
     state = _member.get()
     if state is not None:

@@ -5,6 +5,7 @@ Every twin names the forward it was built from (``SlotTwin.forward``: a method o
 :class:`woof.core.gfs_v17_bind.GfsV17Bindings`, a module function of :mod:`woof.core.gfs_v17_bind`, a table of it,
 ``file:<path under gpuwm/>`` for a kernel source, or ``py:<module>:<name>`` for one function of the forward).
 ``PINS.json`` holds the sha256 of each as it was when the twin was proven.  When the forward changes, the pin no longer matches: the twin refuses to load, by name, and
+(except for ``hexfile:`` items, whole files of the installed woof hex, which only print one line: see :func:`stale`)
 ``tests/test_ad_gfs_v17_step.py`` fails.  Re-pin (``python -m woof.ad.gfs_v17.pins --write``) only after the twin's
 gates pass again on the new forward.
 """
@@ -72,16 +73,49 @@ def load() -> dict:
 
 
 def stale(twin_cls) -> list:
-    """Forward items of a twin whose source no longer matches its pin (an unpinned twin is stale)."""
+    """Forward items of a twin whose source no longer matches its pin (an unpinned twin is stale).
+
+    ``hexfile:`` items are whole files of the installed woof hex: a byte anywhere in a
+    10,000-line driver moves them, so they would lock woof to one hex release while
+    checking nothing about the dynamics forward (whose adjoint ships inside hex with it).
+    A moved ``hexfile:`` pin is one log line, not a stale twin; the composed step's dot
+    test (``woof adjoint-test --suite gfs_v17 --columns``) is the check.  Pins on
+    woof's own files still make a twin stale."""
     pins = load().get(twin_cls.slot)
     if not pins:
         return [f"{twin_cls.slot}: no pin"]
     out = []
     for item in twin_cls.forward:
         want = pins.get(engine_spelling(item))        # (WOOF) the pins name the engine's modules
+        if item.startswith("hexfile:") and want is not None:
+            try:
+                moved = digest(item) != want
+            except Exception:
+                moved = True
+            if moved:
+                note_moved_hexfile(twin_cls.slot, item)
+            continue
         if want is None or digest(item) != want:
             out.append(item)
     return out
+
+
+_HEXFILE_NOTED: set[str] = set()
+
+
+def note_moved_hexfile(slot: str, item: str) -> None:
+    if item in _HEXFILE_NOTED:
+        return
+    _HEXFILE_NOTED.add(item)
+    import sys
+    try:
+        from importlib.metadata import version
+        hex_version = version("recast-woof")
+    except Exception:
+        hex_version = "unknown"
+    print(f"woof.ad gfs_v17: {slot}: {item[8:]} of the installed woof hex ({hex_version}) differs from the "
+          "release its twin was pinned against; it runs (woof adjoint-test --suite gfs_v17 --columns checks "
+          "the composed step)", file=sys.stderr, flush=True)
 
 
 def not_checked(registered) -> list:

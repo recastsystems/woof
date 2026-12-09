@@ -82,10 +82,11 @@ def installed_driver_refusal():
     refusal = driver_source_refusal(path)
     if refusal is None:
         return None
-    return (f'--fullstep-local-timestep: the installed {path} is not the driver source the full-step shadow was '
-            f'audited against (sha256 {NATIVE_DRIVER_SHA256}), so the forecast would refuse at its start: '
-            f'{refusal}. The install is broken or edited; reinstall woof hex, or run without '
-            '--fullstep-local-timestep. Nothing was prepared')
+    # 0.7.3: one line, not a refusal.  The pin is a whole-file hash of cuda_driver.py; any edit (a comment, a fix)
+    # moved it, and a merge-time test (tests/test_fullstep_lts_*) re-audits the observed calls when the driver changes.
+    print(f'woof hex: --fullstep-local-timestep: {path} differs from the driver source the observer was audited '
+          f'against (sha256 {NATIVE_DRIVER_SHA256[:16]}...); running', flush=True)
+    return None
 
 
 class FullStepShadow:
@@ -95,8 +96,8 @@ class FullStepShadow:
         self.cp, self.driver, self.dt, self.sink = cp, driver, dt, sink
         self.target = target
         refusal = driver_source_refusal(Path(inspect.getfile(type(driver))))
-        if refusal is not None:
-            raise ValueError(refusal)
+        if refusal is not None:   # 0.7.3: one line (see installed_driver_refusal)
+            print(f'woof hex: full-step LTS observer: {refusal}; running', flush=True)
         mesh = driver.atmosphere.mesh
         self.monitor = CudaColumnTransportMonitor(cp, mesh, driver.atmosphere.state.rho.shape[0])
         if global_cell_ids is None:

@@ -1,8 +1,6 @@
-diff --git a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
-index 0f7921ca..76417cc4 100644
 --- a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
-@@ -742,6 +742,9 @@ pub(super) fn presentation_projection_for_bounds(
+@@ -874,6 +874,9 @@
      }
  
      match native_projection {
@@ -12,7 +10,7 @@ index 0f7921ca..76417cc4 100644
          Some(GridProjection::Geographic) | None => {
              Some(regional_latlon_presentation_projection(bounds, variant))
          }
-@@ -749,6 +752,28 @@ pub(super) fn presentation_projection_for_bounds(
+@@ -881,6 +884,28 @@
      }
  }
  
@@ -41,11 +39,10 @@ index 0f7921ca..76417cc4 100644
  fn regional_latlon_presentation_projection(
      bounds: (f64, f64, f64, f64),
      variant: ProjectionPresentationVariant,
-@@ -1062,6 +1087,33 @@ fn straight_western_presentation_projection(
-     regional_mercator_presentation_projection(bounds)
+@@ -1195,6 +1220,33 @@
  }
  
-+#[cfg(test)]
+ #[cfg(test)]
 +mod tropical_latlon_tests {
 +    use super::*;
 +
@@ -72,14 +69,13 @@ index 0f7921ca..76417cc4 100644
 +    }
 +}
 +
- #[cfg(test)]
++#[cfg(test)]
  mod tests {
      #[test]
-diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-index 61c5d442..f727cd90 100644
+     fn a_whole_globe_is_centred_where_the_caller_names_or_on_zero() {
 --- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
-@@ -1162,16 +1162,60 @@ fn snowfall_cm_scale() -> DiscreteColorScale {
+@@ -1711,16 +1711,60 @@
      scale
  }
  
@@ -143,7 +139,7 @@ index 61c5d442..f727cd90 100644
              fahrenheit[((f + 60.0).floor().max(0.0) as usize).min(fahrenheit.len() - 1)]
          })
          .collect();
-@@ -2148,6 +2192,54 @@ mod render_anywhere_tests {
+@@ -4253,6 +4297,54 @@
          assert_eq!(UnitSystem::resolve(Some("metric"), None, (-123.0, -121.0, 37.0, 39.0)), UnitSystem::Metric);
      }
  
@@ -198,7 +194,7 @@ index 61c5d442..f727cd90 100644
      /// Metric ladders wear the US ladder's colour for the same physical value,
      /// so two maps of one field compare whichever units they are in.
      #[test]
-@@ -2156,7 +2248,8 @@ mod render_anywhere_tests {
+@@ -4261,7 +4353,8 @@
          let c = scale_for("2m_temperature_10m_winds", UnitSystem::Metric);
          assert_eq!(c.colors.len(), c.levels.len() - 1);
          // Band midpoints, so the Fahrenheit value is the one the band was coloured by.
@@ -208,11 +204,9 @@ index 61c5d442..f727cd90 100644
              let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
              assert_eq!(
                  c.colors[band_of(&c, celsius).unwrap()],
-diff --git a/tools/rustwx/crates/rustwx-products/src/viewer.rs b/tools/rustwx/crates/rustwx-products/src/viewer.rs
-index fff9acd8..0395dbb8 100644
 --- a/tools/rustwx/crates/rustwx-products/src/viewer.rs
 +++ b/tools/rustwx/crates/rustwx-products/src/viewer.rs
-@@ -78,6 +78,10 @@ pub enum UnitConvert {
+@@ -78,6 +78,10 @@
      /// `1e-3 <units>` label.  Chosen from the data's own range, never from
      /// a variable's name.
      ScaleByDecade(i32),
@@ -223,7 +217,7 @@ index fff9acd8..0395dbb8 100644
  }
  
  impl UnitConvert {
-@@ -105,6 +109,8 @@ impl UnitConvert {
+@@ -105,6 +109,8 @@
              Self::ScaleByDecade(exponent) => {
                  (f64::from(value) * 10f64.powi(-exponent)) as f32
              }
@@ -232,7 +226,7 @@ index fff9acd8..0395dbb8 100644
          }
      }
  
-@@ -524,6 +530,9 @@ fn curated_headline(name: &str) -> Option<&'static str> {
+@@ -530,6 +536,9 @@
          "snownc" => Some("Snow since start, liquid equivalent"),
          "graupelnc" => Some("Graupel since start, liquid equivalent"),
          "hailnc" => Some("Hail since start, liquid equivalent"),
@@ -242,7 +236,7 @@ index fff9acd8..0395dbb8 100644
          _ => None,
      }
  }
-@@ -637,6 +646,10 @@ pub fn curated_style_for_store_variable(
+@@ -643,6 +652,10 @@
              canonical(FieldSelector::surface(CanonicalField::TotalPrecipitation))
          }
          ("snow_level_ft", "ft") => Some(snow_level_style()),
@@ -253,7 +247,7 @@ index fff9acd8..0395dbb8 100644
          ("terrain", "m") => canonical(FieldSelector::surface(CanonicalField::GeopotentialHeight)),
          ("wspd10", "m/s") => {
              canonical(FieldSelector::height_agl(CanonicalField::WindSpeed, 10))
-@@ -1250,6 +1263,32 @@ mod tests {
+@@ -1292,6 +1305,32 @@
          assert!((UnitConvert::CelsiusToFahrenheit.apply(20.0) - 68.0).abs() < 1.0e-4);
      }
  
@@ -286,7 +280,7 @@ index fff9acd8..0395dbb8 100644
      /// The WOOF city snow map (`var:wrf_snownc`) headlined
      /// "wrf_snownc (Total QPF palette)": it reads as the product page
      /// names it, on the same QPF palette and mm -> in conversion.
-@@ -2160,8 +2199,41 @@ mod category_plane_regression {
+@@ -2227,8 +2266,41 @@
  /// Snow level (wet-bulb 0 C height, ft MSL): 500 ft bins from 2,000 to
  /// 10,000 ft, purple-blue where snow reaches the plains, through green and
  /// yellow to red where only the high peaks are cold enough.
@@ -329,7 +323,7 @@ index fff9acd8..0395dbb8 100644
      let colors: Vec<Color> = [
          (0x54, 0x27, 0x88), (0x6A, 0x51, 0xA3), (0x3F, 0x4F, 0xBF), (0x21, 0x66, 0xAC),
          (0x43, 0x93, 0xC3), (0x92, 0xC5, 0xDE), (0x1B, 0x78, 0x37), (0x5A, 0xAE, 0x61),
-@@ -2178,8 +2250,8 @@ fn snow_level_style() -> StoreVariableStyle {
+@@ -2245,8 +2317,8 @@
      request.legend.mode = LegendMode::Thresholds;
      StoreVariableStyle {
          title: "Snow level guide: wet-bulb 0 C height".to_string(),
@@ -340,11 +334,9 @@ index fff9acd8..0395dbb8 100644
          scale: request.scale,
          colormap_options: filtered_options(request.render_density, request.legend),
          cbar_tick_step: request.cbar_tick_step,
-diff --git a/tools/rustwx/crates/rusty-weather/src/store_render.rs b/tools/rustwx/crates/rusty-weather/src/store_render.rs
-index 50d264ed..a0f3bc99 100644
 --- a/tools/rustwx/crates/rusty-weather/src/store_render.rs
 +++ b/tools/rustwx/crates/rusty-weather/src/store_render.rs
-@@ -400,6 +400,11 @@ pub fn render_generic_store_variable(
+@@ -400,6 +400,11 @@
              });
          }
      }
@@ -356,11 +348,9 @@ index 50d264ed..a0f3bc99 100644
      // Style resolution ladder: the variable's own production style, then
      // the curated same-quantity mapping, then the generic full-range ramp.
      let style =
-diff --git a/tools/rustwx/crates/rw-soundings/src/batch.rs b/tools/rustwx/crates/rw-soundings/src/batch.rs
-index 1aeca9dc..3ca7cf58 100644
 --- a/tools/rustwx/crates/rw-soundings/src/batch.rs
 +++ b/tools/rustwx/crates/rw-soundings/src/batch.rs
-@@ -348,6 +348,7 @@ pub fn run(req: Request) -> Res<()> {
+@@ -345,6 +345,7 @@
                      brand: brand.clone(),
                      style: display.style.clone(),
                      overlay,
@@ -368,11 +358,9 @@ index 1aeca9dc..3ca7cf58 100644
                  };
                  let (reply, rx) = tokio::sync::oneshot::channel();
                  tx.send(RenderRequest {
-diff --git a/tools/rustwx/crates/rw-soundings/src/options.rs b/tools/rustwx/crates/rw-soundings/src/options.rs
-index 13ff0dad..16f4930c 100644
 --- a/tools/rustwx/crates/rw-soundings/src/options.rs
 +++ b/tools/rustwx/crates/rw-soundings/src/options.rs
-@@ -53,6 +53,19 @@ pub struct DisplayOpts {
+@@ -53,6 +53,19 @@
      pub spag_t: bool,
      pub spag_td: bool,
      pub spag_alpha: u8,
@@ -392,7 +380,7 @@ index 13ff0dad..16f4930c 100644
  }
  
  fn parse_color(s: &str) -> Res<Color32> {
-@@ -298,5 +311,24 @@ pub fn parse_display(q: &Q) -> Res<DisplayOpts> {
+@@ -298,5 +311,24 @@
          spag_t: spag.split(',').any(|s| s == "t"),
          spag_td: spag.split(',').any(|s| s == "td"),
          spag_alpha: qf(q, "spag_alpha")?.unwrap_or(110.0).clamp(10.0, 255.0) as u8,
@@ -417,11 +405,9 @@ index 13ff0dad..16f4930c 100644
 +        assert!(metric_setting(&q).is_err());
 +    }
 +}
-diff --git a/tools/rustwx/crates/rw-soundings/src/render.rs b/tools/rustwx/crates/rw-soundings/src/render.rs
-index 9a44b810..2e408540 100644
 --- a/tools/rustwx/crates/rw-soundings/src/render.rs
 +++ b/tools/rustwx/crates/rw-soundings/src/render.rs
-@@ -75,6 +75,8 @@ pub struct SoundingScene {
+@@ -75,6 +75,8 @@
      pub style: SkewTStyle,
      pub patches: NativeDiagnosticPatchBoard,
      pub overlay: Option<Overlay>,
@@ -430,7 +416,7 @@ index 9a44b810..2e408540 100644
  }
  
  pub enum Job {
-@@ -458,7 +460,7 @@ fn draw_job(ui: &mut egui::Ui, job: &Job) {
+@@ -458,7 +460,7 @@
      ui.ctx()
          .layer_painter(egui::LayerId::background())
          .rect_filled(screen, 0.0, bg);
@@ -439,11 +425,9 @@ index 9a44b810..2e408540 100644
  }
  
  fn draw_sounding(ui: &mut egui::Ui, s: &SoundingScene) {
-diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
-index 3cfce818..b888c3c4 100644
 --- a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
 +++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
-@@ -173,6 +173,130 @@ const GREEN: Rgba = Rgba::new(18, 140, 54);
+@@ -175,6 +175,130 @@
  const BLUE: Rgba = Rgba::new(30, 90, 190);
  const PURPLE: Rgba = Rgba::new(130, 70, 170);
  
@@ -574,7 +558,7 @@ index 3cfce818..b888c3c4 100644
  fn dewpoint_c(p_pa: f64, qv: f64) -> f64 {
      let w = qv.max(1.0e-10);
      let e_hpa = w * (p_pa / 100.0) / (0.621_97 + w);
-@@ -352,6 +476,7 @@ impl SkewT {
+@@ -354,6 +478,7 @@
      }
  }
  
@@ -582,7 +566,7 @@ index 3cfce818..b888c3c4 100644
  struct SoundingIndices {
      sbcape: f64,
      sbcin: f64,
-@@ -476,7 +601,7 @@ fn direction_speed_text(u: f64, v: f64) -> String {
+@@ -478,7 +603,7 @@
  }
  
  fn value_text(v: f64, unit: &str) -> String {
@@ -591,7 +575,7 @@ index 3cfce818..b888c3c4 100644
  }
  
  fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
-@@ -530,16 +655,21 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
+@@ -532,16 +657,21 @@
          )
      };
      let (mlcape, mlcin, _, _) = parcel("ml");
@@ -616,7 +600,7 @@ index 3cfce818..b888c3c4 100644
      SoundingIndices {
          sbcape: cape,
          sbcin: cin,
-@@ -553,14 +683,48 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
+@@ -555,14 +685,48 @@
          mlcin,
          mucape,
          shear01_kt: bulk_shear_kt(&wp, 1000.0),
@@ -667,7 +651,7 @@ index 3cfce818..b888c3c4 100644
  /// The hodograph: the wind vector's tip from the surface to 10 km above
  /// ground, coloured by layer, with the Bunkers storm motions marked.  Rings
  /// are knots; east is right and north is up, so a southerly wind plots above
-@@ -655,15 +819,21 @@ fn draw_sounding(
+@@ -657,15 +821,21 @@
      let (w, h) = (1580u32, 1250u32);
      let left_w = 1100i32;
      let mut img = white(w, h);
@@ -695,7 +679,7 @@ index 3cfce818..b888c3c4 100644
      };
      let rect = sk.rect();
      let clip = (rect.0 as i32, rect.1 as i32, rect.2 as i32, rect.3 as i32);
-@@ -686,7 +856,10 @@ fn draw_sounding(
+@@ -688,7 +858,10 @@
      draw_text(&mut img, &when, 30, 84, SUBTLE, 2);
  
      // Isobars.
@@ -707,7 +691,7 @@ index 3cfce818..b888c3c4 100644
          let y = sk.y(p);
          draw_line_aa_width(&mut img, rect.0, y, rect.2, y, GRID, 1);
          let label = format!("{p:.0}");
-@@ -694,8 +867,8 @@ fn draw_sounding(
+@@ -696,8 +869,8 @@
          draw_text(&mut img, &label, rect.0 as i32 - tw - 8, y as i32 - 9, SUBTLE, 2);
      }
      // Dry adiabats.
@@ -718,7 +702,7 @@ index 3cfce818..b888c3c4 100644
          let pts: Vec<(f64, f64)> = levels
              .iter()
              .map(|p| {
-@@ -708,7 +881,8 @@ fn draw_sounding(
+@@ -710,7 +883,8 @@
          }
      }
      // Moist adiabats (pseudo-adiabats from 1000 hPa).
@@ -728,7 +712,7 @@ index 3cfce818..b888c3c4 100644
      for t0 in (-12..=36).step_by(4) {
          // start at 1050 hPa with the temperature that gives t0 at 1000
          let start = thermo::moist_lapse(&[1000.0, 1050.0], t0 as f64)[1];
-@@ -718,12 +892,16 @@ fn draw_sounding(
+@@ -720,12 +894,16 @@
              draw_polyline_aa(&mut img, &run, Rgba::new(166, 214, 176), 1);
          }
      }
@@ -748,7 +732,7 @@ index 3cfce818..b888c3c4 100644
                  let e = w * p / (0.621_97 + w);
                  let t = thermo::dewpoint_from_vapor_pressure(e);
                  (sk.x(t, p), sk.y(p))
-@@ -732,21 +910,22 @@ fn draw_sounding(
+@@ -734,21 +912,22 @@
          for run in clip_runs(&pts, rect) {
              draw_dashed(&mut img, &run, Rgba::new(176, 150, 210), 1, 6.0, 5.0);
          }
@@ -776,7 +760,7 @@ index 3cfce818..b888c3c4 100644
          if xb >= rect.0 && xb <= rect.2 {
              let label = format!("{t}");
              let tw = text_width(&label, 2) as i32;
-@@ -835,14 +1014,22 @@ fn draw_sounding(
+@@ -837,14 +1016,22 @@
  
      // Indices.
      let y0 = 1120;
@@ -804,7 +788,7 @@ index 3cfce818..b888c3c4 100644
      ];
      let col_w = (left_w - 60) / 4;
      for (i, (name, value)) in cols.iter().enumerate() {
-@@ -863,17 +1050,25 @@ fn draw_sounding(
+@@ -865,17 +1052,25 @@
      // Hodograph and kinematics, right column.
      let hodo = (1110.0, 140.0, 1550.0, 580.0);
      let wp = wind_profile(c);
@@ -835,7 +819,7 @@ index 3cfce818..b888c3c4 100644
      ];
      for (i, (name, value)) in table.iter().enumerate() {
          let x = hodo.0 as i32 + (i as i32 % 2) * 230;
-@@ -881,7 +1076,11 @@ fn draw_sounding(
+@@ -883,7 +1078,11 @@
          draw_text(&mut img, name, x, y, SUBTLE, 2);
          draw_text_bold(&mut img, value, x, y + 20, INK, 3);
      }
@@ -846,9 +830,9 @@ index 3cfce818..b888c3c4 100644
 +        format!("No storm read-outs: no CAPE, ground above {STORM_READOUT_MAX_GROUND_M:.0} m")
 +    };
      draw_text(&mut img, &note, hodo.0 as i32, 660 + 4 * 56, SUBTLE, 2);
-     if let Some(parent) = path.parent() {
-         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-@@ -903,6 +1102,10 @@ struct Series {
+     let mut buf = Vec::new();
+     img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+@@ -912,6 +1111,10 @@
      v10_kt: Vec<f64>,
      mslp_hpa: Vec<f64>,
      precip_in: Vec<f64>,
@@ -859,7 +843,7 @@ index 3cfce818..b888c3c4 100644
  }
  
  struct Panel {
-@@ -1022,17 +1225,21 @@ fn draw_meteogram(
+@@ -1031,17 +1234,21 @@
      let tops = [150.0, 430.0, 680.0, 930.0];
      let heights = [220.0, 190.0, 190.0, 220.0];
  
@@ -887,7 +871,7 @@ index 3cfce818..b888c3c4 100644
      draw_polyline_aa(&mut img, &dl, GREEN, 3);
      draw_polyline_aa(&mut img, &tl, RED, 3);
      for (x, y) in tl.iter().chain(dl.iter()) {
-@@ -1056,25 +1263,35 @@ fn draw_meteogram(
+@@ -1065,25 +1272,35 @@
          }
      }
  
@@ -932,7 +916,7 @@ index 3cfce818..b888c3c4 100644
          if amount <= 0.0 {
              continue;
          }
-@@ -1087,7 +1304,7 @@ fn draw_meteogram(
+@@ -1096,7 +1313,7 @@
          ];
          fill_polygon(&mut img, &[ring], Rgba::new(70, 150, 90), None);
      }
@@ -941,7 +925,16 @@ index 3cfce818..b888c3c4 100644
      draw_polyline_aa(&mut img, &al, Rgba::new(20, 90, 50), 3);
  
      // Time axis.
-@@ -1218,6 +1435,8 @@ fn run() -> Result<(), String> {
+@@ -1157,7 +1374,7 @@
+         json_num(idx.storm_rm.1),
+         json_num(idx.storm_lm.0),
+         json_num(idx.storm_lm.1),
+-        if idx.storm_is_right { "bunkers right mover" } else { "bunkers left mover" },
++        if idx.storm_is_right { "bunkers right mover, cyclonic positive" } else { "bunkers left mover, cyclonic positive (sign turned south of the equator)" },
+         levels
+     )
+ }
+@@ -1355,6 +1572,8 @@
              v10_kt: vec![],
              mslp_hpa: vec![],
              precip_in: vec![],
@@ -950,7 +943,7 @@ index 3cfce818..b888c3c4 100644
          })
          .collect();
      let mut soundings_json: Vec<String> = Vec::new();
-@@ -1269,6 +1488,8 @@ fn run() -> Result<(), String> {
+@@ -1416,6 +1635,8 @@
              s.wind_kt.push((c.u10 * c.u10 + c.v10 * c.v10).sqrt() * KNOTS);
              s.mslp_hpa.push(c.mslp_pa() / 100.0);
              s.precip_in.push(c.precip_mm / 25.4);
@@ -959,35 +952,26 @@ index 3cfce818..b888c3c4 100644
              let whole = (lead_h / args.sounding_every_hours).round() * args.sounding_every_hours;
              if draw_pictures && (lead_h - whole).abs() < 1e-6 {
                  let p = &sampler.points[k];
-@@ -1314,7 +1535,7 @@ fn run() -> Result<(), String> {
-                     json_num(idx.storm_rm.1),
-                     json_num(idx.storm_lm.0),
-                     json_num(idx.storm_lm.1),
--                    if idx.storm_is_right { "bunkers right mover" } else { "bunkers left mover" },
-+                    if idx.storm_is_right { "bunkers right mover, cyclonic positive" } else { "bunkers left mover, cyclonic positive (sign turned south of the equator)" },
-                     c.pressure_pa.len()
-                 ));
-             }
-@@ -1338,7 +1559,7 @@ fn run() -> Result<(), String> {
-         let s = &series[k];
-         let list = |v: &[f64]| v.iter().map(|x| json_num(*x)).collect::<Vec<_>>().join(", ");
-         meteograms_json.push(format!(
--            "{{\"point\": \"{}\", \"name\": \"{}\", \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": \"{}\", \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}]}}",
-+            "{{\"point\": \"{}\", \"name\": \"{}\", \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": \"{}\", \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}], \"units_drawn\": \"{}\"}}",
-             p.slug(),
-             p.name.replace('"', "'"),
-             p.lat,
-@@ -1351,7 +1572,8 @@ fn run() -> Result<(), String> {
-             list(&s.td2_f),
-             list(&s.wind_kt),
-             list(&s.mslp_hpa),
--            list(&s.precip_in)
-+            list(&s.precip_in),
-+            if point_units(p) == UnitSystem::Metric { "metric" } else { "us" }
-         ));
-     }
-     if let Some(path) = &args.json {
-@@ -1414,6 +1636,109 @@ mod tests {
+@@ -1544,7 +1765,7 @@
+                                 let s = &series[k];
+                                 let list = |v: &[f64]| v.iter().map(|x| json_num(*x)).collect::<Vec<_>>().join(", ");
+                                 let json = format!(
+-                                    "{{\"point\": {}, \"name\": {}, \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": {}, \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}]}}",
++                                    "{{\"point\": {}, \"name\": {}, \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": {}, \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}], \"units_drawn\": {}}}",
+                                     json_str(&p.slug()),
+                                     json_str(&p.name),
+                                     p.lat,
+@@ -1557,7 +1778,8 @@
+                                     list(&s.td2_f),
+                                     list(&s.wind_kt),
+                                     list(&s.mslp_hpa),
+-                                    list(&s.precip_in)
++                                    list(&s.precip_in),
++                                    json_str(if point_units(p) == UnitSystem::Metric { "metric" } else { "us" })
+                                 );
+                                 (png_bytes, line, json)
+                             })
+@@ -1627,6 +1849,109 @@
          assert_eq!(southern, vec![true, true, false]);
      }
  
@@ -1097,20 +1081,18 @@ index 3cfce818..b888c3c4 100644
      #[test]
      fn a_column_frame_is_in_the_sounding_windows_units_and_shape() {
          let init = Timestamp::parse("2026-10-23_18:00:00").unwrap();
-diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
-index 72d6a19a..cde0997c 100644
 --- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
 +++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
-@@ -2915,7 +2915,7 @@ fn read_wrf_products(
+@@ -3427,7 +3427,7 @@
                      index + 1,
                      def.name
                  ));
 -                match compute_var(file, def.name, timeidx, None) {
 +                match compute_var_cyclonic(file, def.name, timeidx) {
-                     Ok(output) => push_derived_output(gk, def.name, output, shape.len()),
-                     Err(err) => gk
-                         .notes
-@@ -4203,6 +4203,102 @@ pub fn compute_var(
+                     Ok(output) => push_derived_output_into(&mut slot.0, &mut slot.1, def.name, output, cells),
+                     Err(err) => slot.1.push(format!("{} unavailable: {err}", def.name)),
+                 }
+@@ -5147,6 +5147,102 @@
      })
  }
  
@@ -1213,11 +1195,10 @@ index 72d6a19a..cde0997c 100644
  /// Run `f`, converting a panic into an `Err` naming `what`, so one failing
  /// field computation degrades to a per-field note instead of unwinding the
  /// import worker thread (shared with `local_import`'s volume build, which
-@@ -4623,6 +4719,21 @@ fn now_unix() -> u64 {
-         .unwrap_or(0)
+@@ -5882,6 +5978,21 @@
  }
  
-+#[cfg(test)]
+ #[cfg(test)]
 +mod cyclonic_helicity_tests {
 +    use super::*;
 +
@@ -1232,14 +1213,13 @@ index 72d6a19a..cde0997c 100644
 +    }
 +}
 +
- #[cfg(test)]
++#[cfg(test)]
  mod tests {
      use super::*;
-diff --git a/tools/rustwx/vendor/sharppyrs/src/lib.rs b/tools/rustwx/vendor/sharppyrs/src/lib.rs
-index b92272d6..fe3e87cc 100644
+ 
 --- a/tools/rustwx/vendor/sharppyrs/src/lib.rs
 +++ b/tools/rustwx/vendor/sharppyrs/src/lib.rs
-@@ -51,6 +51,28 @@ pub const FONT_FAMILY_BOLD: &str = "SpaceGrotesk-Bold";
+@@ -52,6 +52,28 @@
  /// Add the bundled Space Grotesk fonts (OFL licensed) to an existing
  /// [`egui::FontDefinitions`] — use this when your app builds its own font set
  /// (call it before your own `ctx.set_fonts`).
@@ -1268,11 +1248,9 @@ index b92272d6..fe3e87cc 100644
  pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
      fonts.font_data.insert(
          "SpaceGrotesk-Regular".to_owned(),
-diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs b/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
-index 34c295d4..6500ec2b 100644
 --- a/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
 +++ b/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
-@@ -288,7 +288,9 @@ fn suf(v: String, s: &str) -> String {
+@@ -288,7 +288,9 @@
  
  /// Temperature readout (the board's default Fahrenheit units).
  fn temp_f(v: f64) -> String {
@@ -1283,7 +1261,7 @@ index 34c295d4..6500ec2b 100644
          format!("{}\u{b0}F", v.round() as i64)
      } else {
          MISS.to_string()
-@@ -297,7 +299,9 @@ fn temp_f(v: f64) -> String {
+@@ -297,7 +299,9 @@
  
  /// Precipitable water in the default inches units.
  fn pwat_in(v: f64) -> String {
@@ -1294,7 +1272,7 @@ index 34c295d4..6500ec2b 100644
          format!("{v:.2} in")
      } else {
          MISS.to_string()
-@@ -1992,3 +1996,21 @@ mod mcs_index_colour_tests {
+@@ -1992,3 +1996,21 @@
          assert_eq!(mcs_color(Some(-3.0), None, FG), FG);
      }
  }
@@ -1316,11 +1294,9 @@ index 34c295d4..6500ec2b 100644
 +        assert_eq!(temp_f(50.0), "50\u{b0}F");
 +    }
 +}
-diff --git a/tools/rustwx/vendor/sharppyrs/src/skewt.rs b/tools/rustwx/vendor/sharppyrs/src/skewt.rs
-index 30f9fd6f..80dbe1de 100644
 --- a/tools/rustwx/vendor/sharppyrs/src/skewt.rs
 +++ b/tools/rustwx/vendor/sharppyrs/src/skewt.rs
-@@ -264,7 +264,44 @@ struct Geom {
+@@ -265,7 +265,44 @@
      yrange: f64,
  }
  
@@ -1365,7 +1341,7 @@ index 30f9fd6f..80dbe1de 100644
      fn new(rect: Rect) -> Geom {
          let w = rect.width() as f64;
          let h = rect.height() as f64;
-@@ -376,7 +413,7 @@ impl Widget for SkewT<'_> {
+@@ -387,7 +424,7 @@
          if !ui.is_rect_visible(rect) || rect.width() < 50.0 || rect.height() < 50.0 {
              return response;
          }
@@ -1373,9 +1349,9 @@ index 30f9fd6f..80dbe1de 100644
 +        let g = Geom::for_surface(rect, surface_pressure(self.prof));
          let fonts = Fonts::new(g.hgt, &self.style);
          let painter = ui.painter_at(rect);
- 
-@@ -384,7 +421,7 @@ impl Widget for SkewT<'_> {
-         self.draw_data(&painter, &g, &fonts);
+         // Every label of this picture is placed through one book, so none
+@@ -398,7 +435,7 @@
+         self.draw_data(&painter, &g, &fonts, &mut book);
          if self.cursor_readout
              && let Some(pos) = response.hover_pos()
 -            && let Some(pres) = hover_pressure(rect, pos)
@@ -1383,7 +1359,7 @@ index 30f9fd6f..80dbe1de 100644
          {
              self.draw_readout(&painter, &g, pres);
          }
-@@ -429,9 +466,9 @@ impl SkewT<'_> {
+@@ -443,9 +480,9 @@
              t += g.dt;
          }
  
@@ -1395,7 +1371,7 @@ index 30f9fd6f..80dbe1de 100644
              let mut pts = Vec::new();
              let mut p = g.pmax;
              while p >= g.pmin {
-@@ -450,9 +487,11 @@ impl SkewT<'_> {
+@@ -464,9 +501,11 @@
              let t1 = thermo::temp_at_mixrat(w, g.pmax);
              let x1 = g.tmpc_to_pix(t1, g.pmax);
              let y1 = g.pres_to_pix(g.pmax);
@@ -1408,9 +1384,9 @@ index 30f9fd6f..80dbe1de 100644
 +            let x2 = g.tmpc_to_pix(t2, top);
 +            let y2 = g.pres_to_pix(top);
              let text = int2str(w);
-             let galley = painter.layout_no_wrap(text.clone(), fonts.in_plot.clone(), st.mixr_color);
-             let (tw, th) = (galley.size().x as f64 + 4.0, galley.size().y as f64);
-@@ -483,7 +522,9 @@ impl SkewT<'_> {
+             gp.line_segment(
+                 [g.pt(x1, y1), g.pt(x2, y2)],
+@@ -501,7 +540,9 @@
          painter.line_segment([g.pt(g.lpad, g.bry), g.pt(g.lpad, g.tpad)], border);
  
          // Major isobars + labels.
@@ -1421,18 +1397,18 @@ index 30f9fd6f..80dbe1de 100644
              let y = g.pres_to_pix(p);
              if y >= g.tpad && y <= g.hgt {
                  painter.line_segment(
-@@ -750,8 +791,8 @@ impl SkewT<'_> {
-                         .find(|p| p.is_finite())
-                         .unwrap_or(1000.0),
-                 );
--                // Surface units default: Fahrenheit (like the original config).
--                let text = int2str(thermo::ctof(val));
-+                // Surface units default: Fahrenheit (like the original config); Celsius in a metric window.
-+                let text = if crate::metric_units() { int2str(val) } else { int2str(thermo::ctof(val)) };
-                 let galley = painter.layout_no_wrap(text.clone(), fonts.env_trace.clone(), color);
-                 let (tw, th) = (galley.size().x as f64 + 4.0, galley.size().y as f64 + 2.0);
-                 // Unclipped, like the original (setClipping(False)).
-@@ -1261,7 +1302,17 @@ impl SkewT<'_> {
+@@ -750,8 +791,8 @@
+         };
+         for (value, dir, must) in [(temp, 1.0, true), (dewp, -1.0, true), (wetbulb, 0.0, false)] {
+             let Some(v) = value else { continue };
+-            // Surface units default: Fahrenheit (like the original config).
+-            let text = int2str(thermo::ctof(v.value));
++            // Surface units default: Fahrenheit (like the original config); Celsius in a metric window.
++            let text = if crate::metric_units() { int2str(v.value) } else { int2str(thermo::ctof(v.value)) };
+             let w = measure(painter, &text, &fonts.env_trace).x + 4.0;
+             // The wetbulb lies between the other two: it has its own place
+             // under its trace or none (beside them it would read as one of them).
+@@ -1511,7 +1552,17 @@
  /// skew-T drawn into `rect` — shared by the widget's own readout and by
  /// [`crate::SoundingView`]'s linked hodograph cursor.
  pub(crate) fn hover_pressure(rect: Rect, pos: Pos2) -> Option<f64> {
@@ -1451,7 +1427,7 @@ index 30f9fd6f..80dbe1de 100644
      let x = (pos.x - rect.min.x) as f64;
      let y = (pos.y - rect.min.y) as f64;
      if x < g.lpad || x > g.wid + g.rpad || y <= g.tpad || y >= g.bry {
-@@ -1368,3 +1419,34 @@ mod typography_tests {
+@@ -1618,3 +1669,34 @@
          assert_eq!(clean.family, FontFamily::Proportional);
      }
  }
@@ -1486,11 +1462,9 @@ index 30f9fd6f..80dbe1de 100644
 +        assert_eq!((low.pmax, low.pmin, low.bltmpc, low.brtmpc), (standard.pmax, standard.pmin, standard.bltmpc, standard.brtmpc));
 +    }
 +}
-diff --git a/tools/rustwx/vendor/sharppyrs/src/window.rs b/tools/rustwx/vendor/sharppyrs/src/window.rs
-index 88acd7ee..e3a56d0c 100644
 --- a/tools/rustwx/vendor/sharppyrs/src/window.rs
 +++ b/tools/rustwx/vendor/sharppyrs/src/window.rs
-@@ -1050,7 +1050,7 @@ impl Widget for SoundingView<'_> {
+@@ -1050,7 +1050,7 @@
          if self.interactive
              && let Some(pos) = response.hover_pos()
              && skew_rect.contains(pos)

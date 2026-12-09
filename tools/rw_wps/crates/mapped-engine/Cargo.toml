@@ -31,6 +31,10 @@ bzip2 = "0.5"
 chrono = { version = "0.4", default-features = false, features = ["alloc"] }
 grib-core = { path = "../../../grib1_bridge/vendor/grib-core", default-features = false, features = ["jpeg2000"] }
 ndarray = "0.17"
+# The pure Rust port of musl's libm that `gpuwm.core.portable_math` runs (through
+# tools/grib1_bridge), so every transcendental whose Python twin is portable is
+# the same instructions here (src/derive.rs).
+libm = "0.2.16"
 netcrust = { path = "../../../rustwx/vendor/netcrust" }
 # Message decode is pure per-message work and a large complex-packed
 # object carries hundreds of them; see `src/threads.rs` for the one rule

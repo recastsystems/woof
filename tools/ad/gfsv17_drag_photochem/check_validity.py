@@ -97,12 +97,12 @@ def photochem_validity(dumps, dt, seed):
     from woof.core import gfs_v17_bind as V
     from woof.core.gfs_photochem import GfsPhotochemistry
     from woof.ad.gfsv17_drag_photochem.photochem import GfsPhotochemTwin
-    from datetime import datetime
     pool = load_nc(os.path.join(dumps, "00_pool_before_get_prs_fv3.nc"), cp)
     ntoz = int(V.scalar(pool, "index_of_ozone_mixing_ratio_in_tracer_concentration_array")) - 1
     ntqv = int(V.scalar(pool, "index_of_specific_humidity_in_tracer_concentration_array")) - 1
-    iso = [int(x) for x in cp.asnumpy(cp.asarray(pool["date_and_time_at_model_initialization_in_iso_order"]))[:6]]
-    pc = GfsPhotochemistry(latitude_deg=V.get(pool, "latitude_in_degree"), start_time=datetime(*iso[:5]),
+    from woof.core.gfs_v17_bind import start_time_from_iso
+    start = start_time_from_iso(cp.asnumpy(cp.asarray(pool["date_and_time_at_model_initialization_in_iso_order"])))
+    pc = GfsPhotochemistry(latitude_deg=V.get(pool, "latitude_in_degree"), start_time=start,
                            ozone=True, h2o=True, precision="double")
     twin = GfsPhotochemTwin(pc)
     tr = V.get(pool, "tracer_concentration")

@@ -67,6 +67,581 @@
     }
   },
   "routes": {
+    "hrrr-ak": {
+      "label": "HRRR Alaska pressure-level (wrfprs), 3 km polar stereographic",
+      "measured": "2026-12-03: noaa-hrrr-bdp-pds listing (hrrr.20180711/alaska/ first; 00/06/12/18Z to f48, 03/09/15/21Z to f18, no other hours) and the 2026-12-02 00Z f00 index and grid section",
+      "hosts": [
+        {
+          "name": "nomads",
+          "base": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/hrrr/prod",
+          "default": true,
+          "retention_hours": 48,
+          "transfer_rank": 1,
+          "why": "the operational server publishes each forecast hour first, under the same hrrr.YYYYMMDD/alaska/ tree as AWS"
+        },
+        {
+          "name": "aws",
+          "base": "https://noaa-hrrr-bdp-pds.s3.amazonaws.com",
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "the AWS Open Data archive noaa-hrrr-bdp-pds keeps the Alaska runs from 2018-07-11 with their .idx files"
+        }
+      ],
+      "cycle_hours": [
+        0,
+        3,
+        6,
+        9,
+        12,
+        15,
+        18,
+        21
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 1.5,
+          "measured": "not measured for Alaska; the CONUS wrfprs lag rounded up"
+        }
+      ],
+      "posting": {
+        "shape": "rolling",
+        "ready_check": "objects_and_index",
+        "late_after_minutes": 120,
+        "poll_seconds": 30,
+        "why": "one wrfprs object and its .idx per lead, posted in lead order"
+      },
+      "ladders": [
+        {
+          "cycle_hours": [
+            0,
+            6,
+            12,
+            18
+          ],
+          "steps": [
+            [
+              48,
+              1
+            ]
+          ]
+        },
+        {
+          "cycle_hours": [
+            3,
+            9,
+            15,
+            21
+          ],
+          "steps": [
+            [
+              18,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "wrfprs",
+          "primary": true,
+          "leads": "all",
+          "path": "hrrr.{YYYYMMDD}/alaska/hrrr.t{HH}z.wrfprsf{FF}.ak.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {
+            "format": "ncep-idx",
+            "select": [
+              [
+                "HGT",
+                "[0-9]+ mb"
+              ],
+              [
+                "TMP",
+                "[0-9]+ mb"
+              ],
+              [
+                "SPFH",
+                "[0-9]+ mb"
+              ],
+              [
+                "UGRD",
+                "[0-9]+ mb"
+              ],
+              [
+                "VGRD",
+                "[0-9]+ mb"
+              ],
+              [
+                "CLMR",
+                "[0-9]+ mb"
+              ],
+              [
+                "CIMIXR|CICE",
+                "[0-9]+ mb"
+              ],
+              [
+                "RWMR",
+                "[0-9]+ mb"
+              ],
+              [
+                "SNMR",
+                "[0-9]+ mb"
+              ],
+              [
+                "GRLE",
+                "[0-9]+ mb"
+              ],
+              [
+                "PRES",
+                "surface"
+              ],
+              [
+                "HGT",
+                "surface"
+              ],
+              [
+                "TMP",
+                "surface"
+              ],
+              [
+                "TMP",
+                "2 m above ground"
+              ],
+              [
+                "SPFH",
+                "2 m above ground"
+              ],
+              [
+                "UGRD",
+                "10 m above ground"
+              ],
+              [
+                "VGRD",
+                "10 m above ground"
+              ],
+              [
+                "LAND",
+                "surface"
+              ],
+              [
+                "ICEC",
+                "surface"
+              ],
+              [
+                "WEASD",
+                "surface"
+              ],
+              [
+                "SNOD",
+                "surface"
+              ],
+              [
+                "TSOIL",
+                "[0-9.]+-[0-9.]+ m below ground"
+              ],
+              [
+                "SOILW",
+                "[0-9.]+-[0-9.]+ m below ground"
+              ]
+            ],
+            "why": "the records the packaged profile binds, the same pairs as the CONUS hrrr-prs row (the Alaska wrfprs carries the same records): pressure-level height, temperature, humidity, wind and hydrometeors, the surface, 2 m and 10 m state, land, ice, snow and the nine RUC soil nodes"
+          }
+        },
+        {
+          "role": "vegetation_surface",
+          "primary": false,
+          "leads": "step0",
+          "path": "hrrr.{YYYYMMDD}/alaska/hrrr.t{HH}z.wrfsfcf{FF}.ak.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {
+            "format": "ncep-idx",
+            "select": [
+              [
+                "VEG|LAND",
+                "surface"
+              ]
+            ],
+            "why": "the one record the composition borrows from this object (vegetation_fraction from VEG; Alaska wrfsfc f00 of 2026-12-02 00Z carries it), with LAND riding along as in the CONUS row"
+          }
+        }
+      ],
+      "record_subset": {
+        "supported": true,
+        "why": "every fetch takes only the records the packaged mapping binds, by the .idx beside each object; an index that lacks one moves the object whole"
+      },
+      "prep": {
+        "source": "hrrr-ak",
+        "supplement": {
+          "from": "every_input",
+          "role": "hrrr_ak_prs_in_band_surface"
+        },
+        "extra_supplements": [
+          {
+            "from": "role:vegetation_surface",
+            "role": "vegetation_surface_data"
+          }
+        ]
+      }
+    },
+    "rrfs-public": {
+      "label": "RRFS v1 public retrospectives (3 km CONUS, prslev with surface and soil in one file)",
+      "measured": "2026-12-03: noaa-rrfs-pds retro_output_final listing (summer 31 days, winter 32, spring 30; 85 leads per cycle) and the f000 index and grid of 2024-05-02 12Z (45 pressure levels 2-1000 hPa and the nine RUC soil nodes; the grid section is octet-identical to the operational rrfs prslev)",
+      "hosts": [
+        {
+          "name": "summer-2023",
+          "base": "https://noaa-rrfs-pds.s3.amazonaws.com/retro_output_final/summer",
+          "default": true,
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "cycle_window": [
+            "2023-07-01T00",
+            "2023-08-01T00"
+          ],
+          "why": "NOAA's public RRFS v1 retrospective, summer season (rrfs.20230701/ to rrfs.20230731/, 00/06/12/18Z to f084, measured 2026-12-03 from the bucket's own listing); one prslev file per lead holds the pressure levels, the surface and the soil"
+        },
+        {
+          "name": "winter-2024",
+          "base": "https://noaa-rrfs-pds.s3.amazonaws.com/retro_output_final/winter",
+          "retention_hours": null,
+          "transfer_rank": 1,
+          "cycle_window": [
+            "2024-01-08T00",
+            "2024-02-09T00"
+          ],
+          "why": "NOAA's public RRFS v1 retrospective, winter season (rrfs.20240108/ to rrfs.20240208/, 00/06/12/18Z to f084, measured 2026-12-03 from the bucket's own listing); one prslev file per lead holds the pressure levels, the surface and the soil"
+        },
+        {
+          "name": "spring-2024",
+          "base": "https://noaa-rrfs-pds.s3.amazonaws.com/retro_output_final/spring",
+          "retention_hours": null,
+          "transfer_rank": 2,
+          "cycle_window": [
+            "2024-05-02T00",
+            "2024-06-01T00"
+          ],
+          "why": "NOAA's public RRFS v1 retrospective, spring season (rrfs.20240502/ to rrfs.20240531/, 00/06/12/18Z to f084, measured 2026-12-03 from the bucket's own listing); one prslev file per lead holds the pressure levels, the surface and the soil"
+        }
+      ],
+      "host_note": "Closed archive of three retrospective seasons. Cycles outside them are held by no host: the operational feed from 2026-08-12 is the rrfs source.",
+      "cycle_hours": [
+        0,
+        6,
+        12,
+        18
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 0,
+          "measured": "Closed retrospective archive: a cycle is either held or not."
+        }
+      ],
+      "posting": {
+        "shape": "archive",
+        "ready_check": "objects_and_index",
+        "why": "Closed retrospective archive. Each lead of the window and its .idx must exist."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              84,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "prslev",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.prslev.f{FFF}.conus.grib2",
+          "idx_sidecar": ".idx"
+        }
+      ],
+      "record_subset": {
+        "supported": false,
+        "why": "not measured for the retrospective files: the whole object moves (about 890 MB per lead)"
+      },
+      "prep": {
+        "source": "rrfs-public",
+        "supplement": {
+          "from": "every_input",
+          "role": "rrfs_prslev_2dfld_in_band_surface"
+        }
+      }
+    },
+    "nam": {
+      "label": "NAM 12 km forecasts (awphys, AWIPS grid 218, 12 km Lambert CONUS)",
+      "measured": "2026-12-03: noaa-nam-pds listing (nam.20210916/ to nam.20261103/; 53 awphys leads per cycle, f00-f36 hourly then f39-f84 3-hourly; 2026-11-03 00Z and 06Z hold f84, 12Z and 18Z do not exist)",
+      "hosts": [
+        {
+          "name": "aws",
+          "base": "https://noaa-nam-pds.s3.amazonaws.com",
+          "default": true,
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "NOAA's AWS Open Data bucket noaa-nam-pds keeps every NAM cycle from 2021-09-16 00Z to the last one NCEP ran, 2026-11-03 06Z (NAM was retired); the operational server no longer serves NAM (nomads .../com/nam/prod/ answered 404 on 2026-12-03)"
+        }
+      ],
+      "host_note": "A closed archive: 2021-09-16 00Z to 2026-11-03 06Z. Earlier NAM analyses are the nam218 source (NCAR, from 2012).",
+      "cycle_hours": [
+        0,
+        6,
+        12,
+        18
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 0,
+          "measured": "Closed historical archive: a cycle is either held or not."
+        }
+      ],
+      "posting": {
+        "shape": "archive",
+        "ready_check": "objects_and_index",
+        "why": "Closed historical archive. Each lead of the window and its .idx must exist."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              36,
+              1
+            ],
+            [
+              84,
+              3
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 3,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "awphys",
+          "primary": true,
+          "leads": "all",
+          "path": "nam.{YYYYMMDD}/nam.t{HH}z.awphys{FF}.tm00.grib2",
+          "idx_sidecar": ".idx"
+        }
+      ],
+      "record_subset": {
+        "supported": false,
+        "why": "the packaged profile nam218-forecast-grib2-v1 declares the whole 39-level ladder, the four soil layers and the surface state, which is most of each 58 MB object; the whole object moves"
+      },
+      "prep": {
+        "source": "nam",
+        "supplement": {
+          "from": "every_input",
+          "role": "nam218_in_band_surface"
+        }
+      }
+    },
+    "narr": {
+      "label": "NARR (North American Regional Reanalysis, AWIPS grid 221, 32 km Lambert), 3-hourly, GRIB1",
+      "measured": "2026-12-03: NCAR archive listing of d608000/NARRraw/201203 (one tar per day, 8 analyses each, 466 MB), the member list of merged_AWIP32.20120302.tar, and a GRIB1 header walk of its 12Z member and of FIXED/rr-fixed.grb",
+      "hosts": [
+        {
+          "name": "gdex",
+          "base": "https://osdf-director.osg-htc.org/ncar/rda/d608000",
+          "default": true,
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "NCAR's data archive (dataset d608000) through its anonymous OSDF door: one tar of eight 3-hourly analyses per day, 1979 on, and the fixed-field file. NCEI keeps the same analyses as one file per time; its door answered 503 all night on 2026-12-03 and its file names were not measured, so it is not on this ladder."
+        }
+      ],
+      "cycle_hours": [
+        0,
+        3,
+        6,
+        9,
+        12,
+        15,
+        18,
+        21
+      ],
+      "cycle_note": "The cycle is the forecast start; each lead is the analysis valid that many hours later, read from that day's archive.",
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 0,
+          "measured": "Historical archive: an analysis is either held or not."
+        }
+      ],
+      "posting": {
+        "shape": "archive",
+        "ready_check": "objects",
+        "why": "Fixed historical archive. Each day's archive of the window must exist."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              720,
+              3
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 3,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "day",
+          "primary": false,
+          "leads": "all",
+          "path": "NARRraw/{VYYYY}{VMM}/merged_AWIP32.{VYYYYMMDD}.tar",
+          "member": "merged_AWIP32.{VYYYYMMDDHH}",
+          "magic": "merged_AWIP32."
+        },
+        {
+          "role": "fixed",
+          "primary": false,
+          "leads": "step0",
+          "path": "FIXED/rr-fixed.grb"
+        }
+      ],
+      "compose": [
+        {
+          "kind": "concat_per_lead",
+          "roles": [
+            "day"
+          ],
+          "primary": true,
+          "name": "composed/narr_{VYYYYMMDDHH}.grb",
+          "why": "NCAR keeps NARR as one tar per day; each valid time is that day's merged_AWIP32.YYYYMMDDHH member, read in place."
+        }
+      ],
+      "record_subset": {
+        "supported": false,
+        "why": "GRIB1 inside a day archive: there is no index to select records by, and the packaged profile narr-221-grib1-v1 declares the whole 29-level ladder and the four soil layers"
+      },
+      "prep": {
+        "source": "narr",
+        "supplement": {
+          "from": "role:fixed",
+          "role": "narr_fixed_data"
+        }
+      }
+    },
+    "nam218": {
+      "label": "NAM 218 analyses (AWIPS grid 218, 12 km Lambert CONUS), 6-hourly",
+      "measured": "2026-12-03: NCAR archive listing of d609000/2012 (1,464 analyses from 2012-01-01 00Z) and the Rust inventory of 20120302 12Z; NCEI answered 503 all night",
+      "hosts": [
+        {
+          "name": "gdex",
+          "base": "https://osdf-director.osg-htc.org/ncar/rda/d609000",
+          "default": true,
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "NCAR's data archive (dataset d609000) through its anonymous OSDF door; holds every NAM 218 analysis from 2012-01-01 00Z, about 30 days behind real time. Its data.gdex.ucar.edu door did not answer from the nodes on 2026-12-03; the OSDF door did."
+        },
+        {
+          "name": "ncei",
+          "base": "https://www.ncei.noaa.gov/data/north-american-mesoscale-model/access/historical/analysis",
+          "retention_hours": null,
+          "transfer_rank": 1,
+          "why": "NCEI's historical NAM analysis archive, the older record. Not measured: it answered 503 from 06:12Z to past 08:00Z on 2026-12-03. Same bytes under NCEI's own file names.",
+          "key_rewrite": [
+            "(?P<y>\\d{4})/(?P<ym>\\d{6})(?P<d>\\d{2})\\.nam\\.t(?P<h>\\d{2})z\\.awphys00\\.grb2\\.tm00",
+            "{ym}/{ym}{d}/namanl_218_{ym}{d}_{h}00_000.grb2"
+          ]
+        }
+      ],
+      "cycle_hours": [
+        0,
+        6,
+        12,
+        18
+      ],
+      "cycle_note": "The cycle is the forecast start; each lead is the analysis valid that many hours later, so the files are named by their VALID time.",
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 0,
+          "measured": "Historical archive: an analysis is either held or not."
+        }
+      ],
+      "posting": {
+        "shape": "archive",
+        "ready_check": "objects",
+        "why": "Fixed historical archive. Each analysis of the window must exist."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              720,
+              6
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 6,
+      "layout": "flat",
+      "files": [
+        {
+          "role": "awphys00",
+          "primary": true,
+          "leads": "all",
+          "path": "{VYYYY}/{VYYYYMMDD}.nam.t{VHH}z.awphys00.grb2.tm00"
+        }
+      ],
+      "record_subset": {
+        "supported": false,
+        "why": "the archive publishes no .idx beside these analyses, and the packaged profile nam218-analysis-grib2-v1 declares the whole 39-level ladder and the four soil layers"
+      },
+      "prep": {
+        "source": "nam218",
+        "supplement": {
+          "from": "every_input",
+          "role": "nam218_in_band_surface"
+        }
+      },
+      "publication_era_measured": "2026-12-04: the OSDF listing of d609000/2017 (the last .grb2.tm00 analysis is 20170321 06Z, the first .tm00.grib2 one 20170321 12Z) and HEAD reads of 12Z analyses on 1 May 2013 to 2016 (old names) and 1 May 2018, 2020, 2024 and 15 Oct 2025 (new names; the old names answer 404).",
+      "publication_eras": [
+        {
+          "label": "NAM 218 analyses named .awphys00.grb2.tm00",
+          "valid_from": "2012-01-01T00:00:00",
+          "valid_until": "2017-03-21T12:00:00",
+          "resolution_degrees": 0.108,
+          "files": [
+            {
+              "role": "awphys00",
+              "primary": true,
+              "leads": "all",
+              "path": "{VYYYY}/{VYYYYMMDD}.nam.t{VHH}z.awphys00.grb2.tm00"
+            }
+          ]
+        },
+        {
+          "label": "NAM 218 analyses named .awphys00.tm00.grib2",
+          "valid_from": "2017-03-21T12:00:00",
+          "resolution_degrees": 0.108,
+          "files": [
+            {
+              "role": "awphys00",
+              "primary": true,
+              "leads": "all",
+              "path": "{VYYYY}/{VYYYYMMDD}.nam.t{VHH}z.awphys00.tm00.grib2"
+            }
+          ],
+          "prep_refusal": "from 2017-03-21 12Z NCAR's archive names these analyses .awphys00.tm00.grib2 and they carry a larger record set (about 53 MB against 24 MB) that this release's NAM 218 decoder has not been checked against, so this release reads 2012-01-01 00Z to 2017-03-21 06Z."
+        }
+      ]
+    },
     "gfs-pressure": {
       "label": "GFS full pressure product for canonical transforms",
       "measured": "GFS/GDAS catalogue parity recorded in the packaged profile; exact archive objects probed at acquisition",
@@ -1272,6 +1847,351 @@
       "prep": {
         "source": "rrfs-ens",
         "member_prep": "rrfs-ops-subset-grib2-members-v1",
+        "supplement": {"from": "role:2dfldnomads", "role": "rrfs_ens_member_in_band_surface"},
+        "extra_supplements": [
+          {"from": "role:companion_prslev", "role": "rrfs_ens_companion_data"},
+          {"from": "role:companion_2dfld", "role": "rrfs_ens_companion_data"}
+        ]
+      },
+      "members": {
+        "default": "m001",
+        "default_token": "m001",
+        "perturbed_range": [
+          1,
+          5
+        ],
+        "perturbed_name_format": "m%03d",
+        "perturbed_token_format": "m%03d"
+      }
+    },
+    "rrfs-ens-ak": {
+      "label": "RRFS public five-member pressure and surface subset, Alaska",
+      "measured": "2026-12-07",
+      "hosts": [
+        {
+          "name": "nomads",
+          "base": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/v1.0",
+          "default": true,
+          "retention_hours": 48,
+          "transfer_rank": 1,
+          "why": "the operational server publishes each forecast hour first; 2 day directories present, measured 2026-08-24"
+        },
+        {
+          "name": "aws",
+          "base": "https://noaa-rrfs-ops-pds.s3.amazonaws.com",
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "the AWS Open Data operational bucket is the unbounded archive; it lags publication, and serves what it has caught up with several times quicker at peak hours"
+        }
+      ],
+      "host_note": "The 3 km polar-stereographic Alaska grid (1649 x 1105, true at 60N, LoV 210E) files, beside CONUS (same records, measured from the 2026-12-07 00Z indexes). Published under rrfsens.YYYYMMDD/CC/mMMM in the operational-layout bucket and NOMADS v1.0. The member subset stops at 250 hPa and has no land state, so every lead also fetches the member's declared companion, the deterministic prslev and 2dfld pair of the same cycle and lead, from the same host; the composition stacks the companion's levels above 250 hPa onto the member's columns and lends it the land state.",
+      "cycle_note": "Four full member cycles, 00/06/12/18 UTC, hourly through60h. NCO product inventory and complete20261001/00 m001 listing.",
+      "cycle_hours": [
+        0,
+        6,
+        12,
+        18
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 1.7,
+          "per_lead_hours": 0,
+          "late_hours": 2,
+          "measured": "2026-10-01/02 00Z member1 f000 lists at+1h44/+1h45; whole member lists publish throughf060. The 2h budget is conservative, with positive object and index probes required."
+        }
+      ],
+      "posting": {
+        "shape": "rolling",
+        "ready_check": "objects_and_index",
+        "late_after_minutes": 120,
+        "poll_seconds": 30,
+        "why": "Each member pressure and surface pair is posted per lead; prefix completeness requires both products and their indexes."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              60,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "upstream",
+      "files": [
+        {
+          "role": "prslevnomads",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfsens.{YYYYMMDD}/{HH}/{MEMBER}/rrfs.t{HH}z.{MEMBER}.prslevnomads.3km.f{FFF}.ak.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9.]+ mb"]], "why": "the records the member mapping binds from prslevnomads: geopotential height, temperature, specific humidity and wind on the 14 isobaric levels, selected by the .idx beside the object. Measured on the 2026-10-29 12Z m001 f003 index: 70 of 112 records, 101 of 168 MB"}
+        },
+        {
+          "role": "2dfldnomads",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfsens.{YYYYMMDD}/{HH}/{MEMBER}/rrfs.t{HH}z.{MEMBER}.2dfldnomads.3km.f{FFF}.ak.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["PRES|HGT", "surface"], ["TMP|DPT", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"]], "why": "the records the member mapping binds from 2dfldnomads: surface pressure and terrain, 2 m temperature and dewpoint (its 2 m humidity is derived from them), and 10 m wind. Measured on the 2026-10-29 12Z m001 f003 index: 6 of 56 records, 11 of 54 MB"}
+        },
+        {
+          "role": "companion_prslev",
+          "primary": false,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.prslev.3km.f{FFF}.ak.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9.]+ mb"]], "why": "the companion is decoded with the deterministic rrfs mapping, so it takes the same records as the rrfs route's prslev row: 225 of 675, about 288 of 560-570 MB per lead"}
+        },
+        {
+          "role": "companion_2dfld",
+          "primary": false,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.2dfld.3km.f{FFF}.ak.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"], ["TSOIL|SOILW", "[0-9.]+-[0-9.]+ m below ground"]], "why": "the companion is decoded with the deterministic rrfs mapping, so it takes the same records as the rrfs route's 2dfld row, the nine RUC soil nodes line by line: 29 of 262-314, about 40 of 311-350 MB per lead"}
+        }
+      ],
+      "record_subset": {
+        "supported": true,
+        "why": "every fetch takes only the records the mappings bind, by the .idx beside each object (the file rows' record_index): the member pair about 112 of 222 MB per lead, its deterministic companion about 328 of 870-920 MB. The companion's nine RUC soil nodes are taken line by line from the index, so none is dropped. --mode idx-subset names that same transfer. An index no endpoint serves moves that object whole"
+      },
+      "prep": {
+        "source": "rrfs-ens-ak",
+        "member_prep": "rrfs-ops-subset-ak-grib2-members-v1",
+        "supplement": {"from": "role:2dfldnomads", "role": "rrfs_ens_member_in_band_surface"},
+        "extra_supplements": [
+          {"from": "role:companion_prslev", "role": "rrfs_ens_companion_data"},
+          {"from": "role:companion_2dfld", "role": "rrfs_ens_companion_data"}
+        ]
+      },
+      "members": {
+        "default": "m001",
+        "default_token": "m001",
+        "perturbed_range": [
+          1,
+          5
+        ],
+        "perturbed_name_format": "m%03d",
+        "perturbed_token_format": "m%03d"
+      }
+    },
+    "rrfs-ens-hi": {
+      "label": "RRFS public five-member pressure and surface subset, Hawaii",
+      "measured": "2026-12-07",
+      "hosts": [
+        {
+          "name": "nomads",
+          "base": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/v1.0",
+          "default": true,
+          "retention_hours": 48,
+          "transfer_rank": 1,
+          "why": "the operational server publishes each forecast hour first; 2 day directories present, measured 2026-08-24"
+        },
+        {
+          "name": "aws",
+          "base": "https://noaa-rrfs-ops-pds.s3.amazonaws.com",
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "the AWS Open Data operational bucket is the unbounded archive; it lags publication, and serves what it has caught up with several times quicker at peak hours"
+        }
+      ],
+      "host_note": "The 2.5 km Mercator Hawaii grid (321 x 225, true at 20N) files, beside CONUS (same records, measured from the 2026-12-07 00Z indexes). Published under rrfsens.YYYYMMDD/CC/mMMM in the operational-layout bucket and NOMADS v1.0. The member subset stops at 250 hPa and has no land state, so every lead also fetches the member's declared companion, the deterministic prslev and 2dfld pair of the same cycle and lead, from the same host; the composition stacks the companion's levels above 250 hPa onto the member's columns and lends it the land state.",
+      "cycle_note": "Four full member cycles, 00/06/12/18 UTC, hourly through60h. NCO product inventory and complete20261001/00 m001 listing.",
+      "cycle_hours": [
+        0,
+        6,
+        12,
+        18
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 1.7,
+          "per_lead_hours": 0,
+          "late_hours": 2,
+          "measured": "2026-10-01/02 00Z member1 f000 lists at+1h44/+1h45; whole member lists publish throughf060. The 2h budget is conservative, with positive object and index probes required."
+        }
+      ],
+      "posting": {
+        "shape": "rolling",
+        "ready_check": "objects_and_index",
+        "late_after_minutes": 120,
+        "poll_seconds": 30,
+        "why": "Each member pressure and surface pair is posted per lead; prefix completeness requires both products and their indexes."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              60,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "upstream",
+      "files": [
+        {
+          "role": "prslevnomads",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfsens.{YYYYMMDD}/{HH}/{MEMBER}/rrfs.t{HH}z.{MEMBER}.prslevnomads.2p5km.f{FFF}.hi.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9.]+ mb"]], "why": "the records the member mapping binds from prslevnomads: geopotential height, temperature, specific humidity and wind on the 14 isobaric levels, selected by the .idx beside the object. Measured on the 2026-10-29 12Z m001 f003 index: 70 of 112 records, 101 of 168 MB"}
+        },
+        {
+          "role": "2dfldnomads",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfsens.{YYYYMMDD}/{HH}/{MEMBER}/rrfs.t{HH}z.{MEMBER}.2dfldnomads.2p5km.f{FFF}.hi.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["PRES|HGT", "surface"], ["TMP|DPT", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"]], "why": "the records the member mapping binds from 2dfldnomads: surface pressure and terrain, 2 m temperature and dewpoint (its 2 m humidity is derived from them), and 10 m wind. Measured on the 2026-10-29 12Z m001 f003 index: 6 of 56 records, 11 of 54 MB"}
+        },
+        {
+          "role": "companion_prslev",
+          "primary": false,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.prslev.2p5km.f{FFF}.hi.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9.]+ mb"]], "why": "the companion is decoded with the deterministic rrfs mapping, so it takes the same records as the rrfs route's prslev row: 225 of 675, about 288 of 560-570 MB per lead"}
+        },
+        {
+          "role": "companion_2dfld",
+          "primary": false,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.2dfld.2p5km.f{FFF}.hi.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"], ["TSOIL|SOILW", "[0-9.]+-[0-9.]+ m below ground"]], "why": "the companion is decoded with the deterministic rrfs mapping, so it takes the same records as the rrfs route's 2dfld row, the nine RUC soil nodes line by line: 29 of 262-314, about 40 of 311-350 MB per lead"}
+        }
+      ],
+      "record_subset": {
+        "supported": true,
+        "why": "every fetch takes only the records the mappings bind, by the .idx beside each object (the file rows' record_index): the member pair about 112 of 222 MB per lead, its deterministic companion about 328 of 870-920 MB. The companion's nine RUC soil nodes are taken line by line from the index, so none is dropped. --mode idx-subset names that same transfer. An index no endpoint serves moves that object whole"
+      },
+      "prep": {
+        "source": "rrfs-ens-hi",
+        "member_prep": "rrfs-ops-subset-hi-grib2-members-v1",
+        "supplement": {"from": "role:2dfldnomads", "role": "rrfs_ens_member_in_band_surface"},
+        "extra_supplements": [
+          {"from": "role:companion_prslev", "role": "rrfs_ens_companion_data"},
+          {"from": "role:companion_2dfld", "role": "rrfs_ens_companion_data"}
+        ]
+      },
+      "members": {
+        "default": "m001",
+        "default_token": "m001",
+        "perturbed_range": [
+          1,
+          5
+        ],
+        "perturbed_name_format": "m%03d",
+        "perturbed_token_format": "m%03d"
+      }
+    },
+    "rrfs-ens-pr": {
+      "label": "RRFS public five-member pressure and surface subset, Puerto Rico",
+      "measured": "2026-12-07",
+      "hosts": [
+        {
+          "name": "nomads",
+          "base": "https://nomads.ncep.noaa.gov/pub/data/nccf/com/rrfs/v1.0",
+          "default": true,
+          "retention_hours": 48,
+          "transfer_rank": 1,
+          "why": "the operational server publishes each forecast hour first; 2 day directories present, measured 2026-08-24"
+        },
+        {
+          "name": "aws",
+          "base": "https://noaa-rrfs-ops-pds.s3.amazonaws.com",
+          "retention_hours": null,
+          "transfer_rank": 0,
+          "why": "the AWS Open Data operational bucket is the unbounded archive; it lags publication, and serves what it has caught up with several times quicker at peak hours"
+        }
+      ],
+      "host_note": "The 2.5 km Mercator Puerto Rico grid (544 x 310, true at 20N) files, beside CONUS (same records, measured from the 2026-12-07 00Z indexes). Published under rrfsens.YYYYMMDD/CC/mMMM in the operational-layout bucket and NOMADS v1.0. The member subset stops at 250 hPa and has no land state, so every lead also fetches the member's declared companion, the deterministic prslev and 2dfld pair of the same cycle and lead, from the same host; the composition stacks the companion's levels above 250 hPa onto the member's columns and lends it the land state.",
+      "cycle_note": "Four full member cycles, 00/06/12/18 UTC, hourly through60h. NCO product inventory and complete20261001/00 m001 listing.",
+      "cycle_hours": [
+        0,
+        6,
+        12,
+        18
+      ],
+      "publication_lag": [
+        {
+          "cycle_hours": null,
+          "hours": 1.7,
+          "per_lead_hours": 0,
+          "late_hours": 2,
+          "measured": "2026-10-01/02 00Z member1 f000 lists at+1h44/+1h45; whole member lists publish throughf060. The 2h budget is conservative, with positive object and index probes required."
+        }
+      ],
+      "posting": {
+        "shape": "rolling",
+        "ready_check": "objects_and_index",
+        "late_after_minutes": 120,
+        "poll_seconds": 30,
+        "why": "Each member pressure and surface pair is posted per lead; prefix completeness requires both products and their indexes."
+      },
+      "ladders": [
+        {
+          "cycle_hours": null,
+          "steps": [
+            [
+              60,
+              1
+            ]
+          ]
+        }
+      ],
+      "default_cadence": 1,
+      "layout": "upstream",
+      "files": [
+        {
+          "role": "prslevnomads",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfsens.{YYYYMMDD}/{HH}/{MEMBER}/rrfs.t{HH}z.{MEMBER}.prslevnomads.2p5km.f{FFF}.pr.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9.]+ mb"]], "why": "the records the member mapping binds from prslevnomads: geopotential height, temperature, specific humidity and wind on the 14 isobaric levels, selected by the .idx beside the object. Measured on the 2026-10-29 12Z m001 f003 index: 70 of 112 records, 101 of 168 MB"}
+        },
+        {
+          "role": "2dfldnomads",
+          "primary": true,
+          "leads": "all",
+          "path": "rrfsens.{YYYYMMDD}/{HH}/{MEMBER}/rrfs.t{HH}z.{MEMBER}.2dfldnomads.2p5km.f{FFF}.pr.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["PRES|HGT", "surface"], ["TMP|DPT", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"]], "why": "the records the member mapping binds from 2dfldnomads: surface pressure and terrain, 2 m temperature and dewpoint (its 2 m humidity is derived from them), and 10 m wind. Measured on the 2026-10-29 12Z m001 f003 index: 6 of 56 records, 11 of 54 MB"}
+        },
+        {
+          "role": "companion_prslev",
+          "primary": false,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.prslev.2p5km.f{FFF}.pr.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["HGT|TMP|SPFH|UGRD|VGRD", "[0-9.]+ mb"]], "why": "the companion is decoded with the deterministic rrfs mapping, so it takes the same records as the rrfs route's prslev row: 225 of 675, about 288 of 560-570 MB per lead"}
+        },
+        {
+          "role": "companion_2dfld",
+          "primary": false,
+          "leads": "all",
+          "path": "rrfs.{YYYYMMDD}/{HH}/rrfs.t{HH}z.2dfld.2p5km.f{FFF}.pr.grib2",
+          "idx_sidecar": ".idx",
+          "record_index": {"format": "ncep-idx", "select": [["PRES|HGT|TMP|LAND|ICEC|WEASD|SNOD", "surface"], ["TMP|SPFH", "2 m above ground"], ["UGRD|VGRD", "10 m above ground"], ["TSOIL|SOILW", "[0-9.]+-[0-9.]+ m below ground"]], "why": "the companion is decoded with the deterministic rrfs mapping, so it takes the same records as the rrfs route's 2dfld row, the nine RUC soil nodes line by line: 29 of 262-314, about 40 of 311-350 MB per lead"}
+        }
+      ],
+      "record_subset": {
+        "supported": true,
+        "why": "every fetch takes only the records the mappings bind, by the .idx beside each object (the file rows' record_index): the member pair about 112 of 222 MB per lead, its deterministic companion about 328 of 870-920 MB. The companion's nine RUC soil nodes are taken line by line from the index, so none is dropped. --mode idx-subset names that same transfer. An index no endpoint serves moves that object whole"
+      },
+      "prep": {
+        "source": "rrfs-ens-pr",
+        "member_prep": "rrfs-ops-subset-pr-grib2-members-v1",
         "supplement": {"from": "role:2dfldnomads", "role": "rrfs_ens_member_in_band_surface"},
         "extra_supplements": [
           {"from": "role:companion_prslev", "role": "rrfs_ens_companion_data"},

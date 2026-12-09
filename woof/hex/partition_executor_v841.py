@@ -105,6 +105,8 @@ def expected_round_sequence(
     monotonic: bool = True,
     regional: bool = False,
     fct_parts: int = 1,
+    skip_d1: bool = False,
+    skip_final_d: bool = False,
 ) -> tuple[str, ...]:
     """The exact per-step round string the exchanger must observe.
 
@@ -122,7 +124,8 @@ def expected_round_sequence(
             sequence.extend(["C"] * int(count))
             sequence.append("B")
     for stage in range(1, int(scalar_stages) + 1):
-        sequence.append("D")
+        if not (skip_d1 and stage == 1):
+            sequence.append("D")
         if monotonic and stage == int(scalar_stages):
             # One E per monotonic-limiter species pass (fct_parts, hex memory
             # census item 4); each part is its own schedule slot.
@@ -136,7 +139,8 @@ def expected_round_sequence(
             sequence.append("D")
     # the final publish round: the last stage's output scalars become owner
     # truth before phase-2 consumes the halo columns (see cuda_driver's site)
-    sequence.append("D")
+    if not skip_final_d:
+        sequence.append("D")
     sequence.append("A")
     return tuple(sequence)
 
@@ -391,6 +395,36 @@ class HaloExchanger:
         """A: full truth at the committed step boundary."""
 
         self._round("A", self._state_diag_fields(state, saved, include_scalars=True))
+
+    def _stage_entry_fields(
+        self,
+        state: Any,
+        saved: Any,
+        *,
+        role: str = "full",
+        order: int = 3,
+        keep_theta_m: bool = False,
+    ) -> list[tuple[str, Any, str]]:
+        all_fields = self._state_diag_fields(state, saved, include_scalars=False)
+        if role == "full":
+            return all_fields
+        if role == "rk1":
+            keep = {"rho", "rho_u", "rho_w", "theta_m", "normal_velocity", "vertical_velocity"}
+            if int(order) == 3:
+                keep.add("rho_theta_perturbation")
+        elif role == "rk2":
+            keep = {"rho", "rho_u", "rho_w", "theta_m", "normal_velocity", "vertical_velocity"}
+        elif role == "rk3_subcycle":
+            keep = {
+                "rho", "rho_u", "rho_w", "theta_m", "exner",
+                "density_perturbation", "rho_theta_perturbation",
+                "pressure_perturbation", "normal_velocity", "vertical_velocity",
+            }
+        elif role == "rk3_final":
+            keep = {"rho", "theta_m"} if keep_theta_m else {"rho"}
+        else:
+            raise ExecutorError(f"unknown Round B role {role!r}")
+        return [item for item in all_fields if item[0] in keep]
 
     def round_stage_entry(self, state: Any, saved: Any) -> None:
         """B: recovered state + diagnostics after every RK stage recovery."""

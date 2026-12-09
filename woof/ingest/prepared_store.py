@@ -1058,6 +1058,34 @@ class _SlabIceDisagreement(PreparedStoreError):
     """Row slabs disagree on whether the sea ice model is on (see the loop)."""
 
 
+def _domain_ocean_ice_likely(path, kwargs) -> bool:
+    """Whether the cache's sea ice lies on any non-lake column of the domain.
+
+    Read before slab 0 from the cache's ``met/XICE`` and the land use's lake
+    category (``LU_INDEX == ISLAKE``).  It only chooses which build runs
+    first; :func:`store_from_prepared_cache` checks it against the slabs'
+    own answer, so a wrong guess costs a second build and changes no word.
+    Any read it cannot make answers False: the plain path then decides.
+    """
+    try:
+        import numpy as np
+        reader = kwargs.get("reader")
+        if reader is None:
+            from woof.ingest.prepared_cache import PreparedCacheReader
+            reader = PreparedCacheReader(path, expected_identity=kwargs["expected_identity"])
+        cfg = kwargs.get("cfg")
+        if cfg is None or not getattr(cfg, "seaice_prognostic", False)                 or not getattr(cfg, "sf_surface_physics", 0):
+            return False
+        xice = np.asarray(reader.read_array("met/XICE"))
+        ice = xice > 0
+        static, attrs = kwargs.get("static"), kwargs.get("landuse_attrs")
+        if static is not None and attrs is not None and "ISLAKE" in attrs:
+            ice &= np.asarray(static["LU_INDEX"]) != int(attrs["ISLAKE"])
+        return bool(ice.any())
+    except Exception:  # the plain path below is always correct
+        return False
+
+
 def store_from_prepared_cache(path, *args, **kwargs):
     """:func:`_store_from_prepared_cache_once`, with sea ice decided for the DOMAIN.
 
@@ -1066,8 +1094,25 @@ def store_from_prepared_cache(path, *args, **kwargs):
     on in every slab exactly as it is on every column of a whole-domain build
     (column-local kernels; ice-free columns keep the cold seed).
     """
-    from woof.ocean.seaice import DOMAIN_OCEAN_ICE
+    from woof.ocean.seaice import DOMAIN_OCEAN_ICE, OCEAN_ICE_SEEN
 
+    if not DOMAIN_OCEAN_ICE.get() and _domain_ocean_ice_likely(path, kwargs):
+        # The pre-scan says the domain holds ocean ice, so a slab-by-slab build
+        # would find slabs that disagree and start again with the domain's
+        # answer: take that answer now and build once.  If no slab then finds
+        # ocean ice in its own columns the pre-scan was wrong, and the build
+        # is repeated without it, which is the store the plain path makes.
+        seen: list = []
+        token = DOMAIN_OCEAN_ICE.set(True)
+        seen_token = OCEAN_ICE_SEEN.set(seen)
+        try:
+            store = _store_from_prepared_cache_once(path, *args, **kwargs)
+        finally:
+            OCEAN_ICE_SEEN.reset(seen_token)
+            DOMAIN_OCEAN_ICE.reset(token)
+        if seen:
+            return store
+        del store
     try:
         return _store_from_prepared_cache_once(path, *args, **kwargs)
     except _SlabIceDisagreement:

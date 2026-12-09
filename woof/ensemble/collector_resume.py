@@ -127,7 +127,12 @@ def restore(collector):
         "requests": [request.describe() for request in collector.requests],
         "replay": {"gpu_replay": collector.gpu_replay, "defer_replay": collector.defer_replay,
             "render_products": list(collector.render_products)}}
-    if any(document.get(key) != value for key, value in expected.items()):
+    from woof.ensemble.batch_product_output import _normalize_product_descriptions
+    mismatched = any(
+        (_normalize_product_descriptions(document.get(key)) != value if key == "requests" else document.get(key) != value)
+        for key, value in expected.items()
+    )
+    if mismatched:
         raise ValueError("ensemble output continuation has different members, seeds, products or accumulation start")
     arrays = {}
     if document["arrays"] is not None:
@@ -175,7 +180,8 @@ def restore(collector):
             events={name: [{"field": c.field, "units": c.units, "threshold": c.threshold,
                 "comparison": c.comparison} for c in conditions] for name, conditions in collector.events.items()},
             member_order=collector.member_order, member_metadata=collector.member_metadata,
-            export_coordinates=row["export_coordinates"], gpu_replay=collector.gpu_replay, resume=True)
+            export_coordinates=row["export_coordinates"], gpu_replay=collector.gpu_replay, resume=True,
+            source_label=getattr(collector, "source_label", None))
         coordinate = row["coordinate_file"]
         if coordinate is not None:
             from woof.ensemble.product_worker import _identity, _owned_path

@@ -391,7 +391,8 @@ class TempoPhase2F64:
         self.tw._slab_ops = self.tw._slab_nb = self.tw._slab_np = 0
         cp.get_default_memory_pool().free_all_blocks()
 
-    def forward(self, theta, pressure, z_interface, w_interface, species: Mapping[str, Any]) -> dict:
+    def forward(self, theta, pressure, z_interface, w_interface, species: Mapping[str, Any], *,
+                log_branches: bool = False) -> dict:
         cp = _cp()
         from woof.ad.tempo_gfs import phase2 as P2
         from woof.ad.tempo_gfs import runtime as R
@@ -405,6 +406,7 @@ class TempoPhase2F64:
         q64 = {k: cp.ascontiguousarray(species[k], dtype=cp.float64).copy() for k in P2.SPECIES}
         th = th0.copy()
         sfc = {k: cp.zeros(ncol, dtype=cp.float64) for k in P2.SURFACE}
+        logs = [] if log_branches else None
         for _ in range(self.n_sub):
             f = {"t": th * pii64, "p": p64, "w": w64, "dz": dz64}
             for k in P2.SPECIES:
@@ -412,15 +414,27 @@ class TempoPhase2F64:
             out = {k: cp.empty((nz, ncol), dtype=cp.float64) for k in R.OUT_FIELDS}
             osfc = {k: cp.empty(ncol, dtype=cp.float64) for k in R.OUT_SURFACE}
             fields = {k: cp.ascontiguousarray(f[k], dtype=cp.float64) for k in R.IN_FIELDS}
+            sub_logs = [] if log_branches else None
             for c0 in range(0, ncol, self.tile):
                 c1 = min(ncol, c0 + self.tile)
-                rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32), keep=False)
+                if log_branches:
+                    rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32),
+                                         log_branches=True, prune=False)
+                    sub_logs.append({
+                        "br": rec["br"], "il": rec["il"],
+                        "bcap": rec.get("bcap", 0), "icap": rec.get("icap", 0),
+                        "counts": rec.get("counts"),
+                    })
+                else:
+                    rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32), keep=False)
                 y = rec["yout"]
                 for i, k in enumerate(R.OUT_FIELDS):
                     out[k][:, c0:c1] = y[i * nz:(i + 1) * nz]
                 base = len(R.OUT_FIELDS) * nz
                 for i, k in enumerate(R.OUT_SURFACE):
                     osfc[k][c0:c1] = y[base + i]
+            if logs is not None:
+                logs.append(sub_logs)
             th = out["t"] / pii64
             for k in P2.SPECIES:
                 q64[k] = out[k]
@@ -430,7 +444,11 @@ class TempoPhase2F64:
         lim = float(self.mp_tend_lim * self.dt)
         mpten = cp.maximum(-lim, cp.minimum(lim, th - th0))
         theta_out = th0 + mpten
-        return {"theta": theta_out, "species": q64, "surface": sfc}
+        return {
+            "theta": theta_out, "species": q64, "surface": sfc,
+            "inside": cp.abs(th - th0) <= lim,
+            "logs": logs,
+        }
 
 
 def _deep_copy_host_chunks(d: Mapping[int, Mapping[str, Any]]) -> dict:
@@ -580,6 +598,7 @@ class F64ComparisonShadow:
         *,
         tendency_transform: Callable[[dict], dict] | None = None,
         cache_step0_phase1: bool = False,
+        branch_record=None,
     ) -> dict[str, np.ndarray]:
         """Run ``nsteps`` coupled gfs_v17 steps end-to-end in pure binary64."""
         cp = _cp()
@@ -606,8 +625,10 @@ class F64ComparisonShadow:
             getattr(op, "radii", _MISSING),
             getattr(op, "_radii_rec", _MISSING),
             getattr(op, "ncol", _MISSING),
+            getattr(op, "_branch_recorder", _MISSING),
         )
         op.keep = False
+        op._branch_recorder = branch_record
         op._record_radii = lambda k, ac, sc, dt_: _record_radii_f64(op, k, ac, sc, dt_)
         lagged64 = None
         s0_key = self._state_fingerprint(x_start) if cache_step0_phase1 else None
@@ -632,6 +653,8 @@ class F64ComparisonShadow:
                         op.sigma = entry["sigma"].copy()
                     op.carried = _deep_copy_host_chunks(entry["carried0"])
                     op.after_atm = _deep_copy_host_chunks(entry["after_atm0"])
+                    if branch_record is not None and entry.get("branch0") is not None:
+                        branch_record.restore_step_entries(entry["branch0"])
                 else:
                     with binary64_dycore_mode():
                         prep = prepare_mpas_to_phys_cuda_v841(
@@ -649,13 +672,25 @@ class F64ComparisonShadow:
                             "w": prep.w_p, "rho_dry": prep.rho_dry,
                         }
                         scal = {nm: prep.species_p[nm] for nm in scalar_names}
-                    tend = op.forward_step(k, atm, scal, dt)
+                    # When caching step-0 Phase-1 for subsequent branch-recorded runs, also capture step-0 switches
+                    _s0_br = None
+                    if k == 0 and s0_key is not None and s0_key not in self._step0_cache and branch_record is None:
+                        from .gfs_v17_branches import BranchRecord
+                        _s0_br = BranchRecord(ncells)
+                        op._branch_recorder = _s0_br
+                    try:
+                        tend = op.forward_step(k, atm, scal, dt)
+                    finally:
+                        if _s0_br is not None:
+                            op._branch_recorder = branch_record
                     if k == 0 and s0_key is not None and s0_key not in self._step0_cache:
+                        src_br = branch_record if branch_record is not None else _s0_br
                         self._step0_cache[s0_key] = {
                             "tend0": {tk: cp.asnumpy(tv).copy() for tk, tv in tend.items()},
                             "sigma": op.sigma.copy() if op.sigma is not None else None,
                             "carried0": _deep_copy_host_chunks(op.carried),
                             "after_atm0": _deep_copy_host_chunks(op.after_atm),
+                            "branch0": src_br.copy_step_entries(0) if src_br is not None else None,
                         }
 
                 if tendency_transform is not None:
@@ -723,8 +758,16 @@ class F64ComparisonShadow:
                         from woof.ad.tempo_gfs.phase2 import SPECIES as T_SPECIES
                         sp_in = {kk: view.species[kk] for kk in T_SPECIES}
 
+                if branch_record is not None:
+                    branch_record.record_dycore_step(int(k), self.dycore64.atmosphere.state.scalars, scalar_names)
                 if self.phase2_64 is not None:
-                    rec2 = self.phase2_64.forward(prep2.th_p, prep2.pres_p, prep2.z_p, prep2.w_p, sp_in)
+                    if branch_record is not None:
+                        rec2 = self.phase2_64.forward(
+                            prep2.th_p, prep2.pres_p, prep2.z_p, prep2.w_p, sp_in, log_branches=True,
+                        )
+                        branch_record.record_tempo_step(int(k), rec2, ncells, int(self.phase2_64.tile))
+                    else:
+                        rec2 = self.phase2_64.forward(prep2.th_p, prep2.pres_p, prep2.z_p, prep2.w_p, sp_in)
                     with binary64_dycore_mode():
                         prep2.th_p[...] = rec2["theta"]
                         for kk in T_SPECIES:
@@ -774,13 +817,14 @@ class F64ComparisonShadow:
             (
                 op.keep, op.ck_atm, op.ck_scal, op.ck_pool,
                 op.carried, op.sigma, op._record_radii,
-                orig_after_atm, orig_radii, orig_radii_rec, orig_ncol,
+                orig_after_atm, orig_radii, orig_radii_rec, orig_ncol, orig_br,
             ) = kept
             for attr_name, orig_val in (
                 ("after_atm", orig_after_atm),
                 ("radii", orig_radii),
                 ("_radii_rec", orig_radii_rec),
                 ("ncol", orig_ncol),
+                ("_branch_recorder", orig_br),
             ):
                 if orig_val is _MISSING:
                     if hasattr(op, attr_name):

@@ -206,7 +206,7 @@ def test_the_slab_orchestration_is_what_answers_the_columns(monkeypatch):
 
     state, cfg, _driver = _build(nx=6, ny=4, water_columns=1)
 
-    def trip(fields, n, *, noahmp_snow_age):
+    def trip(fields, n, *, noahmp_snow_age, **_options):
         raise SlabPathTripwire(f"evaluate_sflx_slab reached with n={n}")
 
     monkeypatch.setattr(column_slab, "evaluate_sflx_slab", trip)

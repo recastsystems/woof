@@ -21,7 +21,7 @@ usage: rw_grib2export --request REQUEST.json
 
 Reads WRF-format WOOF history files and writes wrfsfc_dNN_<valid>.grib2 and
 wrfprs_dNN_<valid>.grib2 (WMO FM 92 GRIB2) plus manifest.json, computing
-every product with the clean-room WOOF post-processor (catalog woof-post/v1)
+every product with the WOOF post-processor (catalog woof-post/v1)
 on a GPU when one has room, else on the CPU.  The request (schema
 grib2-export.request/v1) is written by `export-grib2`, `go --grib2` and
 `render --grib2-out`; this binary reads no environment.";

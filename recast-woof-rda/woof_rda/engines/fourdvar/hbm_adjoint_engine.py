@@ -1,0 +1,1029 @@
+#!/usr/bin/env python3
+"""Binomial prognostic checkpoints and a one-step HBM-first compiled gather tape.
+
+Part of WOOF-RDA's compiled-adjoint 4D-Var.
+Includes:
+  - Optimal Revolve binomial checkpointing (_CheckpointWindow)
+  - 100% HBM-resident single-step tape (HbmFirstCompiledAdjointEngine, strict_hbm=True)
+  - Strided-view snapshot safety (contiguous check before a subview is reused)
+  - Blackwell tuned B300 (sm_103) / RTX 5090 (sm_120) FP32 guard notice
+"""
+from __future__ import annotations
+
+import inspect
+import os
+import sys
+import time
+import warnings
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from math import comb
+from pathlib import Path
+from typing import Any
+
+import cupy as cp
+import numpy as np
+
+from woof.hex.ad.compiled.kernels import mpas_v841_fast_gather as fast_gather
+try:
+    from woof.hex.ad.compiled.engine import LINEAR_NO_PRIMAL_KERNELS
+except ImportError:
+    LINEAR_NO_PRIMAL_KERNELS = frozenset()
+from woof.hex.ad.compiled.engine import (
+    NOOP_KERNELS,
+    NativeCompiledAdjointEngine,
+    _BufToken,
+    _DiskSnap,
+    _FWD_BRANCH_OUT_INDICES,
+)
+
+# _BufToken is a memory-free identity token passed through dispatch_fast_gather_bwd -> dg.buf(),
+# which checks `int(gv.device.id) == int(arr.device.id)` to allow zero-copy direct gradient reuse.
+if not hasattr(_BufToken, "device"):
+    _BufToken.device = property(lambda self: cp.cuda.Device())
+
+try:
+    from woof.hex.ad.compiled.engine import _gather_kernels
+except ImportError:
+    _gather_kernels = None
+
+try:
+    from woof.hex.ad.compiled.engine import canonical_kernel
+except ImportError:
+    def canonical_kernel(name: str) -> str:
+        return name
+
+
+_FG_BWD_PARAMS: frozenset[str] | None = None
+
+
+def _fast_gather_bwd_params() -> frozenset[str]:
+    """Cache accepted keyword parameters of ``fast_gather.dispatch_fast_gather_bwd``."""
+    global _FG_BWD_PARAMS
+    if _FG_BWD_PARAMS is None:
+        try:
+            sig = inspect.signature(fast_gather.dispatch_fast_gather_bwd)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            _FG_BWD_PARAMS = (
+                frozenset({"grad_dtype", "ptr_rows", "primal_precision", "assume_geometry_static"})
+                if has_varkw
+                else frozenset(sig.parameters.keys())
+            )
+        except Exception:
+            _FG_BWD_PARAMS = frozenset()
+    return _FG_BWD_PARAMS
+
+
+State = dict[str, Any]
+Advance = Callable[[int, State], State]
+
+LOW_FP64_SM_ARCHS = frozenset({(10, 3), (12, 0)})  # sm_103 (B300), sm_120 (RTX 5090): 1/64 FP64:FP32
+_CUDA_DEV_ATTR_SINGLE_TO_DOUBLE_PERF_RATIO = 87
+
+
+def detect_gpu_fp64_profile(device_id: int | None = None) -> tuple[tuple[int, int] | None, int | None]:
+    """Return ((cc_major, cc_minor), fp32_to_fp64_perf_ratio) for the active CUDA device."""
+    try:
+        dev = cp.cuda.Device() if device_id is None else cp.cuda.Device(device_id)
+        cc_str = str(dev.compute_capability)
+        if len(cc_str) >= 2:
+            major, minor = int(cc_str[:-1]), int(cc_str[-1])
+            cc: tuple[int, int] | None = (major, minor)
+        else:
+            cc = None
+        try:
+            ratio = int(cp.cuda.runtime.deviceGetAttribute(
+                _CUDA_DEV_ATTR_SINGLE_TO_DOUBLE_PERF_RATIO, dev.id
+            ))
+        except Exception:
+            ratio = 64 if cc in LOW_FP64_SM_ARCHS else None
+        return cc, ratio
+    except Exception:
+        return None, None
+
+
+def check_low_fp64_arch_guard(
+    precision: str,
+    *,
+    grad_precision: str | None = None,
+    enforce_fp32_on_low_fp64: bool = False,
+    device_id: int | None = None,
+) -> tuple[tuple[int, int] | None, int | None]:
+    """Emit an explicit FP32 guard notice on sm_103 (B300) / sm_120 (RTX 5090 / RTX PRO 6000) when FP64 is active."""
+    cc, ratio = detect_gpu_fp64_profile(device_id=device_id)
+    is_low_fp64 = (cc in LOW_FP64_SM_ARCHS) or (ratio is not None and ratio >= 32)
+    prec_l = str(precision).lower()
+    gprec_l = str(grad_precision).lower() if grad_precision is not None else None
+    if is_low_fp64 and prec_l in ("f64", "fp64", "float64"):
+        sm_label = f"sm_{cc[0]}{cc[1]}" if cc is not None else "unknown-sm"
+        ratio_label = f"1/{ratio}" if ratio else "1/64"
+        msg = (
+            f"[WOOF-RDA FP32 GUARD] Active GPU {sm_label} executes FP64 at {ratio_label} FP32 throughput "
+            f"(32x slower FP64 than B200 sm_100). HbmFirstCompiledAdjointEngine was instantiated with "
+            f"precision='{precision}'. For production 4D-Var/AD runs on sm_103/sm_120, switch to "
+            f"precision='f32' (--prec f32, --ad-grad-prec f32/auto, FP32 fast-gather AD kernels, wengert_hits==0); "
+            f"retain 'f64' only for isolated TL/AD dot-product verification."
+        )
+        if enforce_fp32_on_low_fp64:
+            raise RuntimeError(msg)
+        warnings.warn(msg, RuntimeWarning, stacklevel=3)
+        print(msg, file=sys.stderr, flush=True)
+    elif is_low_fp64 and gprec_l in ("f64", "fp64", "float64"):
+        sm_label = f"sm_{cc[0]}{cc[1]}" if cc is not None else "unknown-sm"
+        ratio_label = f"1/{ratio}" if ratio else "1/64"
+        msg = (
+            f"[WOOF-RDA FP32 GUARD] Active GPU {sm_label} executes FP64 at {ratio_label} FP32 throughput, "
+            f"but grad_precision='{grad_precision}' is active with precision='{precision}'. "
+            f"Pass grad_precision='f32' (or --ad-grad-prec auto) to run fast-gather AD kernels in pure FP32."
+        )
+        warnings.warn(msg, RuntimeWarning, stacklevel=3)
+        print(msg, file=sys.stderr, flush=True)
+    return cc, ratio
+
+
+def _binomial_stride(length: int, free_slots: int) -> int:
+    """Length of the left interval with its left endpoint already stored."""
+    if free_slots == 0:
+        return length - 1
+    slots = free_slots + 1
+    reps = 1
+    while comb(slots + reps, slots) < length:
+        reps += 1
+    if reps == 1:
+        return 1
+    left_hi = comb(slots + reps - 1, slots)
+    right_lo = comb(slots + reps - 2, slots - 1)
+    return max(1, min(length - 1, left_hi, length - right_lo))
+
+
+class _CheckpointWindow:
+    """One slot's nonlinear trajectory. Every state returned by advance is detached.
+
+    The caller owns the driver, its halo synchronization, and one taped step.
+    clone makes a stable, detached boundary checkpoint. advance and the TL/AD
+    callbacks treat their input as read-only. Reversing consumes checkpoints
+    above X0, and a second reverse regenerates them within the same capacity.
+    """
+
+    def __init__(self, initial: State, steps: int, slots: int, advance: Advance,
+                 clone: Callable[[State], State]) -> None:
+        if steps < 1 or slots < 1:
+            raise ValueError("steps and checkpoint slots must be positive")
+        self.steps = steps
+        self.slots = min(steps, slots)
+        self._clone = clone
+        self._states = {0: clone(initial)}
+        self.state_bytes = sum(int(getattr(a, "nbytes", 0)) for a in self._states[0].values())
+        self.reverse_replay_steps = 0
+
+        # Save the right-hand spine of the binomial tree during SET_TRAJ.
+        planned = [0]
+        while len(planned) < self.slots and planned[-1] < steps - 1:
+            last = planned[-1]
+            planned.append(last + _binomial_stride(steps - last, self.slots - len(planned)))
+        self.checkpoint_steps = tuple(planned)
+        self.checkpoint_count = len(planned)
+        self.peak_checkpoint_count = self.checkpoint_count
+        self.checkpoint_bytes = self.checkpoint_count * self.state_bytes
+        inputs = set(planned[1:])
+        state = self._states[0]
+        for k in range(steps):
+            state = advance(k, state)
+            if k + 1 in inputs:
+                self._states[k + 1] = clone(state)
+        self.endpoint = state
+
+    def forward_inputs(self, advance: Advance) -> Iterator[tuple[int, State]]:
+        state = self._states[0]
+        for k in range(self.steps):
+            yield k, state
+            if k + 1 < self.steps:
+                state = self._states[k + 1] if k + 1 in self._states else advance(k, state)
+
+    def forward_dx(self, initial_dx: State,
+                   tl_step: Callable[[int, State, State], tuple[State, State]]) -> State:
+        # Restore the SET_TRAJ bank during a later inner iteration's tangent-linear pass.
+        # Its forward launches already compute these primal outputs.
+        planned = set(self.checkpoint_steps)
+        for k in self._states.keys() - planned:
+            del self._states[k]
+        state = self._states[0]
+        dx = initial_dx
+        for k in range(self.steps):
+            state, dx = tl_step(k, self._states.get(k, state), dx)
+            if k + 1 in planned and k + 1 not in self._states:
+                self._states[k + 1] = self._clone(state)
+        return dx
+
+    def reverse_inputs(self, advance: Advance) -> Iterator[tuple[int, State]]:
+        self.reverse_replay_steps = 0
+        for target in reversed(range(self.steps)):
+            cursor = max(k for k in self._states if k <= target)
+            state = self._states[cursor]
+            while cursor < target:
+                free = self.slots - len(self._states)
+                end = cursor + _binomial_stride(target + 1 - cursor, free)
+                for k in range(cursor, end):
+                    state = advance(k, state)
+                    self.reverse_replay_steps += 1
+                cursor = end
+                if cursor < target:
+                    self._states[cursor] = self._clone(state)
+                    self.peak_checkpoint_count = max(self.peak_checkpoint_count, len(self._states))
+            yield target, state
+            if target and self.slots < self.steps:
+                self._states.pop(target, None)
+            del state
+
+
+_ARENA_PACK_CU = r"""
+// Pure FP32 / bit-exact BF16 / U16[0,1] / 2-bit-sign HBM arena pack/unpack kernels (0 .f64 PTX, sm_120/sm_103 safe).
+extern "C" __global__ void arena_f32_to_bf16(
+    const long long n, const float* __restrict__ src, unsigned short* __restrict__ dst)
+{
+    long long i = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;
+    long long stride = (long long)gridDim.x * (long long)blockDim.x;
+    for (; i < n; i += stride) {
+        unsigned int u = __float_as_uint(src[i]);
+        if ((u & 0x7FFFFFFFu) > 0x7F800000u) {
+            dst[i] = (unsigned short)0x7FC0u;
+        } else {
+            unsigned int rb = ((u >> 16) & 1u) + 0x7FFFu;
+            dst[i] = (unsigned short)((u + rb) >> 16);
+        }
+    }
+}
+
+extern "C" __global__ void arena_bf16_to_f32(
+    const long long n, const unsigned short* __restrict__ src, float* __restrict__ dst)
+{
+    long long i = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;
+    long long stride = (long long)gridDim.x * (long long)blockDim.x;
+    for (; i < n; i += stride) {
+        unsigned int u = ((unsigned int)src[i]) << 16;
+        dst[i] = __uint_as_float(u);
+    }
+}
+
+extern "C" __global__ void arena_f32_to_u16_unit(
+    const long long n, const float* __restrict__ src, unsigned short* __restrict__ dst)
+{
+    long long i = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;
+    long long stride = (long long)gridDim.x * (long long)blockDim.x;
+    for (; i < n; i += stride) {
+        float v = fminf(1.0f, fmaxf(0.0f, src[i]));
+        dst[i] = (unsigned short)__float2uint_rn(v * 65535.0f);
+    }
+}
+
+extern "C" __global__ void arena_u16_unit_to_f32(
+    const long long n, const unsigned short* __restrict__ src, float* __restrict__ dst)
+{
+    long long i = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;
+    long long stride = (long long)gridDim.x * (long long)blockDim.x;
+    for (; i < n; i += stride) {
+        dst[i] = (float)src[i] * (1.0f / 65535.0f);
+    }
+}
+
+extern "C" __global__ void arena_f32_to_sign2(
+    const long long n, const float* __restrict__ src, unsigned char* __restrict__ dst)
+{
+    long long nb = (n + 3ll) >> 2;
+    long long b = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;
+    long long stride = (long long)gridDim.x * (long long)blockDim.x;
+    for (; b < nb; b += stride) {
+        long long base = b << 2;
+        unsigned char packed = 0u;
+        #pragma unroll
+        for (int j = 0; j < 4; ++j) {
+            long long idx = base + j;
+            if (idx < n) {
+                float v = src[idx];
+                unsigned char code = (v > 0.0f) ? 1u : ((v < 0.0f) ? 2u : 0u);
+                packed |= (unsigned char)(code << (2 * j));
+            }
+        }
+        dst[b] = packed;
+    }
+}
+
+extern "C" __global__ void arena_sign2_to_f32(
+    const long long n, const unsigned char* __restrict__ src, float* __restrict__ dst)
+{
+    long long i = (long long)blockIdx.x * (long long)blockDim.x + (long long)threadIdx.x;
+    long long stride = (long long)gridDim.x * (long long)blockDim.x;
+    for (; i < n; i += stride) {
+        unsigned char byte = src[i >> 2];
+        unsigned char code = (byte >> (2 * (int)(i & 3ll))) & 3u;
+        dst[i] = (code == 1u) ? 1.0f : ((code == 2u) ? -1.0f : 0.0f);
+    }
+}
+"""
+
+_ARENA_PACK_MOD: dict[int, cp.RawModule] = {}
+_ARENA_PACK_FNS: dict[tuple[int, str], Any] = {}
+
+
+def _arena_pack_fn(name: str):
+    dev_id = int(cp.cuda.Device().id)
+    key = (dev_id, name)
+    fn = _ARENA_PACK_FNS.get(key)
+    if fn is None:
+        mod = _ARENA_PACK_MOD.get(dev_id)
+        if mod is None:
+            mod = cp.RawModule(code=_ARENA_PACK_CU, options=("--std=c++17",), backend="nvrtc")
+            _ARENA_PACK_MOD[dev_id] = mod
+        fn = mod.get_function(name)
+        _ARENA_PACK_FNS[key] = fn
+    return fn
+
+
+def _arena_grid(n: int, block: int = 256) -> tuple[tuple[int], tuple[int]]:
+    blocks = max(1, min(65535, (int(n) + block - 1) // block))
+    return (blocks,), (block,)
+
+
+@dataclass(slots=True)
+class _HbmSnap:
+    arr: cp.ndarray
+    shape: tuple[int, ...]
+    token: _BufToken
+    flat_root: bool
+    mode: str = "f32"
+    orig_dtype: Any = None
+
+
+_ArenaSnap = _HbmSnap
+
+
+class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
+    """Use logical-buffer gathers with one HBM-resident reverse tape per step."""
+
+    checkpoint_window = staticmethod(_CheckpointWindow)
+
+    def __init__(self, *args: Any, hbm_cache_frac: float = 0.90,
+                 strict_hbm: bool = False,
+                 enforce_fp32_on_low_fp64: bool = False,
+                 tape_arena_gib: float | None = None,
+                 unpack_arena_gib: float = 4.0,
+                 mixed_precision_tape: bool = False,
+                 **kwargs: Any) -> None:
+        if not 0 < hbm_cache_frac <= 1:
+            raise ValueError("hbm_cache_frac must be in (0, 1]")
+        if strict_hbm and (not kwargs.get("offload_intermediates") or kwargs.get("offload_dir")):
+            raise ValueError("strict_hbm requires the slim gather tape and no offload directory")
+        super().__init__(*args, **kwargs)
+        self.gpu_sm_arch, self.gpu_fp32_to_fp64_ratio = check_low_fp64_arch_guard(
+            getattr(self, "precision", kwargs.get("precision", "f64")),
+            grad_precision=getattr(self, "grad_precision", kwargs.get("grad_precision", None)),
+            enforce_fp32_on_low_fp64=enforce_fp32_on_low_fp64,
+        )
+        self.strict_hbm = strict_hbm
+        self.mixed_precision_tape = bool(mixed_precision_tape)
+        if not hasattr(self, "max_vram_bytes"):
+            self.max_vram_bytes = kwargs.get("max_vram_bytes", 12 * 1024**3)
+        self._budget_check_counter = 0
+        self.hbm_snap_cap_bytes: int = (
+            int(self.max_vram_bytes * float(hbm_cache_frac))
+            if (self.offload_intermediates and self.max_vram_bytes > 0)
+            else 0
+        )
+        # Preallocated bump-pointer HBM tape arena + reusable reverse unpack scratch (0 per-step cudaMalloc/cudaFree!)
+        max_vram_gib = float(self.max_vram_bytes) / float(1024 ** 3)
+        env_arena = os.environ.get("WOOF_TAPE_ARENA_GIB", "").strip()
+        if tape_arena_gib is not None:
+            eff_arena_gib = max(0.0, float(tape_arena_gib))
+        elif env_arena:
+            eff_arena_gib = max(0.0, float(env_arena))
+        elif self.offload_intermediates and max_vram_gib >= 64.0:
+            eff_arena_gib = 36.0 if self.mixed_precision_tape else 52.0
+            eff_arena_gib = min(eff_arena_gib, max(0.0, max_vram_gib * (0.55 if self.mixed_precision_tape else 0.65)))
+        else:
+            eff_arena_gib = 0.0
+        eff_unpack_gib = min(max(0.0, float(unpack_arena_gib)), max(0.0, max_vram_gib * 0.12)) if eff_arena_gib > 0.0 else 0.0
+        self._arena_bytes: int = int(eff_arena_gib * (1024 ** 3))
+        self._arena_buf: cp.ndarray | None = None
+        self._arena_off: int = 0
+        self._arena_peak_off: int = 0
+        self._arena_alloc_failed: bool = False
+        self._unpack_bytes: int = int(eff_unpack_gib * (1024 ** 3))
+        self._unpack_buf: cp.ndarray | None = None
+        self._unpack_off: int = 0
+        self.hbm_snap_hits: int = 0
+        self.hbm_snap_bytes_total: int = 0
+        self.host_snap_spills: int = 0
+        self.host_snap_bytes_total: int = 0
+        self.arena_snap_hits: int = 0
+
+    def _enforce_vram_budget(self, *args: Any, **kwargs: Any) -> None:
+        native_enforce = getattr(super(), "_enforce_vram_budget", None)
+        if not self.strict_hbm and native_enforce is not None:
+            return native_enforce(*args, **kwargs)
+        pool = cp.get_default_memory_pool()
+        if pool.total_bytes() > self.max_vram_bytes:
+            pool.free_all_blocks()
+        if self.strict_hbm and pool.used_bytes() > self.max_vram_bytes:
+            raise MemoryError(f"one-step live CuPy allocation {pool.used_bytes()} exceeds "
+                              f"the worker budget {self.max_vram_bytes} bytes")
+
+    def _ensure_tape_arena(self) -> bool:
+        if self._arena_buf is not None:
+            return True
+        if self._arena_bytes <= 0 or self._arena_alloc_failed:
+            return False
+        # Step down gracefully if free VRAM is slightly below target (unless strict_hbm=True)
+        target = int(self._arena_bytes)
+        min_ok = min(target, 8 * 1024**3)
+        while target >= min_ok:
+            try:
+                self._arena_buf = cp.empty((target,), dtype=cp.uint8)
+                self._arena_bytes = target
+                return True
+            except cp.cuda.memory.OutOfMemoryError:
+                cp.get_default_memory_pool().free_all_blocks()
+                if self.strict_hbm:
+                    raise
+                target -= 4 * 1024**3
+        self._arena_alloc_failed = True
+        self._arena_bytes = 0
+        return False
+
+    def _arena_alloc(self, shape: tuple[int, ...], dtype: Any) -> cp.ndarray | None:
+        """Bump-allocate a 256-byte-aligned contiguous view from the preallocated HBM tape arena."""
+        if not self._ensure_tape_arena():
+            return None
+        dt = cp.dtype(dtype)
+        n_elems = 1
+        for d in shape:
+            n_elems *= int(d)
+        nbytes = int(n_elems) * int(dt.itemsize)
+        aligned = (self._arena_off + 255) & ~255
+        if aligned + nbytes <= self._arena_bytes:
+            memptr = self._arena_buf.data + aligned
+            self._arena_off = aligned + nbytes
+            if self._arena_off > self._arena_peak_off:
+                self._arena_peak_off = self._arena_off
+            return cp.ndarray(shape, dtype=dt, memptr=memptr)
+        return None
+
+    def _unpack_alloc(self, shape: tuple[int, ...], dtype: Any = cp.float32) -> cp.ndarray:
+        """Bump-allocate a 256-byte-aligned temporary FP32 unpack view from the 4 GiB unpack scratch arena."""
+        dt = cp.dtype(dtype)
+        n_elems = 1
+        for d in shape:
+            n_elems *= int(d)
+        nbytes = int(n_elems) * int(dt.itemsize)
+        if self._unpack_bytes > 0 and self._unpack_buf is None:
+            try:
+                self._unpack_buf = cp.empty((self._unpack_bytes,), dtype=cp.uint8)
+            except cp.cuda.memory.OutOfMemoryError:
+                self._unpack_bytes = 0
+        if self._unpack_buf is not None:
+            aligned = (self._unpack_off + 255) & ~255
+            if aligned + nbytes <= self._unpack_bytes:
+                memptr = self._unpack_buf.data + aligned
+                self._unpack_off = aligned + nbytes
+                return cp.ndarray(shape, dtype=dt, memptr=memptr)
+        return cp.empty(shape, dtype=dt)
+
+    def reset_unpack_arena(self) -> None:
+        """Reset the reverse-unpack scratch cursor to 0 (called after every reverse kernel)."""
+        self._unpack_off = 0
+
+    def unpack_arena_snapshot(self, snap: _HbmSnap) -> cp.ndarray:
+        """Materialize an FP32 view of an _ArenaSnap/_HbmSnap (zero-copy for mode=='f32')."""
+        mode = getattr(snap, "mode", "f32")
+        if mode == "f32":
+            return snap.arr
+        n = 1
+        for d in snap.shape:
+            n *= int(d)
+        out = self._unpack_alloc(snap.shape, cp.float32)
+        if n == 0:
+            return out
+        g, b = _arena_grid(n)
+        if mode == "bf16":
+            _arena_pack_fn("arena_bf16_to_f32")(g, b, (np.int64(n), snap.arr, out))
+        elif mode == "u16_unit":
+            _arena_pack_fn("arena_u16_unit_to_f32")(g, b, (np.int64(n), snap.arr, out))
+        elif mode == "sign2":
+            _arena_pack_fn("arena_sign2_to_f32")(g, b, (np.int64(n), snap.arr, out))
+        else:
+            raise ValueError(f"Unsupported arena snapshot mode={mode!r}")
+        return out
+
+    def _copy_to_hbm(self, arr: cp.ndarray) -> cp.ndarray | None:
+        nb = int(arr.nbytes)
+        src = arr if arr.flags.c_contiguous else cp.ascontiguousarray(arr)
+        dst = self._arena_alloc(tuple(src.shape), src.dtype)
+        if dst is not None:
+            if nb > 0:
+                cp.cuda.runtime.memcpyAsync(
+                    int(dst.data.ptr),
+                    int(src.data.ptr),
+                    nb,
+                    cp.cuda.runtime.memcpyDeviceToDevice,
+                    int(cp.cuda.get_current_stream().ptr),
+                )
+            self.hbm_snap_hits += 1
+            self.arena_snap_hits += 1
+            self.hbm_snap_bytes_total += nb
+            return dst
+        pool = cp.get_default_memory_pool()
+        if int(pool.used_bytes()) + nb <= self.hbm_snap_cap_bytes:
+            try:
+                copy = src.copy()
+            except cp.cuda.memory.OutOfMemoryError:
+                if self.strict_hbm:
+                    raise
+                pool.free_all_blocks()
+            else:
+                self.hbm_snap_hits += 1
+                self.hbm_snap_bytes_total += nb
+                return copy
+        if self.strict_hbm:
+            raise MemoryError(
+                f"one-step HBM snapshot needs {nb} bytes (arena_off={self._arena_off}/{self._arena_bytes}, "
+                f"pool_used={pool.used_bytes()}, cap={self.hbm_snap_cap_bytes})"
+            )
+        return None
+
+    def capture_arena_snapshot(self, arr: cp.ndarray, tok: _BufToken, *, mode: str = "f32") -> Any:
+        """Capture a primal tensor snapshot into the bump-pointer HBM arena (modes: f32, bf16, u16_unit, sign2)."""
+        if tok.bid in self._static_bids:
+            return arr
+        eff_mode = mode if (arr.dtype == cp.float32 and mode in ("bf16", "u16_unit", "sign2")) else "f32"
+        cached = self._host_val_by_bid.get(tok.bid)
+        if isinstance(cached, _HbmSnap):
+            c_mode = getattr(cached, "mode", "f32")
+            mode_compat = (c_mode == eff_mode) or (c_mode == "f32" and eff_mode in ("bf16", "u16_unit"))
+            if mode_compat and tok == cached.token:
+                return cached
+            if (
+                c_mode == "f32"
+                and eff_mode in ("f32", "bf16", "u16_unit")
+                and cached.flat_root
+                and tok.dtype == cached.token.dtype
+                and tok.size
+                and arr.flags.c_contiguous
+            ):
+                offset = tok.elem_off * arr.itemsize
+                if 0 <= offset and offset + arr.nbytes <= cached.arr.nbytes:
+                    ptr = cached.arr.data + offset
+                    view = cp.ndarray(tok.shape, dtype=tok.dtype, memptr=ptr, strides=tok.strides)
+                    return _HbmSnap(view, tok.shape, tok, False, mode="f32", orig_dtype=tok.dtype)
+        elif (
+            eff_mode == "f32"
+            and cached is not None
+            and tok.elem_off == 0
+            and tok.shape == cached.shape
+            and tok.dtype == cached.dtype
+            and arr.flags.c_contiguous
+        ):
+            return cached
+
+        src = arr if arr.flags.c_contiguous else cp.ascontiguousarray(arr)
+        full_root = (tok.elem_off == 0 and tok.size == tok.root_size and arr.flags.c_contiguous)
+
+        if eff_mode == "f32":
+            copy = self._copy_to_hbm(src)
+            if copy is not None:
+                val: Any = _HbmSnap(copy, tok.shape, tok, full_root, mode="f32", orig_dtype=tok.dtype)
+                if cached is None or full_root:
+                    self._host_val_by_bid[tok.bid] = val
+                return val
+        else:
+            n = int(src.size)
+            if eff_mode in ("bf16", "u16_unit"):
+                packed_shape = tuple(src.shape)
+                packed_dtype = cp.uint16
+            else:  # sign2
+                packed_shape = ((n + 3) // 4,)
+                packed_dtype = cp.uint8
+            packed_nb = int(np.prod(packed_shape)) * int(cp.dtype(packed_dtype).itemsize)
+            dst = self._arena_alloc(packed_shape, packed_dtype)
+            from_arena = (dst is not None)
+            if dst is None:
+                pool = cp.get_default_memory_pool()
+                if int(pool.used_bytes()) + packed_nb <= self.hbm_snap_cap_bytes:
+                    try:
+                        dst = cp.empty(packed_shape, dtype=packed_dtype)
+                    except cp.cuda.memory.OutOfMemoryError:
+                        if self.strict_hbm:
+                            raise
+                        pool.free_all_blocks()
+                        dst = None
+            if dst is not None:
+                if n > 0:
+                    if eff_mode == "bf16":
+                        g, b = _arena_grid(n)
+                        _arena_pack_fn("arena_f32_to_bf16")(g, b, (np.int64(n), src, dst))
+                    elif eff_mode == "u16_unit":
+                        g, b = _arena_grid(n)
+                        _arena_pack_fn("arena_f32_to_u16_unit")(g, b, (np.int64(n), src, dst))
+                    else:
+                        g, b = _arena_grid((n + 3) // 4)
+                        _arena_pack_fn("arena_f32_to_sign2")(g, b, (np.int64(n), src, dst))
+                self.hbm_snap_hits += 1
+                if from_arena:
+                    self.arena_snap_hits += 1
+                self.hbm_snap_bytes_total += packed_nb
+                val = _HbmSnap(
+                    dst,
+                    tok.shape,
+                    tok,
+                    (full_root and eff_mode != "sign2"),
+                    mode=eff_mode,
+                    orig_dtype=tok.dtype,
+                )
+                if eff_mode != "sign2" and (
+                    cached is None or (full_root and (not isinstance(cached, _HbmSnap) or getattr(cached, "mode", "f32") != "f32"))
+                ):
+                    self._host_val_by_bid[tok.bid] = val
+                return val
+            if self.strict_hbm:
+                pool = cp.get_default_memory_pool()
+                raise MemoryError(
+                    f"one-step packed HBM snapshot ({eff_mode}) needs {packed_nb} bytes "
+                    f"(arena_off={self._arena_off}/{self._arena_bytes}, pool_used={pool.used_bytes()}, cap={self.hbm_snap_cap_bytes})"
+                )
+
+        # Fallback: Pinned host memory spill via CuPy PinnedMemoryPool (zero page faults, ~50 GB/s PCIe DMA)
+        nb = int(src.nbytes)
+        _pmem = cp.cuda.alloc_pinned_memory(nb)
+        snap = np.frombuffer(_pmem, dtype=src.dtype, count=int(src.size)).reshape(src.shape)
+        src.get(out=snap)
+        spill = getattr(super(), "_spill_numpy", None)
+        if spill is not None:
+            val = spill(snap)
+        elif self._offload_dir is not None and snap.nbytes >= 4 * 1024**2:
+            self._spill_seq += 1
+            path = Path(self._offload_dir) / f"s{self._spill_seq:06d}.bin"
+            np.ascontiguousarray(snap).tofile(path)
+            val = _DiskSnap(path=str(path), shape=tuple(snap.shape), dtype=snap.dtype)
+        else:
+            val = snap
+        self.host_snap_spills += 1
+        self.host_snap_bytes_total += nb
+        if full_root and eff_mode == "f32":
+            self._host_val_by_bid[tok.bid] = val
+        return val
+
+    def _capture_host_snapshot(self, arr: cp.ndarray, tok: _BufToken) -> Any:
+        return self.capture_arena_snapshot(arr, tok, mode="f32")
+
+    _capture_snapshot = capture_arena_snapshot
+
+    def record_putmask_edge(self, arr: cp.ndarray, keep_mask: cp.ndarray) -> None:
+        if not self.strict_hbm:
+            return super().record_putmask_edge(arr, keep_mask)
+        tok = self._tok(arr)
+        self._host_val_by_bid.pop(tok.bid, None)
+        mask = self._copy_to_hbm(keep_mask)
+
+        def reverse_mask():
+            grad = self.grad_view(tok, create=False)
+            if grad is not None:
+                grad *= mask
+
+        self.record_custom_op("cp::putmask", reverse_mask, snapshot_ids=(), auto_restore=False)
+
+    def reverse_all(self) -> None:
+        if not self.offload_intermediates or getattr(self, "_keep_offload_descriptors", False):
+            return super().reverse_all()
+        self.active = False
+        self._host_val_by_bid.clear()
+        # Pop, so mask, pointer-table, and halo closures release HBM captures immediately
+        # as each reverse launch returns. The worker uses the same CUDA stream.
+        while self._offload_ops:
+            self._offload_ops.pop()()
+
+    def reset_step(self) -> None:
+        """Release a completed strict-HBM step, keeping registry, mesh CSR and pool."""
+        if self.active or self.tl_active or self._offload_ops:
+            raise RuntimeError("reset_step requires a completed step")
+        for finalizer in self._finalizers:
+            finalizer.detach()
+        self._finalizers.clear()
+        self._keepalive.clear()
+        self._root_by_ptr.clear()
+        self._grad_by_root.clear()
+        self._tl_by_root.clear()
+        self._protected_grad_roots.clear()
+        self._ptr_ranges.clear()
+        self._written_ptrs.clear()
+        self._last_2d_written.clear()
+        self._live_ptr_to_bid.clear()
+        self._static_bids.clear()
+        self._static_gpu_by_bid.clear()
+        self._host_val_by_bid.clear()
+        self._temp_arr_to_tok.clear()
+        self._next_bid = 1
+        self.recorded_kernels.clear()
+        self.unhandled_kernels.clear()
+        self.kernel_bwd_ms.clear()
+        self.kernel_bwd_calls.clear()
+        self.fast_gather_hits = self.wengert_hits = 0
+        self.hbm_snap_hits = self.hbm_snap_bytes_total = 0
+        self.host_snap_spills = self.host_snap_bytes_total = 0
+        self.arena_snap_hits = 0
+        self._arena_off = 0
+        self._unpack_off = 0
+        self._budget_check_counter = 0
+        if hasattr(self, "_kept_on_card"):
+            self._kept_on_card.clear()
+        if hasattr(self, "unfollowed_pointer_tables"):
+            self.unfollowed_pointer_tables.clear()
+
+    def close(self) -> None:
+        self._arena_buf = None
+        self._unpack_buf = None
+        self._arena_off = 0
+        self._unpack_off = 0
+        super().close()
+
+    def _capture_ptr_table_rows(self, kname: str, kargs_list: list[Any]) -> dict[int, tuple[Any, list[Any]]]:
+        """HBM-first pointer-table row capture (mirrors NativeCompiledAdjointEngine._pointer_table_rows).
+
+        Keeps stacked row values in HBM whenever within ``hbm_snap_cap_bytes`` instead of
+        unconditionally spilling to host RAM over PCIe, while preserving exact row ``_BufToken``
+        gradient routing for coupled physics kernels (e.g. ``couple_cells_v841_f32``).
+        """
+        if not getattr(self, "pointer_tables", False) or not hasattr(self, "_pointer_tables_of"):
+            return {}
+        tables = self._pointer_tables_of(kname, kargs_list)
+        if not tables:
+            return {}
+        out: dict[int, tuple[Any, list[Any]]] = {}
+        pool = cp.get_default_memory_pool()
+        for ii, ptrs, shape in tables:
+            n = int(np.prod(shape))
+            strides = tuple(4 * int(np.prod(shape[d + 1:])) for d in range(len(shape)))
+            vals = cp.empty((len(ptrs),) + shape, dtype=cp.float32)
+            targets: list[Any] = []
+            for s, p in enumerate(ptrs):
+                mem = cp.cuda.UnownedMemory(p, 4 * n, kargs_list[ii])
+                vals[s] = cp.ndarray(shape, dtype=cp.float32, memptr=cp.cuda.MemoryPointer(mem, 0))
+                bid = self._live_ptr_to_bid.get(p)
+                targets.append(
+                    None
+                    if bid is None or bid in self._static_bids
+                    else _BufToken(
+                        bid=bid,
+                        elem_off=0,
+                        shape=shape,
+                        dtype=np.dtype(np.float32),
+                        strides=strides,
+                        root_size=n,
+                        size=n,
+                    )
+                )
+            nb = int(vals.nbytes)
+            if int(pool.used_bytes()) <= self.hbm_snap_cap_bytes:
+                self.hbm_snap_hits += 1
+                self.hbm_snap_bytes_total += nb
+                out[ii] = (vals, targets)
+            elif self.strict_hbm:
+                del vals
+                raise MemoryError(
+                    f"one-step HBM pointer-table snapshot needs {nb} bytes with {pool.used_bytes()} "
+                    f"live and a {self.hbm_snap_cap_bytes}-byte capture limit"
+                )
+            else:
+                _pmem = cp.cuda.alloc_pinned_memory(int(vals.nbytes))
+                host_vals = np.frombuffer(_pmem, dtype=vals.dtype, count=int(vals.size)).reshape(vals.shape)
+                vals.get(out=host_vals)
+                del vals
+                self.host_snap_spills += 1
+                self.host_snap_bytes_total += nb
+                out[ii] = (host_vals, targets)
+        return out
+
+    def record_cuda_launch(self, kernel_fn, kname: str, grid, block, kargs, kwargs: dict[str, Any]):
+        # The native solve-region validator reads prognostics and only sets an
+        # integer error flag. Execute it in the primal on all three passes.
+        if kname == "solve_region_validate_v841":
+            return kernel_fn(grid, block, kargs, **kwargs)
+        if not self.offload_intermediates:
+            return super().record_cuda_launch(kernel_fn, kname, grid, block, kargs, kwargs)
+        if self.tl_active and not self._in_hook:
+            return self.run_cuda_tl_launch(kernel_fn, kname, grid, block, kargs, kwargs)
+        if not self.active or self._in_hook:
+            return kernel_fn(grid, block, kargs, **kwargs)
+        self._in_hook = True
+        try:
+            if kname in NOOP_KERNELS:
+                return kernel_fn(grid, block, kargs, **kwargs)
+            kname = canonical_kernel(kname)
+
+            entry = self.registry.get(kname)
+            if entry is None:
+                self.unhandled_kernels.append(kname)
+                return kernel_fn(grid, block, kargs, **kwargs)
+
+            kargs_list = list(kargs)
+            if kname == "tendency_w_to_omega" and len(kargs_list) > 13 and isinstance(kargs_list[13], cp.ndarray):
+                out_tok = self._tok(kargs_list[13])
+                if out_tok.bid not in self._written_ptrs:
+                    src_tok = self._last_2d_written.get(out_tok.shape)
+                    if isinstance(src_tok, _BufToken) and src_tok.bid != out_tok.bid:
+                        self.record_copy_edge(src_tok, out_tok)
+
+            in_set = set(entry.active_in_indices)
+            out_idxs = list(entry.active_out_indices)
+            out_set = set(out_idxs)
+            skip_dynamic_primal = self.use_fast_gather and (kname in LINEAR_NO_PRIMAL_KERNELS)
+            g_kernels = _gather_kernels() if _gather_kernels is not None else None
+            taped = (kname in fast_gather.GATHER_OFF) or (g_kernels is not None and kname not in g_kernels)
+            toks: dict[int, _BufToken] = {}
+            saved_args: list[Any] = []
+            array_args = frozenset(i for i, a in enumerate(kargs_list) if isinstance(a, cp.ndarray))
+            for i, a in enumerate(kargs_list):
+                if isinstance(a, cp.ndarray):
+                    tk = self._tok(a)
+                    toks[i] = tk
+                    is_dynamic = (tk.bid in self._written_ptrs) or (tk.bid in self._protected_grad_roots)
+                    if tk.bid in self._static_bids:
+                        saved_args.append(a)
+                    elif (not is_dynamic) and (i not in out_set):
+                        saved_args.append(self._capture_host_snapshot(a, tk))
+                    elif (taped or (i in in_set)) and not skip_dynamic_primal:
+                        saved_args.append(self._capture_host_snapshot(a, tk))
+                    else:
+                        saved_args.append(tk)
+                else:
+                    saved_args.append(a)
+
+            ptr_rows_off = self._capture_ptr_table_rows(kname, kargs_list)
+            out_rows_off = (
+                [(ii, ptrs, shape) for ii, ptrs, shape, _t in self._pointer_out_tables_of(kname, kargs_list)]
+                if (getattr(self, "pointer_tables", False) and hasattr(self, "_pointer_out_tables_of"))
+                else []
+            )
+
+            res = kernel_fn(grid, block, tuple(kargs_list), **kwargs)
+            for oi in out_idxs:
+                if oi in toks:
+                    tk = toks[oi]
+                    self._written_ptrs.add(tk.bid)
+                    self._host_val_by_bid.pop(tk.bid, None)
+                    if len(tk.shape) == 2:
+                        self._last_2d_written[tk.shape] = tk
+
+            branch_outs_off = _FWD_BRANCH_OUT_INDICES.get(kname)
+            fwd_out_snaps_off: dict[int, Any] = {}
+            if branch_outs_off is not None:
+                for oi in branch_outs_off:
+                    if oi in toks:
+                        fwd_out_snaps_off[oi] = self._capture_host_snapshot(kargs_list[oi], toks[oi])
+
+            meta = self._build_meta(grid, block, kargs_list, kwargs)
+            self.recorded_kernels.append(kname)
+            self._budget_check_counter += 1
+            if (self._budget_check_counter & 15) == 0 and int(cp.get_default_memory_pool().total_bytes()) > self.max_vram_bytes:
+                self._enforce_vram_budget()
+
+            def _rev_offload():
+                cots: dict[int, cp.ndarray] = {}
+                for oi in out_idxs:
+                    if oi in toks:
+                        c_arr = self.take_and_zero_grad(toks[oi])
+                        if c_arr is not None:
+                            cots[oi] = c_arr
+                for ii, ptrs, shape in out_rows_off:
+                    stacked = self._take_row_grads(ptrs, shape)
+                    if stacked is not None:
+                        cots[ii] = stacked
+                if not cots:
+                    saved_args.clear()
+                    fwd_out_snaps_off.clear()
+                    ptr_rows_off.clear()
+                    return
+                t_k0 = time.perf_counter() if self.profile_kernels else 0.0
+                tmp_refs: list[cp.ndarray] = []
+                rev_args: list[Any] = []
+                fwd_outs_dev: dict[int, cp.ndarray] | None = None
+                try:
+                    for i, sa in enumerate(saved_args):
+                        if isinstance(sa, _HbmSnap):
+                            tmp = self.unpack_arena_snapshot(sa)
+                            self._temp_arr_to_tok[id(tmp)] = toks[i]
+                            rev_args.append(tmp)
+                        elif isinstance(sa, _DiskSnap):
+                            tmp = cp.asarray(np.fromfile(sa.path, dtype=sa.dtype).reshape(sa.shape))
+                            self._temp_arr_to_tok[id(tmp)] = toks[i]
+                            tmp_refs.append(tmp)
+                            rev_args.append(tmp)
+                        elif isinstance(sa, np.ndarray):
+                            tmp = cp.asarray(sa)
+                            self._temp_arr_to_tok[id(tmp)] = toks[i]
+                            tmp_refs.append(tmp)
+                            rev_args.append(tmp)
+                        else:
+                            rev_args.append(sa)
+                    for ii, (vals, _targets) in ptr_rows_off.items():
+                        if isinstance(vals, cp.ndarray):
+                            rev_args[ii] = vals
+                        else:
+                            tmp = cp.asarray(vals)
+                            tmp_refs.append(tmp)
+                            rev_args[ii] = tmp
+                    if fwd_out_snaps_off:
+                        fwd_outs_dev = {}
+                        for oi, fsa in fwd_out_snaps_off.items():
+                            if isinstance(fsa, _HbmSnap):
+                                fwd_outs_dev[oi] = self.unpack_arena_snapshot(fsa)
+                            elif isinstance(fsa, _DiskSnap):
+                                ftmp = cp.asarray(np.fromfile(fsa.path, dtype=fsa.dtype).reshape(fsa.shape))
+                                tmp_refs.append(ftmp)
+                                fwd_outs_dev[oi] = ftmp
+                            elif isinstance(fsa, np.ndarray):
+                                ftmp = cp.asarray(fsa)
+                                tmp_refs.append(ftmp)
+                                fwd_outs_dev[oi] = ftmp
+                            else:
+                                fwd_outs_dev[oi] = fsa
+                    fg_kwargs: dict[str, Any] = {
+                        "fwd_outputs": fwd_outs_dev,
+                        "mesh_cache": self.mesh_cache,
+                    }
+                    supported_fg = _fast_gather_bwd_params()
+                    if "grad_dtype" in supported_fg:
+                        fg_kwargs["grad_dtype"] = getattr(
+                            self,
+                            "_grad_dtype",
+                            cp.float32 if getattr(self, "grad_precision", "f64") == "f32" else cp.float64,
+                        )
+                    if "ptr_rows" in supported_fg:
+                        fg_kwargs["ptr_rows"] = (
+                            {ii: (rev_args[ii], tgts) for ii, (_v, tgts) in ptr_rows_off.items()}
+                            if ptr_rows_off
+                            else None
+                        )
+                    if "primal_precision" in supported_fg:
+                        fg_kwargs["primal_precision"] = getattr(self, "precision", "f32")
+                    if "assume_geometry_static" in supported_fg:
+                        fg_kwargs["assume_geometry_static"] = True
+
+                    if self.use_fast_gather and fast_gather.dispatch_fast_gather_bwd(
+                        kname, rev_args, cots, self.add_grad, self.grad_view, **fg_kwargs
+                    ):
+                        self.fast_gather_hits += 1
+                        if self.profile_kernels:
+                            cp.cuda.Stream.null.synchronize()
+                            self.kernel_bwd_ms[f"fast::{kname}"] += (time.perf_counter() - t_k0) * 1000.0
+                            self.kernel_bwd_calls[f"fast::{kname}"] += 1
+                        return
+                    self.wengert_hits += 1
+                    inputs_dev = {i: a for i, a in enumerate(rev_args) if isinstance(a, cp.ndarray)}
+                    if kname in LINEAR_NO_PRIMAL_KERNELS:
+                        # Linear kernels' taped rules read shapes, never values (e.g. external_tendency_f32).
+                        for i in entry.active_in_indices:
+                            if i < len(rev_args) and isinstance(rev_args[i], _BufToken):
+                                tmp = cp.zeros(rev_args[i].shape, dtype=rev_args[i].dtype)
+                                self._temp_arr_to_tok[id(tmp)] = rev_args[i]
+                                tmp_refs.append(tmp)
+                                inputs_dev[i] = tmp
+                    missing = [
+                        i
+                        for i in entry.active_in_indices
+                        if i < len(rev_args) and i not in inputs_dev and i in array_args
+                    ]
+                    if missing:
+                        raise RuntimeError(
+                            f"{kname}: no gather rule, and its taped rule needs saved inputs "
+                            f"{missing} that host offload did not keep"
+                        )
+                    bwd_extra = {"fwd_outputs": fwd_outs_dev} if fwd_outs_dev is not None else {}
+                    if self.precision == "f64":
+                        grads_dev = entry.bwd(inputs_dev, cots, meta, precision="f64", **bwd_extra)
+                    else:
+                        cot_f32 = {oi: c.astype(cp.float32, copy=False) for oi, c in cots.items()}
+                        grads_dev = entry.bwd(inputs_dev, cot_f32, meta, **bwd_extra)
+                    for ii, g_val in grads_dev.items():
+                        if ii in ptr_rows_off and g_val is not None:
+                            for s, tok in enumerate(ptr_rows_off[ii][1]):
+                                if tok is not None:
+                                    self.add_grad(tok, g_val[s])
+                        elif ii in toks and g_val is not None:
+                            self.add_grad(toks[ii], g_val)
+                    if self.profile_kernels:
+                        cp.cuda.Stream.null.synchronize()
+                        self.kernel_bwd_ms[f"tape::{kname}"] += (time.perf_counter() - t_k0) * 1000.0
+                        self.kernel_bwd_calls[f"tape::{kname}"] += 1
+                finally:
+                    self.reset_unpack_arena()
+                    self._temp_arr_to_tok.clear()
+                    tmp_refs.clear()
+                    saved_args.clear()
+                    fwd_out_snaps_off.clear()
+                    ptr_rows_off.clear()
+                    self._budget_check_counter += 1
+                    if int(cp.get_default_memory_pool().total_bytes()) > self.max_vram_bytes:
+                        self._enforce_vram_budget(keep_bids={t.bid for t in toks.values()})
+
+            self.record_custom_op(f"cuda::{kname}", _rev_offload, snapshot_ids=(), auto_restore=False)
+            return res
+        finally:
+            self._in_hook = False

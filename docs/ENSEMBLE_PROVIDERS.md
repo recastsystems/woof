@@ -87,7 +87,10 @@ at the publisher, the domain's crop box.
 Everything a request can be refused for is decided before the first fetch.
 The door writes every member's config to a scratch folder and asks its
 source's own chain plan, so `--dry-run` prints the member plan or the
-refusal that names the member, and fetches nothing. A real run then asks
+refusal that names the member, and fetches nothing. Members whose written
+configs are byte-identical (one physics arm on one cycle under many seeds)
+share one load and one chain plan, so the plan of a 1,000-member ladder is
+printed in seconds. A real run then asks
 what the ordinary door asks before its fetch (the GPU runtime, the card,
 the memory envelope once per source, the geography tree, the Rust renderer,
 the products, and the disk for every member's download and prepared bundle)

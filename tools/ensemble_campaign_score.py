@@ -65,7 +65,8 @@ def label(value):
 def product_contract(manifest, archive, members, valid_times):
     order = [row["member_id"] for row in members]
     seeds = {row["member_id"]: row["seed"] for row in members}
-    if (manifest.get("schema") != "gpuwm-ensemble-output.v2"
+    # v3 is v2 plus an optional per-member perturbation block (docs/ensemble-output-contract.md).
+    if (manifest.get("schema") not in ("gpuwm-ensemble-output.v2", "gpuwm-ensemble-output.v3")
             or manifest.get("member_order") != order
             or archive.get("member_order") != order
             or manifest.get("members_requested") != len(order)

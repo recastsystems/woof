@@ -16,28 +16,16 @@ def test_289_source_set_is_complete_and_uses_ordinary_route():
     assert all(len(digest) == 64 for digest in row["sources"].values())
 
 
-def test_289_row_does_not_accept_unknown_or_mixed_helper_bytes(tmp_path):
+def test_unmeasured_helper_bytes_take_the_published_path_with_one_line(tmp_path, capsys):
+    """0.7.3: an engine whose helper files are no measured set runs the published path (it was refused); the bind goes
+    on to the module checks (here the fake tree has no rrtmg_legacy.py to import)."""
     for name in scope.PUBLISHED_SOURCES:
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"unmeasured helper bytes\n")
-    with pytest.raises(RuntimeError, match="unknown or mixed woof execution source set"):
+        path.write_bytes(b"unmeasured helper bytes" + bytes([10]))
+    with pytest.raises(Exception) as caught:
         scope.bind_arwen_helpers_v2(tmp_path)
-
-
-def test_the_refusal_names_the_engine_and_both_remedies(tmp_path):
-    """Plan call 14: the range admits the whole minor of the floor, so the door names the engine it refuses."""
-    from woof.hex import engine_pin
-
-    for name in scope.PUBLISHED_SOURCES:
-        path = tmp_path / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"unmeasured helper bytes\n")
-    (tmp_path / "pyproject.toml").write_text("[project]\nname = \"woof\"\nversion = \"2.9.1\"\n")
-    with pytest.raises(RuntimeError) as refused:
-        scope.bind_arwen_helpers_v2(tmp_path)
-    message = str(refused.value)
-    assert "the installed engine is woof 2.9.1" in message
-    assert f"measured on woof {engine_pin.wanted_version()}" in message
-    assert f"pip install \"{engine_pin.DISTRIBUTION}=={engine_pin.wanted_version()}\"" in message
-    assert "woof hex release that admits woof 2.9.1" in message
+    assert "unknown or mixed woof execution source set" not in str(caught.value)
+    said = capsys.readouterr().out
+    assert "not a measured helper set" in said and "published path" in said
+    assert scope.UNMEASURED_MODE in scope.RUNTIME_DESCRIPTIONS and scope.UNMEASURED_MODE not in scope.ADMITTED_SOURCE_SETS

@@ -35,7 +35,10 @@ _VALIDATION_TPB = 256
 #: ceiling and nothing else since the column workspace landed: no array in
 #: that file is sized by it.
 _KMAX = 128
-VERTICAL_LEVEL_BOUNDS = (8, _KMAX)
+#: No ceiling (refusal audit, 3 Dec 2026): a column deeper than the shipped
+#: ``KF_KMAX`` compiles the unit with its own ``KF_KMAX`` (the source takes it
+#: by ``#ifndef``); nothing in kf.cu or kf_old.cu is sized by it.
+VERTICAL_LEVEL_BOUNDS = (8, None)
 DTYPE = np.float32
 
 
@@ -118,10 +121,10 @@ def kernel_capacity(nz: int) -> int:
     also the guard ``kf_column`` carries.
     """
     nz = int(nz)
-    minimum, maximum = VERTICAL_LEVEL_BOUNDS
-    if nz < minimum or nz > maximum:
+    minimum, _ = VERTICAL_LEVEL_BOUNDS
+    if nz < minimum:
         raise ValueError(
-            f"KF requires {minimum} <= nz <= {maximum}, got {nz}")
+            f"KF requires {minimum} <= nz, got {nz}")
     return nz
 
 
@@ -368,7 +371,7 @@ KF_MODULE_KEY = "woof.core.kernels:kf"
 
 
 @lru_cache(maxsize=None)
-def _kf_module(device, trigger=1):
+def _kf_module(device, trigger=1, kmax=None):
     """kernels/kf.cu for one device, compiled unflushed and uncontracted."""
     import cupy as cp
     from woof import nvrtc_ptx_cache as compiler
@@ -380,6 +383,11 @@ def _kf_module(device, trigger=1):
     if trigger != 1:
         source = f"#define KF_TRIGGER {int(trigger)}\n" + source
     key = KF_MODULE_KEY if trigger == 1 else f"{KF_MODULE_KEY}:trigger{trigger}"
+    if kmax is not None:
+        # A column deeper than the shipped guard: the same unit, its guard
+        # raised (kf.cu takes KF_KMAX by #ifndef; nothing is sized by it).
+        source = f"#define KF_KMAX {int(kmax)}\n" + source
+        key = f"{key}:kmax{int(kmax)}"
     with cp.cuda.Device(device), observe_module_compile(key):
         binary, _ = compiler.compile_using_nvrtc(
             source, KF_MODULE_OPTIONS, None, "kf.cu")
@@ -392,11 +400,12 @@ def _kf_module(device, trigger=1):
     return module
 
 
-def _kf_function(name: str, trigger=1):
+def _kf_function(name: str, trigger=1, nz=None):
     """One entry of kernels/kf.cu on the current device."""
     import cupy as cp
 
-    return _kf_module(cp.cuda.runtime.getDevice(), trigger).get_function(name)
+    kmax = int(nz) if nz is not None and int(nz) > _KMAX else None
+    return _kf_module(cp.cuda.runtime.getDevice(), trigger, kmax).get_function(name)
 
 
 def launch_kf(u, v, temperature, qv, pressure, rho, exner, dz, w0avg, *,
@@ -477,7 +486,7 @@ def launch_kf(u, v, temperature, qv, pressure, rho, exner, dz, w0avg, *,
         raise ValueError("KF trigger must be integer 1, 2 or 3")
     if trigger == 2 and tpart is None:
         tpart = trigger2_perturbations(temperature, rqvften, dz)
-    kernel = _kf_function("kf_column", trigger)
+    kernel = _kf_function("kf_column", trigger, nz)
     ncol = ny * nx
     # The column arrays live in a global workspace sized to the threads in
     # flight; columns go in tiles of `tile`, each launched with the same

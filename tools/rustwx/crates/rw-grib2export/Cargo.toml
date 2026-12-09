@@ -1,10 +1,10 @@
-# WOOF native GRIB2 exporter (2.8.7, clean room, Apache-2.0).
+# WOOF native GRIB2 exporter (2.8.7, Apache-2.0).
 #
 # Reads WRF-format WOOF histories, computes every product with the
-# clean-room post-processor `rw-post` (GPU by default, CPU reference path),
+# WOOF post-processor `rw-post` (GPU by default, CPU reference path),
 # and packs WMO FM 92 GRIB2 Edition 2 messages with the vendored wx-core
 # writer.  History discovery (folders, gzip, ZIP) and the archive writer
-# are shared with `rw-mlexport`.  No UPP or HRRR-post code is involved.
+# are shared with `rw-mlexport`.
 [package]
 name = "rw-grib2export"
 version = "0.1.0"
@@ -22,8 +22,8 @@ path = "src/lib.rs"
 name = "rw_grib2export"
 path = "src/bin/rw_grib2export.rs"
 
-# The RRFS v2 UPP field set (rrfs_mpas_postcntrl_L60) on RRFS's grid
-# (src/rrfs_upp.rs): prslev, natlev and testbed GRIB2 per frame.
+# The RRFS v2 field set on RRFS's grid (src/rrfs_upp.rs): prslev, natlev
+# and testbed GRIB2 per frame; NAM's awphys and hiresf sets by profile.
 [[bin]]
 name = "rw_rrfs_upp"
 path = "src/bin/rw_rrfs_upp.rs"
@@ -43,7 +43,7 @@ wx-core = { path = "../../vendor/wx-core", version = "0.3.10", default-features 
 wrf-core = { git = "https://github.com/FahrenheitResearch/wrf-rust.git", rev = "93bd2ca670c13fec35bcfc27a58108e6fd71c627", package = "wrf-core", default-features = false, features = ["pure-rust-reader"] }
 
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-# The RRFS UPP-set extras kernels (kernels/rrfs_upp.ptx): driver-only,
+# The RRFS field-set extras kernels (kernels/rrfs_upp.ptx): driver-only,
 # dynamically loaded, the same pin and features as rw-post's post kernels.
 cudarc = { version = "=0.19.8", default-features = false, features = [
     "std",

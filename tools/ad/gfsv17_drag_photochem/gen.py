@@ -135,6 +135,26 @@ def preprocess(src: Path, defines: dict, keep: tuple[str, ...]) -> str:
     return text
 
 
+#: The large-scale drag taper of the tangent kernel, as cuda-ad-gen writes it (binary64 ``sin``).
+_TAPER_TL = ("            ls_taper = ((ad_t)(0.5)) * (sin(pi * (dxc - ((ad_t)(0.5)) * (dxmax_ls + dxmin_ls)) / "
+             "(dxmax_ls - dxmin_ls)) + ((ad_t)(1.)));\n")
+#: Under ``-DAD_PURE_FP32`` (the opt-in binary32 build, woof.ad.gfsv17_drag_photochem.drag_fast) the taper's sine
+#: is the single-precision intrinsic on the primal value. Its argument depends only on ``dx`` (passive in
+#: _DRAG_SPEC) and constants, so its tangent is zero in both builds and no derivative changes.
+_TAPER_TL_FP32 = ("            #ifdef AD_PURE_FP32\n"
+                  "            ls_taper = ((ad_t)(0.5f)) * (ad_t(::__sinf((pi * (dxc - ((ad_t)(0.5f)) * (dxmax_ls + "
+                  "dxmin_ls)) / (dxmax_ls - dxmin_ls)).v)) + ((ad_t)(1.f)));\n#else\n" + _TAPER_TL + "#endif\n")
+
+
+def fp32_taper(text: str) -> str:
+    """The tangent kernel with the binary32 build's taper beside the binary64 one. THE BREAKAGE THIS PREVENTS: the
+    committed tangent carried this block and the generator did not write it, so ``--check`` failed on a shipped file
+    the generator could not reproduce. A generator output without the line exactly once stops here, by name."""
+    if text.count(_TAPER_TL) != 1:
+        raise SystemExit("gen.py: the drag tangent's ls_taper line is not found exactly once")
+    return text.replace(_TAPER_TL, _TAPER_TL_FP32, 1)
+
+
 def generate(generator: Path, out: Path) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     manifest = {"what": ("Tangent-linear and adjoint kernels of the GFS v17 drag (ugwpv1_gsldrag) and photochemistry "
@@ -156,7 +176,9 @@ def generate(generator: Path, out: Path) -> dict:
             if stem == "ugwpv1_gsldrag":
                 ad_path = out / f"{stem}_ad.cu"
                 _tl_p = out / f"{stem}_tl.cu"
-                if _tl_p.exists(): _tl_p.write_text(_tl_p.read_text(encoding="utf-8").replace("typedef double real;", "typedef ad_scalar_t real;", 1), encoding="utf-8")
+                if _tl_p.exists():
+                    _tl_p.write_text(fp32_taper(_tl_p.read_text(encoding="utf-8").replace(
+                        "typedef double real;", "typedef ad_scalar_t real;", 1)), encoding="utf-8")
                 ad_path.write_text(optimize_drag_ad(ad_path.read_text(encoding="utf-8")), encoding="utf-8")
             manifest["entries"].append({"stem": stem, "forward": engine_spelling(f"woof/core/kernels/{fname}"),
                                         "forward_sha256": sha256(src), "defines": defines, "kernels": list(keep)})

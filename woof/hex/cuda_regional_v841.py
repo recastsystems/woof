@@ -75,6 +75,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from .pinned_array import PinnedDeviceArray
+
 from .cuda_fp32 import CUDA_FTZ_HELPERS
 from .cuda_backend.containers import TransferStats, require_resident_array
 from .errors import ConfigurationRefusal
@@ -1871,6 +1873,8 @@ class DeviceRegionalDrivingState:
     computes a driving value the kernels use.
     """
 
+    _retain_rho_edge_template = True
+
     def __init__(
         self,
         inventory: LbcInventory,
@@ -1915,8 +1919,10 @@ class DeviceRegionalDrivingState:
         self._tend: dict[str, Any] | None = None
         self._state_scalars: Any | None = None
         self._tend_scalars: Any | None = None
-        # Initial pool allocation before the first boundary admission.
-        self._rho_edge_zero = cp.zeros(self._edge_shape, dtype=cp.float32)
+        self._rho_edge_zero = (
+            cp.zeros(self._edge_shape, dtype=cp.float32)
+            if self._retain_rho_edge_template else None
+        )
 
     @property
     def interval_end(self) -> datetime:
@@ -2024,6 +2030,9 @@ class DeviceRegionalDrivingState:
         inv_dt = np.float32(np.float32(1.0) / dt)
         tend: dict[str, Any] = {}
         for name in DRIVING_FIELD_KIND:
+            old = old_state[name]
+            if isinstance(old, PinnedDeviceArray):
+                old = old.upload()
             out = cp.empty_like(new_state[name])
             self._kernels.launch(
                 "regional_lbc_tendency_v841",
@@ -2032,7 +2041,7 @@ class DeviceRegionalDrivingState:
                     np.int32(out.size),
                     inv_dt,
                     new_state[name],
-                    old_state[name],
+                    old,
                     out,
                 ),
             )
@@ -2077,7 +2086,8 @@ class DeviceRegionalDrivingState:
                 "not a driving field of the regional lbc pool",
                 f"one of {sorted(DRIVING_FIELD_KIND)} or 'scalars'",
             )
-        return self._tend[name]
+        value = self._tend[name]
+        return value.upload() if isinstance(value, PinnedDeviceArray) else value
 
     def remaining_seconds(
         self, step_start: datetime, delta_t: np.float32
@@ -2115,6 +2125,9 @@ class DeviceRegionalDrivingState:
                     )
                 state = self._state[name]
                 tend = self._tend[name]
+                if isinstance(state, PinnedDeviceArray):
+                    state = state.upload()
+                    tend = tend.upload()
         target = cp.empty_like(state) if out is None else out
         self._kernels.launch(
             "regional_lbc_state_at_v841",

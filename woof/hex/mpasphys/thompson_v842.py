@@ -5262,8 +5262,8 @@ def cuda_source(*, device_math_source: str, max_levels: int = MAX_LEVELS, correc
     """
     if not device_math_source.strip():
         raise ValueError("shared MPAS device maths source is required to preserve the reference libm")
-    if not 1 <= max_levels <= MAX_LEVELS:
-        raise ValueError("column capacity must be between 1 and 256 levels")
+    if max_levels < 1:   # 0.7.3: no upper bound; the column storage follows the call's levels (it was 256)
+        raise ValueError("column capacity must be at least 1 level")
     declarations = ",".join(f"const {'float' if n == 'tnccn_act' else 'double'}* input_{n}" for n in TABLE_ARGUMENTS)
     assignments = "\n".join(f"m.{n}=input_{n};" for n in TABLE_ARGUMENTS)
     driver = (_DRIVER if driver is None else driver).replace(
@@ -5387,8 +5387,8 @@ def launch_driver(fields: Mapping, surface: Mapping, tables: Mapping, *, dt: flo
     if tables.get("_file_sha256") != TABLE_FILE_SHA256:
         raise ValueError("Rust table preparation must certify the f0 strict MPAS lookup bytes; WRF table values change collision rates")
     shape = fields["qv"].shape
-    if len(shape) != 2 or not 1 <= shape[0] <= MAX_LEVELS or shape[1] < 1:
-        raise ValueError("Thompson needs (levels, columns), 1..256 levels, and a nonempty tile")
+    if len(shape) != 2 or shape[0] < 1 or shape[1] < 1:
+        raise ValueError("Thompson needs (levels, columns), at least 1 level, and a nonempty tile")
     nz, columns = shape
     device = fields["qv"].device.id
     for name in FIELD_ARGUMENTS:
@@ -5422,8 +5422,8 @@ def launch_radar(fields: Mapping, diagnostics: Mapping, *, device_math_source: s
     """
     import cupy as cp
     nz, columns = fields["qv"].shape
-    if not 2 <= nz <= MAX_LEVELS:
-        raise ValueError("MPAS radar interpolation needs at least two levels and capacity <=256")
+    if nz < 2:
+        raise ValueError("MPAS radar interpolation needs at least two levels")
     names=("qv","qc","qr","nr","qs","qg","th","pii","p","z","dz")
     device=fields["qv"].device.id
     for name in names:
@@ -5476,8 +5476,8 @@ def launch_conversion(phase: str, model: Mapping, mesh: Mapping, diagnostics: Ma
     if phase not in ("from", "to"):
         raise ValueError("MPAS conversion phase must be 'from' or 'to'")
     nz, columns=fields["qv"].shape;device=fields["qv"].device.id
-    if not 2 <= nz <= MAX_LEVELS or columns < 1:
-        raise ValueError("MPAS surface-pressure conversion requires >=2 levels and <=256 capacity")
+    if nz < 2 or columns < 1:
+        raise ValueError("MPAS surface-pressure conversion requires >=2 levels")
     arrays=tuple(model[n] for n in MODEL_ARGUMENTS)+tuple(mesh[n] for n in MESH_ARGUMENTS)
     arrays+=tuple(diagnostics[n] for n in DIAG_ARGUMENTS)+tuple(tendencies[n] for n in TENDENCY_ARGUMENTS)
     arrays+=tuple(fields[n] for n in FIELD_ARGUMENTS)+tuple(fields[n] for n in ("rho","z"))

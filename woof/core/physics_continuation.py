@@ -193,7 +193,7 @@ STRIP_ACCUMULATION_RULE = (
 
 
 def parent_strip_accumulations(parent_node, child_dc,
-                               slots) -> tuple[dict[str, np.ndarray], dict]:
+                               slots, *, window=None) -> tuple[dict[str, np.ndarray], dict]:
     """The parent's accumulated precipitation on the child's new footprint.
 
     Returns ``(strip, receipt)``: ``strip`` maps each child slot in
@@ -242,15 +242,22 @@ def parent_strip_accumulations(parent_node, child_dc,
         return value
 
     strip: dict[str, np.ndarray] = {}
+    def interpolate(value):
+        kwargs = {} if window is None else {"window": window}
+        if hasattr(value, "__cuda_array_interface__"):
+            with value.device:
+                return _host(sint(value, reg, **kwargs))
+        return _host(sint(value, reg, **kwargs))
+
     for slot in slots:
         value = parent_value(slot)
         if value is None:
             continue
-        strip[slot] = _host(sint(value, reg)).astype(np.float32, copy=False)
+        strip[slot] = interpolate(value).astype(np.float32, copy=False)
     if "cu_rainc" not in slots and "mp_rainnc" in slots:
         convective = parent_value("cu_rainc")
         if convective is not None:
-            folded = _host(sint(convective, reg)).astype(np.float32)
+            folded = interpolate(convective).astype(np.float32)
             strip["mp_rainnc"] = (strip["mp_rainnc"] + folded
                                   if "mp_rainnc" in strip else folded)
             receipt["convective_in_rainnc"] = True
@@ -258,13 +265,14 @@ def parent_strip_accumulations(parent_node, child_dc,
     return strip, receipt
 
 
-def seed_birth_accumulations(state, parent_node, child_dc) -> dict:
+def seed_birth_accumulations(state, parent_node, child_dc, *, window=None) -> dict:
     """Start nest-only counters at birth, without importing parent history."""
     existing = getattr(state, "existing_scratch", None)
     slots = ([slot for slot in STRIP_ACCUMULATORS if existing(slot) is not None]
              if callable(existing) else [])
     if not getattr(getattr(child_dc, 'run', None), 'nest_accumulation_archive', True):
-        seeds, receipt = parent_strip_accumulations(parent_node, child_dc, slots)
+        seeds, receipt = parent_strip_accumulations(
+            parent_node, child_dc, slots, window=window)
         for slot, value in seeds.items():
             existing(slot)[...] = _array_module(existing(slot)).asarray(value)
         receipt['event'] = 'birth'

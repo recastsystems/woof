@@ -414,7 +414,7 @@ def test_engine_reverse_many_offload_and_window_physics_many_replay_once(monkeyp
     monkeypatch.setattr(W, "_cp", lambda: _FakeCp)
     monkeypatch.setattr(W, "release_card", lambda: None)
     monkeypatch.setattr(W, "_pool_to_card", lambda p: dict(p) if isinstance(p, dict) else None)
-    monkeypatch.setattr(W, "_pool_to_host", lambda p: dict(p) if isinstance(p, dict) else None)
+    monkeypatch.setattr(W, "_pool_to_host", lambda p, **_kw: dict(p) if isinstance(p, dict) else None)  # keep_on_gpu
 
     replays = []
     radii_seen = []

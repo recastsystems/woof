@@ -24,6 +24,23 @@ sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
 SCHEMES = ("km4", "km1", "km2", "km3", "diff1", "diff6", "advance_w", "w_damp")
 
 
+def engine_commit():
+    """The checkout's HEAD, or None when the tree is not a git checkout.
+
+    The release box runs the GPU leg from an exported source tree with no
+    .git; a bare ``git rev-parse`` there exited 128 after every word had
+    matched, and the receipt was never written.  The words are the gate;
+    the commit is a label for a checkout.
+    """
+    try:
+        process = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True,
+                                 capture_output=True, check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    head = process.stdout.strip()
+    return head if process.returncode == 0 and head else None
+
+
 def test_module(name):
     path = ROOT / "tests" / f"{name}.py"
     if not path.is_file():
@@ -156,7 +173,7 @@ def worker(scheme, out):
                         compare(key + "/cfl", np.array([vmax, hmax], np.float32), fx[key + "/max_cfl_wrf"])
     unknown = any(row["different_words"] is None for row in rows.values())
     result = {"scheme": scheme, "strict": wrf_exact.ENABLED, "rows": rows,
-              "engine_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+              "engine_commit": engine_commit(),
               "words": sum(r["words"] for r in rows.values()),
               "different_words": None if unknown else sum(r["different_words"] for r in rows.values()),
               "different_arrays": sum(r.get("different_arrays", int(bool(r["different_words"]))) for r in rows.values()),

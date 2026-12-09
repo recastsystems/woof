@@ -34,19 +34,23 @@ WHAT IT COVERS
 --------------
   gpuwm commit             5bf7ed8ca24e0b759c43f987c77fb70496405cf9
   tools/rustwx/Cargo.lock  sha256 85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae
-  engine-bridges.json      sha256 dd327321f81cc0b4bb186b465af9e5e9c346d4782e873a8046fbf99b20393a4a
+  engine-bridges.json      sha256 a08b284e15cd04ba3196cbd555f8f36640c642b34f31d08035cd4e020344bf94
   source notice            licenses/THIRD-PARTY-LICENSES-bridge-binaries.txt at that commit,
-                           sha256 b2b009658b863a5b88d8ccead73562203a9ee71c9461df3a941604a2990734e8
+                           sha256 f09714c44a5cbcd249cf9deb6b58cbef090d38798aafe41d507c384543f8cd5a
 
 The source identity above is the resolved build workspace. The hashed bridge
 manifest retains each binary's own source identity and lock override;
 its top-level identity is the fallback for entries without an override.
-  scorer resolved against  gpuwm commit 99fba5c0bcba11e12101ae1d5a7cbe375427d39d,
-                           Cargo.lock sha256 a0391aeb590e5d6a275e391989e2086c5d4d8990cd5130bbf0a0c896ec9a4f88
-  [B] also resolved against gpuwm commit 4846fcbb05340782d10962f1db770dd1bd8bddda,
+  scorer resolved against  gpuwm commit 724766dafff50777128d79bc2004f4654ec474ff,
+                           Cargo.lock sha256 a6281f824dcdd8beeed74861a4fc42be576134540743ca9f7793d6bb357c960b
+  [B] also resolved against gpuwm commit 5c0788584beb4016c9d8cfb88caf3518baef34af,
                            Cargo.lock sha256 2ec7a4d81a4e4e42c7226f881eaf897108b69308c23e74fe9c920532258f2597
+  [B] also resolved against gpuwm commit 96eedf6efab916ecac957d3c9bbb36da511d0906,
+                           Cargo.lock sha256 946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2
   [G] resolved against     gpuwm commit 06099559bad7249ccebb39cabad78683aceea315,
                            Cargo.lock sha256 a9166e01e517eae0edfe70f7535a86bfe322bf5f22eb772537ea2ff35525ea31
+  [W][C] resolved against   gpuwm commit 07d2b8133d828fc2ef1287590cef7432a679a291,
+                           Cargo.lock sha256 a0391aeb590e5d6a275e391989e2086c5d4d8990cd5130bbf0a0c896ec9a4f88
 
 The crate lists use cargo tree -e normal,no-proc-macro, with all targets
 for the engine workspace and x86_64-unknown-linux-gnu for the separate

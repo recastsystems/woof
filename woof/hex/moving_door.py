@@ -78,6 +78,19 @@ def _check(arguments: argparse.Namespace) -> int:
 def _author(arguments: argparse.Namespace) -> int:
     from .moving_author import author_case
 
+    physics = [str(item) for item in (arguments.physics_arg or ())]
+    if os.environ.get("WOOF_HEX_GFS_V17_MOVING") != "1" and any(
+            item.endswith("gfs_v17") and ("--physics-suite" in item or index and physics[index - 1] == "--physics-suite")
+            for index, item in enumerate(physics)):
+        # THE BREAKAGE THIS PREVENTS: a moving region remaps its carrier between moves, and that remap does not
+        # carry gfs_v17's own state (sea-surface, land-surface, ozone and TKE fields), so the run would not be
+        # GFS v17 physics after its first move.
+        # The move's carrier for that state is woof.hex.moving_gfs_v17 (CPU-tested, no whole run on a card yet);
+        # WOOF_HEX_GFS_V17_MOVING=1 runs it (experimental), as the moving case reader and segment door allow.
+        raise SystemExit("woof hex moving: gfs_v17 does not run in a moving region yet: the move's carrier of its "
+                         "own state has no whole run on a card. Name another suite in --physics-arg, or set "
+                         "WOOF_HEX_GFS_V17_MOVING=1 to run it anyway (experimental).")
+
     case = author_case(arguments.out, track=arguments.tracks or arguments.best_track,
         cycle=arguments.cycle, storm=arguments.storm, best_track=arguments.best_track is not None,
         template=arguments.template, fine_km=arguments.fine_km, background_km=arguments.background_km,

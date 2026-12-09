@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+"""Control-variable transform, multi-scale Voronoi B^{1/2}, and multi-radar and ASOS observation
+operators of the 4dvar engine (no MRMS).
+
+All arrays are FP32 on the GPU; layouts map between woof.hex (nz, nCells) and the fast engine's
+(nCells, nz). No MRMS file is opened during the analysis; the receipt records this.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+from dataclasses import dataclass
+from pathlib import Path
+import sys
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+import cupy as cp
+import netCDF4 as nc
+import numpy as np
+from scipy.spatial import cKDTree
+
+
+from woof_rda.engines.fast.mpas_4dvar_dyn_gpu import MpasGpuGeometry, MultiScaleMpasB
+from woof_rda.engines.fast.multi_radar_obs_gpu import (
+    AsosSlotObs,
+    RadarVrSlotObs,
+    RadarZSlotObs,
+    build_mpas_kdtree,
+    build_obs_interp3d,
+    huber_loss_and_grad,
+    load_asos_train_obs,
+    load_nexrad_window_slots,
+)
+from woof_rda.engines.fast.tempo_refl_gpu import (
+    N0G_DEFAULT,
+    N0R_DEFAULT,
+    Q_EPS_G,
+    Q_EPS_R,
+    Q_EPS_S,
+    RHO_G_DEFAULT,
+    consistent_tempo_moments_from_q,
+    extract_bg_n0_rhog,
+    tempo_refl_fwd_adj_s,
+)
+
+from .compiled_hrrrv5_model import CP, CV, GAMMA, P0, PROG_KEYS, RCP, RD, RVORD, RegionalCompiledHrrrv5Model
+
+
+def compute_qvs_gpu(temp: cp.ndarray, pres: cp.ndarray) -> cp.ndarray:
+    tc = cp.clip(temp - np.float32(273.15), np.float32(-80.0), np.float32(50.0))
+    es_w = np.float32(611.2) * cp.exp(np.float32(17.67) * tc / (tc + np.float32(243.5)))
+    es_i = np.float32(611.2) * cp.exp(np.float32(21.875) * tc / (tc + np.float32(265.5)))
+    w_liq = cp.clip((temp - np.float32(253.15)) / np.float32(20.0), np.float32(0.0), np.float32(1.0))
+    es = w_liq * es_w + (np.float32(1.0) - w_liq) * es_i
+    return cp.clip(np.float32(0.622) * es / cp.maximum(np.float32(100.0), pres - es), np.float32(1e-6), np.float32(0.05))
+
+
+@dataclass
+class NexradCloudRhSlotObs:
+    """3D in-cloud RH pseudo-obs derived 100% from 9-radar Level-II NEXRAD Z >= 20 dBZ (zero MRMS)."""
+    cell_idx: cp.ndarray      # (nObs,) int32
+    lev_idx: cp.ndarray       # (nObs,) int32
+    rh_target: cp.ndarray     # (nObs,) float32 (0.95..1.00)
+    inv_sigma: cp.ndarray     # (nObs,) float32
+    weight: cp.ndarray        # (nObs,) float32
+    n_obs: int
+
+
+def build_nexrad_cloud_rh_slot(
+    z_slot: RadarZSlotObs,
+    geom: MpasGpuGeometry,
+    *,
+    z_thresh_dbz: float = 20.0,
+    sigma_rh: float = 0.08,
+) -> Optional[NexradCloudRhSlotObs]:
+    """Derive 3D in-cloud RH target purely from NEXRAD Level-II echo gates (Z >= z_thresh_dbz).
+    Stratiform-safe: never dries clear air or 10-35 dBZ stratiform rain; only moistens radar echoes."""
+    if z_slot.n_echo == 0:
+        return None
+    z_np = cp.asnumpy(z_slot.z_obs)
+    ca_np = cp.asnumpy(z_slot.is_clear_air)
+    c0_np = cp.asnumpy(z_slot.interp.c0)
+    k0_np = cp.asnumpy(z_slot.interp.k0)
+    m = (~ca_np) & (z_np >= z_thresh_dbz)
+    if not np.any(m):
+        return None
+    ci = c0_np[m]
+    ki = k0_np[m]
+    zv = z_np[m]
+    # Deduplicate to one (cell, level) bin taking max Z
+    flat = ci.astype(np.int64) * geom.nVert + ki.astype(np.int64)
+    order = np.argsort(zv)
+    flat_s = flat[order]
+    z_s = zv[order]
+    # Keep last occurrence (max Z) for each (cell, lev)
+    _, rev_idx = np.unique(flat_s[::-1], return_index=True)
+    keep = (len(flat_s) - 1) - rev_idx
+    flat_u = flat_s[keep]
+    z_u = z_s[keep]
+    c_u = (flat_u // geom.nVert).astype(np.int32)
+    k_u = (flat_u % geom.nVert).astype(np.int32)
+    # Only where z_agl <= 13 km
+    z_agl = geom.z_agl_np[c_u, k_u]
+    ok = (z_agl >= 300.0) & (z_agl <= 13000.0)
+    if not np.any(ok):
+        return None
+    c_u = c_u[ok]
+    k_u = k_u[ok]
+    z_u = z_u[ok]
+    # Smooth target RH: 0.96 at 20 dBZ -> 1.00 at >= 35 dBZ
+    rh_t = np.clip(0.96 + 0.04 * (z_u - 20.0) / 15.0, 0.96, 1.00).astype(np.float32)
+    inv_s = np.full(len(c_u), 1.0 / sigma_rh, dtype=np.float32)
+    w = np.ones(len(c_u), dtype=np.float32)
+    return NexradCloudRhSlotObs(
+        cell_idx=cp.asarray(c_u),
+        lev_idx=cp.asarray(k_u),
+        rh_target=cp.asarray(rh_t),
+        inv_sigma=cp.asarray(inv_s),
+        weight=cp.asarray(w),
+        n_obs=int(len(c_u)),
+    )
+
+
+def eval_prog_state_obs_and_cotangent(
+    model: RegionalCompiledHrrrv5Model,
+    state_pad: Mapping[str, cp.ndarray],
+    *,
+    z_slot: Optional[RadarZSlotObs],
+    vr_slot: Optional[RadarVrSlotObs],
+    rh_slot: Optional[NexradCloudRhSlotObs],
+    asos_slot: Optional[AsosSlotObs],
+    n0r_cnz: cp.ndarray,
+    n0g_cnz: cp.ndarray,
+    rhog_cnz: cp.ndarray,
+    w_z: float = 0.60,
+    w_clear: float = 0.80,
+    w_vr: float = 1.50,
+    w_rh: float = 1.00,
+    w_asos: float = 25.0,
+    huber_z: float = 3.5,
+    huber_vr: float = 3.0,
+    z_clear_max_dbz: float = 5.0,
+    pos_z_mult: float = 1.0,
+    neg_z_mult: float = 1.0,
+) -> Tuple[Dict[str, float], Dict[str, cp.ndarray]]:
+    """Evaluate exact multi-radar (Z + stratiform-safe clear-air + Vr + NEXRAD-only RH) + ASOS
+    cost and exact cotangents wrt MPAS prognostic arrays (rho, rho_theta, rho_u, rho_w, scalars).
+
+    Exact chain rule:
+      - Z(s_r, s_s, s_g) where s = sqrt(max(0, q) + q_eps) -> dJ/dq = (dJ/ds) / (2 * s)
+      - Vr = u_c * sinAz*cosEl + v_c * cosAz*cosEl + w_mid * sinEl
+        where u_e = rho_u / rho_edge, (u_c, v_c) = edge_to_cell_uv(u_e),
+              w_if = rho_w / rho_if, w_mid = 0.5*(w_if[:-1] + w_if[1:])
+      - RH = qv / qvs(T, p) -> dJ/dqv (with qvs frozen at state's T, p for clean moisture pull)
+      - ASOS T2m/Q2m/U10/V10 at k=0 -> dJ/d(rho_theta, qv, rho_u)
+    """
+    nC = model.n_cells
+    nE = model.n_edges
+    nz = model.nz
+
+    # Unpadded views (nz, nCells) and (nz, nEdges)
+    rho_zz = state_pad["rho"][:, :nC]                 # (nz, nC)
+    rt = state_pad["rho_theta"][:, :nC]               # (nz, nC)
+    ru = state_pad["rho_u"][:, :nE]                   # (nz, nE)
+    rw = state_pad["rho_w"][:, :nC]                   # (nz+1, nC)
+    sc = state_pad["scalars"][:, :, :nC]              # (nSc, nz, nC)
+
+    qv = cp.maximum(np.float32(1e-7), sc[0])
+    qr = cp.maximum(np.float32(0.0), sc[2])
+    qs = cp.maximum(np.float32(0.0), sc[4])
+    qg = cp.maximum(np.float32(0.0), sc[5])
+
+    rho_dry = cp.maximum(np.float32(0.02), rho_zz * model.zz_d)
+    p = np.float32(P0) * cp.power(cp.maximum(np.float32(1e-6), np.float32(RD) * model.zz_d * rt / np.float32(P0)), np.float32(GAMMA))
+    exner = cp.power(cp.maximum(np.float32(100.0), p) / np.float32(P0), np.float32(RCP))
+    thm = rt / cp.maximum(np.float32(1e-5), rho_zz)
+    denom_q = np.float32(1.0) + np.float32(RVORD) * qv
+    theta = thm / denom_q
+    temp = theta * exner
+
+    # Initialize padded cotangents
+    cot_rho = cp.zeros_like(state_pad["rho"])
+    cot_rt = cp.zeros_like(state_pad["rho_theta"])
+    cot_ru = cp.zeros_like(state_pad["rho_u"])
+    cot_rw = cp.zeros_like(state_pad["rho_w"])
+    cot_sc = cp.zeros_like(state_pad["scalars"])
+
+    costs = {
+        "Jo_nexrad_z": 0.0,
+        "Jo_nexrad_clear": 0.0,
+        "Jo_nexrad_vr": 0.0,
+        "Jo_nexrad_rh": 0.0,
+        "Jo_asos": 0.0,
+        "Jo_mrms_z": 0.0,  # always 0.0 (strictly zero MRMS)
+    }
+
+    # --- 1. 3D 9-Radar NEXRAD Reflectivity Z + Stratiform-Safe Clear-Air ---
+    if z_slot is not None and z_slot.interp.nObs > 0 and (w_z > 0.0 or w_clear > 0.0):
+        # Transpose to (nCells, nz) for GpuObsInterp3D & tempo_refl_fwd_adj_s
+        qr_cnz = cp.ascontiguousarray(qr.T)
+        qs_cnz = cp.ascontiguousarray(qs.T)
+        qg_cnz = cp.ascontiguousarray(qg.T)
+        rho_cnz = cp.ascontiguousarray(rho_dry.T)
+        temp_cnz = cp.ascontiguousarray(temp.T)
+
+        sr_cnz = cp.sqrt(qr_cnz + np.float32(Q_EPS_R))
+        ss_cnz = cp.sqrt(qs_cnz + np.float32(Q_EPS_S))
+        sg_cnz = cp.sqrt(qg_cnz + np.float32(Q_EPS_G))
+
+        z3d_cnz, _, _, _ = tempo_refl_fwd_adj_s(
+            sr_cnz, ss_cnz, sg_cnz, rho_cnz, temp_cnz, n0r_cnz, n0g_cnz, rhog_cnz, None, z_floor=1.0
+        )
+        z_mod = z_slot.interp.fwd(z3d_cnz)
+
+        # Stratiform-safe gating:
+        #   - Echo obs: (~is_clear_air) & (z_obs >= 5 dBZ) -> weight = w_z
+        #   - True clear air only: is_clear_air & (z_obs < 5 dBZ) -> weight = w_clear, only penalize z_mod > 0 dBZ
+        is_ca = z_slot.is_clear_air & (z_slot.z_obs < np.float32(z_clear_max_dbz))
+        is_echo = (~z_slot.is_clear_air) & (z_slot.z_obs >= np.float32(z_clear_max_dbz))
+
+        g_obs_tot = cp.zeros_like(z_mod)
+        if w_z > 0.0:
+            if pos_z_mult != 1.0 or neg_z_mult != 1.0:
+                asym = cp.where(z_mod > z_slot.z_obs, np.float32(pos_z_mult), np.float32(neg_z_mult))
+                wt_e = cp.where(is_echo, z_slot.weight * np.float32(w_z) * asym, np.float32(0.0))
+            else:
+                wt_e = cp.where(is_echo, z_slot.weight * np.float32(w_z), np.float32(0.0))
+            j_e, g_e = huber_loss_and_grad(z_mod, z_slot.z_obs, z_slot.inv_sigma, wt_e, huber_z)
+            costs["Jo_nexrad_z"] += j_e
+            g_obs_tot += g_e
+        if w_clear > 0.0:
+            # Asymmetric clear-air penalty: only push down false echo above 0.5 dBZ
+            wt_c = cp.where(is_ca & (z_mod > np.float32(0.5)), z_slot.weight * np.float32(w_clear), np.float32(0.0))
+            j_c, g_c = huber_loss_and_grad(z_mod, cp.zeros_like(z_slot.z_obs), z_slot.inv_sigma, wt_c, huber_z)
+            costs["Jo_nexrad_clear"] += j_c
+            g_obs_tot += g_c
+
+        dJ_dZ_cnz = cp.zeros_like(z3d_cnz)
+        z_slot.interp.adj(g_obs_tot, dJ_dZ_cnz)
+        _, g_sr_cnz, g_ss_cnz, g_sg_cnz = tempo_refl_fwd_adj_s(
+            sr_cnz, ss_cnz, sg_cnz, rho_cnz, temp_cnz, n0r_cnz, n0g_cnz, rhog_cnz, dJ_dZ_cnz, z_floor=1.0
+        )
+        # Exact chain rule: dJ/dq = (dJ/ds) / (2 * s) (smooth & non-zero even at q=0 because Q_EPS > 0)
+        # Mask where sc < 0 (active clamp)
+        mr = (sc[2] >= np.float32(0.0)).astype(np.float32)
+        ms = (sc[4] >= np.float32(0.0)).astype(np.float32)
+        mg = (sc[5] >= np.float32(0.0)).astype(np.float32)
+        cot_sc[2, :, :nC] += (g_sr_cnz / (np.float32(2.0) * sr_cnz)).T * mr
+        cot_sc[4, :, :nC] += (g_ss_cnz / (np.float32(2.0) * ss_cnz)).T * ms
+        cot_sc[5, :, :nC] += (g_sg_cnz / (np.float32(2.0) * sg_cnz)).T * mg
+
+    # --- 2. 3D 9-Radar NEXRAD Multi-Doppler Radial Velocity Vr ---
+    if vr_slot is not None and vr_slot.interp.nObs > 0 and w_vr > 0.0:
+        # Compute u_e = rho_u / rho_edge, (u_c, v_c) = edge_to_cell_uv(u_e)
+        rho_e = cp.maximum(
+            np.float32(1e-5),
+            model.w0_e_d[None, :] * rho_zz[:, model.coe_c0_d] + model.w1_e_d[None, :] * rho_zz[:, model.coe_c1_d],
+        )
+        u_e_pad = cp.zeros((nz, model.n_edges_pad), dtype=cp.float32)
+        u_e_pad[:, :nE] = ru / rho_e
+        u_c, v_c = model.edge_to_cell_uv(u_e_pad)  # (nz, nC)
+
+        # Compute w_if = rho_w / rho_if, w_mid = 0.5*(w_if[:-1] + w_if[1:])
+        rho_if = cp.empty((nz + 1, nC), dtype=cp.float32)
+        rho_if[0] = rho_zz[0]
+        rho_if[1:nz] = model.fzm_d[1:nz, None] * rho_zz[1:nz] + model.fzp_d[1:nz, None] * rho_zz[0:nz - 1]
+        rho_if[nz] = rho_zz[nz - 1]
+        rho_if = cp.maximum(np.float32(1e-5), rho_if)
+        w_if = rw / rho_if
+        w_mid = np.float32(0.5) * (w_if[:-1] + w_if[1:])  # (nz, nC)
+
+        u_cnz = cp.ascontiguousarray(u_c.T)
+        v_cnz = cp.ascontiguousarray(v_c.T)
+        w_cnz = cp.ascontiguousarray(w_mid.T)
+        u_o = vr_slot.interp.fwd(u_cnz)
+        v_o = vr_slot.interp.fwd(v_cnz)
+        w_o = vr_slot.interp.fwd(w_cnz)
+        vr_mod = u_o * vr_slot.sin_az_cos_el + v_o * vr_slot.cos_az_cos_el + w_o * vr_slot.sin_el
+
+        j_vr, g_vr = huber_loss_and_grad(
+            vr_mod, vr_slot.vr_obs, vr_slot.inv_sigma, vr_slot.weight * np.float32(w_vr), huber_vr
+        )
+        costs["Jo_nexrad_vr"] += j_vr
+
+        au_cnz = cp.zeros_like(u_cnz)
+        av_cnz = cp.zeros_like(v_cnz)
+        aw_cnz = cp.zeros_like(w_cnz)
+        vr_slot.interp.adj(g_vr * vr_slot.sin_az_cos_el, au_cnz)
+        vr_slot.interp.adj(g_vr * vr_slot.cos_az_cos_el, av_cnz)
+        vr_slot.interp.adj(g_vr * vr_slot.sin_el, aw_cnz)
+
+        # Backprop through edge_to_cell_uv and u_e = rho_u / rho_e
+        adj_ue_pad = model.edge_to_cell_uv_adj(cp.ascontiguousarray(au_cnz.T), cp.ascontiguousarray(av_cnz.T))
+        adj_ue = adj_ue_pad[:, :nE]
+        cot_ru[:, :nE] += adj_ue / rho_e
+        # Exact rho contribution from u_e = rho_u / rho_e: d(u_e)/d(rho_e) = -u_e / rho_e
+        adj_rho_e = -adj_ue * u_e_pad[:, :nE] / rho_e
+        # Scatter adj_rho_e to c0 and c1 via atomic-free cupyx.scatter_add
+        # (level-by-level or flattened scatter_add)
+        k_off = (cp.arange(nz, dtype=cp.int32)[:, None] * np.int32(nC))
+        flat_cot_rho = cot_rho[:, :nC].ravel()
+        cp.add.at(flat_cot_rho, (k_off + model.coe_c0_d[None, :]).ravel(), (adj_rho_e * model.w0_e_d[None, :]).ravel())
+        cp.add.at(flat_cot_rho, (k_off + model.coe_c1_d[None, :]).ravel(), (adj_rho_e * model.w1_e_d[None, :]).ravel())
+        cot_rho[:, :nC] = flat_cot_rho.reshape(nz, nC)
+
+        # Backprop through w_mid = 0.5*(w_if[:-1] + w_if[1:]), w_if = rho_w / rho_if
+        aw_mid = cp.ascontiguousarray(aw_cnz.T)
+        aw_if = cp.zeros((nz + 1, nC), dtype=cp.float32)
+        aw_if[:-1] += np.float32(0.5) * aw_mid
+        aw_if[1:] += np.float32(0.5) * aw_mid
+        cot_rw[:, :nC] += aw_if / rho_if
+        adj_rho_if = -aw_if * w_if / rho_if
+        cot_rho[0, :nC] += adj_rho_if[0]
+        cot_rho[1:nz, :nC] += adj_rho_if[1:nz] * model.fzm_d[1:nz, None]
+        cot_rho[0:nz - 1, :nC] += adj_rho_if[1:nz] * model.fzp_d[1:nz, None]
+        cot_rho[nz - 1, :nC] += adj_rho_if[nz]
+
+    # --- 3. NEXRAD-only 3D In-Cloud Moisture RH (where NEXRAD Z >= 20 dBZ, zero MRMS) ---
+    if rh_slot is not None and rh_slot.n_obs > 0 and w_rh > 0.0:
+        qvs = compute_qvs_gpu(temp, p)
+        ci = rh_slot.cell_idx
+        ki = rh_slot.lev_idx
+        qv_o = qv[ki, ci]
+        qvs_o = qvs[ki, ci]
+        rh_mod = qv_o / qvs_o
+        # Asymmetric in-cloud moistening: only pull up when rh_mod < rh_target
+        wt_rh = cp.where(rh_mod < rh_slot.rh_target, rh_slot.weight * np.float32(w_rh), np.float32(0.0))
+        j_rh, g_rh = huber_loss_and_grad(rh_mod, rh_slot.rh_target, rh_slot.inv_sigma, wt_rh, 3.0)
+        costs["Jo_nexrad_rh"] += j_rh
+        flat_qv = cot_sc[0, :, :nC].ravel()
+        cp.add.at(flat_qv, (ki * np.int32(nC) + ci), g_rh / qvs_o)
+        cot_sc[0, :, :nC] = flat_qv.reshape(nz, nC)
+
+    # --- 4. Strictly 80% Training ASOS Surface Obs (20% Holdout never Touched) ---
+    if asos_slot is not None and asos_slot.n_obs > 0 and w_asos > 0.0:
+        ci = asos_slot.cell_idx
+        t0 = temp[0, ci]
+        q0 = qv[0, ci]
+        # Reconstruct level-0 cell winds
+        rho_e0 = cp.maximum(
+            np.float32(1e-5),
+            model.w0_e_d * rho_zz[0, model.coe_c0_d] + model.w1_e_d * rho_zz[0, model.coe_c1_d],
+        )
+        u_e_pad = cp.zeros((nz, model.n_edges_pad), dtype=cp.float32)
+        u_e_pad[0, :nE] = ru[0] / rho_e0
+        u_c0, v_c0 = model.edge_to_cell_uv(u_e_pad)
+        u0 = u_c0[0, ci]
+        v0 = v_c0[0, ci]
+
+        wt_t = asos_slot.valid_t * np.float32(w_asos)
+        wt_q = asos_slot.valid_qv * np.float32(w_asos)
+        wt_uv = asos_slot.valid_uv * np.float32(w_asos)
+
+        jt, gt = huber_loss_and_grad(t0, asos_slot.t_obs, cp.full_like(t0, np.float32(1.0 / 1.5)), wt_t, 3.0)
+        jq, gq = huber_loss_and_grad(q0, asos_slot.qv_obs, cp.full_like(q0, np.float32(1.0 / 0.0012)), wt_q, 3.0)
+        ju, gu = huber_loss_and_grad(u0, asos_slot.u_obs, cp.full_like(u0, np.float32(1.0 / 2.0)), wt_uv, 3.0)
+        jv, gv = huber_loss_and_grad(v0, asos_slot.v_obs, cp.full_like(v0, np.float32(1.0 / 2.0)), wt_uv, 3.0)
+        costs["Jo_asos"] += jt + jq + ju + jv
+
+        # Exact T0 = (rt0 / rho0 / (1 + RVORD * qv0)) * exner0, exner0 = (RD * zz0 * rt0 / P0)^(RCP*GAMMA)
+        # dT0/drt0 = (1 + RCP*GAMMA) * T0 / rt0  (since RCP*GAMMA = RD/CV)
+        rt0 = cp.maximum(np.float32(1e-3), rt[0, ci])
+        rh0 = cp.maximum(np.float32(1e-5), rho_zz[0, ci])
+        dq0 = np.float32(1.0) + np.float32(RVORD) * q0
+        cp.add.at(cot_rt[0, :nC], ci, gt * np.float32(1.0 + RD / CV) * t0 / rt0)
+        cp.add.at(cot_rho[0, :nC], ci, -gt * t0 / rh0)
+        cp.add.at(cot_sc[0, 0, :nC], ci, gq - gt * t0 * np.float32(RVORD) / dq0)
+
+        au_cell = cp.zeros((nz, nC), dtype=cp.float32)
+        av_cell = cp.zeros((nz, nC), dtype=cp.float32)
+        cp.add.at(au_cell[0], ci, gu)
+        cp.add.at(av_cell[0], ci, gv)
+        adj_ue_pad = model.edge_to_cell_uv_adj(au_cell, av_cell)
+        adj_ue0 = adj_ue_pad[0, :nE]
+        cot_ru[0, :nE] += adj_ue0 / rho_e0
+        adj_re0 = -adj_ue0 * u_e_pad[0, :nE] / rho_e0
+        cp.add.at(cot_rho[0, :nC], model.coe_c0_d, adj_re0 * model.w0_e_d)
+        cp.add.at(cot_rho[0, :nC], model.coe_c1_d, adj_re0 * model.w1_e_d)
+
+    return costs, {
+        "rho": cot_rho,
+        "rho_theta": cot_rt,
+        "rho_u": cot_ru,
+        "rho_w": cot_rw,
+        "scalars": cot_sc,
+    }
+
+
+@dataclass
+class ControlConfig:
+    sigma_u: float = 2.5
+    sigma_v: float = 2.5
+    sigma_w: float = 0.8
+    sigma_th: float = 1.0
+    sigma_qv: float = 0.0018
+    sigma_sr: float = 0.024
+    sigma_ss: float = 0.020
+    sigma_sg: float = 0.024
+    scales_dyn: Tuple[Tuple[float, int, int], ...] = ((0.35, 3, 1), (0.35, 10, 2), (0.30, 36, 3))
+    scales_hyd: Tuple[Tuple[float, int, int], ...] = ((0.60, 2, 1), (0.30, 6, 1), (0.10, 16, 2))
+    jb_weight: float = 1.0
+    couple_nr_to_qr: bool = True
+
+
+class ControlToMpasTransform:
+    """Smooth, invertible, zero-shock transform v -> dx0 -> MPAS prognostic x0_pad
+    plus its exact analytical adjoint.
+
+    Control vector v has 8 fields of shape (nCells, nz) in pure FP32:
+      [v_u, v_v, v_w, v_th, v_qv, v_sr, v_ss, v_sg]
+    Zero-shock invariant: at v == 0, x0_pad == bg_pad bitwise (0.000e+00 increment).
+    """
+
+    def __init__(
+        self,
+        model: RegionalCompiledHrrrv5Model,
+        geom: MpasGpuGeometry,
+        cfg: ControlConfig,
+    ) -> None:
+        self.model = model
+        self.geom = geom
+        self.cfg = cfg
+        self.nC = model.n_cells
+        self.nz = model.nz
+        self.n_fields = 8
+        self.field_size = self.nC * self.nz
+        self.total_size = self.n_fields * self.field_size
+
+        self.B_dyn = MultiScaleMpasB(geom, cfg.scales_dyn)
+        self.B_hyd = MultiScaleMpasB(geom, cfg.scales_hyd)
+
+        # Background padded state and extracted unpadded physical fields
+        self.bg_pad = model.get_bg_padded_gpu()
+        rho_zz0 = self.bg_pad["rho"][:, :self.nC]
+        rt0 = self.bg_pad["rho_theta"][:, :self.nC]
+        sc0 = self.bg_pad["scalars"][:, :, :self.nC]
+
+        self.rho_zz0 = rho_zz0.copy()
+        self.qv0 = cp.maximum(np.float32(1e-7), sc0[0]).copy()
+        self.th0 = (rt0 / cp.maximum(np.float32(1e-5), rho_zz0)) / (np.float32(1.0) + np.float32(RVORD) * self.qv0)
+        self.qr0 = cp.maximum(np.float32(0.0), sc0[2]).copy()
+        self.qs0 = cp.maximum(np.float32(0.0), sc0[4]).copy()
+        self.qg0 = cp.maximum(np.float32(0.0), sc0[5]).copy()
+        self.sr0 = cp.sqrt(self.qr0 + np.float32(Q_EPS_R))
+        self.ss0 = cp.sqrt(self.qs0 + np.float32(Q_EPS_S))
+        self.sg0 = cp.sqrt(self.qg0 + np.float32(Q_EPS_G))
+
+        # Background 2-moment TEMPO closure parameters (N0r, N0g, rhog) in (nCells, nz)
+        rho_dry0_np = cp.asnumpy((rho_zz0 * model.zz_d).T)
+        qr0_np = cp.asnumpy(self.qr0.T)
+        nr0_np = cp.asnumpy(sc0[7].T)
+        qg0_np = cp.asnumpy(self.qg0.T)
+        n0r_np, n0g_np, rhog_np = extract_bg_n0_rhog(qr0_np, nr0_np, qg0_np, None, None, rho_dry0_np)
+        self.n0r_cnz = cp.asarray(n0r_np)
+        self.n0g_cnz = cp.asarray(n0g_np)
+        self.rhog_cnz = cp.asarray(rhog_np)
+        self.n0r_nzc = cp.ascontiguousarray(self.n0r_cnz.T)
+        self.rho_dry0 = (rho_zz0 * model.zz_d).copy()
+
+        # Interior mask in (nz, nCells)
+        self.int_mask_nzc = model.cell_keep_d[:self.nC][None, :]  # (1, nC)
+
+    def _unpack_v(self, v_flat: cp.ndarray) -> List[cp.ndarray]:
+        return [v_flat[i * self.field_size:(i + 1) * self.field_size].reshape(self.nC, self.nz) for i in range(self.n_fields)]
+
+    def forward(self, v_flat: cp.ndarray) -> Tuple[Dict[str, cp.ndarray], Dict[str, Any]]:
+        """Map control vector v_flat -> MPAS padded prognostic state x0_pad + cache for exact adjoint."""
+        vs = self._unpack_v(v_flat)
+        c = self.cfg
+
+        # Apply multi-scale Voronoi B^{1/2} in (nCells, nz), then transpose to (nz, nCells) & apply interior mask
+        du = self.B_dyn.apply_sqrt(vs[0]).T * np.float32(c.sigma_u) * self.int_mask_nzc
+        dv = self.B_dyn.apply_sqrt(vs[1]).T * np.float32(c.sigma_v) * self.int_mask_nzc
+        dw = self.B_dyn.apply_sqrt(vs[2]).T * np.float32(c.sigma_w) * self.int_mask_nzc
+        dth = self.B_dyn.apply_sqrt(vs[3]).T * np.float32(c.sigma_th) * self.int_mask_nzc
+        dqv = self.B_dyn.apply_sqrt(vs[4]).T * np.float32(c.sigma_qv) * self.int_mask_nzc
+        dsr = self.B_hyd.apply_sqrt(vs[5]).T * np.float32(c.sigma_sr) * self.int_mask_nzc
+        dss = self.B_hyd.apply_sqrt(vs[6]).T * np.float32(c.sigma_ss) * self.int_mask_nzc
+        dsg = self.B_hyd.apply_sqrt(vs[7]).T * np.float32(c.sigma_sg) * self.int_mask_nzc
+
+        # Build padded prognostic state starting from exact bg_pad (guarantees 0.000e+00 at v==0)
+        x0 = {k: self.bg_pad[k].copy() for k in PROG_KEYS}
+
+        # 1. Horizontal wind: du_edge = cell_uv_to_edge(du, dv), drho_u = rho_edge0 * du_edge * edge_keep
+        du_edge_pad = self.model.cell_uv_to_edge(cp.ascontiguousarray(du), cp.ascontiguousarray(dv))
+        x0["rho_u"][:, :self.model.n_edges] += (
+            du_edge_pad[:, :self.model.n_edges] * self.model.rho_edge0_d * self.model.edge_keep_d[None, :self.model.n_edges]
+        )
+
+        # 2. Vertical velocity: map cell-mid dw (nz, nC) -> interior interfaces (1..nz-1) linearly
+        #    dw_if[1:nz] = 0.5*(dw[0:nz-1] + dw[1:nz]), drho_w = rho_if0 * dw_if
+        dw_if = cp.zeros((self.nz + 1, self.nC), dtype=cp.float32)
+        dw_if[1:self.nz] = np.float32(0.5) * (dw[0:self.nz - 1] + dw[1:self.nz])
+        x0["rho_w"][:, :self.nC] += dw_if * self.model.rho_if0_d
+
+        # 3. Moisture & potential temperature (exact Rv/Rd = 461.6/287.0, zero-shock at dth=dqv=0)
+        qv_raw = self.qv0 + dqv
+        qv_mask = (qv_raw >= np.float32(1e-7)) & (qv_raw <= np.float32(0.035))
+        qv_new = cp.clip(qv_raw, np.float32(1e-7), np.float32(0.035))
+        th_new = self.th0 + dth
+        # Note: exact increment delta(rho_theta) = rho_zz0 * (th_new*(1+RVORD*qv_new) - th0*(1+RVORD*qv0))
+        # Using explicit difference guarantees exact bitwise 0.0 at v == 0.
+        d_thm = (th_new * (np.float32(1.0) + np.float32(RVORD) * qv_new)) - (self.th0 * (np.float32(1.0) + np.float32(RVORD) * self.qv0))
+        x0["rho_theta"][:, :self.nC] += self.rho_zz0 * d_thm
+        x0["scalars"][0, :, :self.nC] = qv_new
+
+        # 4. Non-singular sqrt(q) hydrometeor transform:
+        #    s_new = max(s_min, s0 + ds); q_new = max(0, s_new^2 - q_eps)
+        #    At ds == 0: s_new == s0 -> s_new^2 - q_eps == q0 (exact zero-shock)
+        s_min_r = np.float32(math.sqrt(Q_EPS_R))
+        s_min_s = np.float32(math.sqrt(Q_EPS_S))
+        s_min_g = np.float32(math.sqrt(Q_EPS_G))
+
+        sr_raw = self.sr0 + dsr
+        ss_raw = self.ss0 + dss
+        sg_raw = self.sg0 + dsg
+        sr_pos = (sr_raw > s_min_r).astype(np.float32)
+        ss_pos = (ss_raw > s_min_s).astype(np.float32)
+        sg_pos = (sg_raw > s_min_g).astype(np.float32)
+
+        sr_new = cp.maximum(s_min_r, sr_raw)
+        ss_new = cp.maximum(s_min_s, ss_raw)
+        sg_new = cp.maximum(s_min_g, sg_raw)
+
+        qr_new = cp.maximum(np.float32(0.0), sr_new * sr_new - np.float32(Q_EPS_R))
+        qs_new = cp.maximum(np.float32(0.0), ss_new * ss_new - np.float32(Q_EPS_S))
+        qg_new = cp.maximum(np.float32(0.0), sg_new * sg_new - np.float32(Q_EPS_G))
+
+        # Only overwrite where ds != 0 so bitwise 0.0 holds at v == 0
+        x0["scalars"][2, :, :self.nC] = cp.where(dsr != np.float32(0.0), qr_new, x0["scalars"][2, :, :self.nC])
+        x0["scalars"][4, :, :self.nC] = cp.where(dss != np.float32(0.0), qs_new, x0["scalars"][4, :, :self.nC])
+        x0["scalars"][5, :, :self.nC] = cp.where(dsg != np.float32(0.0), qg_new, x0["scalars"][5, :, :self.nC])
+
+        # Smooth analytical 2-moment nr(qr) coupling with well-conditioned floor qr_floor=1e-4
+        # (prevents 1e8 dnr/dqr derivative spike at qr->0 while keeping physical TEMPO drop sizes)
+        dnr_dqr = cp.zeros_like(qr_new)
+        if c.couple_nr_to_qr:
+            q_fl = np.float32(1.0e-4)
+            qr_eff = qr_new + q_fl
+            pref = cp.power(self.n0r_nzc, np.float32(0.75)) / np.float32((math.pi * 1000.0) ** 0.25)
+            nr_target = pref * cp.power(self.rho_dry0 * qr_eff, np.float32(0.25)) / self.rho_dry0
+            nr_bg_target = pref * cp.power(self.rho_dry0 * (self.qr0 + q_fl), np.float32(0.25)) / self.rho_dry0
+            nr_raw = self.bg_pad["scalars"][7, :, :self.nC] + (nr_target - nr_bg_target)
+            nr_ok = ((nr_raw >= np.float32(0.0)) & (nr_raw <= np.float32(1e6))).astype(np.float32)
+            nr_new = cp.clip(nr_raw, np.float32(0.0), np.float32(1e6))
+            x0["scalars"][7, :, :self.nC] = cp.where(dsr != np.float32(0.0), nr_new, x0["scalars"][7, :, :self.nC])
+            dnr_dqr = np.float32(0.25) * (nr_target / qr_eff) * nr_ok
+
+        cache = {
+            "th_new": th_new,
+            "qv_new": qv_new,
+            "qv_mask": qv_mask.astype(np.float32),
+            "sr_new": sr_new,
+            "ss_new": ss_new,
+            "sg_new": sg_new,
+            "sr_pos": sr_pos,
+            "ss_pos": ss_pos,
+            "sg_pos": sg_pos,
+            "dnr_dqr": dnr_dqr,
+        }
+        return x0, cache
+
+    def adjoint(self, xbar_pad: Mapping[str, cp.ndarray], cache: Mapping[str, Any]) -> cp.ndarray:
+        """Exact adjoint of forward(): maps xbar_pad -> grad_v_flat."""
+        c = self.cfg
+        nC = self.nC
+        nE = self.model.n_edges
+
+        # 1. rho_u -> (du, dv)
+        adj_ue_pad = cp.zeros((self.nz, self.model.n_edges_pad), dtype=cp.float32)
+        adj_ue_pad[:, :nE] = xbar_pad["rho_u"][:, :nE] * self.model.rho_edge0_d * self.model.edge_keep_d[None, :nE]
+        adj_du, adj_dv = self.model.cell_uv_to_edge_adj(adj_ue_pad)
+
+        # 2. rho_w -> dw
+        adj_dw_if = xbar_pad["rho_w"][:, :nC] * self.model.rho_if0_d
+        adj_dw = cp.zeros((self.nz, nC), dtype=cp.float32)
+        adj_dw[0:self.nz - 1] += np.float32(0.5) * adj_dw_if[1:self.nz]
+        adj_dw[1:self.nz] += np.float32(0.5) * adj_dw_if[1:self.nz]
+
+        # 3. rho_theta & qv -> (dth, dqv)
+        adj_rt = xbar_pad["rho_theta"][:, :nC]
+        th_new = cache["th_new"]
+        qv_new = cache["qv_new"]
+        adj_dth = adj_rt * self.rho_zz0 * (np.float32(1.0) + np.float32(RVORD) * qv_new)
+        adj_dqv = (xbar_pad["scalars"][0, :, :nC] + adj_rt * self.rho_zz0 * th_new * np.float32(RVORD)) * cache["qv_mask"]
+
+        # 4. Hydrometeors (qr, qs, qg, + coupled nr) -> (dsr, dss, dsg)
+        adj_qr = xbar_pad["scalars"][2, :, :nC] + xbar_pad["scalars"][7, :, :nC] * cache["dnr_dqr"]
+        adj_qs = xbar_pad["scalars"][4, :, :nC]
+        adj_qg = xbar_pad["scalars"][5, :, :nC]
+
+        adj_dsr = adj_qr * (np.float32(2.0) * cache["sr_new"]) * cache["sr_pos"]
+        adj_dss = adj_qs * (np.float32(2.0) * cache["ss_new"]) * cache["ss_pos"]
+        adj_dsg = adj_qg * (np.float32(2.0) * cache["sg_new"]) * cache["sg_pos"]
+
+        # Mask interior, transpose to (nCells, nz), multiply sigma, apply self-adjoint B^{1/2}
+        g_fields = [
+            self.B_dyn.apply_sqrt(cp.ascontiguousarray((adj_du * self.int_mask_nzc).T)) * np.float32(c.sigma_u),
+            self.B_dyn.apply_sqrt(cp.ascontiguousarray((adj_dv * self.int_mask_nzc).T)) * np.float32(c.sigma_v),
+            self.B_dyn.apply_sqrt(cp.ascontiguousarray((adj_dw * self.int_mask_nzc).T)) * np.float32(c.sigma_w),
+            self.B_dyn.apply_sqrt(cp.ascontiguousarray((adj_dth * self.int_mask_nzc).T)) * np.float32(c.sigma_th),
+            self.B_dyn.apply_sqrt(cp.ascontiguousarray((adj_dqv * self.int_mask_nzc).T)) * np.float32(c.sigma_qv),
+            self.B_hyd.apply_sqrt(cp.ascontiguousarray((adj_dsr * self.int_mask_nzc).T)) * np.float32(c.sigma_sr),
+            self.B_hyd.apply_sqrt(cp.ascontiguousarray((adj_dss * self.int_mask_nzc).T)) * np.float32(c.sigma_ss),
+            self.B_hyd.apply_sqrt(cp.ascontiguousarray((adj_dsg * self.int_mask_nzc).T)) * np.float32(c.sigma_sg),
+        ]
+        return cp.concatenate([g.ravel() for g in g_fields]).astype(cp.float32)
+
+
+def write_trajectory_endpoint_to_init_nc(
+    model: RegionalCompiledHrrrv5Model,
+    endpoint_pad: Mapping[str, cp.ndarray],
+    template_init_nc: Path,
+    out_nc: Path,
+    stamp_mpas: str,
+) -> Dict[str, Any]:
+    """Write the converged nonlinear trajectory endpoint directly into MPAS init/analysis NetCDF.
+    zero post-hoc hydrometeor painting. Preserves exact Rv/Rd = 461.6/287.0 and exact TEMPO 2M moments."""
+    import shutil
+    out_nc.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(template_init_nc, out_nc)
+
+    nC = model.n_cells
+    nE = model.n_edges
+    nz = model.nz
+
+    rho_zz = cp.asnumpy(endpoint_pad["rho"][:, :nC]).astype(np.float64)        # (nz, nC)
+    rt = cp.asnumpy(endpoint_pad["rho_theta"][:, :nC]).astype(np.float64)     # (nz, nC)
+    ru = cp.asnumpy(endpoint_pad["rho_u"][:, :nE]).astype(np.float64)         # (nz, nE)
+    rw = cp.asnumpy(endpoint_pad["rho_w"][:, :nC]).astype(np.float64)         # (nz+1, nC)
+    sc = cp.asnumpy(endpoint_pad["scalars"][:, :, :nC]).astype(np.float64)    # (8, nz, nC)
+    zz = np.asarray(model.vertical.zz, dtype=np.float64)                      # (nz, nC)
+
+    qv = np.clip(sc[0], 1e-7, 0.035)
+    qc = np.maximum(0.0, sc[1])
+    qr = np.maximum(0.0, sc[2])
+    qi = np.maximum(0.0, sc[3])
+    qs = np.maximum(0.0, sc[4])
+    qg = np.maximum(0.0, sc[5])
+    ni = np.maximum(0.0, sc[6])
+    nr = np.maximum(0.0, sc[7])
+
+    rho_dry = np.maximum(0.02, rho_zz * zz)
+    thm = rt / np.maximum(1e-6, rho_zz)
+    theta = thm / (1.0 + RVORD * qv)
+
+    # Edge velocity u = rho_u / rho_edge
+    coe_c0 = cp.asnumpy(model.coe_c0_d)
+    coe_c1 = cp.asnumpy(model.coe_c1_d)
+    w0 = cp.asnumpy(model.w0_e_d)
+    w1 = cp.asnumpy(model.w1_e_d)
+    rho_e = np.maximum(1e-6, w0[None, :] * rho_zz[:, coe_c0] + w1[None, :] * rho_zz[:, coe_c1])
+    u_edge = ru / rho_e
+
+    # Interface velocity w = rho_w / rho_if
+    fzm = np.asarray(model.vertical.fzm, dtype=np.float64)
+    fzp = np.asarray(model.vertical.fzp, dtype=np.float64)
+    rho_if = np.empty((nz + 1, nC), dtype=np.float64)
+    rho_if[0] = rho_zz[0]
+    rho_if[1:nz] = fzm[1:nz, None] * rho_zz[1:nz] + fzp[1:nz, None] * rho_zz[0:nz - 1]
+    rho_if[nz] = rho_zz[nz - 1]
+    w_if = rw / np.maximum(1e-6, rho_if)
+
+    # Reconstruct cell winds for diagnostics
+    u_e_pad = cp.zeros((nz, model.n_edges_pad), dtype=cp.float32)
+    u_e_pad[:, :nE] = cp.asarray(u_edge.astype(np.float32))
+    u_c_d, v_c_d = model.edge_to_cell_uv(u_e_pad)
+    u_cell = cp.asnumpy(u_c_d).T  # (nC, nz)
+    v_cell = cp.asnumpy(v_c_d).T
+
+    # Consistent graupel number/volume moments from endpoint qg (TEMPO phase2 is 1-moment graupel)
+    n0r_np, n0g_np, rhog_np = extract_bg_n0_rhog(qr.T, nr.T, qg.T, None, None, rho_dry.T)
+    nr_cons, ng_cons, qb_cons = consistent_tempo_moments_from_q(qr.T, qg.T, rho_dry.T, n0r_np, n0g_np, rhog_np)
+
+    # Transpose all cell/edge arrays from (nz, n) -> (n, nz) for MPAS NetCDF layout
+    with nc.Dataset(str(out_nc), "r+") as ds:
+        def _put(name: str, arr_cnz: np.ndarray) -> None:
+            if name in ds.variables:
+                ds[name][0] = arr_cnz.astype(np.float32)
+
+        _put("theta", theta.T)
+        _put("rho", rho_dry.T)
+        _put("rho_zz", rho_zz.T)
+        _put("u", u_edge.T)
+        _put("w", w_if.T)
+        _put("qv", qv.T)
+        _put("qc", qc.T)
+        _put("qr", qr.T)
+        _put("qi", qi.T)
+        _put("qs", qs.T)
+        _put("qg", qg.T)
+        _put("ni", ni.T)
+        _put("nr", nr.T)
+        _put("qnrain", nr.T)
+        _put("qnice", ni.T)
+        _put("ng", ng_cons)
+        _put("qngraupel", ng_cons)
+        _put("volg", qb_cons)
+        _put("qvolg", qb_cons)
+        _put("uReconstructZonal", u_cell)
+        _put("uReconstructMeridional", v_cell)
+
+        # Update derived 3D pressure & exner consistently (zero-shock MPAS EOS)
+        pres = P0 * np.power(np.maximum(1e-6, RD * rho_dry * theta * (1.0 + RVORD * qv) / P0), GAMMA)
+        exner = np.power(np.maximum(100.0, pres) / P0, RCP)
+        if "pressure" in ds.variables:
+            ds["pressure"][0] = pres.T.astype(np.float32)
+        if "exner" in ds.variables:
+            ds["exner"][0] = exner.T.astype(np.float32)
+        if "pressure_p" in ds.variables and "pressure_base" in ds.variables:
+            pb = np.asarray(ds["pressure_base"][0], dtype=np.float64)
+            ds["pressure_p"][0] = (pres.T - pb).astype(np.float32)
+        if "exner_base" in ds.variables and "exner" in ds.variables:
+            pass
+        if "xtime" in ds.variables:
+            ds["xtime"][0, :] = np.array(list(stamp_mpas.ljust(64)), dtype="S1")
+
+    n_nan = int(
+        np.sum(~np.isfinite(theta)) + np.sum(~np.isfinite(rho_dry))
+        + np.sum(~np.isfinite(u_edge)) + np.sum(~np.isfinite(w_if))
+        + np.sum(~np.isfinite(qv)) + np.sum(~np.isfinite(qr))
+        + np.sum(~np.isfinite(qs)) + np.sum(~np.isfinite(qg))
+    )
+    return {
+        "nan_count": n_nan,
+        "w_max_ms": round(float(np.max(w_if)), 3),
+        "w_min_ms": round(float(np.min(w_if)), 3),
+        "qr_max_gkg": round(float(np.max(qr) * 1000.0), 3),
+        "qs_max_gkg": round(float(np.max(qs) * 1000.0), 3),
+        "qg_max_gkg": round(float(np.max(qg) * 1000.0), 3),
+        "theta_min_K": round(float(np.min(theta)), 2),
+        "theta_max_K": round(float(np.max(theta)), 2),
+    }

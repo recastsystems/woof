@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use rustwx_render::{ContourLayer, LegendControls, LegendMode, LevelDensity, RenderDensity, advisory};
 use crate::{panel::{PanelRequest, layout_path, render_panel_with_rgba, safe_component}, scales};
 
-pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\tglobal-ensemble-projection\tRENDERED\tFAILED";
+pub const ABI: &str = "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\tglobal-ensemble-projection\tnmep\tlpmm\tRENDERED\tFAILED";
 const CONTRACT: &str = "gpuwm-resident-ensemble-products.v1";
 
 fn attr(file: &File, name: &str) -> Result<String, String> {
@@ -240,7 +240,23 @@ fn stamp_valid_lines(valid: &str) -> [String; 2] {
 /// said as for any other map.
 fn stamp<F>(cut: &mut usize, valid: &str, draw: F) -> Result<PathBuf, String>
 where F: Fn((String, String)) -> Result<PathBuf, String> {
-    let lines = stamp_valid_lines(valid);
+    stamp_lines(cut, &stamp_valid_lines(valid), draw)
+}
+
+/// The left lines of one member's stamp, longest first. With the member's family they lead with it
+/// (`rrfs-ens | valid TIME`, then `rrfs-ens | TIME`) and fall back to the plain lines; without one they are
+/// exactly the plain lines.
+fn stamp_member_lines(valid: &str, family: Option<&str>) -> Vec<String> {
+    let plain = stamp_valid_lines(valid);
+    match family {
+        Some(family) => vec![format!("{family} | valid {valid}"), format!("{family} | {valid}"),
+                             plain[0].clone(), plain[1].clone()],
+        None => plain.to_vec(),
+    }
+}
+
+fn stamp_lines<F>(cut: &mut usize, lines: &[String], draw: F) -> Result<PathBuf, String>
+where F: Fn((String, String)) -> Result<PathBuf, String> {
     loop {
         let line = &lines[(*cut).min(lines.len() - 1)];
         let cut_key = advisory::subtitle_truncated_key("left", line);
@@ -366,7 +382,7 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
         let units = file.variable(&mean_name).and_then(|v| v.attribute("units").and_then(|a| a.as_string()).map(str::to_string))
             .ok_or_else(|| format!("{mean_name} has no declared units"))?;
         let style = field_style(&field, &units);
-        for kind in ["mean", "spread", "min", "max", "pmm"] {
+        for kind in ["mean", "spread", "min", "max", "pmm", "lpmm"] {
             if !products.iter().any(|p| p == kind) || file.variable(&format!("{field}_{kind}")).is_none() { continue; }
             let mut values = shaped(&file, &format!("{field}_{kind}"), &[ny, nx])?;
             let s2s = if is_s2s || field == "freezing_rain_rate" { s2s_scale(&field, kind) } else { None };
@@ -393,6 +409,12 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
                 if members == 1 && kind == "mean" {
                     // The plain product title for one deterministic plane.
                     format!("{} ({display_units})", field_title(&field))
+                } else if kind == "lpmm" {
+                    // The localized PMM names its calculation radius.
+                    let radius = file.variable(&format!("{field}_lpmm")).and_then(|v| v.attribute("lpmm_radius_km").and_then(|a| a.as_f64()))
+                        .filter(|r| r.is_finite() && *r > 0.0)
+                        .ok_or_else(|| format!("{field}_lpmm has no positive lpmm_radius_km"))?;
+                    format!("Ensemble LPMM ({} km) {} ({display_units})", radius as f32, field_title(&field))
                 } else {
                     format!("Ensemble {kind} {} ({display_units})", field_title(&field))
                 },
@@ -404,10 +426,11 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
             typed_shape(&file, &member_name, &[&member_dim, "south_north", "west_east"], &[members, ny, nx])?;
             let values = file.read_array::<f32>(&member_name).map_err(|e| e.to_string())?;
             let values = values.as_slice().ok_or("member diagnostic is not contiguous")?;
+            let member_titles = member_stamp_identities(&file, &member_name, members);
             for first in (0..members).step_by(16) {
                 let end = (first + 16).min(members); let columns = (end - first).min(4);
                 let rows = (end - first + columns - 1) / columns;
-                let mut sheet = image::RgbaImage::new(columns as u32 * 480, rows as u32 * 360);
+                let mut sheet: Option<image::RgbaImage> = None;
                 let mut parts = Vec::new();
                 let slug = format!("ens_postage_{}_page_{}", safe_component(&field, "field"), first / 16 + 1);
                 for member in first..end {
@@ -422,20 +445,27 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
                         (style.scale.clone(), style.display_units.clone())
                     } else { (if units == "1" { scales::probability_scale() } else { scales::spread_scale(100.0) }, units.clone()) };
                     let part_slug = format!("{slug}_member_{}", member + 1);
-                    let title = format!("Member {} {} ({display_units})", member + 1, field_title(&field));
-                    let part = stamp(&mut stamp_lines_cut, &valid, |subtitles| plane(out, domain, &valid, subtitles,
+                    let (label, family) = member_titles.get(member).cloned().unwrap_or((None, None));
+                    let title = stamp_title_with_label(member, &field, label.as_deref());
+                    let lines = stamp_member_lines(&valid, family.as_deref());
+                    let part = stamp_lines(&mut stamp_lines_cut, &lines, |subtitles| plane(out, domain, &valid, subtitles,
                         &latitude, &longitude, ny, nx, part_slug.clone(), title.clone(),
                         member_values.clone(), display_units.clone(), scale.clone(), vec![], true, 480, 360))?;
                     let pixels = image::open(&part).map_err(|e| e.to_string())?.to_rgba8();
                     let position = member - first;
-                    image::imageops::overlay(&mut sheet, &pixels, (position % columns * 480) as i64, (position / columns * 360) as i64);
+                    let sheet = sheet.get_or_insert_with(|| postage_page(columns, rows, &pixels));
+                    image::imageops::overlay(sheet, &pixels, (position % columns * 480) as i64, (position / columns * 360) as i64);
                     parts.push(part);
                 }
                 let target = layout_path(out, domain, &slug, valid.get(..10).unwrap_or(&valid),
                     &format!("{slug}_{}", safe_component(&valid, "valid")));
                 if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-                sheet.save(&target).map_err(|e| e.to_string())?;
-                for part in parts { std::fs::remove_file(part).map_err(|e| e.to_string())?; }
+                sheet.ok_or("a postage page drew no member")?.save(&target).map_err(|e| e.to_string())?;
+                for part in parts {
+                    std::fs::remove_file(&part).map_err(|e| e.to_string())?;
+                    // A stamp was the only file of its <slug>/<day>/ folders: leave no empty product folder behind.
+                    for folder in part.ancestors().skip(1).take(2) { if std::fs::remove_dir(folder).is_err() { break; } }
+                }
                 println!("RENDERED\t{}", target.display()); written.push(target);
             }
         }
@@ -506,6 +536,54 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
             println!("ENSEMBLE_PLANE\t{field}\tthreshold={threshold}\tcomparison={comparison}\tmembers={members}\trender_ms={:.3}", started.elapsed().as_secs_f64() * 1000.0);
             written.push(target);
         }
+        // NMEP planes (radius, threshold, y, x): one map per radius and threshold.
+        let nmep_name = format!("{field}_nmep");
+        if products.iter().any(|p| p == "nmep") && file.variable(&nmep_name).is_some() {
+            let radius_name = format!("{field}_nmep_radius_km");
+            let radii = file.read_array_f64(&radius_name).map_err(|e| format!("read {radius_name}: {e}"))?;
+            let radii: Vec<f64> = radii.values().iter().copied().collect();
+            if radii.is_empty() || radii.iter().any(|r| !r.is_finite() || *r <= 0.0) {
+                return Err(format!("{radius_name} must be a nonempty vector of positive radii"));
+            }
+            let radius_dim = format!("{field}_nmep_radius");
+            let threshold_dim = format!("{field}_threshold");
+            typed_shape(&file, &nmep_name, &[&radius_dim, &threshold_dim, "south_north", "west_east"],
+                        &[radii.len(), count, ny, nx])?;
+            let nmep_comparison = file.variable(&nmep_name).and_then(|v| v.attribute("comparison").and_then(|a| a.as_string().map(str::to_string)))
+                .ok_or("NMEP comparison is missing")?;
+            if nmep_comparison != comparison {
+                return Err(format!("{nmep_name} compares {nmep_comparison} but its probability compares {comparison}"));
+            }
+            let planes = file.read_array::<f32>(&nmep_name).map_err(|e| e.to_string())?;
+            let planes = planes.as_slice().ok_or("NMEP planes are not contiguous")?;
+            validate_probability(planes, &counts, members)?;
+            for (r, &radius) in radii.iter().enumerate() {
+                let radius_label = format!("{}", radius as f32);
+                for (index, &threshold) in thresholds.values().iter().enumerate() {
+                    let threshold_label = format!("{}", threshold as f32);
+                    let (display_threshold, threshold_units) = threshold_display(&field, threshold, &units);
+                    let slug = format!("ens_nmep_{}_{}_{}_r{}km", safe_component(&field, "field"), comparison,
+                                       safe_component(&threshold_label, "threshold"), safe_component(&radius_label, "radius"));
+                    let target = layout_path(out, domain, &slug, valid.get(..10).unwrap_or(&valid),
+                                             &format!("{slug}_{}", safe_component(&valid, "valid")));
+                    let start = (r * count + index) * ny * nx;
+                    let (target, geo) = render_panel_with_rgba(PanelRequest {
+                        lat_deg: &latitude, lon_deg: &longitude, projection: None, ny, nx,
+                        values: planes[start..start + ny * nx].to_vec(),
+                        product_slug: slug,
+                        title: format!("NMEP: P({} {relation} {display_threshold} {threshold_units} within {radius_label} km)", field_title(&field)),
+                        display_units: "fraction".into(), scale: scales::probability_scale(), cbar_tick_step: Some(0.1),
+                        legend: LegendControls { density: LevelDensity::default(), mode: LegendMode::Stepped },
+                        render_density: RenderDensity::default(),
+                        subtitle_left: roster_subtitles(members, &valid, source).0, subtitle_center: None,
+                        subtitle_right: roster_subtitles(members, &valid, source).1, width, height,
+                        contours: Vec::new(), colorbar: true, overlays: MAP_OVERLAYS.get(), annotations: None, out_path: target,
+                    }, None)?;
+                    said(&target, geo.as_ref());
+                    written.push(target);
+                }
+            }
+        }
     }
     Ok(written)
 }
@@ -531,8 +609,11 @@ impl RenderOptions {
         }
         let input = args.get(1).ok_or("--ensemble-products requires a CDF5 path")?;
         let mut out = None; let mut fields = Vec::new(); let mut domain = "d01".to_string();
-        let mut source = concat!("WOOF ", env!("GPUWM_ENGINE_VERSION")).to_string(); let mut width = 1200; let mut height = 900;
-        let mut products = vec!["mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti"].into_iter().map(str::to_string).collect::<Vec<_>>();
+        let mut source = match std::env::var("GPUWM_ENGINE_VERSION") {
+            Ok(version) if !version.trim().is_empty() => format!("WOOF {}", version.trim()),
+            _ => String::from("WOOF"),
+        }; let mut width = 1200; let mut height = 900;
+        let mut products = vec!["mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti", "nmep", "lpmm"].into_iter().map(str::to_string).collect::<Vec<_>>();
         let mut i = 2;
         while i < args.len() {
             let value = args.get(i + 1).ok_or_else(|| format!("{} requires a value", args[i]))?;
@@ -555,8 +636,8 @@ impl RenderOptions {
             i += 2;
         }
         if width < 160 || height < 120 { return Err("ensemble map dimensions must be at least 160x120".into()); }
-        if products.is_empty() || products.iter().any(|p| !["mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti"].contains(&p.as_str())) {
-            return Err("ensemble products must name mean,spread,min,max,prob,paintball,postage".into());
+        if products.is_empty() || products.iter().any(|p| !["mean", "spread", "min", "max", "prob", "paintball", "postage", "pmm", "spaghetti", "nmep", "lpmm"].contains(&p.as_str())) {
+            return Err("ensemble products must name mean,spread,min,max,prob,paintball,postage,pmm,spaghetti,nmep,lpmm".into());
         }
         Ok(Self { input: PathBuf::from(input), out: out.ok_or("--out-dir is required")?, fields, domain, source, width, height, products })
     }
@@ -587,6 +668,99 @@ pub fn try_cli(args: &[String]) -> Option<Result<(), String>> {
     Some(RenderOptions::parse(args).and_then(|options| options.render_at(&options.input, &options.out)))
 }
 
+/// One stamp's (member label, family line) from optional parent family and member label. The label goes in the
+/// title where "Member N" stood, so a stamp title is no longer than before; the family goes on the subtitle line.
+/// A label that already starts with its family (`rrfs`, `rrfs-l06`, `RRFS m01` for family `rrfs`/`RRFS`) does not
+/// repeat it. Breakage this prevents (REFS fold check, 8 Dec 2026): "<family> <member> composite reflectivity"
+/// was cut on every 480 px stamp ("rrfs-ens m001 composite reflectivi...") and read "hrrr hrrr", "rrfs rrfs-l06".
+fn stamp_identity(family: Option<&str>, label: Option<&str>) -> (Option<String>, Option<String>) {
+    let fam = family.map(str::trim).filter(|s| !s.is_empty());
+    let lbl = label.map(str::trim).filter(|s| !s.is_empty());
+    let names = |l: &str, f: &str| {
+        l.len() >= f.len() && l.is_char_boundary(f.len()) && l[..f.len()].eq_ignore_ascii_case(f)
+            && l[f.len()..].chars().next().map_or(true, |c| !c.is_alphanumeric())
+    };
+    match (fam, lbl) {
+        (Some(f), Some(l)) if names(l, f) => (Some(l.to_string()), None),
+        (Some(f), Some(l)) => (Some(l.to_string()), Some(f.to_string())),
+        (None, Some(l)) => (Some(l.to_string()), None),
+        (Some(f), None) => (None, Some(f.to_string())),
+        (None, None) => (None, None),
+    }
+}
+
+fn parse_string_list_attr(raw: Option<String>, members: usize) -> Option<Vec<String>> {
+    let raw = raw?;
+    let parsed: Vec<String> = serde_json::from_str(&raw).ok()?;
+    (parsed.len() == members).then_some(parsed)
+}
+
+fn member_stamp_identities(file: &File, member_var: &str, members: usize) -> Vec<(Option<String>, Option<String>)> {
+    let var = file.variable(member_var);
+    let read_str = |key: &str| -> Option<String> {
+        var.as_ref()
+            .and_then(|v| v.attribute(key).and_then(|a| a.as_string().map(str::to_string)))
+            .or_else(|| file.attribute(key).and_then(|a| a.as_string().map(str::to_string)))
+    };
+    let labels = parse_string_list_attr(read_str("member_labels"), members);
+    let families = parse_string_list_attr(read_str("member_families"), members);
+    if labels.is_some() || families.is_some() {
+        return (0..members)
+            .map(|i| {
+                let f = families.as_ref().and_then(|v| v.get(i)).map(String::as_str);
+                let l = labels.as_ref().and_then(|v| v.get(i)).map(String::as_str);
+                stamp_identity(f, l)
+            })
+            .collect();
+    }
+    if let Some(meta_raw) = file.attribute("ensemble_member_metadata").and_then(|a| a.as_string().map(str::to_string)) {
+        if let Ok(rows) = serde_json::from_str::<Vec<serde_json::Value>>(&meta_raw) {
+            if rows.len() == members {
+                return rows
+                    .iter()
+                    .map(|row| {
+                        let prov = row.get("provenance").and_then(|v| v.as_object());
+                        let family = prov
+                            .and_then(|p| p.get("parent_family").and_then(|v| v.as_str()))
+                            .or_else(|| row.get("parent_family").and_then(|v| v.as_str()))
+                            .or_else(|| row.get("family").and_then(|v| v.as_str()))
+                            .or_else(|| prov.and_then(|p| p.get("family").and_then(|v| v.as_str())));
+                        let label = ["label", "member_label", "key", "member_tag", "run_id"]
+                            .iter()
+                            .find_map(|k| row.get(*k).and_then(|v| v.as_str()));
+                        stamp_identity(family, label)
+                    })
+                    .collect();
+            }
+        }
+    }
+    vec![(None, None); members]
+}
+
+/// The title of one postage stamp: the member's label when it has one, else `Member N` (its family, when known,
+/// is on the subtitle line: `stamp_member_lines`).
+fn stamp_title_with_label(member: usize, field: &str, member_label: Option<&str>) -> String {
+    match member_label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(label) => format!("{label} {}", field_title(field)),
+        None => format!("Member {} {}", member + 1, field_title(field)),
+    }
+}
+
+/// The title of one postage stamp. The units stand on the stamp's own colour bar; in the title they pushed
+/// "Member 10 composite reflectivity (dBZ)" past the 480 px stamp and the title was cut.
+#[cfg(test)]
+fn stamp_title(member: usize, field: &str) -> String {
+    stamp_title_with_label(member, field, None)
+}
+
+/// An empty postage page of `columns` x `rows` 480 x 360 stamps in the page colour of its first stamp (its top-left
+/// pixel, opaque), as the comparison sheets do. A page whose last row is not full showed its unused stamps as
+/// transparent black before.
+fn postage_page(columns: usize, rows: usize, first: &image::RgbaImage) -> image::RgbaImage {
+    let corner = first.get_pixel(0, 0).0;
+    image::RgbaImage::from_pixel(columns as u32 * 480, rows as u32 * 360, image::Rgba([corner[0], corner[1], corner[2], 255]))
+}
+
 fn compose_family_sheet(args: &[String]) -> Result<(), String> {
     #[derive(serde::Deserialize)]
     struct Request { rows: Vec<Vec<PathBuf>>, output: PathBuf, title: String, valid_time: String }
@@ -612,6 +786,138 @@ fn compose_family_sheet(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_stamp_title_names_the_member_and_field_without_units() {
+        assert_eq!(stamp_title(13, "refl"), format!("Member 14 {}", field_title("refl")));
+        assert!(!stamp_title(13, "refl").contains('('));
+    }
+    #[test] fn postage_stamp_titles_name_the_member_and_the_subtitle_its_family() {
+        let id = |f: Option<&str>, l: Option<&str>| stamp_identity(f, l);
+        assert_eq!(id(Some("RRFS"), Some("m01")), (Some("m01".into()), Some("RRFS".into())));
+        assert_eq!(id(Some("rrfs-ens"), Some("m001-l06")), (Some("m001-l06".into()), Some("rrfs-ens".into())));
+        // A label that already names its family does not repeat it.
+        assert_eq!(id(Some("hrrr"), Some("hrrr")), (Some("hrrr".into()), None));
+        assert_eq!(id(Some("rrfs"), Some("rrfs-l06")), (Some("rrfs-l06".into()), None));
+        assert_eq!(id(Some("RRFS"), Some("RRFS m01")), (Some("RRFS m01".into()), None));
+        assert_eq!(id(Some("rrfs"), Some("rrfsx")), (Some("rrfsx".into()), Some("rrfs".into())));
+        assert_eq!(id(Some("HRRR"), None), (None, Some("HRRR".into())));
+        assert_eq!(id(None, None), (None, None));
+        // The title is no longer than "Member N <field>": the label stands where "Member N" stood.
+        assert_eq!(stamp_title_with_label(0, "refl", Some("m001-l06")), "m001-l06 composite reflectivity");
+        assert_eq!(stamp_title_with_label(2, "refl", None), "Member 3 composite reflectivity");
+    }
+    #[test] fn a_member_stamp_leads_its_subtitle_with_the_family_and_falls_back_to_the_plain_lines() {
+        let valid = "2026-12-07_06:00:00";
+        assert_eq!(stamp_member_lines(valid, None), stamp_valid_lines(valid).to_vec());
+        assert_eq!(stamp_member_lines(valid, Some("rrfs-ens")),
+                   vec![format!("rrfs-ens | valid {valid}"), format!("rrfs-ens | {valid}"),
+                        format!("valid {valid}"), valid.to_string()]);
+        // The family line that does not fit falls back through the shared cut counter.
+        let (drawn, mut cut) = (std::cell::RefCell::new(Vec::new()), 0);
+        let lines = stamp_member_lines(valid, Some("rrfs-ens"));
+        let (result, said) = advisory::hold(|| stamp_lines(&mut cut, &lines, stamp_row(30, &drawn)));
+        assert!(result.is_ok() && said.is_empty() && cut == 1);
+        assert_eq!(*drawn.borrow(), [lines[0].clone(), lines[1].clone()]);
+    }
+    #[test] fn member_stamp_labels_read_from_netcdf_attributes_and_fallback_when_absent() {
+        use netcdf_writer::{AttrValue, NcFormat, NcType, NcWriter, Schema, VarData};
+        let dir = std::env::temp_dir().join(format!("rw-stamp-labels-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let labelled_path = dir.join("labelled.nc");
+        {
+            let mut schema = Schema::new(NcFormat::Cdf5);
+            let m = schema.def_dim("refl_member", 2, false).unwrap();
+            let y = schema.def_dim("south_north", 2, false).unwrap();
+            let x = schema.def_dim("west_east", 2, false).unwrap();
+            let v = schema.def_var("refl_members", NcType::Float, &[m, y, x]).unwrap();
+            schema.put_var_attr(v, "member_labels", AttrValue::Text(r#"["m01","m05"]"#.into())).unwrap();
+            schema.put_var_attr(v, "member_families", AttrValue::Text(r#"["RRFS","HRRR"]"#.into())).unwrap();
+            let mut w = NcWriter::create(&labelled_path, schema).unwrap();
+            w.write_var(v, VarData::F32(&[0.0f32; 8])).unwrap();
+            w.finish().unwrap();
+        }
+        let f = File::open(&labelled_path).unwrap();
+        let labels = member_stamp_identities(&f, "refl_members", 2);
+        assert_eq!(labels, vec![(Some("m01".into()), Some("RRFS".into())), (Some("m05".into()), Some("HRRR".into()))]);
+
+        let plain_path = dir.join("plain.nc");
+        {
+            let mut schema = Schema::new(NcFormat::Cdf5);
+            let m = schema.def_dim("refl_member", 2, false).unwrap();
+            let y = schema.def_dim("south_north", 2, false).unwrap();
+            let x = schema.def_dim("west_east", 2, false).unwrap();
+            let v = schema.def_var("refl_members", NcType::Float, &[m, y, x]).unwrap();
+            let mut w = NcWriter::create(&plain_path, schema).unwrap();
+            w.write_var(v, VarData::F32(&[0.0f32; 8])).unwrap();
+            w.finish().unwrap();
+        }
+        let fp = File::open(&plain_path).unwrap();
+        assert_eq!(member_stamp_identities(&fp, "refl_members", 2), vec![(None, None), (None, None)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test] fn unused_postage_stamps_take_the_page_colour() {
+        let stamp = image::RgbaImage::from_pixel(480, 360, image::Rgba([246, 248, 250, 255]));
+        let page = postage_page(4, 4, &stamp);
+        assert_eq!((page.width(), page.height()), (1920, 1440));
+        assert_eq!(page.get_pixel(1919, 1439).0, [246, 248, 250, 255]);
+    }
+    /// Latitudes and longitudes of a 3 km Lambert conformal grid of `ny` x `nx` points centred on 38.5 N 97.5 W
+    /// (the HRRR / RRFS CONUS frame: true latitude 38.5, standard longitude -97.5), spherical earth.
+    fn conus_lambert_grid(ny: usize, nx: usize) -> (Vec<f32>, Vec<f32>) {
+        let (r, dx) = (6_370_000.0f64, 3_000.0f64);
+        let (phi1, lam0) = (38.5f64.to_radians(), -97.5f64.to_radians());
+        let n = phi1.sin();
+        let t = |phi: f64| (std::f64::consts::FRAC_PI_4 + phi / 2.0).tan();
+        let f = phi1.cos() * t(phi1).powf(n) / n;
+        let rho0 = r * f / t(phi1).powf(n);
+        let (mut lat, mut lon) = (Vec::with_capacity(ny * nx), Vec::with_capacity(ny * nx));
+        for j in 0..ny {
+            for i in 0..nx {
+                let x = (i as f64 - (nx - 1) as f64 / 2.0) * dx;
+                let y = (j as f64 - (ny - 1) as f64 / 2.0) * dx;
+                let rho = (x * x + (rho0 - y) * (rho0 - y)).sqrt();
+                let theta = x.atan2(rho0 - y);
+                lat.push((2.0 * (r * f / rho).powf(1.0 / n).atan() - std::f64::consts::FRAC_PI_2).to_degrees() as f32);
+                lon.push((lam0 + theta / n).to_degrees() as f32);
+            }
+        }
+        (lat, lon)
+    }
+    /// A postage stamp of a 3 km CONUS member (1799 x 1059 points drawn in a 480 x 360 stamp, about five points per
+    /// pixel) draws a small echo. THE BREAKAGE THIS CLOSES: a member whose only echo was a few points at or above the
+    /// scale floor got no pixel at all (each pixel takes the value at its centre), while the empty-map note, which
+    /// reads the values, stayed off, so the stamp was blank with no "No values to plot" (REFS m001, 8 Dec 2026). The
+    /// echo here is m001's own three points at or above 10 dBZ that 13Z (11.57, 10.28, 10.12 dBZ, an L of three
+    /// points), placed on the CONUS grid; moving it must change the stamp, and only near the two places.
+    #[test] fn a_conus_member_stamp_draws_a_three_point_echo() {
+        let (ny, nx) = (1059usize, 1799usize);
+        let (lat, lon) = conus_lambert_grid(ny, nx);
+        let style = field_style("refl", "dBZ").expect("the reflectivity style");
+        let dir = std::env::temp_dir().join(format!("rw-stamp-echo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stamp = |j: usize, i: usize, slug: &str| {
+            let mut values = vec![-35.0f32; ny * nx];
+            for (dj, di, v) in [(0usize, 0usize, 11.57f32), (0, 1, 10.28), (1, 0, 10.12)] {
+                values[(j + dj) * nx + i + di] = v;
+            }
+            values.iter_mut().for_each(|v| *v = style.convert.apply(*v));
+            let path = plane(&dir, "d01", "2026-12-08_13:00:00", ("rrfs-ens".into(), "2026-12-08_13:00:00".into()),
+                             &lat, &lon, ny, nx, slug.into(), "m001 composite reflectivity".into(), values,
+                             style.display_units.clone(), style.scale.clone(), vec![], true, 480, 360).unwrap();
+            image::open(&path).unwrap().to_rgba8()
+        };
+        let mut changed = Vec::new();
+        for (j, i) in [(529usize, 900usize), (700, 1301), (301, 451), (850, 333)] {
+            let here = stamp(j, i, &format!("here_{j}_{i}"));
+            let there = stamp(200, 1600, &format!("there_{j}_{i}"));
+            let differing: Vec<(u32, u32)> = here.enumerate_pixels().zip(there.pixels())
+                .filter(|((_, _, a), b)| a != b).map(|((x, y, _), _)| (x, y)).collect();
+            changed.push(((j, i), differing.len()));
+            assert!(!differing.is_empty(), "the echo at point ({j}, {i}) drew no pixel on the stamp");
+            assert!(differing.len() <= 8, "moving three points changed {} pixels", differing.len());
+        }
+        eprintln!("stamp pixels changed by moving the echo: {changed:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test] fn roster_mask_is_checked() {
         assert!(validate_probability(&[0.3, f32::NAN], &[10.0, 9.0], 10).is_ok());
         assert!(validate_probability(&[0.3, 0.2], &[10.0, 9.0], 10).is_err());
@@ -671,6 +977,18 @@ mod tests {
         let mut cut = 0;
         let failed = stamp(&mut cut, valid, |_| Err::<PathBuf, String>("write PNG".into()));
         assert!(failed.is_err() && cut == 0);
+    }
+    #[test] fn neighbourhood_products_are_advertised_and_accepted() {
+        let advertised: Vec<&str> = ABI.split('\t').collect();
+        assert!(advertised.contains(&"nmep") && advertised.contains(&"lpmm"));
+        assert_eq!(advertised.last(), Some(&"FAILED"));
+        let args: Vec<String> = ["--ensemble-products", "frame.nc", "--out-dir", "maps", "--products", "nmep,lpmm"]
+            .iter().map(|s| s.to_string()).collect();
+        let options = RenderOptions::parse(&args).unwrap();
+        assert_eq!(options.products, ["nmep", "lpmm"]);
+        let args: Vec<String> = ["--ensemble-products", "frame.nc", "--out-dir", "maps", "--products", "nmep,fuzzy"]
+            .iter().map(|s| s.to_string()).collect();
+        assert!(RenderOptions::parse(&args).is_err());
     }
     #[test] fn deterministic_cli_is_not_claimed() {
         assert!(try_cli(&["--products".into(), "t2".into()]).is_none());

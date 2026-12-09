@@ -56,6 +56,25 @@ def load_pins():
     return pins
 
 
+def user_cache_home(environ=None):
+    """``$XDG_CACHE_HOME/gpuwm-hex``, else ``~/.cache/gpuwm-hex``; an empty ``XDG_CACHE_HOME`` counts as unset.
+
+    The per-user folder every woof hex cache sits under when nothing names another place.  Every cache
+    path in the package is built from this function or from :func:`hex_cache_root`, so a run with
+    ``XDG_CACHE_HOME`` pointed at a larger disk puts nothing in the home folder.
+    """
+    environ = os.environ if environ is None else environ
+    base = environ.get('XDG_CACHE_HOME')
+    return (Path(base).expanduser() if base else Path.home() / '.cache') / 'woof hex'
+
+
+def hex_cache_root(environ=None):
+    """``$WOOF_HEX_CACHE_ROOT``, else ``$XDG_CACHE_HOME/gpuwm-hex``, else ``~/.cache/gpuwm-hex``."""
+    environ = os.environ if environ is None else environ
+    declared = environ.get('WOOF_HEX_CACHE_ROOT')
+    return Path(declared).expanduser() if declared else user_cache_home(environ)
+
+
 def cache_root(cache=None):
     """Explicit --cache, prep cache root, or the per-user default when off."""
     if cache is not None:
@@ -64,12 +83,7 @@ def cache_root(cache=None):
     root = prep_root()
     if root is not None:
         return root
-    # Same per-user policy as mpasphys.resources_build.default_cache().
-    declared = os.environ.get('WOOF_HEX_CACHE_ROOT')
-    if declared:
-        return Path(declared).expanduser()
-    base = os.environ.get('XDG_CACHE_HOME')
-    return (Path(base).expanduser() if base else Path.home() / '.cache') / 'woof hex'
+    return hex_cache_root()
 
 
 def asset_path(name, row, cache=None):
@@ -245,8 +259,7 @@ def box_asset(name, row):
     declared = os.environ.get(SYSTEM_ENV)
     directories = [Path(part).expanduser() for part in (declared.split(os.pathsep) if declared is not None
                                                          else [SYSTEM_DEFAULT]) if part]
-    base = os.environ.get('XDG_CACHE_HOME')
-    directories.append((Path(base).expanduser() if base else Path.home() / '.cache') / 'woof hex/prep/assets')
+    directories.append(user_cache_home() / 'prep' / 'assets')
     for directory in directories:
         for candidate in (directory / row['sha256'] / name, directory / name):
             if candidate.is_file():

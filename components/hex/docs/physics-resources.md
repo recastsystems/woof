@@ -27,8 +27,9 @@ parallel download and extraction workers. Fetch assembles and verifies the
 CUDA packet with the installed wheel's helpers. It invokes no source builder.
 The DATA is identical for fast and strict numerics.
 
-The cache is `$WOOF_HEX_CACHE_ROOT/physics-resources`, or
-`~/.cache/gpuwm-hex/physics-resources`. `installed.json` records the resource
+The cache is `$WOOF_HEX_CACHE_ROOT/physics-resources`, else
+`$XDG_CACHE_HOME/gpuwm-hex/physics-resources`, else `~/.cache/gpuwm-hex/physics-resources`
+([caches.md](caches.md)). `installed.json` records the resource
 paths and hashes. Compressed download copies are removed after successful
 installation. The offline mirror remains available. Expanded resources and
 packet paths are portable when the whole cache moves. Set

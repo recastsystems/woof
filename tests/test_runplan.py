@@ -2357,8 +2357,9 @@ def test_an_undrivable_intent_source_refusal_names_the_missing_fact(
     """Never "unknown source": the refusal is the registry's own fact."""
 
     cases = {
-        # A row with no runnable implementation route.
-        "nam": ("no runnable implementation route", "status"),
+        # A row with no runnable implementation route (``nam`` has one
+        # since the retired NAM's forecasts became a driving source).
+        "sref": ("no runnable implementation route", "status"),
         # The generic mapped adapter declares no per-source cadence.
         "mapped": ("forcing_interval_seconds", "woof domain"),
     }

@@ -407,6 +407,69 @@ def _reusable(rows: list[dict[str, Any]], entry: dict[str, Any], *, field_set: s
     return found
 
 
+def seaice_without_gaps(frame: Path) -> int:
+    """Fill non-finite SEAICE cells left by the Rust converter's sea-ice remap (``rw_mpas_convert``, owned on the
+    converter side): land cells (``LANDMASK >= 0.5``) are set to 0 as WRF writes land, while water gaps are filled
+    from the nearest valid water SEAICE cell rather than zeroed beside coastal sea ice. Returns the number of cells
+    filled.
+
+    THE BREAKAGE THIS PREVENTS (0.7.5 / 0.7.6 review): ``rw_mpas_convert`` left NaN SEAICE on land and on coastal
+    water cells without a sea-ice remap donor, including Ross and Weddell Sea cells adjacent to 0.89-1.0 sea ice;
+    zeroing all NaNs wrote open water next to full sea ice."""
+    import netCDF4
+    import numpy as np
+    from scipy.ndimage import distance_transform_edt
+
+    try:
+        ds = netCDF4.Dataset(frame, "r+")
+    except OSError:        # not a netCDF file this reader opens (a converter stand-in): filed as the converter wrote it
+        return 0
+    with ds:
+        if "SEAICE" not in ds.variables:
+            return 0
+        variable = ds["SEAICE"]
+        variable.set_auto_mask(False)
+        values = np.asarray(variable[:])
+        gaps = ~np.isfinite(values)
+        count = int(gaps.sum())
+        if not count:
+            return 0
+        values = values.copy()
+        if "LANDMASK" in ds.variables:
+            lm_var = ds["LANDMASK"]
+            lm_var.set_auto_mask(False)
+            land = np.broadcast_to(np.asarray(lm_var[:]) >= 0.5, values.shape)
+            values[gaps & land] = 0
+            water_gaps = gaps & ~land
+            if water_gaps.any():
+                if values.ndim == 2:
+                    slices = ((values, land, water_gaps),)
+                else:
+                    slices = ((values[t], land[t], water_gaps[t]) for t in range(values.shape[0]))
+                for vals_2d, land_2d, wgap_2d in slices:
+                    if not wgap_2d.any():
+                        continue
+                    valid_water = np.isfinite(vals_2d) & ~land_2d
+                    if valid_water.any():
+                        idx = distance_transform_edt(~valid_water, return_distances=False, return_indices=True)
+                        vals_2d[wgap_2d] = vals_2d[idx[0][wgap_2d], idx[1][wgap_2d]]
+                    else:
+                        vals_2d[wgap_2d] = 0
+        else:
+            values[gaps] = 0
+        variable[:] = values
+    return count
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 22), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def _convert_and_file(entry: dict[str, Any], histories: list[Path], *, args, mesh: Path, init,
                       start: str | None, scratch: Path, out: Path, remap: str, convert_exe: Path,
                       jobs: int, replaceable: frozenset = frozenset()) -> tuple[list[dict[str, Any]], dict, list[str]]:
@@ -444,10 +507,13 @@ def _convert_and_file(entry: dict[str, Any], histories: list[Path], *, args, mes
         history = by_valid.get(valid) if valid is not None else None
         if history is None and len(histories) == 1:
             history = histories[0]
+        filled = seaice_without_gaps(target)
+        sha256 = source.get("output_sha256") if not filled else _sha256(target)
         rows.append({"frame": str(target), "bytes": target.stat().st_size, "domain": entry["domain"],
-                     "view": entry["view"], "window": entry["window"], "sha256": source.get("output_sha256"),
+                     "view": entry["view"], "window": entry["window"], "sha256": sha256,
                      "valid_time": source.get("valid_time"), "history": str(history) if history else None,
-                     "history_identity": _history_identity(history) if history else None})
+                     "history_identity": _history_identity(history) if history else None,
+                     **({"seaice_gaps_set_to_0": filled} if filled else {})})
     if not args.keep_scratch:
         shutil.rmtree(scratch, ignore_errors=True)
     return rows, report, command

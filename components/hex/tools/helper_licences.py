@@ -2,6 +2,7 @@
 
     python tools/helper_licences.py --engine GPUWM_SOURCE [--scorer-engine GPUWM_SOURCE]
     python tools/helper_licences.py --engine GPUWM_SOURCE --check  # exit 1 if it would change
+    python tools/helper_licences.py ... --scorer-commit COMMIT    # name this public commit for the scorer
 
 THE BREAKAGE THIS PREVENTS (release readiness B12, 2026-10-14): the wheel ships
 hex_obs_scorecard, rw_mpas_geometry, rw_mpas_stream and rw_mpas_static (the
@@ -386,6 +387,49 @@ def identity(engine: Path) -> tuple[str, str]:
     return rev, lock
 
 
+SCORER_COMMIT: str | None = None
+
+
+def public_identity(engine: Path, commit: str | None = None) -> tuple[str, str]:
+    """(commit, Cargo.lock sha256) of the scorer's engine, named by its public commit.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.1 seal, 3 Dec 2026): the release side ran this tool against the
+    private engine source the release was sealed from, so the scorer line named the private commit (7e598eb6da),
+    which the public repository does not have, while publish.yml builds the scorer against the public tag of the
+    declared floor (99fba5c0bc for v3.0.9); the line was then set by hand.  The public commit is now the default:
+    the checkout's tag v<engine version> (the engine publish packet's tag, fetched into the checkout), taken when
+    its tools/rustwx tree is the checkout's, or the commit given with --scorer-commit under the same condition.
+    A checkout with no such tag (or a source export) keeps its own identity, and the tool says so."""
+    rev, lock = identity(engine)
+    if not (engine / ".git").exists():
+        return rev, lock
+
+    def git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", "-C", str(engine), *args], capture_output=True, text=True)
+
+    if commit is None:
+        import re
+        match = re.search(r'^version\s*=\s*"([^"]+)"', (engine / "pyproject.toml").read_text(encoding="utf-8"),
+                          re.M) if (engine / "pyproject.toml").is_file() else None
+        tag = git("rev-parse", "--verify", "-q", f"refs/tags/v{match.group(1)}^{{commit}}") if match else None
+        if tag is None or tag.returncode != 0:
+            print(f"helper_licences: no public tag v{match.group(1) if match else '?'} in {engine}; the scorer "
+                  f"line names the checkout's own commit {rev} (pass --scorer-commit for a public one)",
+                  file=sys.stderr)
+            return rev, lock
+        public = tag.stdout.strip()
+    else:
+        resolved = git("rev-parse", "--verify", "-q", f"{commit}^{{commit}}")
+        if resolved.returncode != 0:
+            raise SystemExit(f"--scorer-commit {commit} is not a commit in {engine}")
+        public = resolved.stdout.strip()
+    ours, theirs = git("rev-parse", "HEAD:tools/rustwx"), git("rev-parse", f"{public}:tools/rustwx")
+    if ours.returncode != 0 or theirs.returncode != 0 or ours.stdout != theirs.stdout:
+        raise SystemExit(f"public commit {public} has another tools/rustwx tree than the checkout {rev}: "
+                         "the scorer is not built from it")
+    return public, lock
+
+
 def crate_source(name, version, source, engines):
     """Find the exact resolved manifest, including registry crates added by hex."""
     candidates = [Path(source)] if source and source.startswith("/") else []
@@ -476,7 +520,7 @@ def render(engines: dict[str, Path], notice_sha: str, notice: dict, sets: dict, 
     out += [f"  [{key}]  {label}: {what}\n" for key, label, what in PROGRAMS]
     out.append("\nThe remaining Rust helpers link the Rust standard library only.\n"
                "NOTICE section 12 also names the C libraries the helpers link.\n")
-    bridges, scorer = identity(engines["B"]), identity(engines["S"])
+    bridges, scorer = identity(engines["B"]), public_identity(engines["S"], SCORER_COMMIT)
     pin_sha = hashlib.sha256((TREE / "src/hexcore/data/engine-bridges.json").read_bytes()).hexdigest()
     out.append(f"\nWHAT IT COVERS\n{'-' * 14}\n"
                f"  woof commit             {bridges[0]}\n"
@@ -490,7 +534,7 @@ def render(engines: dict[str, Path], notice_sha: str, notice: dict, sets: dict, 
     if scorer != bridges:
         out.append(f"  scorer resolved against  woof commit {scorer[0]},\n"
                    f"                           Cargo.lock sha256 {scorer[1]}\n")
-    energy = identity(engines["E"])
+    energy = scorer if engines["E"] == engines["S"] else identity(engines["E"])
     if energy != scorer:
         out.append(f"  [E] resolved against     woof commit {energy[0]},\n"
                    f"                           Cargo.lock sha256 {energy[1]}\n")
@@ -589,12 +633,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--store-engine", type=Path,
                         help="the woof source the globe store writer is built from (engine-bridges.json "
                              "source_prebuilts.files.rw_mpas_store gpuwm_source_rev), when it is another one")
+    parser.add_argument("--scorer-commit",
+                        help="the public engine commit the scorer line names (default: the scorer checkout's tag "
+                             "v<its version>, when its tools/rustwx tree is the checkout's)")
     parser.add_argument("--out", type=Path, default=OUTPUT)
     parser.add_argument("--source-notice", type=Path,
                         help="bridge notice from the sealed engine wheel when the build source export omits licenses/")
     parser.add_argument("--closures-json", type=Path, help="write the per-program Cargo dependency closures")
     parser.add_argument("--check", action="store_true", help="compare with --out instead of writing it")
     args = parser.parse_args(argv)
+    global SCORER_COMMIT
+    SCORER_COMMIT = args.scorer_commit
     engine = args.engine.resolve()
     engines = {key: engine for key, _, _ in PROGRAMS}
     engines["S"] = (args.scorer_engine or args.engine).resolve()

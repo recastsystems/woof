@@ -115,13 +115,20 @@ def test_corrupt_lifecycle_reflectivity_refuses_before_any_domain_changes(
         assert {k: v.tobytes() for k, v in actual.items()} == before[node.cfg.grid_id]
 
 
-def test_held_reflectivity_stays_out_of_an_ordinary_checkpoint(tmp_path, monkeypatch):
-    source, _, _, _ = _with_held_reflectivity(monkeypatch, streamed=False)
+def test_held_reflectivity_rides_an_ordinary_checkpoint_without_a_new_class(
+        tmp_path, monkeypatch):
+    # An ordinary checkpoint carries the held volume too: the REFD_MAX
+    # windows read it on the first step after a frame
+    # (tests/test_resume_held_reflectivity_restart.py).  Its scratch class and
+    # the lifecycle window list are unchanged.
+    source, _, _, expected = _with_held_reflectivity(monkeypatch, streamed=False)
     node = source.root
     path = restart.write_restart(tmp_path / "ordinary.npz", node.state, node.cfg.run)
     with np.load(path, allow_pickle=False) as archive:
-        assert "scratch/refl_10cm" not in archive.files
+        assert archive.files.count("scratch/refl_10cm") == 1
+        assert archive["scratch/refl_10cm"].tobytes() == expected[1].tobytes()
     assert restart.classify_scratch_slot("refl_10cm") == "rebuild"
+    assert "refl_10cm" in restart.HELD_OUTPUT_SCRATCH_SLOTS
     assert "refl_10cm" in restart.LIFECYCLE_HELD_SCRATCH_SLOTS
     assert "refl_10cm" not in restart.lifecycle_window_slots(node.state)
 

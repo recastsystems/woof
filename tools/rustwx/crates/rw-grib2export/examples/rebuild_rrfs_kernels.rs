@@ -1,4 +1,4 @@
-//! Developer-only rebuild of `kernels/rrfs_upp.ptx`, the RRFS UPP-set extras.
+//! Developer-only rebuild of `kernels/rrfs_upp.ptx`, the RRFS field-set extras.
 //!
 //! Normal builds include the checked-in PTX and never call NVRTC.  This
 //! example inlines every local `#include "..."` of `kernels/rrfs_upp.cu`
@@ -67,11 +67,13 @@ fn inline(dirs: &[PathBuf], file: &str, seen: &mut BTreeSet<String>, sources: &m
 
 #[cfg(any(windows, target_os = "linux"))]
 fn main() {
+    let set = std::env::args().nth(1).unwrap_or_else(|| "rrfs_upp".into());
+    assert!(matches!(set.as_str(), "rrfs_upp" | "nam_inventory"));
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let dirs = vec![here.join("kernels"), here.join("../rw-post/kernels")];
     let mut seen = BTreeSet::new();
     let mut sources = Vec::new();
-    let unit = inline(&dirs, "rrfs_upp.cu", &mut seen, &mut sources);
+    let unit = inline(&dirs, &format!("{set}.cu"), &mut seen, &mut sources);
     let source = CString::new(unit).unwrap();
     let program = result::create_program(&source, Some(c"rrfs_upp.cu")).unwrap();
     let options: Vec<String> = OPTIONS.iter().map(|o| (*o).to_owned()).collect();
@@ -87,17 +89,18 @@ fn main() {
     }
     let (mut major, mut minor) = (0, 0);
     let _ = unsafe { sys::nvrtcVersion(&mut major, &mut minor) };
-    std::fs::write(here.join("kernels/rrfs_upp.ptx"), &ptx).unwrap();
+    std::fs::write(here.join(format!("kernels/{set}.ptx")), &ptx).unwrap();
     let manifest = serde_json::json!({
-        "kernel_set": "rrfs_upp",
-        "kernels": ["rrfs_upp_column_v1", "rrfs_upp_isobaric_v1", "rrfs_upp_absv_v1"],
-        "artifact": {"file": "rrfs_upp.ptx", "architecture": "compute_60 PTX", "bytes": ptx.len(),
+        "kernel_set": set,
+        "kernels": if set == "nam_inventory" { vec!["nam_inventory_v1"] }
+                   else { vec!["rrfs_upp_column_v1", "rrfs_upp_isobaric_v1", "rrfs_upp_absv_v1"] },
+        "artifact": {"file": format!("{set}.ptx"), "architecture": "compute_60 PTX", "bytes": ptx.len(),
                      "sha256": sha256(&ptx), "generator": format!("NVIDIA NVRTC {major}.{minor}")},
         "options": OPTIONS,
         "sources": sources.iter().map(|(f, h)| serde_json::json!({"file": f, "sha256": h})).collect::<Vec<_>>(),
     });
-    std::fs::write(here.join("kernels/rrfs_upp.manifest.json"), serde_json::to_string_pretty(&manifest).unwrap() + "\n").unwrap();
-    println!("rrfs_upp.ptx: {} bytes, NVRTC {major}.{minor}", ptx.len());
+    std::fs::write(here.join(format!("kernels/{set}.manifest.json")), serde_json::to_string_pretty(&manifest).unwrap() + "\n").unwrap();
+    println!("{set}.ptx: {} bytes, NVRTC {major}.{minor}", ptx.len());
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]

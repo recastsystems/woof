@@ -155,7 +155,7 @@ def test_vorticity_previous_value_uses_native_step_modulo_with_changing_dt():
 @requires_gpu
 def test_gsd_domain_lightning_reduction_is_independent_of_tile_partition():
     import cupy as cp
-    from woof.core.gsd_diagnostics import finalize_history_fields
+    from woof.core.gsd_diagnostics import domain_lightning_threat_host, finalize_history_fields
     a=np.array([[2.,40.,1.,1.]],dtype=np.float32)
     b=np.array([[80.,2.,1.,20.]],dtype=np.float32)
     full={"LTG1_MAX":cp.asarray(a),"LTG2_MAX":cp.asarray(b),"LTG3_MAX":cp.zeros_like(cp.asarray(a))}
@@ -165,6 +165,7 @@ def test_gsd_domain_lightning_reduction_is_independent_of_tile_partition():
     host={"LTG1_MAX":a,"LTG2_MAX":b,"LTG3_MAX":np.full_like(a,-123.)}
     finalize_history_fields(host)
     np.testing.assert_array_equal(host["LTG3_MAX"],cp.asnumpy(full["LTG3_MAX"]))
+    np.testing.assert_array_equal(domain_lightning_threat_host(a, b), host["LTG3_MAX"])
     np.testing.assert_allclose(host["LTG3_MAX"],.95*a+.05*(40./80.)*b,rtol=1.e-7)
 
 

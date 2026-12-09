@@ -2,6 +2,7 @@
 # Build the CPU test environment for this tree, the same way ci.yml does, into a venv of its own.
 #
 #   sh tools/battery/test_env.sh <venv-dir> [python]
+#   HEX_TEST_ENV_CUPY=1 sh tools/battery/test_env.sh <venv-dir> [python]   (G0 leg B: cupy-cuda13x, torch)
 #
 # then, from tree/:
 #
@@ -24,6 +25,11 @@ $pip install -q --upgrade pip
 # The runtime dependencies and the test runner, exactly as ci.yml names them.
 $pip install -q "psutil>=5.9" "numpy>=2.0" "rapidgzip>=0.16.0" "numcodecs>=0.12,<0.17" "netCDF4>=1.6" \
     "scipy>=1.11" "pytest>=8.0" "setuptools>=77"
+# HEX_TEST_ENV_CUPY=1: the venv of G0's leg B (tools/battery/g0.sh), for a host with a CUDA 13 driver. Breakage it
+# prevents: about 109 tier-1 tests that need CuPy or torch only to import skipped on every gate.
+if [ "${HEX_TEST_ENV_CUPY:-0}" = 1 ]; then
+    $pip install -q "pytest-xdist>=3" "cupy-cuda13x" "torch"
+fi
 # The engine this tree declares, read from pyproject.toml so the pin has one home.
 engine=$("$venv/bin/python" -c "import tomllib,pathlib;d=tomllib.loads(pathlib.Path('pyproject.toml').read_text(encoding='utf-8'));print(next(s for s in d['project']['dependencies'] if s.split('>=')[0].strip()=='woof'))")
 echo "declared engine: $engine"

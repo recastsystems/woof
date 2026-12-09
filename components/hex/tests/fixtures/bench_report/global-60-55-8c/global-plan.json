@@ -1,0 +1,22 @@
+{
+ "schema": "gpuwm-hex.global-plan/v1",
+ "hours": 4.0,
+ "step": {
+  "dt_seconds": 360.0,
+  "source": "mesh",
+  "capped": false,
+  "mesh_dt_seconds": 360.0,
+  "passed_as_dt": false,
+  "note": "the forecast door applies this step to the named suite itself; the global door passes no --dt"
+ },
+ "mesh": {
+  "id": "x1.163842",
+  "cells": 163842
+ },
+ "vertical": {
+  "n_vert_levels": 55
+ },
+ "physics": {
+  "suite": "gfs_v17"
+ }
+}

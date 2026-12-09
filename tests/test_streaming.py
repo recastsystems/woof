@@ -1174,33 +1174,6 @@ _DOMAIN_FOLLOW = dict(field="pressure", threshold=30.0, level_hpa=850.0,
                       max_shift_cells=4, cooldown_seconds=0.0)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="HANDED BACK: the moving-root set is the ONE union "
-           "woof.static.corridor.moving_grid_ids already answers -- the "
-           "name woof/runplan.py:1041 imports, and the name "
-           "woof/core/streamed_relocation.py mark_reconstruction_nodes "
-           "now reads instead of recomputing the union inline.  The "
-           "refusal that has to read it lives at "
-           "woof/core/streaming.py:4462-4483 refuse_streamed_nests, "
-           "which is outside this lane's boundary.  Three edits are owed "
-           "there.  Drop the exp.relocation-only early returns at "
-           ":4464-4469 and iterate moving_grid_ids(exp) instead of "
-           "the single int(relocation.grid_id) at :4470, so a per-domain "
-           "[[domain]].follow mover is gated too.  Widen the mode test at "
-           ":4477 to include 'auto', but ONLY for a store = 'device' the "
-           "[[domain]] row declares itself: auto never selects a device "
-           "store, so an explicit one under auto is a contradiction, "
-           "while a domain with no tiles table of its own inherits the "
-           "tree-wide table whole (options_for_domain REPLACES rather "
-           "than merges, streaming.py:4268-4272/:4280-4281), and "
-           "inheriting a device store from the tree is not a declaration "
-           "about this domain.  The test is available today as "
-           "getattr(domain_cfg, 'tiles', None) is not None; no new field "
-           "on StreamingOptions is needed.  Replace the message at "
-           ":4479-4483 with one naming the breakage and both remedies.  "
-           "STRICT: when that lands this fails loudly and the marker must "
-           "be deleted.")
 def test_device_store_follower_is_refused_at_config_load():
     """A per-domain follower with a device store dies at the first move.
 
@@ -1220,6 +1193,42 @@ def test_device_store_follower_is_refused_at_config_load():
     assert "d02" in text
     assert "tiles.store = 'host'" in text
     assert "tiles.mode = 'off'" in text
+
+
+def test_auto_follower_with_its_own_device_store_is_refused_at_config_load():
+    """Under auto, a device store the follower's own row declares is refused.
+
+    auto never picks a device store, so one written on the moving domain's
+    own row is a contradiction the first move would end the run on.
+    """
+    raw = _raw_nested_experiment()
+    raw["domain"][1]["follow"] = dict(_DOMAIN_FOLLOW, cadence_seconds=600.0)
+    raw["domain"][1]["tiles"] = {"mode": "auto", "store": "device"}
+    with pytest.raises(StreamingRefused) as refusal:
+        _build(raw)
+    text = str(refusal.value)
+    assert "[[domain]].follow domain d02" in text
+    assert "tiles.store = 'host'" in text and "tiles.mode = 'off'" in text
+
+
+def test_auto_follower_inheriting_the_tree_device_store_loads():
+    """A follower with no tiles row of its own inherits the tree table
+    whole; that is not a declaration about the moving domain, and auto
+    never selects the device store for it."""
+    raw = _raw_nested_experiment()
+    raw["tiles"] = {"mode": "auto", "store": "device"}
+    raw["domain"][1]["follow"] = dict(_DOMAIN_FOLLOW, cadence_seconds=600.0)
+    exp = _build(raw)
+    assert exp.tiles.mode == "auto"
+    assert exp.domains[1].follow is not None
+
+
+def test_a_stationary_nest_with_a_device_store_still_loads():
+    """The negative control: only a domain that moves is refused."""
+    raw = _raw_nested_experiment()
+    raw["domain"][1]["tiles"] = {"mode": "on", "store": "device"}
+    exp = _build(raw)
+    assert streaming.options_for_domain(exp.domains[1], exp.tiles).store == "device"
 
 
 def test_bounds_only_relocation_does_not_refuse_a_stationary_streamed_child():

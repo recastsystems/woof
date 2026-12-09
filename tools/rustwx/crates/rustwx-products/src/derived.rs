@@ -917,6 +917,8 @@ fn run_derived_batch_from_loaded_bundles_with_precomputed(
                 None,
             )?;
         }
+        // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+        crate::plot_design::apply_user_scale(&recipe_slug, &mut render_request);
         let save_timing = save_png_profile_with_options(
             &render_request,
             &output_path,
@@ -2019,6 +2021,7 @@ fn build_render_artifact_with_contour_mode(
     });
     request.projected_lines = projected.lines.clone();
     request.projected_polygons = projected.polygons.clone();
+    request.projected_place_labels.extend(projected.labels.iter().cloned());
     apply_source_raster_policy(source, &mut request);
     maybe_apply_native_contour_fill_for_mode(
         recipe,
@@ -2387,6 +2390,7 @@ fn build_render_artifact_with_contour_mode_profiled(
     });
     request.projected_lines = projected.lines.clone();
     request.projected_polygons = projected.polygons.clone();
+    request.projected_place_labels.extend(projected.labels.iter().cloned());
     apply_source_raster_policy(source, &mut request);
     let request_base_build_ms = request_base_build_start.elapsed().as_millis();
 
@@ -2775,6 +2779,8 @@ fn render_derived_heavy_recipe(
             projection,
         )?;
     }
+    // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+    crate::plot_design::apply_user_scale(recipe.slug(), &mut render_request);
     let save_timing =
         save_png_profile_with_options(&render_request, &output_path, &request.png_write_options())?;
     let render_ms = render_start.elapsed().as_millis();
@@ -3433,6 +3439,8 @@ fn render_derived_output_recipe(
         )
         .map_err(thread_render_error)?;
     }
+    // The user's own scale for this product, if one was set (plot_design::apply_user_scale).
+    crate::plot_design::apply_user_scale(recipe.slug(), &mut render_request);
     let save_timing =
         save_png_profile_with_options(&render_request, &output_path, &request.png_write_options())
             .map_err(thread_render_error)?;
@@ -3548,6 +3556,7 @@ pub(crate) fn derived_store_variable_style(
         lines: Vec::new(),
         polygons: Vec::new(),
         inverse_raster_projection: None,
+        labels: Vec::new(),
     };
     let values = vec![0.0_f64; grid.shape.len()];
 

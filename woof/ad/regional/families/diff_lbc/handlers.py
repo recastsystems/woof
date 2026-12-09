@@ -128,8 +128,24 @@ def _smag_grid_args(pre_args):
     )
 
 
+def _refuse_narrow_smag(nx: int, ny: int, bx: int, by: int) -> None:
+    """THE BREAKAGE THIS PREVENTS: the Smagorinsky reverses gather each face's slope contributions back to the
+    geopotential assuming at least three columns between closed edges (two when periodic): at closed width two
+    face 2 maps onto face 1 and overwrote face 0's share, at periodic width one the same output was visited twice
+    and counted twice, and at closed width one the end-face slope phi[0] - phi[0] kept its positive term.  No real
+    domain is that narrow; such a launch is refused by name instead of returning a wrong gradient."""
+    for name, n, closed in (("x", nx, bx), ("y", ny, by)):
+        if (closed and n <= 2) or (not closed and n <= 1):
+            from woof.ad.regional.recorder import RefusedKernel
+            raise RefusedKernel(
+                f"the regional adjoint's Smagorinsky reverse (woof.ad.regional diff_lbc) refuses a grid {n} "
+                f"column{'s' if n != 1 else ''} wide in {name} with {'closed' if closed else 'periodic'} edges: its "
+                "slope gathers need at least 3 columns between closed edges (2 when periodic)")
+
+
 def _smag_backprop_metrics(gargs, adj_zx, adj_zy, adj_rdzw, adj_rdz, grad_php,
                            nz: int, ny: int, nx: int, phb3d: int, bx: int, by: int):
+    _refuse_narrow_smag(nx, ny, bx, by)
     grid, block = _grid3(nx, ny, nz + 1)
     _smag_fn("smag_bwd_metrics_to_php")(
         grid, block,
@@ -215,6 +231,8 @@ def bwd_wrf_smag2d_km(meta_launch, pre_args, cotangents_out, grads_in):
     if cot_km is None and cot_kh is None:
         return
 
+    from woof.ad.regional.smag_branches import smag2d_km_branches
+    branches = smag2d_km_branches(pre_args)
     adj_d12_cell = cp.empty((nz, ny, nx), dtype=cp.float64)
     adj_rdzw = cp.empty((nz, ny, nx), dtype=cp.float64)
     adj_sx = cp.empty((nz, ny, nx), dtype=cp.float64)
@@ -224,7 +242,7 @@ def bwd_wrf_smag2d_km(meta_launch, pre_args, cotangents_out, grads_in):
     _smag_fn("wrf_smag2d_km_bwd_stage1")(
         grid, block,
         gargs + (
-            c_s, prandtl, d11a, d22a, d12a,
+            c_s, prandtl, d11a, d22a, d12a, branches,
             cot_km if cot_km is not None else _NULL,
             cot_kh if cot_kh is not None else _NULL,
             g_d11, g_d22, adj_d12_cell, adj_rdzw, adj_sx, adj_sy,
@@ -258,13 +276,15 @@ def jvp_wrf_smag2d_km(meta_launch, pre_args, tangents_in):
     dd11 = _as_tan_f64(tangents_in, 24, (nz, ny, nx))
     dd22 = _as_tan_f64(tangents_in, 25, (nz, ny, nx))
     dd12 = _as_tan_f64(tangents_in, 26, (nz, ny, nx))
+    from woof.ad.regional.smag_branches import smag2d_km_branches
+    branches = smag2d_km_branches(pre_args)
     o_km = cp.empty((nz, ny, nx), dtype=cp.float64)
     o_kh = cp.empty((nz, ny, nx), dtype=cp.float64)
     grid, block = _grid3(nx, ny, nz)
     _smag_fn("wrf_smag2d_km_jvp")(
         grid, block,
         gargs + (
-            dphp, c_s, prandtl, d11a, dd11, d22a, dd22, d12a, dd12, o_km, o_kh,
+            dphp, c_s, prandtl, d11a, dd11, d22a, dd22, d12a, dd12, branches, o_km, o_kh,
             np.int32(nz), np.int32(ny), np.int32(nx),
             np.int32(phb3d), np.int32(bx), np.int32(by),
         ),

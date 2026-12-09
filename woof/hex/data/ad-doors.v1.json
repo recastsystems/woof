@@ -199,6 +199,37 @@
                 "default_route": "fd 1.254e-01 FAIL; bump 0.835-0.875 and descent 0.868-0.901 OUTSIDE"
               }
             }
+          },
+          "training-live": {
+            "window_env": {
+              "AD_P3_HOLD_OUT": "rncblten,rniblten,rnifablten,rnwfablten"
+            },
+            "what": "The taped MYNN-EDMF derivative follows the executed heat and momentum stability functions, their floors and the mixing solve, including weak-shear interfaces. The four number-tendency outputs retain the generated row hold.",
+            "error": "On the 30 km May 21 row the bottom-interface heat exchange slope was checked against centered forecasts of individual columns. Full-window responses can change at switches and after multiple steps.",
+            "scheme_bundle": {
+              "name": "gen-B9-bl-training-live",
+              "over": "bundle",
+              "pinned_in": "ad-aux-bl-training-live-sm120-v1.tar.gz",
+              "what": "Private 30 km training images for the MYNN tangent, reverse and tape count.",
+              "images": {
+                "p3/rel.0.cubin": {
+                  "path": "latest/aux/bl-training-live/rel.0.cubin",
+                  "arch": "sm_120",
+                  "sha256": "850d8dea75b0e6eaa98368071cc7b9b562e8d08c6a7739790ea646817caf3512"
+                },
+                "p3/rel.1.cubin": {
+                  "path": "latest/aux/bl-training-live/rel.1.cubin",
+                  "arch": "sm_120",
+                  "sha256": "c2ab9be32075c1f81701ba0a02e4e6c7facdf158efb6119c940d34ee656ae630"
+                },
+                "p3/rel.2.cubin": {
+                  "path": "latest/aux/bl-training-live/rel.2.cubin",
+                  "arch": "sm_120",
+                  "sha256": "043313c1f4bcf371e60e550c1ab027722bfec99c917f6f725cd3eb8cf0b96c2f"
+                }
+              }
+            },
+            "other_word": "--boundary-layer guarded"
           }
         },
         "default_when": "taped on the global classes (the guarded route is not measured on a global made row); guarded on the limited-area classes from 0.6.2 (boundary_layer_default). The held closure leaves the 30 km made row's 11-step tangent 12.5 per cent off the real model; the guarded route with the four number tendencies held reads 1.7 / 0.77 / 2.1 per cent at h 1 / 0.1 / 0.01, its species self-dot -0.37 roundings at 11 steps and -0.33 at 1 hour, -0.73 at 29 steps on the 6 km made row (bar 4); its reverse costs 1.19x the held closure's at 30 km (41.4 s against 34.9 s) and 1.46x at 6 km (92.9 s against 63.8 s), on a 96 GB card of compute capability 12.0. The tape-free form (aux/bl-closure) is not this row's default: on the same 11 steps its tangent reads 3.7 / 2.7 / 0.096 per cent at h 1 / 0.1 / 0.01, worse than guarded at the two larger sizes, and with no hold its reverse carries the aerosol-number plane 1.34e6 times the shipped bundle's (a taped run against a generated one) Past 30 minutes the held closure runs (default_live_max_s).",
@@ -488,7 +519,7 @@
           "1": 61650
         }
       },
-      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 1 step held 61,650 MiB (a plan recorded from a start of this mesh with --init). It is under the row's own figure, so the door is not priced higher by it; tangent and sensitivity of this build have no receipt on such a card, so the row's figure stands for them (recording from --init is not supported in WOOF 1.2.2)",
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 1 step held 61,650 MiB (a plan recorded from a start of this mesh with --init). It is under the row's own figure, so the door is not priced higher by it; tangent and sensitivity of this build have no receipt on such a card, so the row's figure stands for them (recording from --init is not supported in WOOF 1.2.3)",
       "suite": "hrrrv5",
       "levels": 59,
       "default_steps": 3,
@@ -1010,7 +1041,7 @@
       "example_plan_steps": 239,
       "example_plan_steps_what": "the 3 km storm example plan is recorded for 240 steps of 15 s; its window covers 1 to 239 steps, as the README says",
       "example_case": "cases/q3.96.38278.n40.60w91.30-20230331T18/case.env",
-      "example_case_what": "the storm box's start, static file, boundaries at 18Z and 19Z, mesh rows and contract deck, for --init (record a plan of your own from the same start: --init <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/init.nc --case <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/case.env) (recording from --init is not supported in WOOF 1.2.2)",
+      "example_case_what": "the storm box's start, static file, boundaries at 18Z and 19Z, mesh rows and contract deck, for --init (record a plan of your own from the same start: --init <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/init.nc --case <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/case.env) (recording from --init is not supported in WOOF 1.2.3)",
       "gradient_line": {
         "what": "the 3 km storm box's gradient line: the run words of the measured whole-window gradients that held their answer (the same answer files, grad-raw 37096b881573276a and sensitivity 585ddd1ac9456ab8, at 59 steps on one 96 GB card, first gradient and later ones from one loaded program): checkpoints sqrt, a card tape of 34 GiB with 4 GiB of scratch, the boundary store in host memory, and the drain, snapshot-reuse, free-beside, boundary-layer forward-lane, fused boundary-layer launch, previous-step count and unchecked re-run words",
         "replace_args": {
@@ -1644,7 +1675,7 @@
         "prefill_what": "AD_BS_PREFILL=8: eight of the checkpoint store's page-locked host buffers are made on a helper thread while the forward runs, within the store's memory budget (the same buffers and bytes; only when they are made changes). A word of the measured route and of its derivative check",
         "cloud_derivative": {
           "default": "number",
-          "what": "--cloud-derivative number|gated|shipped: the cloud scheme's derivative with rain and droplet number following the forecast (number, this row's default from 0.6.0), in its gated form with both numbers held (gated), or as the earlier builds of this release ran it (shipped). Number: the gated form's two holds (the rime ratio where riming is slow, the riming fall-speed boost where a trace of cloud water would carry it to its cap), plus: rain drop number and cloud droplet number follow the forecast through the scheme instead of being held at their forecast values; the rain-snow and rain-graupel collection rates, which the scheme reads from tables at whole bins, take each table's own slope between neighbouring bins; snow and cloud-ice deposition keep the held form only where deposition would add the species' own mass within 200 s. In the tangent, the taped image and the block reverse together. The forecast is the same under all three; the gradient's bytes differ wherever there is rain, cloud water or riming snow. On the 3 km storm row only: the global rows keep their own cloud images",
+          "what": "--cloud-derivative number|number-taped|gated|shipped: the cloud scheme's derivative with rain and droplet number following the forecast (number, this row's default from 0.6.0), in its gated form with both numbers held (gated), or as the earlier builds of this release ran it (shipped). Number: the gated form's two holds (the rime ratio where riming is slow, the riming fall-speed boost where a trace of cloud water would carry it to its cap), plus: rain drop number and cloud droplet number follow the forecast through the scheme instead of being held at their forecast values; the rain-snow and rain-graupel collection rates, which the scheme reads from tables at whole bins, take each table's own slope between neighbouring bins; snow and cloud-ice deposition keep the held form only where deposition would add the species' own mass within 200 s. In the tangent, the taped image and the block reverse together. The forecast is the same under all three; the gradient's bytes differ wherever there is rain, cloud water or riming snow. On the 3 km storm row only: the global rows keep their own cloud images The experimental number-taped option pairs the double number-following tangent with the taped reverse.",
           "default_when": "number is this row's default from 0.6.0 because the gated form holds rain drop number and cloud droplet number at their forecast values, which makes the gradient of reflectivity and of the hydrometeor masses wrong in size where it rains. Measured on this row's example (start 2023-03-31 18Z), 59 steps, one 96 GB card, 2026-11-15, the transport limiter live, a nudge of the rain mixing ratio read on both sides at each size: the predicted change of reflectivity summed over the volume over the real model's own change read 1.251 / 1.392 / 1.461 with both numbers held (an earlier form of the derivative, which holds both numbers as gated does but gates deposition at 200 s instead of holding it; gated itself was not read on this measure) and 0.930 / 1.035 / 1.086 with this route, at nudges of 50 / 15 / 5 per cent of the rain. Those readings ran a development build's runner with this row's kernel set and only the three cloud images changed, not this build's runner, and not through this command. The window consistency check of the number-following images on a 12 km storm cut over 14 steps, scored on the model's 12 fields, limiter live, reads, on all twelve directions read, seeds 1 to 12, in single-precision roundings of the dot ((x_MTy - y_Mx) over 2^-23 times the larger of the two): +0.05, +3.48, -0.22, +1.04, -0.19, -2.55, -0.81, +3.97, -0.20, -1.60, -0.40, -0.48; every one within 4 and no one-signed drift (mean +0.18, standard error 0.54). With both numbers held the same set-up read 0.04 to 0.36 on seeds 4 and 6, so letting the numbers follow makes the single-precision scatter several times larger, still inside the bar; two directions sit at 3.5 and 4.0. The images come from the generator that rebuilds the gated route's four images byte for byte. The forecast is the same under every route",
           "routes": {
             "shipped": {
@@ -1740,6 +1771,27 @@
               },
               "default_when_before": "gated was chosen as this row's default earlier in 0.6.0, measured on another storm day's 3 km recording over 59 steps, one 96 GB card, 2026-11-14, on the engine's own route: the largest single moisture word holds 0.4 per cent of the squared moisture sensitivity (0.0039; about 40 per cent with the shipped derivative) and the largest cloud-water word 1.3 per cent; the whole-state consistency check in a random direction reads 9.2e-08 on the default route and 7.8e-08 on the exact route (bar 1e-07, pass); in the storm direction 2.06e-06 against 1.67e-06 for the shipped derivative (both over the bar). Those readings ran images whose tangent and taped forms held two process rates in single precision; this build ships the repaired images (the block reverse, which the default route's gradient runs, is the same bytes; the tangent and taped images now give the forecast's own values word for word); with them, through this command on the packed example over 59 steps, the build before this one's whole-state check read 2.78e-08 on the default route and 1.75e-08 on the exact route (bar 1e-07, pass; one 96 GB card, the card run started 2026-11-14 23:30Z). The global rows keep their own cloud images. Measured on a 96 km globe (one seeded direction, one run each, one 96 GB card, 2026-11-14 and 2026-11-15): the images before the repair failed the window check over 8 steps (5.2e-05, with 141,698 of the tangent's 480,911,028 forward values differing from the forecast's), and that failure was the precision fault the repair removes: the repaired images read 1.5e-08 over the same 8 steps with every forward value equal, beside 9.8e-09 for the globe's own images. Over 16 steps (2 hours) the repaired images read 1.6e-07, over the 1e-07 bar, where the globe's own read 2.9e-09; with the packed double-precision tangent of the same rule 2.7e-08. No command of this build runs the gated form on a global row"
             },
+            "number-taped": {
+              "says": "Experimental TEMPO route for the 3 km example. Rain and cloud droplet number follow the forecast. The tangent uses double precision and the reverse uses the number-following taped image.",
+              "other_word": "--cloud-derivative number",
+              "assets_pinned_in": "ad-aux-cloud-number-sm120-v1.tar.gz",
+              "assets": {
+                "tempo_tlf_cubin": {
+                  "path": "latest/aux/cloud-number/tlfd64-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+                  "arch": "sm_120",
+                  "sha256": "6fb6043551d41db2b1f64882d4bb5818227797325fb960aa98923a84941a7265"
+                },
+                "tempo_cubin": {
+                  "path": "latest/aux/cloud-number/split2-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+                  "arch": "sm_120",
+                  "sha256": "2b80d55bd75280612078a7a5526afa7d738e76f42e1c19040e46c0ed5088e515"
+                }
+              },
+              "unset_asset_env": [
+                "AD_TEMPO_BLOCK_CUBIN"
+              ],
+              "needs_fct_live": "Rain and droplet number follow only with the transport limiter's live derivative: with its coefficients held, rain number's tangent grows until it is not finite (the README's 3 km adjoint-test stopped at step 28 of 59 that way)."
+            },
             "number": {
               "says": "this row's default from 0.6.0: the gated form's two holds, with rain drop number and cloud droplet number following the forecast, the rain-snow and rain-graupel collection tables given their own slope between bins, and snow and cloud-ice deposition held only where it would add the species' own mass within 200 s. Measured on this row's example over 59 steps along a nudge of the rain mixing ratio, read on both sides: the gradient's prediction of the change in reflectivity summed over the volume over the real model's own change 0.930 / 1.035 / 1.086 at nudges of 50 / 15 / 5 per cent of the rain (an earlier form of the derivative, which holds both numbers as gated does but gates deposition at 200 s instead of holding it: 1.251 / 1.392 / 1.461); snow mass 0.953 / 0.926 / 0.961 (the earlier form 1.490 / 1.449 / 1.504); vapour mass 0.930 / 0.947 / 0.945 (the earlier form 0.849 / 0.864 / 0.862). Below a 5 per cent nudge the real model's own change of summed reflectivity is not steady (echo appears and vanishes word by word, and the scheme's collection tables step between bins), so no gradient can be judged against it there; echo over 35 dBZ alone and the column maximum are not steady at any nudge size on this example, which is why no composite-reflectivity measure is offered. --cloud-derivative gated runs the form that holds both numbers. It runs with the row's transport limiter live (up to 30-minute windows; held, rain number's tangent grows until it is not finite). Through this command, 59 steps, one 96 GB card: on a build of 15 Nov 2026 the adjoint-test's bump and descent directions read inside (3.2e-04 and 1.5e-04 from 1), whole-state dot 1.903e-07 (1.60 roundings), 2,977 s; on the final builds of 0.6.0 (16 Nov 2026) they read inside at 3.65e-04 and 1.92e-03 from 1, whole-state dot 1.786e-07 (-1.50 roundings), 2,119 to 2,781 s.",
               "other_word": "--cloud-derivative gated",
@@ -1764,7 +1816,7 @@
               "also_packed": {
                 "path": "latest/aux/cloud-number/tlfd64-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
                 "sha256": "6fb6043551d41db2b1f64882d4bb5818227797325fb960aa98923a84941a7265",
-                "what": "the double-precision tangent of the same rules; no command of this build runs it"
+                "what": "the double-precision tangent of the same rules, selected by --cloud-derivative number-taped"
               },
               "measured": {
                 "what": "59-step window on this row's example (start 2023-03-31 18Z), transport limiter live, a nudge of +50 per cent of the rain mixing ratio scaled by the step size and read on both sides: the gradient's prediction over the real model's centred change, with both numbers held (an earlier form of the derivative: both numbers held, a 200 s deposition gate; gated itself was not read on this measure) then with this route; a development build's runner, this row's kernel set storm-bs5-lean2-astra2-dynE5-sp74, only the three cloud images changed",
@@ -1854,7 +1906,10 @@
         0.06,
         0.03
       ],
-      "adjoint_test_taylor_h_what": "adjoint-test on this row reruns the real model at five step sizes, 0.3, 0.2, 0.1, 0.06 and 0.03, neighbours at most a factor of two apart and none under 0.03, instead of the table's 1, 0.3, 0.1, 0.03, 0.01. On the table's sizes the descent direction's smallest size sits near single-precision rounding of the measure: the measure J is 348.18697 K (the mean of theta_m over 854,969 words), one float32 spacing of it is 3.05e-05 K, and the change of J at h = 0.01 is -1.6408e-04 K, 5.4 spacings, while 7 per cent of the state words changed at h = 1 no longer change at h = 0.01. So the descent direction read 0.9332 / 0.9842 / 0.9947 / 0.9981 / 1.0044 and the command printed NOT PASSED (UNRESOLVED), 1.92e-03 from 1, on an install whose bump read INSIDE and whose whole-state dot read -1.50 roundings (one 96 GB card of compute capability 12.0, 16 Nov 2026). --taylor still chooses any other sizes"
+      "adjoint_test_taylor_h_what": "adjoint-test on this row reruns the real model at five step sizes, 0.3, 0.2, 0.1, 0.06 and 0.03, neighbours at most a factor of two apart and none under 0.03, instead of the table's 1, 0.3, 0.1, 0.03, 0.01. On the table's sizes the descent direction's smallest size sits near single-precision rounding of the measure: the measure J is 348.18697 K (the mean of theta_m over 854,969 words), one float32 spacing of it is 3.05e-05 K, and the change of J at h = 0.01 is -1.6408e-04 K, 5.4 spacings, while 7 per cent of the state words changed at h = 1 no longer change at h = 0.01. So the descent direction read 0.9332 / 0.9842 / 0.9947 / 0.9981 / 1.0044 and the command printed NOT PASSED (UNRESOLVED), 1.92e-03 from 1, on an install whose bump read INSIDE and whose whole-state dot read -1.50 roundings (one 96 GB card of compute capability 12.0, 16 Nov 2026). --taylor still chooses any other sizes",
+      "hrrrv5_rules": {
+        "passed": "adjoint-test --row hrrrv5-q3.96.38278.n40.60w91.30 --hrrrv5-rules experimental --steps 3 --dot-directions 8, 2026-12-04 on a 96 GB card of compute capability 12.0: PASS (whole-state dot 2.398e-09 relative, +0.02 roundings, bar 4; Taylor 3.103e-04, bar 1e-02); receipt sha256 7698909ba4cb8e9e691124ef3720d2333b631c8c590d3bbe37614ea90a7d7efb"
+      }
     },
     "hrrrv5-q12.96.2890.n40.60w91.30": {
       "what": "hrrrv5 suite on the 12 km cut of the storm box q12.96.2890.n40.60w91.30 (2,890 cells of 12 km around 40.6N 91.3W, a limited-area cull of 405 km radius with its boundary zone, 59 levels), dt 60 s: the 3 km storm row's boundary-layer route on kernel set storm-bs5-lean2-astra2-dyn6 (scheme bundle gen-B9, over which the default route lays the closure-live form's three images; TEMPO images and schemes list of the published set 20261112T0001Z-284234ec) on a mesh a 32 GB card holds. Labelled approximations: FCT limiter coefficients held (the 3 km row runs the limiter live on windows up to 30 minutes); lateral-boundary driving data held (zero tangent), the relax zone itself is differentiated; on the default route (tape-free) the boundary layer's mixing length and the plume's own speed, area and condensation are held and the plume's transport is differentiated; the boundary layer's seven species outputs (its tendencies of cloud water, cloud ice, snow and four numbers) are held on this row; `--boundary-layer taped` holds the whole plume (bundle B9); in a plan recorded with a cumulus scheme on, the cumulus scheme (New Tiedtke) is held by name. No gradient line: every door runs the plain window, with the boundary layer on this row's default route (rows.<row>.boundary_layer: tape-free, the closure-live linear model of the 3 km row's default route; --boundary-layer taped runs the held form)",
@@ -1912,7 +1967,7 @@
       "record_physics": {
         "config_convection_scheme": "off"
       },
-      "record_physics_why": "the forecast options a recording from --init on this row runs (--physics KEY=VALUE, after the radiation seed's words): the deck the row's example plan was recorded with, so a plan recorded on another card family is the same model as the one every number on this row is about. The example plan (recorded 2026-11-14) ran no cumulus scheme: its plan.json physics.active reads radiation_lw and radiation_sw on and convection off. Since 2026-11-16 the hrrrv5 deck takes NOAA's conus12km row on a 12 km mesh (config_convection_scheme = cu_ntiedtke, config_gfl_sub3d = 1). THE BREAKAGE THIS PREVENTS: adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --init <the example start> recorded with New Tiedtke on, so its frames carried convection on where the example plan has it off, and the pair could not seal (stage-2 residual: 637 unresolved arguments, 48 of them in the convection phase, and 57 allocations first used without a whole write; a compute capability 9.0 card, 2026-12-01). --cumulus cu_ntiedtke still records NOAA's 12 km cumulus (the window holds it by name) (recording from --init is not supported in WOOF 1.2.2)",
+      "record_physics_why": "the forecast options a recording from --init on this row runs (--physics KEY=VALUE, after the radiation seed's words): the deck the row's example plan was recorded with, so a plan recorded on another card family is the same model as the one every number on this row is about. The example plan (recorded 2026-11-14) ran no cumulus scheme: its plan.json physics.active reads radiation_lw and radiation_sw on and convection off. Since 2026-11-16 the hrrrv5 deck takes NOAA's conus12km row on a 12 km mesh (config_convection_scheme = cu_ntiedtke, config_gfl_sub3d = 1). THE BREAKAGE THIS PREVENTS: adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --init <the example start> recorded with New Tiedtke on, so its frames carried convection on where the example plan has it off, and the pair could not seal (stage-2 residual: 637 unresolved arguments, 48 of them in the convection phase, and 57 allocations first used without a whole write; a compute capability 9.0 card, 2026-12-01). --cumulus cu_ntiedtke still records NOAA's 12 km cumulus (the window holds it by name) (recording from --init is not supported in WOOF 1.2.3)",
       "kset_mesh": "any",
       "assets": {
         "tempo_serial_cubin": "latest/aux/tempo_ad_serial_sm120.cubin",
@@ -2006,7 +2061,7 @@
           "15": 17012
         }
       },
-      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 2 steps held 25,040 MiB and over 6 steps 28,574 MiB (the example plan), over 15 steps 27,194 MiB (a plan recorded from the row's start with --init, 8 test directions); sensitivity over 15 steps 27,530 MiB and tangent over 15 steps 17,012 MiB (the same recorded plan). All are under the row's figure with its default route (28,700 MiB), so no door is priced higher by them (recording from --init is not supported in WOOF 1.2.2)",
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 2 steps held 25,040 MiB and over 6 steps 28,574 MiB (the example plan), over 15 steps 27,194 MiB (a plan recorded from the row's start with --init, 8 test directions); sensitivity over 15 steps 27,530 MiB and tangent over 15 steps 17,012 MiB (the same recorded plan). All are under the row's figure with its default route (28,700 MiB), so no door is priced higher by them (recording from --init is not supported in WOOF 1.2.3)",
       "need_host_mib": 47104,
       "need_host_source": "47,104 MiB covers the release check adjoint-test --directions all --dot-directions 8, which peaked at 46,681 MiB on a host with one 32 GB card of compute capability 12.0 (it was 46,080 before); host peak 44,613 MiB through adjoint-test on this row on its default route on a 512 GiB host, and 43,198 and 43,348 MiB on a 123 GiB host, each by the command's own count (fresh installs of a 2026-11-15 pre-release build, one 96 GB card of compute capability 12.0 and one 32 GB card of compute capability 12.0); 39,612 MiB on the exact route. 47,104 MiB is 0.9 per cent over the largest (46,681 MiB); sensitivity on the same row held 36,904 to 37,595 MiB over the pre-release builds' runs (36,904 MiB on expected.json's run)",
       "example_plan": "plans/hrrrv5-q12.96.2890.n40.60w91.30-20240521T15-e15",
@@ -2464,7 +2519,7 @@
           "recorded": {
             "in_this_build": true,
             "covers": "every step of the window",
-            "what": "the forecast is recorded first (--init records it; the example plans are recorded already), then the gradient replays the recording; every later gradient on the same forecast replays the same recording, so it pays the recording once (recording from --init is not supported in WOOF 1.2.2)"
+            "what": "the forecast is recorded first (--init records it; the example plans are recorded already), then the gradient replays the recording; every later gradient on the same forecast replays the same recording, so it pays the recording once (recording from --init is not supported in WOOF 1.2.3)"
           },
           "direct": {
             "in_this_build": false,
@@ -2909,6 +2964,111 @@
         {
           "mesh_kind": "limited-area",
           "whole": true,
+          "max_cells": 12000,
+          "cards": 1,
+          "from_recipe": "3km-small",
+          "why": "limited-area meshes up to 12,000 cells on a card smaller than the whole 3 km class: the 3 km recipe's operator (kernel set, bundle, images, environment) with its arenas sized for such a mesh (the 3 km class's fixed sizes, 24 GiB reverse scratch, 6 GiB tape, 8 GiB TEMPO arena and 15.75 GiB boundary-layer budget, are a 96 GB card's). Arena sizes change where bytes live and how a scheme is tiled, never a word. THE BREAKAGE THIS PREVENTS: the 5,548-cell 30 km training row (tb2-row) was refused on a 16,303 MiB card (the 3 km class needs 93,000 MiB, the bounded class a 16,384 MiB floor) and took the slower storm-h-ws set on a 32 GB card",
+          "window_args": [
+            "--anchors",
+            "2",
+            "--fct-frozen",
+            "0",
+            "--local-topology",
+            "1",
+            "--mesh-constants",
+            "1",
+            "--native-schemes",
+            "1",
+            "--repeat-reverse",
+            "0",
+            "--scratch-gib",
+            "{scratch_gib}",
+            "--tape-gib",
+            "2",
+            "--tempo",
+            "all",
+            "--tempo-arena-gib",
+            "2",
+            "--spill-cold",
+            "1",
+            "--spill-mode",
+            "migrate",
+            "--vram-budget-gb",
+            "{vram_gb}",
+            "--host-budget-gb",
+            "{host_gb}"
+          ],
+          "window_env": {
+            "AD_P3_AD_BUDGET_GIB": "3",
+            "AD_P3_ARENA_X": "7",
+            "AD_P3_TILE_MAX": "8192",
+            "AD_TAPE_PACK": "1",
+            "AD_TEMPO_ARENA_GIB": "2",
+            "CUDA_MODULE_LOADING": "EAGER"
+          },
+          "assets": {
+            "tempo_serial_cubin": "latest/aux/tempo_ad_serial_sm120.cubin",
+            "bundle": "latest/bundle/gen-B9",
+            "tempo_block_cubin": "latest/img/c2chain_120.cubin",
+            "tempo_tlf_cubin": "latest/img/tlfd-fp32.cubin",
+            "cubins": "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74-ddr/cubins",
+            "kernels": "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74-ddr/kernels.json",
+            "schemes": "latest/aux/schemes18.json",
+            "tempo_cubin": "latest/aux/split2.cubin",
+            "refuse": "rows/hrrrv5-any/refuse-3km.txt"
+          },
+          "asset_args": {
+            "--kernels": "kernels",
+            "--cubins": "cubins",
+            "--schemes": "schemes",
+            "--tempo-cubin": "tempo_cubin"
+          },
+          "asset_env": {
+            "AD_SCHEMES": "bundle",
+            "AD_TEMPO_BLOCK_CUBIN": "tempo_block_cubin",
+            "AD_DOT_TEMPO_SERIAL_CUBIN": "tempo_serial_cubin",
+            "AD_WIN_TEMPO_TLF_CUBIN": "tempo_tlf_cubin"
+          },
+          "refuse_list": "",
+          "exact": false,
+          "memory": {
+            "fixed_mib": 23518,
+            "mib_per_column_level": 0.0,
+            "margin": 1.0,
+            "margin_mib": 0,
+            "source": "the door's own measured card peak plus 2,000 MiB: q30.120.5548.n38.50w96.00 (5,548 cells x 59 levels, the 30 km recipe on a 1,050 km core), 11 steps, the plan recorded on the card it runs on; adjoint-test 21,518 MiB on a 32 GB card of compute capability 12.0, host peak 59,375 MiB (2026-11-19, receipt.json card_peak_mib). With --spill-mode migrate the cold tier pages onto the card while there is room, so the card peak follows the free room, not --vram-budget-gb"
+          },
+          "what": "3 km limited-area mesh of up to 50,000 cells on one whole card (the 38,278-cell storm box's size; the class's sizes measured on a 4-step window of that box), the fast composition as development work measured it (MYNN-EDMF bundle B9 with the guarded boundary-layer images laid over it (the turbulence closure, plume and returned height differentiated under the weak-shear guard; the species outputs of the four number tendencies held), fixed adjoint arena, TEMPO block reverse that keeps no tape, fp32 TEMPO tangent; kernel set storm-bs5-lean2-astra2-dynE5-sp74-ddr (the 3 km storm row's default-route set: the same tangent to seven digits on the 30 km made row, its reverse 21.0 s against 41.4 s on the set it replaces); radiation and land live, NO refuse list; --local-topology 1 --mesh-constants 1). The check it makes is the strict self dot (AD_DOT_SELF=1). Labelled approximations: the FCT limiter runs live on windows up to fct_live_max_s and holds its coefficients past that; the species outputs of the boundary layer's four number tendencies held; lateral-boundary driving data held (zero tangent), the relax zone itself is differentiated; --boundary-layer taped runs B9's own held boundary layer instead. The mountain-drag closure is live in this class (bundle gen-B9, as measured on the storm box), unlike the fast suite's global classes: below about 3.6 km grid spacing (ls_taper under 0.01 in ugwp_oro_v842.py) the drag scheme skips its mesoscale drag and blocking entirely, and the closure (the stress limiter and the Richardson number) belongs to that part, so on the storm box it has nothing to act on. On a coarser limited-area mesh it acts, and its derivative can grow without bound after about an hour, as on the 120 km globe.",
+          "boundary_layer_default": "guarded",
+          "kernel_set_why": "storm-bs5-lean2-astra2-dynE5-sp74-ddr replaces storm-h (0.6.2): on the 30 km made row (plan p24x, 11 steps, guarded boundary layer, limiter live) the tangent's slope is 0.10062330897 against 0.10062329383 on storm-h, the species self-dot -1.05 roundings against -0.37 (bar 4), the reverse's adjoint entry 21.0 s against 41.4 s and the window 69 s against 120 s (a 96 GB card of compute capability 12.0). The 3 km row's other gradient-line words (34 GiB tape, checkpoints sqrt, the eleven environment words) added nothing here (22.5 s with them), so they are not taken. An earlier run first showed this set's speed on a made row (23.2 s, its tape-free closure).",
+          "card_words": {
+            "{scratch_gib}": {
+              "from": "mesh",
+              "bytes_per_column_level": 1576,
+              "unit_bytes": 1073741824,
+              "add": 1,
+              "min": 2,
+              "source": "the largest reverse-scratch row once the column solve is bound, transport_standard_finish_regional_v841: 3,315,856,560 bytes at the 38,278-cell storm box x 55 levels (door window.json arena_use_by_function, 2026-11-11), 1,576 bytes a column level; plus 1 GiB. The runner grows the arena past it if a launch asks (scratch_fit)"
+            },
+            "{vram_gb}": {
+              "from": "card_free_mib",
+              "less_mib": 3072,
+              "unit_mib": 1024,
+              "min": 8,
+              "source": "the admitted card's free memory less 3,072 MiB for the CUDA context and the module images, which the runner's budget does not count"
+            },
+            "{host_gb}": {
+              "from": "host_available_mib",
+              "fraction": 0.8,
+              "unit_mib": 1024,
+              "min": 16,
+              "source": "0.8 of the host memory available at admission, the runner's own rule for a rank with no --host-budget-gb (ranks.rs)"
+            }
+          }
+        },
+        {
+          "mesh_kind": "limited-area",
+          "whole": true,
           "max_cells": 200000,
           "cards": 1,
           "from_recipe": "3km-bounded",
@@ -2978,11 +3138,11 @@
           "refuse_list": "",
           "exact": false,
           "memory": {
-            "fixed_mib": 16384,
+            "fixed_mib": 13312,
             "mib_per_column_level": 0.0,
             "margin": 1.0,
             "margin_mib": 0,
-            "source": "a floor, not a measured peak: the class's card words hold the runner inside the admitted card's free memory less 3,072 MiB and put every byte past it in host memory (the runner's out-of-core budget: where bytes live changes, no word does); below 16,384 MiB free the door does not try"
+            "source": "a price, not a measured peak (0.7.3): the class's fixed card arenas, --tape-gib 6 and --tempo-arena-gib 4, plus the 3,072 MiB the runner's budget does not count (CUDA context and module images); the class's card words hold the runner inside the admitted card's free memory less 3,072 MiB and put every byte past it in host memory, and the MYNN adjoint packs smaller reverse tiles on a tight card. Until 0.7.3 this was a 16,384 MiB floor with no measurement behind it (a card below the smallest card measured for this class: 16,384 MiB free, say so in one line)"
           },
           "what": "3 km limited-area mesh of up to 200,000 cells on one card, or two with --cards A,B (the MYNN-EDMF and TEMPO columns split over them), the fast composition of the 3 km recipe (MYNN-EDMF bundle B9 with the guarded boundary-layer images laid over it (the turbulence closure, plume and returned height differentiated under the weak-shear guard; the species outputs of the four number tendencies held), TEMPO block reverse that keeps no tape, fp32 TEMPO tangent; kernel set storm-h-ws; radiation and land live, NO refuse list; --local-topology 1 --mesh-constants 1). The check it makes is the strict self dot (AD_DOT_SELF=1). Labelled approximations: the FCT limiter runs live on windows up to fct_live_max_s and holds its coefficients past that; the species outputs of the boundary layer's four number tendencies held; lateral-boundary driving data held (zero tangent), the relax zone itself is differentiated; --boundary-layer taped runs B9's own held boundary layer instead. SIZED TO THE MESH AND THE CARD: kernel set storm-h-ws binds the column-solve row's scratch to the size it uses (the hand-written row, whose words differ from the per-cell graph row of the whole 3 km class by rounding); reverse scratch from the mesh's size; the step tape streamed through host memory; a card budget of the admitted card's free memory less 3,072 MiB and a host budget of 0.8 of the available host memory, with every byte past the card budget in host memory. The mountain-drag closure is live in this class (bundle gen-B9, as in the whole-card 3 km class): below about 3.6 km grid spacing (ls_taper under 0.01 in ugwp_oro_v842.py) the drag scheme skips its mesoscale drag and blocking entirely, and the closure (the stress limiter and the Richardson number) belongs to that part, so on a mesh that fine it has nothing to act on. On a coarser limited-area mesh it acts, and its derivative can grow without bound after about an hour, as on the 120 km globe.",
           "card_words": {
@@ -2998,15 +3158,15 @@
               "from": "card_free_mib",
               "less_mib": 3072,
               "unit_mib": 1024,
-              "min": 8,
-              "source": "the admitted card's free memory less 3,072 MiB for the CUDA context and the module images, which the runner's budget does not count"
+              "min": 10,
+              "source": "the admitted card's free memory less 3,072 MiB for the CUDA context and the module images, which the runner's budget does not count; at least the class's fixed arenas (--tape-gib 6 and --tempo-arena-gib 4: 10 GiB), the price below which the budget cannot hold them (0.7.3: was 8 GiB, unsourced)"
             },
             "{host_gb}": {
               "from": "host_available_mib",
               "fraction": 0.8,
               "unit_mib": 1024,
-              "min": 16,
-              "source": "0.8 of the host memory available at admission, the runner's own rule for a rank with no --host-budget-gb (ranks.rs)"
+              "min": 6,
+              "source": "0.8 of the host memory available at admission, the runner's own rule for a rank with no --host-budget-gb (ranks.rs); at least the step tape it streams through host memory (--tape-gib 6) (0.7.3: was 16 GiB, unsourced)"
             }
           },
           "cards_max": 2,
@@ -3279,11 +3439,11 @@
           "refuse_list": "",
           "exact": true,
           "memory": {
-            "fixed_mib": 16384,
+            "fixed_mib": 13312,
             "mib_per_column_level": 0.0,
             "margin": 1.0,
             "margin_mib": 0,
-            "source": "a floor, not a measured peak: the class's card words hold the runner inside the admitted card's free memory less 3,072 MiB and put every byte past it in host memory (the runner's out-of-core budget: where bytes live changes, no word does); below 16,384 MiB free the door does not try"
+            "source": "a price, not a measured peak (0.7.3): the class's fixed card arenas, --tape-gib 6 and --tempo-arena-gib 4, plus the 3,072 MiB the runner's budget does not count (CUDA context and module images); the class's card words hold the runner inside the admitted card's free memory less 3,072 MiB and put every byte past it in host memory, and the MYNN adjoint packs smaller reverse tiles on a tight card. Until 0.7.3 this was a 16,384 MiB floor with no measurement behind it (a card below the smallest card measured for this class: 16,384 MiB free, say so in one line)"
           },
           "what": "3 km limited-area mesh of up to 200,000 cells on one card, or two with --cards A,B (the MYNN-EDMF and TEMPO columns split over them), the EXACT composition of the 3 km recipe (bundle gen-A, taped TEMPO, fp64 TEMPO tangent, kernel set storm-h-ws, radiation and land live, NO refuse list). Labelled approximations: FCT limiter coefficients held; lateral-boundary driving data held (zero tangent), the relax zone itself is differentiated; the MYNN-EDMF boundary layer, its plume included, is differentiated here (bundle gen-A). SIZED TO THE MESH AND THE CARD: kernel set storm-h-ws binds the column-solve row's scratch to the size it uses (the hand-written row, whose words differ from the per-cell graph row of the whole 3 km class by rounding); reverse scratch from the mesh's size; the step tape streamed through host memory; a card budget of the admitted card's free memory less 3,072 MiB and a host budget of 0.8 of the available host memory, with every byte past the card budget in host memory. The mountain-drag closure is differentiated (bundle gen-A). Below about 3.6 km grid spacing (ls_taper under 0.01 in ugwp_oro_v842.py) the drag scheme skips its mesoscale drag and blocking entirely, and the closure (the stress limiter and the Richardson number) belongs to that part, so on a mesh that fine it has nothing to act on; on a coarser limited-area mesh it acts, and its derivative can grow without bound after about an hour, as on the 120 km globe.",
           "card_words": {
@@ -3299,15 +3459,15 @@
               "from": "card_free_mib",
               "less_mib": 3072,
               "unit_mib": 1024,
-              "min": 8,
-              "source": "the admitted card's free memory less 3,072 MiB for the CUDA context and the module images, which the runner's budget does not count"
+              "min": 10,
+              "source": "the admitted card's free memory less 3,072 MiB for the CUDA context and the module images, which the runner's budget does not count; at least the class's fixed arenas (--tape-gib 6 and --tempo-arena-gib 4: 10 GiB), the price below which the budget cannot hold them (0.7.3: was 8 GiB, unsourced)"
             },
             "{host_gb}": {
               "from": "host_available_mib",
               "fraction": 0.8,
               "unit_mib": 1024,
-              "min": 16,
-              "source": "0.8 of the host memory available at admission, the runner's own rule for a rank with no --host-budget-gb (ranks.rs)"
+              "min": 6,
+              "source": "0.8 of the host memory available at admission, the runner's own rule for a rank with no --host-budget-gb (ranks.rs); at least the step tape it streams through host memory (--tape-gib 6) (0.7.3: was 16 GiB, unsourced)"
             }
           },
           "cards_max": 2,
@@ -3539,7 +3699,6 @@
     "hrrrv5-x1.40962": {
       "what": "120 km x1.40962 as 2 or 4 ranks. The rank needs are the 9 and 10 Nov rank runs on a rented card (kernel set kset-d7 at 2 ranks and kset-d8-own at 4, the files of that day), not the row kernel set: to be measured again with the published rank packages",
       "doors": [
-        "adjoint-test",
         "sensitivity"
       ],
       "cards_max": 8,
@@ -3598,8 +3757,7 @@
     "hrrrv5-q3.96.38278.n40.60w91.30": {
       "what": "3 km storm box q3.96.38278.n40.60w91.30 (38,278 cells, 59 levels, dt 15 s) as 2, 4 or 8 ranks, one a card. The rank plans are a rank-thread recording of the same start as the one-card plan given with --plan, sealed, split (split_plan.py) and mapped back (rank_gather.py write); give them with --rank-plans PREFIX. Rank needs are not measured yet: the card need is the one-card 12-step peak (an upper bound), host need not checked, /dev/shm is arithmetic for a 59-step window. Not yet equal to the one-card gradient: in a 12-step two-card test 12 of 13 gradient fields agreed with the one-card gradient to between 1e-8 and 4e-6, and the wind along edges differed by up to 7.4 per cent, so a split gradient is experimental until that is closed",
       "doors": [
-        "sensitivity",
-        "adjoint-test"
+        "sensitivity"
       ],
       "cards_max": 8,
       "exchange": "file",
@@ -3668,8 +3826,7 @@
     "made": {
       "what": "a row made for a mesh (--mesh, any size the recorder takes) as 2 to 8 ranks, one a card, when its rank plans are given with --rank-plans PREFIX: a rank-thread recording of the same start as the one-card plan given with --plan (GPUWM_HEX_RECORD_RANKS=N), sealed, split (split_plan.py) and mapped back (rank-gather.json). Every card is asked for the made row's one-card need (an upper bound, not measured per rank); host memory per rank is the rank launcher's (0.8 x MemAvailable / ranks), so the class's one-process --host-budget-gb is dropped",
       "doors": [
-        "sensitivity",
-        "adjoint-test"
+        "sensitivity"
       ],
       "cards_max": 8,
       "exchange": "shm-fenced",
@@ -3709,7 +3866,7 @@
       },
       "row_overrides_why": "the left-out scratch list names ranges of the one-card example plan; a rank plan has none measured, so the strict self dot runs with no left-out memory",
       "experimental": {
-        "line": "a gradient split over cards is experimental on a made mesh: it has not been shown equal to the one-card gradient on this mesh, nor faster than it. For a gradient you rely on, run on one card (--card N).",
+        "line": "a gradient split over cards is experimental on a made mesh: on the 5,548-cell 30 km training row two ranks sharing one card gave the one-card sensitivity (dJ/dtheta within 6.1e-07, every stored start field within 4.3e-06, 2 steps), but a split is not yet shown faster than one card, nor on a mesh that needs more than one card. For a gradient you rely on, run on one card (--card N).",
         "until": "a split gradient equal to the one-card gradient field by field on a made mesh, and faster than one card on the same box"
       }
     }
@@ -3719,10 +3876,12 @@
     "doors_carried": [
       "sensitivity"
     ],
+    "doors_on_companion": {
+      "param-grad": "0.7.4: runs on the companion mesh itself and reports the companion model's own sensitivity to its constants, labelled so; nothing is carried (a constant is the same number on both meshes). It was refused"
+    },
     "doors_refused": {
       "tangent": "a tangent is a forecast change on the mesh it runs on, and carrying one between meshes was not shown",
-      "adjoint-test": "it checks the operator it runs; the check of the coarse operator (the answer check every carried gradient names) is adjoint-test run on the companion mesh itself, --mesh COMPANION --plan ITS_PLAN",
-      "param-grad": "dJ/dln p on a companion mesh is the coarse model's sensitivity to its constants, a different number from the native one, and the two were not shown to agree"
+      "adjoint-test": "it checks the operator it runs; the check of the coarse operator (the answer check every carried gradient names) is adjoint-test run on the companion mesh itself, --mesh COMPANION --plan ITS_PLAN"
     },
     "by_mesh": {
       "q3.96.38278.n40.60w91.30": {

@@ -170,5 +170,9 @@ def test_high_top_memory_floor_and_roster_use_the_initialized_column(tmp_path, m
         card_bytes=96 * 1024**3, free_bytes=96 * 1024**3,
         solo_required_bytes=model.required_bytes(40962))
     assert device_admission.admit_co_tenancy(members=1, **args)["levels"] == 80
-    with pytest.raises(MemoryError, match="table limit 1"):
-        device_admission.admit_co_tenancy(members=2, **args)
+    # 0.7.3: past the table's 55 levels the priced memory decides (two 80-level floors fit a 96 GiB card)
+    if 2 * model.required_bytes(40962) <= 96 * 1024**3:
+        assert device_admission.admit_co_tenancy(members=2, **args)["members"] == 2
+    else:
+        with pytest.raises(MemoryError, match="required"):
+            device_admission.admit_co_tenancy(members=2, **args)

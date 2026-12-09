@@ -102,7 +102,8 @@ CLOUD_WATER = ("refuse", "allow")
 #: Why cloud water is refused when opted out.
 CLOUD_WATER_REASON = ("cloud water (qc) was explicitly refused by the caller (Adjoint(cloud_water='refuse'))")
 
-#: ``Adjoint(rain_water=...)``: refuse (the default with Kessler) or allow a seed on, and the gradient with respect to,
+#: ``Adjoint(rain_water=...)``: allow (the default since 3.0.11, with one log line) or refuse a seed on, and the
+#: gradient with respect to,
 #: rain water in the large-eddy configuration with Kessler microphysics (``mp_physics=1``).
 RAIN_WATER = ("refuse", "allow")
 
@@ -177,6 +178,19 @@ CLOSURE_KERNELS = {2: ("wrf_tke_km", "wrf_tke_rhs"), 3: ("wrf_smag3d_km",)}
 def kernels_for(cfg) -> tuple:
     """The closure-specific kernels of the ``les`` family this configuration launches."""
     return CLOSURE_KERNELS.get(int(getattr(cfg, "km_opt", 0)), ())
+
+
+_RAIN_NOTED: list[bool] = []
+
+
+def note_rain_water() -> None:
+    """One log line, once per process, for a rain-water seed in the large-eddy configuration with Kessler."""
+    if _RAIN_NOTED:
+        return
+    _RAIN_NOTED.append(True)
+    import sys
+    print(f"woof adjoint: rain water (qr) with Kessler in the large-eddy configuration: {RAIN_WATER_REASON} "
+          "(docs/adjoint.md)", file=sys.stderr, flush=True)
 
 
 def refuse_les_seeds(seeds, *, tke: str = "refuse", cloud_water: str = "allow",

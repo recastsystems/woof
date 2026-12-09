@@ -439,15 +439,17 @@ def test_the_gpu_extras_doctor_names_are_extras_that_exist():
 # H19: the exit code has to mean something
 # ---------------------------------------------------------------------------
 
-def test_the_cupy_gap_blocks_and_the_geog_tree_does_not(monkeypatch):
-    """The severity model, at both of its ends, in one test.
+def test_the_cupy_gap_and_an_unfetched_geog_tree_both_block(monkeypatch):
+    """The severity model for the two gaps a default forecast cannot start without.
 
     Before 2.3.3 a bare install printed "3 gap(s), 0 of them blocking
     (exit 0)" with CuPy absent -- a green light over a box where
     `woof run` dies in a raw ModuleNotFoundError after fetching
-    gigabytes.  The fix must not swing the other way and start failing
-    installers for the ~16 GB terrain download they deliberately
-    skipped.
+    gigabytes.  Through 3.0.12 the same green light sat over a box with
+    no geography: a default `woof go` is refused at its start without
+    it.  Both block now; `woof setup` without --with-geog keeps the
+    installer's exit 0 over the tree it skipped
+    (tests/test_first_run_gaps.py).
     """
 
     monkeypatch.setattr(doctor, "find_spec", lambda name: None)
@@ -460,15 +462,14 @@ def test_the_cupy_gap_blocks_and_the_geog_tree_does_not(monkeypatch):
 
     geog = doctor._geog_tree_checks(Path("nowhere-at-all"))
     assert [check.status for check in geog] == ["missing"]
-    assert not geog[0].blocking, "an explicit opt-in must not fail a box"
-    assert geog[0].severity == doctor.SEVERITY_OPT_IN
-    assert doctor.blocking_gaps(geog) == []
+    assert geog[0].blocking, "a box whose default forecast cannot start is not green"
+    assert geog[0].severity == doctor.SEVERITY_UNREACHABLE
+    assert doctor.blocking_gaps(geog) == geog
 
-    # And the summary says which is which, rather than one number for
-    # two questions.
+    # And the summary counts both, with the reason.
     text = doctor.format_brief([cupy, *geog])
-    assert "1 of them blocking (exit 1)" in text
-    assert "1 unreachable" in text and "1 opt-in" in text
+    assert "2 of them blocking (exit 1)" in text
+    assert "2 unreachable" in text
 
 
 def test_present_cupy_leaves_no_gap_at_all(monkeypatch):

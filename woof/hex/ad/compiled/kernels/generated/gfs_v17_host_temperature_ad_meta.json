@@ -1,0 +1,18 @@
+{
+  "source": "hexcore/ad/window_rules.py",
+  "source_sha256": "16a1c37f211b3a8e3935982085d3872e3c91ada6b0de27a46c8b3aa6933dc96d",
+  "scalar_type": "double",
+  "kernels": [
+    {
+      "name": "gfs_v17_host_temperature",
+      "tl_name": "gfs_v17_host_temperature_tl",
+      "ad_name": "gfs_v17_host_temperature_ad",
+      "args": [
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "theta", "type": "double", "role": "in", "array_id": 0},
+        {"name": "exner", "type": "double", "role": "in", "array_id": 1},
+        {"name": "temperature", "type": "double", "role": "out"}
+      ]
+    }
+  ]
+}

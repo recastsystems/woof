@@ -103,6 +103,9 @@ pub struct TerrainSupplement {
 const BINDING_OPTIONAL_KEYS: [&str; 1] = ["companion"];
 /// `mapped_composition._COMPANION_KEYS`.
 const COMPANION_KEYS: [&str; 2] = ["fields", "vertical_extension"];
+/// `mapped_composition._COMPANION_OPTIONAL_KEYS`: the columns a companion
+/// lends whole on the composed ladder.
+const COMPANION_ALLOWED_KEYS: [&str; 3] = ["fields", "lent_columns", "vertical_extension"];
 /// `mapped_composition._COMPANION_VERTICAL_EXTENSIONS`.
 pub const COMPANION_VERTICAL_EXTENSIONS: [&str; 1] = ["above_primary_top"];
 /// `mapped_composition._COMPANION_VERTICAL_KINDS`.
@@ -115,6 +118,9 @@ const COMPANION_VERTICAL_KINDS: [&str; 1] = ["pressure"];
 pub struct Companion {
     pub vertical_extension: String,
     pub fields: Vec<String>,
+    /// Fields the primary does not publish at all, lent whole by the
+    /// companion at every level of the composed column (its condensate).
+    pub lent_columns: Vec<String>,
 }
 
 /// One `composition.field_sources[name]` binding.
@@ -140,6 +146,7 @@ impl Binding {
         let mut names = self.fields.clone();
         if let Some(companion) = &self.companion {
             names.extend(companion.fields.iter().cloned());
+            names.extend(companion.lent_columns.iter().cloned());
         }
         names
     }
@@ -586,7 +593,7 @@ fn validate_companion(
     label: &str,
     time_alignment: &str,
 ) -> Result<Companion> {
-    object(value, &format!("{label}.companion"), &COMPANION_KEYS, &COMPANION_KEYS)?;
+    object(value, &format!("{label}.companion"), &COMPANION_ALLOWED_KEYS, &COMPANION_KEYS)?;
     let extension = value
         .get("vertical_extension")
         .and_then(Node::as_str)
@@ -655,9 +662,36 @@ fn validate_companion(
             python_list_repr(&short)
         )));
     }
+    let lent_columns: Vec<String> = match value.get("lent_columns") {
+        None => Vec::new(),
+        Some(node) if node.is_array() && !node.items().is_empty() => node
+            .items()
+            .iter()
+            .map(|item| string(Some(item), &format!("{label}.companion.lent_columns[]")).map(str::to_owned))
+            .collect::<Result<Vec<String>>>()?,
+        Some(_) => {
+            return Err(mapping_invalid(format!(
+                "{label}.companion.lent_columns must be a non-empty list when declared"
+            )))
+        }
+    };
+    if lent_columns.iter().collect::<BTreeSet<&String>>().len() != lent_columns.len() {
+        return Err(mapping_invalid(format!("{label}.companion.lent_columns repeats a field")));
+    }
+    for name in &lent_columns {
+        if mapping.field(name).is_ok() {
+            return Err(mapping_invalid(format!(
+                "{label}.companion lends {} whole, but the primary mapping \
+                 declares it; a lent column is a field the primary does not \
+                 publish at any level",
+                python_repr(name)
+            )));
+        }
+    }
     Ok(Companion {
         vertical_extension: extension.to_owned(),
         fields: names,
+        lent_columns,
     })
 }
 
@@ -1010,7 +1044,8 @@ pub fn union_mapping(
             .get("fields")
             .filter(|node| node.is_object())
             .ok_or_else(|| mapping_invalid("contributing mapping.fields must be an object"))?;
-        for name in &binding.fields {
+        let lent: &[String] = binding.companion.as_ref().map_or(&[], |companion| companion.lent_columns.as_slice());
+        for name in binding.fields.iter().chain(lent.iter()) {
             let spec = donor_fields.get(name).ok_or_else(|| {
                 mapping_invalid(format!(
                     "contributing source binding {} borrows {} but the \
@@ -1155,6 +1190,12 @@ pub fn bind_manifest_member(
         .values()
         .map(|value| value.member.clone())
         .collect();
+    // Records that already encode exactly the declared member confirm it:
+    // nothing is overwritten (an RRFS ensemble member's GRIB, sealed with
+    // its own member through `--member-identity`, 2026-12-07).
+    if encoded == BTreeSet::from([Some(member.to_owned())]) {
+        return Ok(collection);
+    }
     if encoded != BTreeSet::from([None]) {
         let mut names: Vec<String> = encoded.into_iter().flatten().collect();
         names.sort();
@@ -1499,6 +1540,21 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
             }
         };
         let mut donor_collection = complete_donor_fields(&donor_partition, donor_collection, &decode_fields)?;
+        if binding.companion.is_some() {
+            // A companion donor is decoded whole for every listed time and held
+            // through the compose; it is priced as its own component, by the
+            // same rule as a per-time decode (2 x decoded + 3 x largest input
+            // object).  Held bytes alone priced 9.68 GB where one lead peaked
+            // at 11.04 GB (RRFS member m001 with its companion, 2026-12-07).
+            let held = donor_collection.direct.values()
+                .map(|value| (value.values.len() as u64).saturating_mul(8))
+                .fold(0u64, u64::saturating_add);
+            let object = donor_files.iter()
+                .map(|path| std::fs::metadata(path).map(|meta| meta.len()).unwrap_or(0))
+                .max().unwrap_or(0);
+            crate::threads::report_resident_component(
+                "mapped_compose_companion_donor", held.saturating_mul(2).saturating_add(object.saturating_mul(3)));
+        }
         crate::join::register_projected_subset(&mapping, &donor, &mut donor_collection)?;
         // Under EXACT_OR_REGRID the donor is regridded only when it does
         // not publish every primary point; on a shared lattice the borrow
@@ -1557,6 +1613,9 @@ pub fn run_compose(invocation: &Invocation, progress: &mut dyn FnMut(Value)) -> 
         extension_bytes = extension_bytes.saturating_add(plan.extension_bytes());
         borrowed.push((plan, donor_collection));
         composed_names.extend(binding.fields.iter().cloned());
+        if let Some(companion) = &binding.companion {
+            composed_names.extend(companion.lent_columns.iter().cloned());
+        }
         let provenance_path = &provenance[&binding.provenance_role];
         let mut fields = binding.fields.clone();
         fields.sort();
@@ -1931,6 +1990,28 @@ mod tests {
     }
 
     #[test]
+    fn lent_columns_parse_and_a_lent_field_the_primary_declares_is_the_python_sentence() {
+        // Breakage: the Rust sentence carried two runs of 18 spaces where the
+        // literal wrapped, so it no longer matched mapped_composition's.
+        let mapping = Mapping::load(&write("ml1.json", &companion_mapping("pressure", ""))).unwrap();
+        let lends = |lent: &str| {
+            companion_sources("valid_time_exact", &format!(r#""air_temperature"], "lent_columns": [{lent}"#))
+        };
+        let path = write("cl1.json", &composition_document(TERRAIN_SUPPLEMENT, &lends(r#""cloud_water_mixing_ratio""#)));
+        let composition = Composition::load(&path, &mapping).unwrap();
+        let companion = composition.bindings[0].companion.as_ref().unwrap();
+        assert_eq!(companion.lent_columns, vec!["cloud_water_mixing_ratio".to_owned()]);
+        assert!(composition.bindings[0].donor_fields().contains(&"cloud_water_mixing_ratio".to_owned()));
+        let path = write("cl2.json", &composition_document(TERRAIN_SUPPLEMENT, &lends(r#""air_temperature""#)));
+        let refusal = Composition::load(&path, &mapping).unwrap_err();
+        assert_eq!(
+            refusal.message,
+            "composition.field_sources.companion.companion lends 'air_temperature' whole, but the primary \
+             mapping declares it; a lent column is a field the primary does not publish at any level"
+        );
+    }
+
+    #[test]
     fn companion_refusals_are_the_python_sentences() {
         let short = Mapping::load(&write(
             "mc2.json",
@@ -2269,6 +2350,12 @@ mod tests {
             .direct
             .values()
             .all(|value| value.member.as_deref() == Some("072")));
+    }
+
+    #[test]
+    fn a_producer_declared_member_equal_to_the_binding_confirms_it() {
+        let bound = bind_manifest_member(member_collection(Some("072")), "072").unwrap();
+        assert!(bound.direct.values().all(|value| value.member.as_deref() == Some("072")));
     }
 
     #[test]

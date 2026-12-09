@@ -72,7 +72,7 @@ def test_public_members_help_matches_count_parser(tmp_path):
     assert help_result.returncode == 0, help_result.stderr
     help_text = " ".join(help_result.stdout.split())
     assert "--members COUNT" in help_text
-    assert "total output member count (1..1000, default: 4)" in help_text
+    assert "total output member count (1 or more, default: 4)" in help_text
     assert "1-30" not in help_text and "0,1,2" not in help_text
     assert "forecast days (7 or more)" in help_text
     assert "the minimum is the week-1 product window" in help_text
@@ -84,10 +84,14 @@ def test_public_members_help_matches_count_parser(tmp_path):
                                 capture_output=True, text=True, timeout=20)
         assert result.returncode == 0, result.stderr
         assert len(json.loads(result.stdout)["members"]) == int(count or 4)
-    for count in ("1-4", "0,1,2", "0", "1001"):
+    for count in ("1-4", "0,1,2", "0"):
         result = subprocess.run(command + ["--members", count], capture_output=True, text=True, timeout=20)
         assert result.returncode != 0
-        assert ("not a member list" if count in ("1-4", "0,1,2") else "--members must be in 1..1000") in result.stderr
+        assert ("not a member list" if count in ("1-4", "0,1,2") else "--members must be at least 1") in result.stderr
+    # 0.7.3: no upper bound (it was 1,000)
+    result = subprocess.run(command + ["--members", "1001"], capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert len(json.loads(result.stdout)["members"]) == 1001
     assert not list(tmp_path.iterdir())
 
 

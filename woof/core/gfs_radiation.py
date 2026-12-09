@@ -12,8 +12,8 @@ solar zenith angle and the surface longwave by the surface air temperature every
 
 Not bitwise to anything in this repository before it; it is transcribed from ccpp-physics
 8b1a008 (Apache-2.0) and rte-rrtmgp v1.9.3 (BSD-3-Clause), whose files and lines are named in
-kernels/gfs_rrtmgp.cu. The reference test (tests/test_gfs_radiation_reference.py) drives the
-Fortran itself on real columns of the 60 km case.
+kernels/gfs_rrtmgp.cu. The release source checkout includes tests/test_gfs_radiation.py, which compares
+radiation on real 60 km columns with archived output from the Fortran reference.
 
 TEMPO (imp_physics 88): stock GFS_rrtmgp_cloud_mp.F90 has no branch for 88 (only 8 and 11),
 so stock RRTMGP with TEMPO passes RRTMGP no clouds at all. Here 88 is routed through the
@@ -56,14 +56,16 @@ GFS_RADIATION_FILES = (
 ) + tuple(f"co2historicaldata_{y}.txt" for y in range(2020, 2026))
 
 
-def _data_dir():
-    """The folder a configuration built without ``data_dir`` reads: the one the bound forecast resolves
-    (woof.core.gfs_radiation_fix.ensure_radiation_data_dir: WOOF_GFS_RADIATION_DATA or WOOF_GFS_FIX_DIR checked by
-    size and sha256, else NOAA's fix files fetched once into the cache and checked).  THE BREAKAGE THIS PREVENTS: the
-    tables left the wheels for the fetched tier, and this still named the old packaged folder, so GfsRadiation(nlay)
-    and its twin failed on the first table of a fresh install."""
+def _data_dir(explicit=None):
+    """The folder a configuration reads: the one the bound forecast resolves
+    (woof.core.gfs_radiation_fix.ensure_radiation_data_dir: an explicit ``data_dir``, WOOF_GFS_RADIATION_DATA or
+    WOOF_GFS_FIX_DIR checked by size and sha256 and completed from the verified cache when partial, else NOAA's fix
+    files fetched once into the cache and checked).  THE BREAKAGE THIS PREVENTS: the tables left the wheels for the
+    fetched tier, and this still named the old packaged folder, so GfsRadiation(nlay) and its twin failed on the first
+    table of a fresh install; and a configuration given ``data_dir`` read that folder unchecked, so a partial or
+    NOAA-named folder failed on its first missing table."""
     from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
-    return ensure_radiation_data_dir()
+    return ensure_radiation_data_dir(explicit)
 
 
 def _pinned(data_dir, name):
@@ -420,7 +422,7 @@ class GfsRadiation:
     def __post_init__(self):
         import cupy as cp
         self.cp = cp
-        d = self.data_dir or _data_dir()
+        d = _data_dir(self.data_dir)
         self.dir = d
         self.lw = load_gas_table(_pinned(d, "rrtmgp-data-lw-g128-210809.nc"), "lw")
         self.sw = load_gas_table(_pinned(d, "rrtmgp-data-sw-g112-210809.nc"), "sw")

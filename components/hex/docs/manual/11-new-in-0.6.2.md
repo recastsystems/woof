@@ -28,13 +28,13 @@ value, so a run with all seven set to `0` writes the same bytes as before they e
 
 | Setting | What it does |
 |---|---|
-| `GPUWM_HEX_LIMITER_BATCH` | The monotonic limiter handles 7 species per halo exchange, so 13 tracers take two exchanges a step instead of thirteen. A number sets the batch size. |
+| `WOOF_HEX_LIMITER_BATCH` | The monotonic limiter handles 7 species per halo exchange, so 13 tracers take two exchanges a step instead of thirteen. A number sets the batch size. |
 | `WOOF_HEX_HALO_PARALLEL_RECV` | Each peer's halo receive runs on its own stream. |
 | `WOOF_HEX_HALO_TABLE_CACHE` | Halo descriptor tables are kept between steps and uploaded from pinned memory. |
 | `WOOF_HEX_PUBLISH_LEAN` | Host copies of the pools are downloaded only when something reads them. |
-| `GPUWM_HEX_PUBLISH_FAST` | Those downloads are transposed on the card. |
+| `WOOF_HEX_PUBLISH_FAST` | Those downloads are transposed on the card. |
 | `GPUWM_HEX_RESTART_RELEASE` | A same-host resume frees the whole-globe copy once every rank has its share. |
-| `GPUWM_HEX_DIRECT_SHARD_RESTORE` | A resume from rank shards, on the same ranks and partition, restores each rank from its own shard. Rank 0 no longer assembles the globe. |
+| `WOOF_HEX_DIRECT_SHARD_RESTORE` | A resume from rank shards, on the same ranks and partition, restores each rank from its own shard. Rank 0 no longer assembles the globe. |
 
 Cold kernel compiles now size their worker pool by free host memory as well as by CPU count: 1 GiB per worker, within
 half of the free memory. A cold compile on a busy host no longer takes 13 to 15 GB. `WOOF_KERNEL_PLAN_WORKERS`

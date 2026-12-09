@@ -1,0 +1,18 @@
+{
+ "kind": "gpuwm-hex.mesh-ask/v1",
+ "background_km": 256,
+ "zones": [
+  {
+   "name": "core",
+   "fine_dx_m": 2000,
+   "shape": {
+    "kind": "cap",
+    "center_deg": [
+     38.0,
+     -92.0
+    ],
+    "radius_km": 40.0
+   }
+  }
+ ]
+}

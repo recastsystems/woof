@@ -28,7 +28,7 @@ from woof.ad.regional.cases import (StateCheckpointSlot, borrow_pinned_slab, ret
                                      roots_by_path as _roots_by_path, snapshot)
 from woof.ad.regional.suite import (CHECKPOINTS, HELD, HELD_PREFIXES, HELD_RADIATION, HELD_SWITCHES,
                                       RefusedOption, check_config, check_state, held_radiation_steps,
-                                      refuse_held_radiation)
+                                      note_held_radiation, refuse_held_radiation)
 
 __all__ = ["FAMILIES", "PROGNOSTIC", "attach", "detach", "attached", "load_handlers", "Adjoint",
            "RefusedOption", "Regularisation", "get_field", "set_field"]
@@ -123,10 +123,10 @@ def attach(*, allow_unproven_arch: bool = False):
     engine module fetched earlier and kept would not be watched, and their
     launches would have no derivative.  A process that has already loaded
     kernels is refused, and so is woof's WRF-exact mode (``GPUWM_WRF_EXACT=1``),
-    by name, before anything runs.  So is a card whose architecture the
-    derivative kernels were not proven on (``woof.ad.regional.proven``;
-    ``allow_unproven_arch=True`` runs them anyway, and its checks are then this
-    card's own proof).  A later call returns the recorder already attached.
+    by name, before anything runs.  A card whose architecture the derivative
+    kernels were not measured on gets one log line (``woof.ad.regional.proven``)
+    and runs; ``woof adjoint-test CASE`` is its check.  A later call returns the
+    recorder already attached.
     """
     from woof import wrf_exact
     from woof.ad.kernels import WRF_EXACT_REFUSAL
@@ -183,53 +183,52 @@ def families_for(cfg) -> tuple[str, ...]:
 
 
 def require_proven_families(cfg, *, allow_unproven_arch: bool = False, families=None) -> str | None:
-    """Refuse, by name, a configuration whose configuration-specific families were not proven on this card.
+    """Note, once each, the configuration-specific families not measured on this card (or CUDA major).
 
-    ``woof.ad.kernels.require_proven`` against ``proven.proven_on(family)``
-    (``UnprovenArchitecture``); ``allow_unproven_arch=True`` runs it anyway.
-    Returns this card's architecture, or None when no such family applies (no
-    card is asked then).
+    ``woof.ad.kernels.require_proven`` against ``proven.proven_on(family)``: one log
+    line naming the measured architectures, then the run.  ``allow_unproven_arch`` is
+    still accepted.  Returns this card's architecture, or None when no such family
+    applies (no card is asked then).
     """
-    from woof.ad.kernels import UnprovenArchitecture, require_proven
+    from woof.ad.kernels import note_unmeasured_arch, require_proven
     from woof.ad.regional import proven
     arch = None
     for fam in (families_for(cfg) if families is None else families):
         what = ("the large-eddy (LES) configuration of the regional adjoint (family les)" if fam == "les"
                 else f"the regional adjoint's {fam} derivative kernels (woof.ad.regional)")
         arch = require_proven(what, proven.proven_on(fam), allow_unproven_arch=allow_unproven_arch)
-        # a kernel the record leaves out on this architecture refuses the configurations that launch it
+        # A kernel the record leaves out on this architecture carries the MEASURED reason (its own check
+        # failed there, e.g. a dot test off by tens of roundings): that is a wrong gradient, so the
+        # configurations that launch it stay refused, with the reason, unless asked for anyway.
         if fam == "les" and not allow_unproven_arch:
+            from woof.ad.kernels import UnprovenArchitecture
             from woof.ad.regional import les
             left = proven.kernels_not_proven(fam, arch)
             used = [k for k in les.kernels_for(cfg) if k in left]
             if used:
                 raise UnprovenArchitecture(
-                    f"{what} with km_opt={int(getattr(cfg, 'km_opt', 0))} launches {', '.join(used)}, which is not "
-                    f"proven on {arch}: {left[used[0]]}. Configurations that do not launch it are proven there; "
-                    f"pass --allow-unproven-arch (allow_unproven_arch=True) to run this one and its checks "
-                    "here anyway.")
-        # and the CUDA major its gates passed under on this architecture, as proven.require asks of every family
+                    f"{what} with km_opt={int(getattr(cfg, 'km_opt', 0))} launches {', '.join(used)}, whose own "
+                    f"check failed on {arch}: {left[used[0]]}. Configurations that do not launch it run there; "
+                    f"pass --allow-unproven-arch (allow_unproven_arch=True) to run this one anyway.")
+        # and the CUDA major its gates passed under on this architecture, as proven.require notes for every family
         majors = proven.proven_with(fam, arch)
-        if majors is None or allow_unproven_arch or arch not in proven.proven_on(fam):
-            continue
+        if majors is None or arch not in proven.proven_on(fam):
+            continue  # an unmeasured architecture has had its one line
         major = proven.nvrtc_major()
         if major not in majors:
-            raise UnprovenArchitecture(
-                f"{what}: proven on {arch} under CUDA {', '.join(str(m) for m in majors) or 'no major'}; this "
-                f"install compiles its kernels with CUDA {major}'s NVRTC, under which they were never checked on "
-                f"{arch}. Install recast-woof[gpu-cu12] or recast-woof[gpu-cu13] for a proven compiler, or pass "
-                "--allow-unproven-arch (allow_unproven_arch=True) to run it and its checks here anyway.")
+            note_unmeasured_arch(what, f"{arch} under CUDA {major}'s NVRTC",
+                                 tuple(f"{arch} under CUDA {m}" for m in majors))
     return arch
 
 
 class Adjoint:
     """The adjoint of ``steps`` engine steps from ``state`` (which the steps advance).
 
-    ``held_radiation="refuse"`` (the default) stops, by name and before the
-    reverse sweep, a window in which radiation is called and its heating is
-    then held across later steps of the window: the gradient over such a
-    window is off by a few per cent (``suite.refuse_held_radiation``).
-    ``"allow"`` runs it; the release gates use it to measure that window.
+    ``held_radiation="allow"`` (the default since 3.0.11) runs a window in
+    which radiation is called and its heating is then held across later steps
+    of the window, with one log line citing what was measured over such
+    windows (``suite.note_held_radiation``); ``"refuse"`` stops it by name
+    before the reverse sweep (``suite.refuse_held_radiation``).
     ``regularisation`` (a :class:`Regularisation`, default None = the exact
     derivative) sets the experimental derivative-only options of options.py;
     the recorded forward is the engine's own whatever it holds.
@@ -257,22 +256,23 @@ class Adjoint:
     experimental): ``sgs_k``, ``eddy_viscosity``, ``filter6``, ``lowpass`` and
     ``damping`` are its stabilisers, each ``"exact"`` (off) by default and named
     in ``info["approximate"]`` when on; they compose with the held switches and
-    ``regularisation``.  With Kessler (``mp_physics=1``) rain water is refused by
-    name as seed and response (``rain_water="refuse"``, the default; ``les.RAIN_WATER_REASON``);
-    ``"allow"`` reports it, and the gates use it.  ``tke`` and ``cloud_water`` are seeded and reported
+    ``regularisation``.  With Kessler (``mp_physics=1``) rain water is seeded and
+    reported (``rain_water="allow"``, the default since 3.0.11) with one log line
+    quoting what was measured (``les.RAIN_WATER_REASON``); ``"refuse"`` refuses it by
+    name as seed and response.  ``tke`` and ``cloud_water`` are seeded and reported
     (``"allow"``, the default); ``"refuse"`` refuses that field as seed and
     leaves it out of the result (``info["refused_responses"]`` gives why).
     Its derivative kernels were proven on the architectures
     ``woof/ad/regional/PROVEN.json`` lists for the ``les`` family; on any
-    other card it is refused by name unless ``allow_unproven_arch=True``.
+    other card it runs with one log line (``allow_unproven_arch`` is still accepted).
     """
 
-    def __init__(self, state, cfg, *, held_radiation: str = "refuse",
+    def __init__(self, state, cfg, *, held_radiation: str = "allow",
                  regularisation: "Regularisation | None" = None,
                  pbl_top: str = "exact", cloud_top_mixing: str = "exact", limiters: str = "exact",
                  microphysics: str = "exact", radiation: str = "exact", checkpoints: str = "card",
                  sgs_k="exact", eddy_viscosity="exact", filter6="exact", lowpass="exact", damping="exact",
-                 tke: str = "allow", cloud_water: str = "allow", rain_water: str = "refuse",
+                 tke: str = "allow", cloud_water: str = "allow", rain_water: str = "allow",
                  allow_unproven_arch: bool = False):
         from woof.ad.regional import les
         if held_radiation not in HELD_RADIATION:
@@ -334,8 +334,11 @@ class Adjoint:
         called = []
         while len(called) in self._called:
             called.append(self._called[len(called)])
-        if self.held_radiation == "refuse" and "radiation" not in self.held:
-            refuse_held_radiation(called)
+        if "radiation" not in self.held:
+            if self.held_radiation == "refuse":
+                refuse_held_radiation(called)
+            else:
+                note_held_radiation(called)
 
     def _arm(self, state):
         """Install this adjoint's handlers and held kernels on the recorder (undone by ``_disarm``).
@@ -474,6 +477,9 @@ class Adjoint:
             raise ValueError(f"seeds name fields the adjoint does not report: {unknown}")
         from woof.ad.regional import les
         les.refuse_les_seeds(seeds, tke=self.tke, cloud_water=self.cloud_water, rain_water=self.rain_water)
+        if ("qr" in seeds and self.rain_water == "allow" and les.is_les(self.cfg)
+                and int(getattr(self.cfg, "mp_physics", 0)) == 1):
+            les.note_rain_water()
         if slots is not None and les.is_les(self.cfg):
             self._refuse_checkpoint_memory(int(slots))
         self.rec._reset_tape_counters()

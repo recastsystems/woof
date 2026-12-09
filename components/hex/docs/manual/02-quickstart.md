@@ -38,12 +38,13 @@ individual woof source files by SHA-256. A bare install reached an engine the
 pin refused, and the forecast door refused at launch with a digest mismatch
 that named neither the version that works nor the fact that pip chose it.
 
-woof hex 0.7.1 declares `gpuwm>=3.0.9,<3.1`, inside the 3.0 minor, so
+woof hex 0.7.6 declares `gpuwm>=3.0.14,<4`, any 3.x from the floor, so
 installing it never downgrades an engine you already have. An engine inside
-that range whose radiation helper set this release has not measured is refused
-at the forecast door by name, with the version to install. The range is
+that range whose radiation helper set this release has not measured runs its
+published radiation path, with one line and the helper digests recorded
+(0.7.3; it was refused). The range is
 derived from the measured table in `woof.hex.engine_pin`, not typed (README,
-*The engine pin*). The next minor is excluded until it is measured.
+*The engine pin*). The next major is excluded.
 `woof hex doctor` checks installed bytes and names a differing engine. The
 run transcripts below are dated evidence from earlier engines.
 
@@ -56,8 +57,8 @@ pip install "recast-woof[gpu]"     # or, spelled out, "recast-woof[gpu-cu12]"
 **A CUDA 12 or a CUDA 13 driver runs this port.** `[gpu]` installs
 `cupy-cuda12x`, which runs on either, because a driver runs its own CUDA
 major and every older one. On a CUDA 13 driver you may instead install
-`"recast-woof[gpu-cu13]"` (`cupy-cuda13x`, with NVRTC 13.5.37 at most so a
-prebuilt kernel pack matches it). `woof hex doctor` warns when the loaded
+`"recast-woof[gpu-cu13]"` (`cupy-cuda13x`; an NVRTC newer than the newest kernel pack, 13.5.37,
+compiles its kernels on first use instead of loading the pack). `woof hex doctor` warns when the loaded
 NVRTC matches no pinned pack. Do not install `[gpu-cu13]` on a
 CUDA 12 driver: it imports, and then every device call stops with
 `cudaErrorInsufficientDriver`.
@@ -155,7 +156,7 @@ woof you have: the transcript above was taken against the published woof
 2.5.2 wheel, whose bundle carries `rw_wrfbatch` and **not** `rw_mpas_init`
 or `rw_mpas_convert`, which is exactly the shortfall the doctor reports
 there. The four MPAS bridge binaries enter the bundle at gpuwm 2.5.3, and
-this distribution's declared range is `gpuwm>=3.0.9,<3.1` (the floor is
+this distribution's declared range is `gpuwm>=3.0.14,<4` (the floor is
 far past 2.5.3, for the seam bytes the port pins): a conforming install cannot
 land on the engine that transcript was taken from. Doctor
 asks the woof you actually have what its bundle declares, so it never sends

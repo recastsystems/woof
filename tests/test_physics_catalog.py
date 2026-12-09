@@ -401,25 +401,30 @@ def test_the_check_runs_the_cumulus_the_emitter_writes_at_that_spacing():
 
     from woof.domain_wizard import cumulus_by_domain
 
-    suite = pc.default_suite()
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
+
     for dx_km in (3.0, 12.0):
-        emitted = cumulus_by_domain([(60, 60)], (), profile=suite, root_dx_m=dx_km * 1000.0)[0]
+        default = pc.default_suite(finest_dx_m=dx_km * 1000.0)
+        emitted = cumulus_by_domain([(60, 60)], (), profile=default, root_dx_m=dx_km * 1000.0)[0]
         verdict = pc.check({"dx_km": dx_km})
-        assert verdict["valid"] and verdict["named_suite"] == suite
+        assert verdict["valid"] and verdict["named_suite"] == default
         shared = tomllib.loads(verdict["experiment_toml"])["shared"]
         assert shared["cu_physics"] == emitted
         assert verdict["cost"]["words"] == "The default's cost."
+    # Finer than 4 km the default is the storm-scale suite, which has no
+    # cumulus of its own: nothing is retired and nothing departs from it.
     fine = pc.check({"dx_km": 3})
+    assert fine["named_suite"] == ROUTE_DEFAULT_PHYSICS_PROFILE
     assert fine["resolved"]["cumulus"] == "off" and fine["choices"]["cumulus"] == "off"
     assert not [a for a in fine["advisories"] if a["headline"].startswith("CUMULUS")]
-    assert fine["cumulus_retired"] and fine["words"].startswith("Runs. Cumulus is off at 3 km")
-    assert "cu_physics" not in fine["words"] and "root" not in fine["words"]
-    assert fine["changed_from_suite"] == {"cu_physics": 0, "cudt_minutes": 0.0}
+    assert fine["cumulus_retired"] is None and fine["changed_from_suite"] == {}
     coarse = pc.check({"dx_km": 12})
     assert coarse["resolved"]["cumulus"] == "kain-fritsch" and coarse["cumulus_retired"] is None
-    # A mix on the default suite is retired the same way.
+    # A mix on the 3 km default runs without cumulus too.
     mix = pc.check({"dx_km": 3, "choices": {"microphysics": "p3-mp50"}})
-    assert mix["resolved"]["cumulus"] == "off" and mix["cumulus_retired"]
+    assert mix["resolved"]["cumulus"] == "off"
+    # The coarse default, Morrison with Kain-Fritsch, named at 3 km.
+    suite = pc.default_suite()
     # Naming the suite, or choosing cumulus, keeps it, as --physics-profile
     # and Create's physics_profile do; the advisory then says what it costs.
     for request in ({"dx_km": 3, "suite": suite}, {"dx_km": 3, "choices": {"cumulus": "kain-fritsch"}},
@@ -637,12 +642,16 @@ def composer(tmp_path):
 
 def test_a_composed_physics_choice_lands_in_the_plan_and_beside_it(composer):
     server, runner = composer
-    body = {**DRAFT, "name": "mix1", "dx_km": 3, "physics_choices": {"microphysics": "thompson-mp8"}}
-    expected = pc.check({"choices": {"microphysics": "thompson-mp8"}, "dx_km": 3, "source": "gfs"})["named_suite"]
+    # At 12 km, where an NSSL pick on the source's default matches a named
+    # suite; finer than 4 km the base is the storm-scale suite and a pick is
+    # a mix of schemes (the next tests).
+    body = {**DRAFT, "name": "mix1", "dx_km": 12, "physics_choices": {"microphysics": "nssl2-mp18"}}
+    expected = pc.check({"choices": {"microphysics": "nssl2-mp18"}, "dx_km": 12, "source": "gfs"})["named_suite"]
+    assert expected
     response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=120)
     assert response.status == 200, answer
     assert answer["plan"]["config"]["intent"]["physics_profile"] == expected
-    assert answer["physics"]["suite"] == expected and answer["physics"]["resolved"]["microphysics"] == "thompson-mp8"
+    assert answer["physics"]["suite"] == expected and answer["physics"]["resolved"]["microphysics"] == "nssl2-mp18"
     assert not (server.api.root / "mix1").exists()
     response, answer = request(server, "POST", "/api/create/start", body=body, timeout=120)
     assert response.status == 200, answer
@@ -650,12 +659,12 @@ def test_a_composed_physics_choice_lands_in_the_plan_and_beside_it(composer):
     plan = json.loads((rundir / "plan.json").read_text(encoding="utf-8"))
     kept = json.loads((rundir / "gui-physics.json").read_text(encoding="utf-8"))
     assert plan["config"]["intent"]["physics_profile"] == expected == kept["suite"]
-    assert kept["choices"] == {"microphysics": "thompson-mp8"}
+    assert kept["choices"] == {"microphysics": "nssl2-mp18"}
     # The run's article names the suite and its schemes, citing the file the choice was kept in.
     response, article = request(server, "GET", "/api/wiki/run/mix1", timeout=60)
     assert response.status == 200, article
     fact = next(f for f in article["facts"] if f["id"] == "physics")
-    assert kept["label"] in fact["text"] and "microphysics thompson-mp8" in fact["text"]
+    assert kept["label"] in fact["text"] and "microphysics nssl2-mp18" in fact["text"]
     assert "run-file:gui-physics.json" in fact["cite"]
 
 
@@ -709,7 +718,7 @@ def test_a_mix_no_named_set_matches_starts_with_its_schemes_in_the_experiment(co
     plan = json.loads((rundir / "plan.json").read_text(encoding="utf-8"))
     kept = json.loads((rundir / "gui-physics.json").read_text(encoding="utf-8"))
     assert plan["config"]["intent"]["physics_choices"] == kept["choices"] == THOMPSON_MYJ_ETA
-    assert kept["suite"] is None and kept["base_suite"] == pc.default_suite("gfs")
+    assert kept["suite"] is None and kept["base_suite"] == pc.default_suite("gfs", 3000.0)
     response, article = request(server, "GET", "/api/wiki/run/mix3", timeout=60)
     fact = next(f for f in article["facts"] if f["id"] == "physics")
     assert fact["text"].startswith("Picked schemes, no named set") and "pbl myj" in fact["text"]
@@ -776,24 +785,23 @@ def _resolved_plan(tmp_path, plan: dict, draft: dict):
 def test_the_run_gets_the_cumulus_the_physics_step_showed(composer, tmp_path, choices, cumulus):
     """A 3 km root: picking only microphysics shows cumulus off and runs none; picking KF shows it and runs it.
 
-    The suite a microphysics pick matches carries Kain-Fritsch, and naming a suite used to mean asking for its
-    cumulus, so the plan ran KF at 3 km while the step said cumulus was off.
+    The suite a microphysics pick matched carried Kain-Fritsch, and naming a suite used to mean asking for its
+    cumulus, so the plan ran KF at 3 km while the step said cumulus was off.  Finer than 4 km the base is the
+    storm-scale suite, so the pick is a mix of schemes and the plan carries the picks themselves.
     """
 
     server, runner = composer
     body = {**DRAFT, "name": "cu1", "dx_km": 3, "lat": 35.5, "lon": -97.5, "width_km": 300, "height_km": 300,
             "cycle": "2026-09-24T18", "hours": 3, "physics_choices": choices}
     verdict = pc.check({"choices": choices, "dx_km": 3, "source": "gfs"})
-    assert verdict["valid"] and verdict["named_suite"]
+    assert verdict["valid"]
     shown = verdict["resolved"]["cumulus"]
     assert (shown == "off") == (cumulus == 0)
-    assert ("cumulus off" in verdict["named_suite_label"]) == (cumulus == 0)
-    assert ("KF" in verdict["named_suite_label"]) == (cumulus == 1)
     response, answer = request(server, "POST", "/api/create/start", body={**body, "dry_run": True}, timeout=120)
     assert response.status == 200, answer
     intent = answer["plan"]["config"]["intent"]
-    assert intent["physics_profile"] == verdict["named_suite"]
-    assert intent.get("cumulus") == (None if cumulus else "grid")
+    assert intent.get("physics_profile") == verdict["named_suite"]
+    assert intent["physics_choices"] == choices
     assert answer["physics"]["resolved"]["cumulus"] == shown
     exp = _resolved_plan(tmp_path, answer["plan"], body)
     assert [d.run.cu_physics for d in exp.domains] == [cumulus] * len(exp.domains)
@@ -815,7 +823,11 @@ def test_a_plan_leaving_cumulus_to_the_grid_does_not_assert_the_suite_it_departs
 
     from woof.runplan import _asserted_profile, build_plan, generate_intent_config
 
-    suite = pc.check({"choices": {"microphysics": "nssl2-mp18"}, "dx_km": 3, "source": "gfs"})["named_suite"]
+    # The named suite with Kain-Fritsch that the same pick matches on the
+    # coarse default (at 3 km the pick is a mix of schemes on the storm-scale
+    # suite and names none).
+    suite = pc.check({"choices": {"microphysics": "nssl2-mp18"}, "dx_km": 12, "source": "gfs"})["named_suite"]
+    assert suite
     polygon = tmp_path / "region.geojson"
     from woof.gui.api import region_polygon
 
@@ -848,7 +860,8 @@ def test_the_physics_steps_advisories_are_plain_sentences():
 
 
 def test_a_suite_with_no_cumulus_of_its_own_is_named_as_the_registry_names_it():
-    verdict = pc.check({"choices": {"microphysics": "thompson-mp8"}, "dx_km": 3, "source": "gfs"})
+    # The default finer than 4 km, the storm-scale suite.
+    verdict = pc.check({"dx_km": 3, "source": "gfs"})
     suite = verdict["named_suite"]
     assert physics_registry()["templates"][suite]["components"]["cumulus"] == "off"
     assert verdict["named_suite_label"] == physics_registry()["templates"][suite]["label"]

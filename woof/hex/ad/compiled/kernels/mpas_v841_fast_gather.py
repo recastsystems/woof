@@ -13,7 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
 import pathlib
-from typing import Any
+from typing import Any, Sequence
 
 import cupy as cp
 import numpy as np
@@ -23,10 +23,24 @@ _FAST_MODS: dict[tuple[str, int], cp.RawModule] = {}
 _FAST_MODS2: dict[tuple[str, int], cp.RawModule] = {}
 _FAST_MODS3: dict[tuple[str, int], cp.RawModule] = {}
 _FAST_MODS4: dict[tuple[str, str], cp.RawModule] = {}
-_FN1_CACHE: dict[tuple[str, int, str], Any] = {}
-_FN2_CACHE: dict[tuple[str, int, str], Any] = {}
-_FN3_CACHE: dict[tuple[str, int, str], Any] = {}
-_FN4_CACHE: dict[tuple[str, str, str], Any] = {}
+#: loaded functions, keyed by the card they were loaded on as well. THE BREAKAGE THIS PREVENTS: a RawModule loads its
+#: code once on each card, but a function taken from it belongs to the card it was taken on; keyed by name only, the
+#: second card of a multi-rank reverse on two cards in one process would launch the first card's function (fold check
+#: fix 15, 27 Nov 2026; every earlier multi-rank run put all ranks on one card).
+_FN1_CACHE: dict[tuple[int, str, int, str], Any] = {}
+_FN2_CACHE: dict[tuple[int, str, int, str], Any] = {}
+_FN3_CACHE: dict[tuple[int, str, int, str], Any] = {}
+_FN4_CACHE: dict[tuple[int, str, str, str], Any] = {}
+
+
+def _device_of(a) -> int:
+    """The card an argument of a reverse launch lives on: an array's own card; for an engine token (a buffer of a
+    host-offloaded tape, which has no device attribute) the card in use, on which the reverse runs. THE BREAKAGE THIS
+    PREVENTS: the gradient-destination check read arr.device of every argument, so the compiled reverse in host
+    offload (chosen where the card tape does not fit, such as 120 km on a 24 GB card) stopped in its first gather
+    reverse with AttributeError: '_BufToken' object has no attribute 'device'."""
+    d = getattr(a, "device", None)
+    return int(d.id) if d is not None else int(cp.cuda.Device().id)
 
 
 def _dtype_tag(grad_dtype) -> str:
@@ -69,7 +83,7 @@ def _get_mod2(grad_dtype=cp.float64, max_nlev: int = 64) -> cp.RawModule:
 
 def _fn1_for(name: str, grad_dtype=cp.float64, max_nlev: int = 128):
     dtag = _dtype_tag(grad_dtype)
-    key = (dtag, int(max_nlev), name)
+    key = (cp.cuda.Device().id, dtag, int(max_nlev), name)
     fn = _FN1_CACHE.get(key)
     if fn is None:
         fn = _get_mod(grad_dtype, max_nlev).get_function(name)
@@ -79,7 +93,7 @@ def _fn1_for(name: str, grad_dtype=cp.float64, max_nlev: int = 128):
 
 def _fn2_for(name: str, grad_dtype=cp.float64, max_nlev: int = 64):
     dtag = _dtype_tag(grad_dtype)
-    key = (dtag, int(max_nlev), name)
+    key = (cp.cuda.Device().id, dtag, int(max_nlev), name)
     fn = _FN2_CACHE.get(key)
     if fn is None:
         fn = _get_mod2(grad_dtype, max_nlev).get_function(name)
@@ -99,7 +113,7 @@ def _get_mod3(grad_dtype=cp.float64, max_nlev: int = 64) -> cp.RawModule:
 
 def _fn3_for(name: str, grad_dtype=cp.float64, max_nlev: int = 64):
     dtag = _dtype_tag(grad_dtype)
-    key = (dtag, int(max_nlev), name)
+    key = (cp.cuda.Device().id, dtag, int(max_nlev), name)
     fn = _FN3_CACHE.get(key)
     if fn is None:
         fn = _get_mod3(grad_dtype, max_nlev).get_function(name)
@@ -129,7 +143,7 @@ def _get_mod4(grad_dtype=cp.float64, primal_precision: str = "f32") -> cp.RawMod
 def _fn4_for(name: str, grad_dtype=cp.float64, primal_precision: str = "f32"):
     ptag = "f64" if primal_precision == "f64" else "f32"
     gtag = _dtype_tag(grad_dtype)
-    key = (ptag, gtag, name)
+    key = (cp.cuda.Device().id, ptag, gtag, name)
     fn = _FN4_CACHE.get(key)
     if fn is None:
         fn = _get_mod4(grad_dtype, primal_precision).get_function(name)
@@ -235,7 +249,7 @@ class _DirectGradCtx:
                 and gv.dtype == self._dtype
                 and gv.shape == arr.shape
                 and int(gv.data.ptr) % int(self._dtype.itemsize) == 0
-                and int(gv.device.id) == int(arr.device.id)
+                and int(gv.device.id) == _device_of(arr)
             ):
                 s, e = self._byte_span(gv)
                 if not self._overlaps(s, e):
@@ -269,6 +283,35 @@ class MeshTransposeCache:
         self._w_factors_csr: dict[tuple[Any, ...], tuple[cp.ndarray, ...]] = {}
         self._pinned_owners: list[Any] = []
         self._generation: int = 0
+        # Content-addressed source arrays (see _canonical): pointer -> the canonical array, and each layout's list.
+        self._canonical_by_ptr: dict[tuple[int, int], cp.ndarray] = {}
+        self._canonical_by_layout: dict[tuple[Any, ...], list[cp.ndarray]] = {}
+
+    def _canonical(self, arr: Any) -> Any:
+        """The first array this cache saw with the same device, dtype, shape, strides and bytes; ``arr`` itself when
+        none matches (it then becomes canonical and is held). Every key below is built from canonical arrays, which
+        are held for the cache's life, so a pointer in a key is never reused by other bytes.
+
+        THE BREAKAGE IT PREVENTS (woof hex 0.7.3, 2026-12-03): with host offload of the adjoint's inputs
+        (WOOF_HEX_GFS_V17_OFFLOAD=1, the default adjoint path that offloads), every reverse restored the
+        connectivity arrays at a new device pointer, so a pointer key missed each time and the cache kept new tables
+        and their source arrays for the whole window: +25 MiB of card memory per adjoint at 240 km, and at 120 km a
+        32 GB card ran out after 9 adjoints. Equal bytes give equal tables, so a restored copy now finds the tables
+        built from the first copy."""
+        if not isinstance(arr, cp.ndarray) or not arr.flags.c_contiguous or arr.size == 0:
+            return arr
+        dev = int(arr.device.id)
+        known = self._canonical_by_ptr.get((dev, int(arr.data.ptr)))
+        if known is not None and known.dtype == arr.dtype and known.shape == arr.shape and known.strides == arr.strides:
+            return known
+        layout = (dev, arr.dtype.str, tuple(arr.shape), tuple(arr.strides))
+        flat = arr.reshape(-1).view(cp.uint8)
+        for cand in self._canonical_by_layout.get(layout, ()):
+            if bool(cp.array_equal(flat, cand.reshape(-1).view(cp.uint8))):
+                return cand
+        self._canonical_by_layout.setdefault(layout, []).append(arr)
+        self._canonical_by_ptr[(dev, int(arr.data.ptr))] = arr
+        return arr
 
     def invalidate(self) -> None:
         self._edge_slots.clear()
@@ -277,6 +320,8 @@ class MeshTransposeCache:
         self._transpose_csr.clear()
         self._w_factors_csr.clear()
         self._pinned_owners.clear()
+        self._canonical_by_ptr.clear()
+        self._canonical_by_layout.clear()
         self._generation += 1
 
     def all_cached_arrays(self) -> list[cp.ndarray]:
@@ -291,6 +336,8 @@ class MeshTransposeCache:
             for a in tup:
                 if isinstance(a, cp.ndarray) and a.size > 0:
                     out.append(a)
+        for arrays in self._canonical_by_layout.values():
+            out.extend(a for a in arrays if a.size > 0)
         return out
 
     def get_transpose_csr(
@@ -342,6 +389,8 @@ class MeshTransposeCache:
             raise ValueError(f"idx_arr size {idx_arr.size} < n_src*width {n_src * width}")
         if counts is not None and int(counts.size) < n_src:
             raise ValueError(f"counts size {counts.size} < n_src {n_src}")
+        idx_arr, counts, active_src_ptr = (self._canonical(idx_arr), self._canonical(counts),
+                                           self._canonical(active_src_ptr))
 
         key = (
             self._generation,
@@ -478,6 +527,7 @@ class MeshTransposeCache:
         dev_id = int(factors.device.id)
         if int(n_edges_on_cell.device.id) != dev_id:
             raise ValueError("factors and n_edges_on_cell must reside on the same CUDA device")
+        factors, n_edges_on_cell = self._canonical(factors), self._canonical(n_edges_on_cell)
 
         key = (
             self._generation,
@@ -566,7 +616,10 @@ class MeshTransposeCache:
         max_edges: int,
         transposed_eoc: bool = False,
     ) -> tuple[cp.ndarray, cp.ndarray]:
-        key = (int(cells_on_edge.data.ptr), int(edges_on_cell.data.ptr), int(transposed_eoc))
+        cells_on_edge, edges_on_cell, n_edges_on_cell = (self._canonical(cells_on_edge), self._canonical(edges_on_cell),
+                                                         self._canonical(n_edges_on_cell))
+        key = (int(cells_on_edge.data.ptr), int(edges_on_cell.data.ptr), int(n_edges_on_cell.data.ptr),
+               int(transposed_eoc))
         if key in self._edge_slots:
             return self._edge_slots[key]
         coe = cp.asnumpy(cells_on_edge).reshape(nedges, 2)
@@ -599,7 +652,8 @@ class MeshTransposeCache:
         nedges: int,
         max_edges2: int,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
-        key = int(edges_on_edge.data.ptr)
+        edges_on_edge, n_edges_on_edge = self._canonical(edges_on_edge), self._canonical(n_edges_on_edge)
+        key = (int(edges_on_edge.data.ptr), int(n_edges_on_edge.data.ptr))
         if key in self._eoe_csr:
             return self._eoe_csr[key]
         eoe = cp.asnumpy(edges_on_edge).reshape(nedges, max_edges2)
@@ -638,7 +692,8 @@ class MeshTransposeCache:
         width: int,
         transposed_adv: bool = True,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
-        key = (int(adv_cells.data.ptr), int(transposed_adv))
+        adv_cells, n_adv = self._canonical(adv_cells), self._canonical(n_adv)
+        key = (int(adv_cells.data.ptr), int(n_adv.data.ptr), int(transposed_adv))
         if key in self._adv_csr:
             return self._adv_csr[key]
         na = cp.asnumpy(n_adv).reshape(nedges)
@@ -760,7 +815,7 @@ def _req_f32(arr, min_size: int, name: str, dev_id: int) -> cp.ndarray:
 def _req_out_f32(arr, min_size: int, name: str, dev_id: int):
     if isinstance(arr, cp.ndarray):
         return _req_f32(arr, min_size, name, dev_id)
-    if hasattr(arr, "shape") and hasattr(arr, "dtype") and hasattr(arr, "ptr"):
+    if hasattr(arr, "shape") and hasattr(arr, "dtype") and (hasattr(arr, "ptr") or hasattr(arr, "bid")):
         if cp.dtype(arr.dtype) != cp.float32:
             raise ValueError(f"{name} output token dtype must be float32, got {arr.dtype}")
         sz = int(np.prod(arr.shape)) if len(arr.shape) > 0 else 1
@@ -817,6 +872,139 @@ def _all_static(kargs, idxs, static_ptrs: set[int] | None, assume_geometry_stati
 #: (2026-11-26). A kernel goes back here, with the measurement that put it here, if its gather is found wrong.
 GATHER_OFF: frozenset[str] = frozenset()
 
+#: Opt-in, experimental (``dead_tape_prune`` / WOOF_HEX_AD_DEAD_TAPE_PRUNE=1 in the engine): the primal inputs whose
+#: values each gather reverse reads, for all 77 gather kernels (27 linear ones read none). With host offload, an input
+#: left out keeps its identity only. A row that leaves out an input its reverse reads stops the reverse with the
+#: kernel's name (the engine), and a kernel with no row stops the recording with its name.
+PRIMAL_READ_INDICES: dict[str, frozenset[int]] = {
+    # --- 27 Purely Linear Kernels: zero dynamic primal snapshots required ---
+    "add_inplace_f32": frozenset(),
+    "add_pair_inplace_f32": frozenset(),
+    "acoustic_prepare_v841": frozenset(),
+    "acoustic_cofrz_v841": frozenset(),
+    "finish_chunk_v841_f32": frozenset(),
+    "vertical_u_finish_f32": frozenset(),
+    "split_flux_first_v841_f32": frozenset(),
+    "split_flux_add_v841_f32": frozenset(),
+    "split_flux_finish_v841_f32": frozenset(),
+    "enforce_rw_endpoints_v841_f32": frozenset(),
+    "mass_flux_divergence_chunk_v841_f32": frozenset(),
+    "pv_cell_chunk_v841_f32": frozenset(),
+    "pv_edge_base_f32": frozenset(),
+    "cell_diagnostics_chunk_v841_f32": frozenset(),
+    "vertex_diagnostics_v841_f32": frozenset(),
+    "tangential_velocity_hoist_v841_f32": frozenset(),
+    "recover_edges_f32": frozenset(),
+    "recover_interfaces_f32": frozenset(),
+    "density_tendency_f32": frozenset(),
+    "transport_interpolate_target_v841": frozenset(),
+    "transport_target_density_elem_v841": frozenset(),
+    "external_tendency_f32": frozenset(),
+    "reconstruct_winds_v841_f32": frozenset(),
+    "laplacian_divergence_v841_f32": frozenset(),
+    "laplacian_vorticity_v841_f32": frozenset(),
+    "theta_filter_lap4_v841_f32": frozenset(),
+    "w_filter_lap4_v841_f32": frozenset(),
+
+    # --- 50 Partially Linear / Nonlinear Kernels: exact dynamic primal reads ---
+    "acoustic_ru_v841": frozenset({11, 12, 13, 16}),             # frozenset() when small_step == 1
+    "acoustic_rs_ts_chunk_v841": frozenset({11, 13, 14, 16, 17}),
+    "acoustic_column_pre_v841": frozenset({5, 6, 7, 8, 9, 14, 15}),
+    "acoustic_column_sweep_v841": frozenset({3, 4, 5, 6}),
+    "acoustic_column_post_w_v841": frozenset({4, 8}),
+    "acoustic_column_post_rt_v841": frozenset({6, 7, 9}),        # coftz[6], cofrz[7], rw_p[9]
+    "divergence_damping_f32": frozenset({0, 1, 2}),
+    "tendency_w_to_omega": frozenset({7}),
+    "vector_momentum_hoist_v841_f32": frozenset({4, 5, 6, 7, 8}),
+    "pv_apvm_v841_f32": frozenset({0, 1, 2, 3}),
+    "theta_edge_flux_hoist_f32": frozenset({6, 7, 8, 9}),
+    "theta_vertical_flux_f32": frozenset({3, 4, 5, 6}),
+    "theta_finish_corrected_chunk_v841_f32": frozenset({11, 12, 13}),
+    "w_edge_flux_hoist_f32": frozenset({5, 6}),
+    "w_vertical_flux_f32": frozenset({2, 3}),
+    "vertical_u_flux_f32": frozenset({3, 4}),
+    "edge_fields_from_saved_u_f32": frozenset({1}),
+    "recover_edge_velocity_f32": frozenset({0, 1}),
+    "recover_terrain_w_f32": frozenset({0, 1, 2}),
+    "recover_cells_f32": frozenset({7, 8, 9, 10, 13}),
+    "recover_pressure_f32": frozenset({0, 1}),
+    "pressure_gradient_v841_f32": frozenset({0, 1, 2}),
+    "moist_cell_coefficients_v841_f32": frozenset({3}),
+    "moist_edge_coefficients_v841_f32": frozenset({5}),
+    "moist_dpdz_v841_f32": frozenset({4, 5}),
+    "euler_w_moist_v841_f32": frozenset({2, 3, 4}),
+    "acoustic_coefficients_v841": frozenset({7, 8, 9, 13, 14, 25}),  # includes cofrz[25]
+    "add_lagged_diabatic_theta_v842_f32": frozenset({2, 3}),
+    "clamp_wsm6_v841_f32": frozenset({2}),
+    "recover_edge_f32": frozenset({0, 1}),
+    "project_edges_v841_f32": frozenset({7, 8, 9}),
+    "couple_cells_v841_f32": frozenset({4, 5, 6, 7, 8}),       # rates[8] (read as stacked rows without tables)
+    "prep_mass_v841_f32": frozenset({4, 5, 6, 7, 9}),
+    "prep_interfaces_v841_f32": frozenset({3, 5, 6, 7, 8, 9}),
+    "smagorinsky_v841_f32": frozenset({0, 1}),
+    "momentum_filter_seed_v841_f32": frozenset({0, 1, 2, 3}),
+    "momentum_filter_lap4_v841_f32": frozenset({0, 1, 2}),
+    "theta_filter_lap2_v841_f32": frozenset({0, 1, 2}),
+    "w_filter_lap2_v841_f32": frozenset({0, 1, 2}),
+    "transport_edge_values_hoist_v841": frozenset({7}),
+    "transport_edge_values_mono_hoist_v841": frozenset({6, 7}),
+    "transport_vertical_flux": frozenset({4, 5}),
+    "transport_standard_finish_elem_v841": frozenset({10, 11, 12, 14, 15, 16, 17}),
+    "fct_edge_residual_elem_v841": frozenset({5, 6}),
+    "fct_limit_horizontal_elem_v841": frozenset({5, 6, 7}),
+    "fct_limit_vertical_elem_v841": frozenset({3, 4, 5}),
+    "fct_finish_elem_v841": frozenset({10, 11, 12, 13}),
+    "fct_horizontal_low_order_scale_elem_v841": frozenset({9, 10, 11, 12, 13, 14, 15, 16}),
+    "fct_vertical_low_order_v841": frozenset({4, 5, 6, 8}),
+    "fct_minmax_source_elem_v841": frozenset({7, 8, 9}),
+}
+
+#: Exact dynamic primal-read overrides when ``freeze_fct_limiter_ad=True``
+#: (drops dead limiter bounds, ratios, and high-order residual snapshots).
+PRIMAL_READ_INDICES_FROZEN_FCT: dict[str, frozenset[int]] = {
+    "fct_horizontal_low_order_scale_elem_v841": frozenset(),
+    "fct_minmax_source_elem_v841": frozenset({8, 9}),
+    "fct_vertical_low_order_v841": frozenset({4, 5, 6}),
+}
+
+#: Forward branch outputs skipped when ``freeze_fct_limiter_ad=True`` and dead-tape pruning is active.
+FROZEN_FCT_SKIP_BRANCH_OUTS: frozenset[str] = frozenset({
+    "fct_horizontal_low_order_scale_elem_v841",
+    "fct_vertical_low_order_v841",
+})
+
+
+def resolve_primal_read_indices(
+    kname: str,
+    kargs: Sequence[Any],
+    *,
+    freeze_fct_limiter_ad: bool = False,
+) -> frozenset[int] | None:
+    """Return the exact dynamic primal input indices required by ``kname`` in reverse, or ``None`` if unpruned."""
+    if kname in GATHER_OFF:
+        return None
+    if kname == "acoustic_ru_v841" and len(kargs) > 3 and int(kargs[3]) == 1:
+        return frozenset()
+    if freeze_fct_limiter_ad and kname in PRIMAL_READ_INDICES_FROZEN_FCT:
+        return PRIMAL_READ_INDICES_FROZEN_FCT[kname]
+    return PRIMAL_READ_INDICES.get(kname)
+
+
+def _is_arr_or_tok(a: Any) -> bool:
+    return isinstance(a, cp.ndarray) or hasattr(a, "bid")
+
+
+def _dev_ptr_or_null(a: Any, unread: bool):
+    """An input array, or a null pointer for one dead-tape pruning kept as identity only. ``unread``: the reverse
+    kernel does not read this input in this launch (the reason PRIMAL_READ_INDICES may leave it out). THE BREAKAGE
+    THIS PREVENTS: a row that leaves out an input the kernel does read would hand it a null pointer; it stops instead
+    (the engine names the kernel)."""
+    if isinstance(a, cp.ndarray):
+        return a
+    if a is not None and not unread:
+        raise TypeError(f"a pruned primal input ({type(a).__name__}) reached a reverse that reads it")
+    return np.uint64(0)
+
 def dispatch_fast_gather_bwd(
     kname: str,
     kargs: list[Any],
@@ -831,8 +1019,14 @@ def dispatch_fast_gather_bwd(
     primal_precision: str = "f32",
     static_ptrs: set[int] | None = None,
     assume_geometry_static: bool = False,
+    freeze_fct_limiter_ad: bool = False,
 ) -> bool:
     """Execute zero-tape zero-atomic gather reverse for supported hot v841 kernels.
+
+    When ``freeze_fct_limiter_ad=True``, preserve the exact frozen-weight linear transport
+    reverse along the unmodified nonlinear FCT trajectory while skipping backprop through
+    the non-smooth FCT limiter bounds and ratios (``scale_in``, ``scale_out``, ``minimum``,
+    ``maximum``).
 
     Returns True if handled, False to fall back to general mpas_dycore_ad Wengert-tape AD.
     """
@@ -902,7 +1096,7 @@ def dispatch_fast_gather_bwd(
         grid, block = _g1d((nlev + 1) * ncells)
         _fn1("fast_acoustic_column_post_w_ad")(grid, block, (
             np.int32(nlev), np.int32(ncells), dts,
-            zz, rho_zz, fzm, fzp, dss, w, rw, rw_save, ewp,
+            zz, rho_zz, fzm, fzp, dss, w, _dev_ptr_or_null(rw, True), _dev_ptr_or_null(rw_save, True), ewp,
             gy_rw, gy_ww, g_zz, g_rho, g_w, g_rw, g_rws, g_rwp, g_ww,
         ))
         dg.flush()
@@ -1309,7 +1503,7 @@ def dispatch_fast_gather_bwd(
             g_pv = dg.buf(kargs[6])
             g_ke = dg.buf(kargs[7])
             g_md = dg.buf(kargs[8])
-            g_init = dg.buf(kargs[16]) if (has_init and isinstance(kargs[16], cp.ndarray)) else np.uint64(0)
+            g_init = dg.buf(kargs[16]) if (has_init and _is_arr_or_tok(kargs[16])) else np.uint64(0)
             ge, be = _g1d(nlev * nedges)
             _fn1("fast_vector_momentum_fused_ad_scatter")(ge, be, (
                 np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges2), np.int32(has_init),
@@ -1324,7 +1518,7 @@ def dispatch_fast_gather_bwd(
         g_u = dg.buf(kargs[4])
         g_re = dg.buf(kargs[5])
         g_pv = dg.buf(kargs[6])
-        g_init = dg.buf(kargs[16]) if (has_init and isinstance(kargs[16], cp.ndarray)) else np.uint64(0)
+        g_init = dg.buf(kargs[16]) if (has_init and _is_arr_or_tok(kargs[16])) else np.uint64(0)
         ge, be = _g1d_k(nlev, nedges, 4)
         _fn1("fast_vector_momentum_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges2), np.int32(has_init),
@@ -1370,20 +1564,21 @@ def dispatch_fast_gather_bwd(
         # (ntr, nlev, ncells, nedges, cells_on_edge, scale_in, scale_out, residual)
         ntr, nlev, ncells, nedges = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
         gy_res = _cot_f64(cots, 7, (ntr, nlev, nedges))
-        coe_ptr, coe_src, coe_slot = mc.get_transpose_csr(kargs[4], ncells, nedges, 2)
         g_res = dg.buf(kargs[7])
         ge, be = _g1d(ntr * nlev * nedges)
         _fn1("fast_fct_limit_horiz_edge_ad")(ge, be, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges),
             kargs[4], kargs[5], kargs[6], kargs[7], gy_res, g_res,
         ))
-        g_si = dg.buf(kargs[5])
-        g_so = dg.buf(kargs[6])
-        gc, bc = _g1d(ntr * nlev * ncells)
-        _fn1("fast_fct_limit_horiz_cell_ad")(gc, bc, (
-            np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges),
-            coe_ptr, coe_src, coe_slot, kargs[4], kargs[5], kargs[6], kargs[7], gy_res, g_si, g_so,
-        ))
+        if not freeze_fct_limiter_ad:
+            coe_ptr, coe_src, coe_slot = mc.get_transpose_csr(kargs[4], ncells, nedges, 2)
+            g_si = dg.buf(kargs[5])
+            g_so = dg.buf(kargs[6])
+            gc, bc = _g1d(ntr * nlev * ncells)
+            _fn1("fast_fct_limit_horiz_cell_ad")(gc, bc, (
+                np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                coe_ptr, coe_src, coe_slot, kargs[4], kargs[5], kargs[6], kargs[7], gy_res, g_si, g_so,
+            ))
         dg.flush()
         return True
 
@@ -1397,13 +1592,14 @@ def dispatch_fast_gather_bwd(
             np.int32(ntr), np.int32(nlev), np.int32(ncells),
             kargs[3], kargs[4], kargs[5], gy_res, g_res,
         ))
-        g_si = dg.buf(kargs[3])
-        g_so = dg.buf(kargs[4])
-        gc, bc = _g1d(ntr * nlev * ncells)
-        _fn1("fast_fct_limit_vert_cell_ad")(gc, bc, (
-            np.int32(ntr), np.int32(nlev), np.int32(ncells),
-            kargs[3], kargs[4], kargs[5], gy_res, g_si, g_so,
-        ))
+        if not freeze_fct_limiter_ad:
+            g_si = dg.buf(kargs[3])
+            g_so = dg.buf(kargs[4])
+            gc, bc = _g1d(ntr * nlev * ncells)
+            _fn1("fast_fct_limit_vert_cell_ad")(gc, bc, (
+                np.int32(ntr), np.int32(nlev), np.int32(ncells),
+                kargs[3], kargs[4], kargs[5], gy_res, g_si, g_so,
+            ))
         dg.flush()
         return True
 
@@ -1521,8 +1717,10 @@ def dispatch_fast_gather_bwd(
             ge, be = _g1d(nlev * nedges)
             _fn2("fast_acoustic_ru_fused_ad_scatter")(ge, be, (
                 np.int32(nlev), np.int32(nedges), np.int32(ncells), np.int32(sstep),
-                dts, grav, rgas, cp_v, kargs[8], kargs[9], kargs[10], kargs[11], kargs[12], kargs[13],
-                kargs[16], gy_rup, gy_ravg,
+                dts, grav, rgas, cp_v, kargs[8], kargs[9], kargs[10],
+                _dev_ptr_or_null(kargs[11], sstep == 1), _dev_ptr_or_null(kargs[12], sstep == 1),
+                _dev_ptr_or_null(kargs[13], sstep == 1),
+                _dev_ptr_or_null(kargs[16], sstep == 1), gy_rup, gy_ravg,
                 g_cqu, g_tru, g_rup, g_ravg, g_ex, g_rpp, g_rtpp,
             ))
             dg.flush()
@@ -1534,7 +1732,10 @@ def dispatch_fast_gather_bwd(
         ge, be = _g1d(nlev * nedges)
         _fn2("fast_acoustic_ru_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(nedges), np.int32(ncells), np.int32(sstep),
-            dts, grav, rgas, cp_v, kargs[8], kargs[9], kargs[10], kargs[11], kargs[12], kargs[13], kargs[16],
+            dts, grav, rgas, cp_v, kargs[8], kargs[9], kargs[10],
+            _dev_ptr_or_null(kargs[11], sstep == 1), _dev_ptr_or_null(kargs[12], sstep == 1),
+                _dev_ptr_or_null(kargs[13], sstep == 1),
+            _dev_ptr_or_null(kargs[16], sstep == 1),
             gy_rup, gy_ravg, g_cqu if g_cqu is not None else np.uint64(0), g_tru, g_rup, g_ravg,
         ))
         if sstep != 1:
@@ -1728,9 +1929,30 @@ def dispatch_fast_gather_bwd(
         # (ntr, nlev, ncells, nedges, max_edges, n_eoc, eoc_t, ac_sign_t, inv_area,
         #  upwind_flux, horiz_res, mass, scale_in, scale_out, minimum, maximum, target_density)
         ntr, nlev, ncells, nedges, max_edges = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3]), int(kargs[4])
+        if freeze_fct_limiter_ad and cots.get(11) is None:
+            return True
         gy_m = _cot_f64(cots, 11, (ntr, nlev, ncells))
-        gy_si = _cot_f64(cots, 12, (ntr, nlev, ncells))
-        gy_so = _cot_f64(cots, 13, (ntr, nlev, ncells))
+        if freeze_fct_limiter_ad and not all(isinstance(kargs[i], cp.ndarray) for i in (10, 12, 13, 14, 15, 16)):
+            # Dead-tape-pruned frozen-limiter fast path: exact linear mass + upwind-flux reverse,
+            # zero limiter primal reads and zero temporary buffers.
+            add_grad_fn(kargs[11], gy_m)
+            eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(
+                kargs[6], nedges, ncells, max_edges, counts=kargs[5], transposed=True
+            )
+            g_upw = dg.buf(kargs[9])
+            ge, be = _g1d(ntr * nlev * nedges)
+            _fn1("fast_fct_finish_edge_ad")(ge, be, (
+                np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                eoc_ptr, eoc_src, eoc_slot, kargs[7], kargs[8], gy_m, g_upw,
+            ))
+            dg.flush()
+            return True
+        if freeze_fct_limiter_ad:
+            gy_si = cp.zeros((ntr, nlev, ncells), dtype=gdtype)
+            gy_so = cp.zeros((ntr, nlev, ncells), dtype=gdtype)
+        else:
+            gy_si = _cot_f64(cots, 12, (ntr, nlev, ncells))
+            gy_so = _cot_f64(cots, 13, (ntr, nlev, ncells))
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(
             kargs[6], nedges, ncells, max_edges, counts=kargs[5], transposed=True
         )
@@ -1795,9 +2017,21 @@ def dispatch_fast_gather_bwd(
 
     if kname == "fct_minmax_source_elem_v841":
         # (ntr, nlev, ncells, max_edges, dt, n_eoc, coc_t, old, source, rho_old, source_old, minimum, maximum)
-        m2 = _get_mod2(gdtype, _max_nlev_2)
         ntr, nlev, ncells, max_edges = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
         dt = np.float32(kargs[4])
+        if freeze_fct_limiter_ad:
+            if cots.get(10) is None:
+                return True
+            gy_so = _cot_f64(cots, 10, (ntr, nlev, ncells)).reshape((ntr, nlev, ncells))
+            dt_g = gdtype.type(dt)
+            src_g = kargs[8].astype(gdtype, copy=False).reshape((ntr, nlev, ncells))
+            inv_ro = gdtype.type(1.0) / kargs[9].astype(gdtype, copy=False).reshape((nlev, ncells))
+            add_grad_fn(kargs[7], gy_so.reshape(kargs[7].shape))
+            add_grad_fn(kargs[8], (gy_so * (dt_g * inv_ro)[None, :, :]).reshape(kargs[8].shape))
+            gro = -(gy_so * src_g).sum(axis=0) * (dt_g * inv_ro * inv_ro)
+            add_grad_fn(kargs[9], gro.reshape(kargs[9].shape))
+            return True
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         gy_so = _cot_f64(cots, 10, (ntr, nlev, ncells))
         gy_min = _cot_f64(cots, 11, (ntr, nlev, ncells))
         gy_max = _cot_f64(cots, 12, (ntr, nlev, ncells))
@@ -1945,18 +2179,22 @@ def dispatch_fast_gather_bwd(
         ntr, nlev, ncells = int(kargs[0]), int(kargs[1]), int(kargs[2])
         if nlev > 256:
             return False
+        if freeze_fct_limiter_ad and cots.get(9) is None and cots.get(10) is None:
+            return True
         dt = np.float32(kargs[3])
         g_so = dg.buf(kargs[4])
         g_ro = dg.buf(kargs[5])
         g_vv = dg.buf(kargs[6])
         g_hv = dg.buf(kargs[8])
         fwd_vr = fwd_outputs[10].astype(cp.float32, copy=False) if (fwd_outputs and 10 in fwd_outputs) else np.uint64(0)
+        gy_si_opt = np.uint64(0) if freeze_fct_limiter_ad else _cot_opt(cots, 11)
+        gy_so_opt = np.uint64(0) if freeze_fct_limiter_ad else _cot_opt(cots, 12)
         gc, bc = _g1d(ncells)
         _fn2("fast_fct_vertical_low_order_ad")(gc, bc, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), dt,
-            kargs[4], kargs[5], kargs[6], kargs[7], kargs[8],
+            kargs[4], kargs[5], kargs[6], kargs[7], _dev_ptr_or_null(kargs[8], bool(freeze_fct_limiter_ad)),
             fwd_vr,
-            _cot_opt(cots, 9), _cot_opt(cots, 10), _cot_opt(cots, 11), _cot_opt(cots, 12),
+            _cot_opt(cots, 9), _cot_opt(cots, 10), gy_si_opt, gy_so_opt,
             g_so, g_ro, g_vv, g_hv,
         ))
         dg.flush()
@@ -2117,7 +2355,7 @@ def dispatch_fast_gather_bwd(
         g_pp  = dg.buf(kargs[2])
         g_dp  = dg.buf(kargs[3])
         g_cqw = dg.buf(kargs[4])
-        g_mix = dg.buf(kargs[9]) if (has_mix and isinstance(kargs[9], cp.ndarray)) else np.uint64(0)
+        g_mix = dg.buf(kargs[9]) if (has_mix and _is_arr_or_tok(kargs[9])) else np.uint64(0)
         gc, bc = _g1d((nlev + 1) * ncells)
         _fn2("fast_euler_w_moist_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(has_mix),
@@ -2133,7 +2371,7 @@ def dispatch_fast_gather_bwd(
         gy_t = _cot_f64(cots, 7, (nlev, ncells))
         g_md = dg.buf(kargs[0])
         g_rw = dg.buf(kargs[1])
-        g_ph = dg.buf(kargs[3]) if (has_p and isinstance(kargs[3], cp.ndarray)) else np.uint64(0)
+        g_ph = dg.buf(kargs[3]) if (has_p and _is_arr_or_tok(kargs[3])) else np.uint64(0)
         gc, bc = _g1d((nlev + 1) * ncells)
         _fn2("fast_density_tendency_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(has_p),
@@ -2473,7 +2711,7 @@ def dispatch_fast_gather_bwd(
             return False
         nlev, ncells, nedges, max_edges = int(kargs[6]), int(kargs[7]), int(kargs[8]), int(kargs[9])
         _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
-        du   = _req_f32(kargs[0], nlev * nedges, "delsq_u", dev_id)
+        du   = _req_out_f32(kargs[0], nlev * nedges, "delsq_u", dev_id)
         eoc  = _req_i32(kargs[1], ncells * max_edges, "edges_on_cell", dev_id)
         neoc = _req_i32(kargs[2], ncells, "n_edges_on_cell", dev_id)
         coe  = _req_i32(kargs[3], nedges * 2, "cells_on_edge", dev_id)
@@ -2509,7 +2747,7 @@ def dispatch_fast_gather_bwd(
             return False
         nlev, nedges, nvertices, vdeg = int(kargs[5]), int(kargs[6]), int(kargs[7]), int(kargs[8])
         _req_nonneg(nlev=nlev, nedges=nedges, nvertices=nvertices, vertex_degree=vdeg)
-        du  = _req_f32(kargs[0], nlev * nedges, "delsq_u", dev_id)
+        du  = _req_out_f32(kargs[0], nlev * nedges, "delsq_u", dev_id)
         eov = _req_i32(kargs[1], nvertices * vdeg, "edges_on_vertex", dev_id)
         voe = _req_i32(kargs[2], nedges * 2, "vertices_on_edge", dev_id)
         dc  = _req_f32(kargs[3], nedges, "dc_edge", dev_id)
@@ -2665,7 +2903,7 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, max_edges = int(kargs[9]), int(kargs[10]), int(kargs[11])
         nedges = int(kargs[4].size) // 2
         _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
-        dt    = _req_f32(kargs[0], nlev * ncells, "delsq_theta", dev_id)
+        dt    = _req_out_f32(kargs[0], nlev * ncells, "delsq_theta", dev_id)
         d4    = _req_f32(kargs[1], nedges, "del4", dev_id)
         eoc   = _req_i32(kargs[2], ncells * max_edges, "edges_on_cell", dev_id)
         neoc  = _req_i32(kargs[3], ncells, "n_edges_on_cell", dev_id)
@@ -2794,7 +3032,7 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, max_edges = int(kargs[9]), int(kargs[10]), int(kargs[11])
         nedges = int(kargs[4].size) // 2
         _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
-        dw    = _req_f32(kargs[0], nlev * ncells, "delsq_w", dev_id)
+        dw    = _req_out_f32(kargs[0], nlev * ncells, "delsq_w", dev_id)
         d4    = _req_f32(kargs[1], nedges, "del4", dev_id)
         eoc   = _req_i32(kargs[2], ncells * max_edges, "edges_on_cell", dev_id)
         neoc  = _req_i32(kargs[3], ncells, "n_edges_on_cell", dev_id)

@@ -128,7 +128,12 @@ inland-water reach form `gpuwm_wps_masked_chain_reach_f64` and
 chain for soil moisture and temperature, snow, skin temperature and sea ice,
 in float64, parallel across target cells with a result that does not depend
 on the worker count.  BOTH preprocessing backends map those fields through
-it, so a library without the entry is refused by name.  Its values and
+it, so a library without the entry is refused by name.  The coastal 2 m
+fields (T2, D2, RH2, Q2) take the same chain with land and water donors kept
+apart through `gpuwm_surface_match_reach_f32`; its reach form leaves an
+inland-water cell with no source water inside the inland-water reach at the
+unmasked value and reports how many did, and a library without that entry
+is refused by name.  Its values and
 repair counts are byte-identical to the NumPy transcription kept as the test
 oracle (`woof/verify/wps_masked_oracle.py`); the search takes its walk
 once per start cell and squares a distance as `dx * dx`, as the oracle's

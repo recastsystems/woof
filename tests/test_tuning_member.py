@@ -30,7 +30,6 @@ def inputs(tmp_path):
 def test_invalid_or_inactive_controls_cannot_be_labelled_as_members():
     cases = []
     changed = member(); changed.pop("product"); cases.append(changed)
-    changed = member(); changed["product"] = "hrrr-exact"; cases.append(changed)
     changed = member(); changed["surface"]["soil_moisture_scale"] = 0.0; cases.append(changed)
     changed = member(); changed["surface"]["sst_offset_k"] = float("nan"); cases.append(changed)
     changed = member(); changed["urban"]["heat_capacity_scale"] = 1.1; cases.append(changed)
@@ -40,6 +39,15 @@ def test_invalid_or_inactive_controls_cannot_be_labelled_as_members():
     for case in cases:
         with pytest.raises(tm.TuningMemberError):
             tm.validate_member(case)
+
+
+def test_values_past_the_sampled_bands_and_other_products_run_with_one_line(capsys):
+    changed = member(); changed["product"] = "hrrr-exact"
+    tm.validate_member(changed)
+    changed = member(); changed["surface"]["sst_offset_k"] = 2.5
+    tm.validate_member(changed)
+    err = capsys.readouterr().err
+    assert "tunes product 'hrrr-exact'" in err and "sst_offset_k" in err
 
 
 def test_validation_detaches_and_records_exact_fp32_values():

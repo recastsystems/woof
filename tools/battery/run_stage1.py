@@ -11,15 +11,44 @@ the workflow, and no native-dependent file loses its Linux selection.
 
 Paths are passed directly to pytest, avoiding Windows CRLF shell translation.
 A missing or duplicate entry refuses before collection, naming lost coverage.
+
+Windows refuses a command line longer than 32,767 characters (CreateProcess),
+and the selected list is longer than that: the public Windows CPU job of 3.0.8
+and 3.0.9 stopped with ``[WinError 206] The filename or extension is too long``
+before pytest started, so it ran no test at all and reported only the launch
+failure. A list whose command line would pass COMMAND_LINE_BUDGET characters is
+written to a file and collected by folder: pytest gets the folders that hold
+the files, and the plugin tools/battery/stage1_select.py ignores every test
+module the list does not name and stops the run if a named one was not
+collected. On Windows the tests named in KNOWN_WINDOWS, each with the reason it fails there, run as strict
+expected failures (see stage1_select). (Handing pytest the 1,131 paths in an ``@FILE`` was tried first: on
+Windows pytest 9.2 compares every file argument with every sibling through
+samefile(), and each worker was still collecting after 24 minutes.)
+
+On Windows the files named in SERIAL_WINDOWS run after the parallel pass, in one pytest process with no xdist
+workers beside them. Each sizes its own process pool to the whole machine; on the hosted windows-2025 runner
+(16 GB, no memory overcommit) with three xdist siblings their pools ran out of memory: public ci 48102746724
+on 3.0.13, numpy ArrayMemoryError for 496 MiB in tools/health_field_census.py and BrokenProcessPool in the
+composition pricing fixture, 6 errors. Every one of their tests still runs; only the order and the company
+change. Linux, with overcommit and its native artifacts, keeps them in the parallel pass.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import pathlib
 import subprocess
 import sys
+import tempfile
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from tools.battery import native_abi_preflight  # noqa: E402
+from tools.battery import stage1_select  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+KNOWN_WINDOWS = "tools/battery/stage1_windows_known.txt"
+SERIAL_WINDOWS = "tools/battery/stage1_windows_serial.txt"
 MANIFEST = "tools/battery/stage1_files.txt"
 NATIVE_MANIFEST = "tools/battery/stage1_native_files.txt"
 # These controls keep the public job coupled to the maintained release list.
@@ -27,6 +56,10 @@ NATIVE_MANIFEST = "tools/battery/stage1_native_files.txt"
 # the publish workflows), so the two CI-contract files stay with the engine.
 CONTRACT_FILES = (# CPU-only SASE budgeting must never import the CuPy launcher.
                   "tests/test_sase_preflight_no_cupy.py",)
+#: Characters a pytest command line may take before the file list moves into an
+#: argument file. Windows caps a whole command line at 32,767; this leaves room
+#: for the interpreter path and the passthrough options.
+COMMAND_LINE_BUDGET = 30_000
 
 
 def listed_files(root: pathlib.Path = ROOT, manifest: str = MANIFEST) -> list[str]:
@@ -90,6 +123,54 @@ def native_files(root: pathlib.Path = ROOT, manifest: str = NATIVE_MANIFEST) -> 
     return entries
 
 
+def serial_files(root: pathlib.Path = ROOT, manifest: str = SERIAL_WINDOWS) -> dict[str, str]:
+    """The ``file # why`` rows run after the parallel pass on Windows (none when the list is absent)."""
+    path = pathlib.Path(root) / manifest
+    if not path.is_file():
+        return {}
+    entries = {}
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        filename, separator, reason = raw.partition("#")
+        filename, reason = filename.strip(), reason.strip()
+        name = pathlib.PurePosixPath(filename)
+        if not separator or not reason:
+            raise ValueError("serial entry names no reason: " + filename)
+        if name.is_absolute() or ".." in name.parts or not filename.endswith(".py"):
+            raise ValueError("serial entry names a non-repository test path: " + filename)
+        if filename in entries:
+            raise ValueError("serial entry duplicated: " + filename)
+        entries[filename] = reason
+    return entries
+
+
+def serial_arguments(passthrough: list[str]) -> list[str]:
+    """The passthrough options for the serial pass: no xdist workers, its own junit file."""
+    out, skip = [], False
+    for index, item in enumerate(passthrough):
+        if skip:
+            skip = False
+            continue
+        if item in ("-n", "--numprocesses", "--dist", "--maxprocesses"):
+            skip = True
+            continue
+        if item.startswith(("--numprocesses=", "--dist=", "--maxprocesses=")) or (
+                item.startswith("-n") and item[2:].isdigit()):
+            continue
+        if item.startswith("--junitxml="):
+            item = "--junitxml=" + _serial_junit(item.split("=", 1)[1])
+        elif index and passthrough[index - 1] == "--junitxml":
+            item = _serial_junit(item)
+        out.append(item)
+    return out
+
+
+def _serial_junit(path: str) -> str:
+    stem, dot, suffix = path.rpartition(".")
+    return f"{stem}-serial.{suffix}" if dot and "/" not in suffix and "\\" not in suffix else path + "-serial"
+
+
 def selected_files(root: pathlib.Path = ROOT, manifest: str = MANIFEST,
                    native_manifest: str = NATIVE_MANIFEST, platform: str = "linux") -> list[str]:
     stage1 = listed_files(root, manifest)
@@ -117,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="annotated Stage 1 native dependency partition")
     parser.add_argument("--platform", choices=("linux", "windows"), default="linux", type=str.lower)
     parser.add_argument("--minimum", type=int, default=1)
+    parser.add_argument("--skip-native-abi-check", action="store_true",
+                        help="skip the Linux ELF glibc/CDLL native ABI preflight before pytest starts")
     args = parser.parse_args(argv)
     try:
         stage1 = listed_files(args.root, args.manifest)
@@ -127,13 +210,90 @@ def main(argv: list[str] | None = None) -> int:
         if missing:
             raise ValueError("Stage 1/publication coverage would run zero tests because files are missing: "
                              + ", ".join(missing))
+        serial = list(serial_files(args.root)) if args.platform == "windows" else []
+        unselected = [name for name in serial if name not in files]
+        if unselected:
+            raise ValueError("the serial list names files this leg does not select: " + ", ".join(unselected))
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 2
     print(f"Stage 1: {len(stage1)} declared files; {len(files)} selected on {args.platform} "
           "with publication and CI controls", flush=True)
-    return subprocess.call([sys.executable, "-m", "pytest", *passthrough, *files], cwd=args.root)
+    if args.platform == "linux" and sys.platform.startswith("linux"):
+        skipped = ("--skip-native-abi-check" if args.skip_native_abi_check else
+                   "WOOF_SKIP_NATIVE_ABI_PREFLIGHT=1" if os.environ.get("WOOF_SKIP_NATIVE_ABI_PREFLIGHT") == "1"
+                   else None)
+        if skipped:
+            print(f"Stage 1: native ABI preflight SKIPPED by {skipped}; the natives this run loads are unchecked",
+                  flush=True)
+        else:
+            # Zero natives found while native-dependent files are selected is the unbuilt-natives failure
+            # (provision_stage1.sh, 3.0.8 candidate 034eb68f88: 365 of 382 reds), so it stops here too.
+            native_selected = sorted(set(files) & set(native_files(args.root, args.native_manifest)))
+            abi_report = native_abi_preflight.run_preflight(tree=args.root, check_env=True,
+                                                            require_nonempty=bool(native_selected))
+            if not abi_report.ok:
+                print(native_abi_preflight.format_report(abi_report), file=sys.stderr, flush=True)
+                return 2
+            print(f"Stage 1: {native_abi_preflight.format_report(abi_report)}", flush=True)
+    environment = dict(os.environ)
+    plugin = []
+    known = pathlib.Path(args.root) / KNOWN_WINDOWS
+    if args.platform == "windows" and known.is_file():
+        count = len(stage1_select.known_failures(known))
+        environment[stage1_select.KNOWN_VARIABLE] = str(known.resolve())
+        plugin = ["-p", stage1_select.PLUGIN]
+        print(f"Stage 1: {count} tests named in {KNOWN_WINDOWS} fail on Windows for the reason given there; they run "
+              "and are reported as expected failures, and one that passes fails the run", flush=True)
+    if serial:
+        files = [name for name in files if name not in serial]
+        print(f"Stage 1: {len(serial)} files named in {SERIAL_WINDOWS} run after the parallel pass with no xdist "
+              "worker beside them: " + ", ".join(serial), flush=True)
+    if not serial:
+        return _run(args.root, files, passthrough, plugin, environment)
+    # Each pass carries only the known failures of its own files: the plugin stops a session in which a listed
+    # test was not collected.
+    rows = stage1_select.known_failures(known) if plugin else {}
+    with tempfile.TemporaryDirectory(prefix="stage1-known-") as folder:
+        def own(name, chosen):
+            mine = {nodeid: reason for nodeid, reason in rows.items() if nodeid.split("::", 1)[0] in chosen}
+            pass_environment = dict(environment)
+            pass_environment.pop(stage1_select.KNOWN_VARIABLE, None)
+            if not mine:
+                return [], pass_environment
+            listing = pathlib.Path(folder) / name
+            listing.write_text("".join(f"{nodeid} | {reason}\n" for nodeid, reason in mine.items()),
+                               encoding="utf-8")
+            pass_environment[stage1_select.KNOWN_VARIABLE] = str(listing)
+            return ["-p", stage1_select.PLUGIN], pass_environment
 
+        parallel_plugin, parallel_environment = own("parallel.txt", set(files))
+        status = _run(args.root, files, passthrough, parallel_plugin, parallel_environment)
+        serial_plugin, serial_environment = own("serial.txt", set(serial))
+        command = [sys.executable, "-m", "pytest", *serial_plugin, *serial_arguments(passthrough), *serial]
+        serial_status = subprocess.call(command, cwd=args.root, env=serial_environment)
+    return status or serial_status
+
+
+def _run(root: pathlib.Path, files: list[str], passthrough: list[str], plugin: list[str],
+         environment: dict[str, str]) -> int:
+    """One pytest process over ``files``, by argument or, past the command-line budget, by folder."""
+    environment = dict(environment)
+    command = [sys.executable, "-m", "pytest", *plugin, *passthrough, *files]
+    if len(subprocess.list2cmdline(command)) <= COMMAND_LINE_BUDGET:
+        if plugin:
+            return subprocess.call(command, cwd=root, env=environment)
+        return subprocess.call(command, cwd=root)
+    folders = sorted({str(pathlib.PurePosixPath(name).parent) for name in files})
+    with tempfile.TemporaryDirectory(prefix="stage1-files-") as folder:
+        listing = pathlib.Path(folder) / "stage1-files.txt"
+        listing.write_text("".join(name + "\n" for name in files), encoding="utf-8")
+        print(f"Stage 1: the {len(files)} selected paths are collected from {', '.join(folders)} through {listing} "
+              f"(as arguments the command line would pass {COMMAND_LINE_BUDGET:,} characters)", flush=True)
+        environment.update({stage1_select.LIST_VARIABLE: str(listing),
+                            stage1_select.ROOT_VARIABLE: str(pathlib.Path(root).resolve())})
+        return subprocess.call([sys.executable, "-m", "pytest", "-p", stage1_select.PLUGIN, *passthrough, *folders],
+                               cwd=root, env=environment)
 
 if __name__ == "__main__":
     raise SystemExit(main())

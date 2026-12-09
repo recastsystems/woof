@@ -53,7 +53,6 @@ import json
 import os
 from pathlib import Path, PurePath
 import shutil
-import tempfile
 import threading
 import time
 from typing import Any
@@ -237,34 +236,30 @@ def _entry(root: Path, key: str) -> Path:
 
 
 def _store(root: Path, key: str, structure: Any, arrays: list[np.ndarray]) -> None:
-    final = _entry(root, key)
-    if final.exists():
+    if _entry(root, key).exists():
         return
-    final.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{key[:12]}.", dir=final.parent))
-    try:
-        def write(index: int) -> dict[str, Any]:
+    rows = [{"dtype": array.dtype.str, "shape": list(array.shape), "sha256": "0" * 64} for array in arrays]
+    manifest = {
+        "schema": SCHEMA, "key": key, "label": LABEL,
+        "producer_digest": prep_cache.producer_digest(),
+        "structure": structure, "arrays": rows,
+        "written_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    estimated_manifest = json.dumps(manifest, sort_keys=True)
+    with prep_cache._staging_entry(root, key, arrays, estimated_manifest, cache_label=LABEL) as staging:
+        if staging is None:
+            return
+
+        def write(index: int) -> str:
             array = arrays[index]
             np.save(staging / f"{index}.npy", array, allow_pickle=False)
-            return {"dtype": array.dtype.str, "shape": list(array.shape), "sha256": _digest(array)}
+            return _digest(array)
 
         with ThreadPoolExecutor(max_workers=max(1, min(_workers(), len(arrays) or 1)),
                                 thread_name_prefix="hex-mesh-snapshot") as pool:
-            rows = list(pool.map(write, range(len(arrays))))
-        manifest = {
-            "schema": SCHEMA, "key": key, "label": LABEL,
-            "producer_digest": prep_cache.producer_digest(),
-            "structure": structure, "arrays": rows,
-            "written_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        }
+            for row, digest in zip(rows, pool.map(write, range(len(arrays)))):
+                row["sha256"] = digest
         (staging / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
-        try:
-            os.rename(staging, final)
-        except OSError:
-            pass  # another writer published the same key first; same bytes
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
     prep_cache.evict(root, {key})
 
 

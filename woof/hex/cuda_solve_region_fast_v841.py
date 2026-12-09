@@ -1,6 +1,7 @@
 """Opt-in zero-H2D inline-argument garbage column scrubber for regional meshes.
 
-Activated ONLY when ``GPUWM_FWD_SPEED=1`` (default OFF).
+The 8-entry kernel serves ``GPUWM_FWD_SPEED=1``.
+The 32-entry kernel serves ``WOOF_HEX_INLINE_SCRUB=1``.
 Eliminates the per-launch H2D descriptor upload, ``cudaHostAlloc``, and
 ``cudaEvent`` churn in ``SolveRegionKernels.scrub_columns`` by passing up to
 8 ``(ptr, rows, stride, solve, bits)`` descriptors directly by value in kernel
@@ -89,3 +90,46 @@ def scrub_columns_inline(
         blocks = max(1, (tallest + _SCRUB_THREADS - 1) // _SCRUB_THREADS)
         kern((blocks, chunk), (_SCRUB_THREADS,), (buf, np.int32(chunk)))
         pos = end
+
+
+_BATCH_SIZE = 32
+_BATCH_SCRUB_SOURCE = (_FAST_SCRUB_SOURCE
+                       .replace("ScrubBatch8", "ScrubBatch32")
+                       .replace("e[8]", f"e[{_BATCH_SIZE}]")
+                       .replace("solve_region_scrub_inline8_v841", "solve_region_scrub_inline32_v841"))
+_BATCH_DTYPE = np.dtype([("entries", _SCRUB_ENTRY_DTYPE, (_BATCH_SIZE,))], align=True)
+_INDEX_LIMIT = np.iinfo(np.int32).max
+
+
+def scrub_columns_inline_batch(
+    cache: Any,
+    entries: Sequence[tuple[int, int, int, int, float]],
+    *,
+    split_batches: bool = False,
+) -> bool:
+    """Launch the by-value scrub when every descriptor fits its parameter ABI."""
+    if not entries:
+        return True
+    if (len(entries) > _BATCH_SIZE and not split_batches) or any(
+        max(rows, stride, column) > _INDEX_LIMIT for _, rows, stride, column, _ in entries
+    ):
+        return False
+    kern = getattr(cache, "_fast_scrub_inline_kernel", None)
+    if kern is None:
+        kern = cache.raw_kernel(
+            "solve_region_scrub_inline32_v841",
+            _BATCH_SCRUB_SOURCE,
+            module_key=MODULE_KEY + ".batch",
+        )
+        cache._fast_scrub_inline_kernel = kern
+    batch = np.zeros((), dtype=_BATCH_DTYPE)
+    for start in range(0, len(entries), _BATCH_SIZE):
+        chunk = entries[start:start + _BATCH_SIZE]
+        batch["entries"][:len(chunk)] = [
+            (ptr, rows, stride, column, np.float32(pool).view(np.uint32))
+            for ptr, rows, stride, column, pool in chunk
+        ]
+        tallest = max(rows for _, rows, _, _, _ in chunk)
+        blocks = max(1, (tallest + _SCRUB_THREADS - 1) // _SCRUB_THREADS)
+        kern((blocks, len(chunk)), (_SCRUB_THREADS,), (batch[()], np.int32(len(chunk))))
+    return True

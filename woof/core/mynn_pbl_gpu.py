@@ -515,6 +515,10 @@ def _first_refusal(checks, flags, site: str | None = None) -> str | None:
     return None
 
 
+#: WOOF_REGIONAL_MYNN_SCRATCH's held plume buffers of the DMP sibling, per card, stream and shape.
+_DMP_AUX_SCRATCH: dict[tuple[int, int, int, int, int], tuple] = {}
+
+
 def dmp_registers_per_thread() -> int:
     """Registers per thread nvcc gave the DMP kernel on this card.
 
@@ -1013,7 +1017,7 @@ def mynn_condensation_default_cuda(
         from woof.core.spp_kernel_sources import load_spp_module
         kernel = load_spp_module("mynn_pbl").get_function("mynn_condensation_default_columns")
     else:
-        kernel = get_kernel("mynn_pbl", "mynn_condensation_default_columns")
+        kernel = mynn_pbl_kernel("mynn_condensation_default_columns", "wrf_461")
     kernel(
         (blocks,), (_TPB,),
         (
@@ -1094,8 +1098,15 @@ def mynn_pbl_kernel(func: str, bl_mynn_version: str = "wrf_461", shape=(),
                              f"bl_mynn_version={bl_mynn_version!r} is another source")
         from woof.core.mynn_pbl_v61 import MYNN_V61_FUNCS
         if func in MYNN_V61_FUNCS:
+            from woof.core import regional_speed
+            if regional_speed.fast_libm_enabled():
+                return get_kernel_int_defines("mynn_pbl_v61", func, (("MYNN_FAST_MATH", 1),), shape)
             return get_kernel("mynn_pbl_v61", func, shape)
+    from woof.core import regional_speed
     defines = () if bl_mynn_version == "wrf_461" else (("MYNN_GSD41", 1),)
+    if regional_speed.fast_libm_enabled():
+        # WOOF_REGIONAL_FAST_LIBM (3.0.12): kernels/fast/mynn_pbl.cu.diff's binary32 forms.
+        defines = defines + (("MYNN_FAST_MATH", 1),)
     if mynn_boulac_down_sign and func in MYNN_BOULAC_DOWN_SIGN_FUNCS:
         if bl_mynn_version not in MYNN_BOULAC_DOWN_SIGN_VERSIONS:
             raise ValueError("mynn_boulac_down_sign is compiled into the "
@@ -1617,12 +1628,19 @@ def mynn_dmp_mf_cuda(
     )
     _mynn_version_check(bl_mynn_version)
     nup = 10 if bl_mynn_version == "gsd_41" else _DMP_NUP
-    plume_scratch = work.one(
-        SLOT_PLUME_WORK,
-        (ncol, _DMP_PLUME_VECTORS * nup * (nz + 1)))
-    work_scratch = work.one(
-        SLOT_PLUME_SCRATCH,
-        (ncol, _DMP_WORK_VECTORS * nz + nup * nz))
+    from woof.core import regional_speed
+    if regional_speed.fast_libm_enabled() and bl_mynn_version == "wrf_461" and bl_mynn_mixscalars == 0:
+        # The fast-libm mass-flux kernel (kernels/fast/mynn_pbl.cu.diff) marches each plume in
+        # registers and reads neither scratch: one word each keeps the argument list.
+        plume_scratch = work.one(SLOT_PLUME_WORK, (1,))
+        work_scratch = work.one(SLOT_PLUME_SCRATCH, (1,))
+    else:
+        plume_scratch = work.one(
+            SLOT_PLUME_WORK,
+            (ncol, _DMP_PLUME_VECTORS * nup * (nz + 1)))
+        work_scratch = work.one(
+            SLOT_PLUME_SCRATCH,
+            (ncol, _DMP_WORK_VECTORS * nz + nup * nz))
     blocks = (ncol + _TPB - 1) // _TPB
     _mynn_version_check(bl_mynn_version)
     if bl_mynn_version != "wrf_461" and bl_mynn_mixscalars != 0:
@@ -1661,10 +1679,27 @@ def mynn_dmp_mf_cuda(
     from woof.core.mynn_scalar_mix_gpu import mynn_dmp_qn_flux_columns_cuda
 
     nup = _DMP_NUP
-    up_a_pre = cp.empty((ncol, nz + 1, nup), dtype=DTYPE)
-    psig_w = cp.empty((ncol,), dtype=DTYPE)
-    plume_active = cp.empty((ncol,), dtype=np.int32)
-    limiter_adjustment = cp.empty((ncol,), dtype=DTYPE)
+    from woof.core import regional_speed
+    if regional_speed.mynn_scratch_enabled():
+        # WOOF_REGIONAL_MYNN_SCRATCH (3.0.12): the four plume buffers held per card, stream
+        # and shape instead of allocated per call; every element is written before it is read.
+        key = (int(cp.cuda.runtime.getDevice()), int(cp.cuda.get_current_stream().ptr),
+               ncol, nz, nup)
+        bufs = _DMP_AUX_SCRATCH.get(key)
+        if bufs is None:
+            bufs = (
+                cp.empty((ncol, nz + 1, nup), dtype=DTYPE),
+                cp.empty((ncol,), dtype=DTYPE),
+                cp.empty((ncol,), dtype=np.int32),
+                cp.empty((ncol,), dtype=DTYPE),
+            )
+            _DMP_AUX_SCRATCH[key] = bufs
+        up_a_pre, psig_w, plume_active, limiter_adjustment = bufs
+    else:
+        up_a_pre = cp.empty((ncol, nz + 1, nup), dtype=DTYPE)
+        psig_w = cp.empty((ncol,), dtype=DTYPE)
+        plume_active = cp.empty((ncol,), dtype=np.int32)
+        limiter_adjustment = cp.empty((ncol,), dtype=DTYPE)
     kernel = get_kernel("mynn_dmp_sibling", "mynn_dmp_mf_columns", (nz, 1, ncol))
     kernel(
         (blocks,), (_TPB,),
@@ -2308,7 +2343,7 @@ def mynn_bl_driver_cuda(
     exch_m = exchange["exch_m"]
     exch_h = exchange["exch_h"]
     count = ncol * nz
-    get_kernel("mynn_pbl", "mynn_driver_exchange_columns")(
+    mynn_pbl_kernel("mynn_driver_exchange_columns", "wrf_461")(
         ((count + _TPB - 1) // _TPB,), (_TPB,),
         (layers["dz"], turbulence.dfm, turbulence.dfh, exch_m, exch_h,
          np.int32(nz), np.int32(count)),

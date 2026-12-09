@@ -3501,3 +3501,35 @@ fn the_column_plane_rows_ask_for_the_selectors_the_wrfout_import_writes() {
         assert!(plot_recipe_fetch_plan(slug, ModelId::WrfGdex).is_ok(), "{slug}");
     }
 }
+
+/// render-anywhere item 29 (Lhasa, 22 Nov 2026): no 600 hPa map existed for a plateau. The recipe resolves for every
+/// model whose files carry the level and is blocked by name for the rest.
+#[test]
+fn temperature_600_recipe_tracks_model_support() {
+    let selectors = vec![
+        FieldSelector::isobaric(CanonicalField::Temperature, 600),
+        FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 600),
+        FieldSelector::isobaric(CanonicalField::UWind, 600),
+        FieldSelector::isobaric(CanonicalField::VWind, 600),
+    ];
+    assert!(plot_recipe("600mb_temperature_height_winds").is_some());
+    for model in [ModelId::Hrrr, ModelId::Gfs, ModelId::Gdas, ModelId::Rap, ModelId::Nam, ModelId::RrfsA,
+                  ModelId::EcmwfOpenData, ModelId::WrfGdex] {
+        let plan = plot_recipe_fetch_plan("600mb_temperature_height_winds", model).unwrap();
+        assert_eq!(plan.selectors(), selectors, "{model}");
+        assert!(plot_recipe_fetch_blockers("600mb_temperature_height_winds", model).unwrap().is_empty(), "{model}");
+    }
+    for model in [ModelId::Gefs, ModelId::Sref, ModelId::Rtma, ModelId::Href] {
+        let blockers = plot_recipe_fetch_blockers("600mb_temperature_height_winds", model).unwrap();
+        assert!(!blockers.is_empty(), "{model} does not carry 600 hPa");
+    }
+    // the store contract is model-free: a local run asks for the four planes
+    let needs: Vec<_> = plot_recipe_store_requirements("600mb_temperature_height_winds")
+        .unwrap()
+        .into_iter()
+        .filter_map(|requirement| requirement.selector)
+        .collect();
+    for selector in &selectors {
+        assert!(needs.contains(selector), "{selector}");
+    }
+}

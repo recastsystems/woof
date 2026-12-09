@@ -331,6 +331,27 @@ def test_mynn_surface_layer_value_routes_to_the_mynn_branch(monkeypatch):
     assert driver.call_counts["ysu"] == 0
 
 
+def test_les_surface_refresh_keeps_inactive_pbl_backing_shared(monkeypatch):
+    physics, state, cfg, driver = _cpu_driver(
+        monkeypatch, sf_sfclay_physics=91, sf_surface_physics=0,
+        bl_pbl_physics=0)
+    state.elapsed_seconds = cfg.dt
+    state.p = np.empty((cfg.nz, cfg.ny, cfg.nx), np.float32)
+    # RunConfig is frozen; the harness's driver holds this same object.
+    for name, value in (('km_opt', 2), ('ra_lw_physics', 4), ('ra_sw_physics', 4)):
+        object.__setattr__(cfg, name, value)
+    driver._run_sfclay = lambda *_: None
+
+    driver.compute(state, cfg)
+
+    assert driver.call_counts["sfclay"] == 1
+    tendencies = driver.pbl_tendencies
+    for name in ("ru", "rv", "rtheta", "rqv", "rqc"):
+        values = getattr(tendencies, name)
+        assert np.shares_memory(tendencies.rv, values)
+        assert not np.any(values)
+
+
 def test_run_sfclay_refuses_an_unknown_surface_layer_value(monkeypatch):
     """The MM5 launcher must not be the fallthrough for any new value."""
     physics, _state, cfg, driver = _cpu_driver(

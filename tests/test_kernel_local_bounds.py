@@ -377,16 +377,18 @@ def test_the_production_launchers_compile_to_the_field_not_the_ceiling():
     assert not [row for row in requested if row[1] == "kf"]
 
 
-def test_the_ceiling_is_still_refused_above_the_compiled_bound():
-    """Specializing downward must not turn the ceiling into a silent
-    truncation: nz past the unspecialized bound is an error, not a clamp."""
+def test_past_the_unspecialized_bound_compiles_at_nz_and_is_priced():
+    """Refusal audit, 3 Dec 2026: nz past the unspecialized bound is neither
+    clamped nor refused; it compiles at nz and preflight prices it per level."""
     from woof.core import kf as kfmod
     from woof.core import refl as reflmod
 
-    with pytest.raises(ValueError, match="KF requires 8 <= nz <= 128"):
-        kfmod.kernel_capacity(129)
-    with pytest.raises(ValueError, match="exceeds REFL_KMAX=256"):
-        reflmod.kernel_capacity(257)
+    assert kfmod.kernel_capacity(129) == 129
+    assert reflmod.kernel_capacity(300) == 300
+    spec = pf.LEVEL_SPECIALIZED_KERNEL_FRAMES["refl"]
+    assert spec.frame_bytes(300) == 72 * 300
+    with pytest.raises(ValueError, match="CHEM_NZ"):
+        pf.LEVEL_SPECIALIZED_KERNEL_FRAMES["chem_vertmx"].frame_bytes(257)
 
 
 # ---------------------------------------------------------------------------

@@ -910,7 +910,10 @@ def test_wizard_default_suite_is_the_certified_full_radiation_profile(
     ``wrf-matched-run`` template with BOTH radiation streams on, emitted
     switch for switch from woof.physics_compat so the emitted file
     passes the runners' profile guard as written, and re-derived from
-    the registry here so the choice cannot outlive its evidence."""
+    the registry here so the choice cannot outlive its evidence.
+
+    The draft is the 12 km root alone: a draft finer than 4 km takes the
+    storm-scale suite instead (the next test)."""
     from woof.domain_wizard import DEFAULT_PHYSICS_PROFILE
     from woof.physics_compat import (MORRISON_PROFILE_ID,
                                       single_domain_runtime_switches)
@@ -918,7 +921,7 @@ def test_wizard_default_suite_is_the_certified_full_radiation_profile(
 
     assert DEFAULT_PHYSICS_PROFILE == MORRISON_PROFILE_ID
 
-    rc, out = _run_wizard(tmp_path, "--explain")
+    rc, out = _run_wizard(tmp_path, "--explain", ladder="12")
     assert rc == 0
     text = out.read_text(encoding="utf-8")
     exp = experiment_from_text(text, source=str(out))
@@ -935,7 +938,7 @@ def test_wizard_default_suite_is_the_certified_full_radiation_profile(
     assert switches["ra_sw_physics"] == root.ra_sw_physics == 4
     assert root.ra_physics == 0
     assert radiation_scheme_ids(root) == (4, 4)
-    # Kain-Fritsch on the 12 km root only; every nest runs cumulus off.
+    # Kain-Fritsch on the 12 km root.
     assert root.cu_physics == switches["cu_physics"] == 1
     assert all(dc.run.cu_physics == 0 for dc in exp.domains[1:])
     # Every remaining profile switch lands on the root verbatim (the
@@ -948,6 +951,37 @@ def test_wizard_default_suite_is_the_certified_full_radiation_profile(
     # selected asymmetric suites.
     assert "# NOCTURNALLY VALID" in text
     assert "acknowledgements" not in text
+
+
+def test_wizard_storm_scale_draft_emits_its_suite_switch_for_switch(
+        tmp_path):
+    """The wizard's default 12-3 draft has a 3 km finest grid, finer than
+    the 4 km line, so it emits the storm-scale suite (the HRRR route's,
+    on every source that admits it) on every grid: both radiation streams
+    on, no cumulus anywhere, each profile switch on the root verbatim, and
+    nocturnally valid.  Through 3.0.10 this draft emitted Morrison, whose
+    wet-snow reflectivity drew a 45-55 dBZ shield over stratiform rain
+    that radar saw at 20-35 dBZ."""
+    from woof.config import radiation_scheme_ids
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
+    from woof.physics_compat import single_domain_runtime_switches
+
+    rc, out = _run_wizard(tmp_path, "--explain")
+    assert rc == 0
+    text = out.read_text(encoding="utf-8")
+    exp = experiment_from_text(text, source=str(out))
+    assert f"# PHYSICS: {ROUTE_DEFAULT_PHYSICS_PROFILE}" in text
+    root = exp.domains[0].run
+    switches = single_domain_runtime_switches(ROUTE_DEFAULT_PHYSICS_PROFILE)
+    assert switches["ra_lw_physics"] == root.ra_lw_physics == 4
+    assert switches["ra_sw_physics"] == root.ra_sw_physics == 4
+    assert radiation_scheme_ids(root) == (4, 4)
+    assert switches["cu_physics"] == 0
+    assert all(dc.run.cu_physics == 0 for dc in exp.domains)
+    for key, value in switches.items():
+        assert getattr(root, key) == value, key
+    assert all(dc.run.mp_physics == 28 for dc in exp.domains)
+    assert "# NOCTURNALLY VALID" in text
     # Product decision (STEP17): wizard configs ship the UP_HELI_MAX
     # diagnostic ON -- this audience reads UH products.
     assert all(dc.run.nwp_diagnostics == 1 for dc in exp.domains)
@@ -1732,11 +1766,31 @@ def test_the_wizard_defaults_cumulus_off_below_the_permitting_bound(
     assert "counted twice" not in printed
     assert "counted twice" not in text
     assert "CUMULUS GRAY ZONE" not in printed
-    # The moved switch is REPORTED, not silently applied: the emission
-    # changed a switch the derived suite carries, and it says which one
-    # and how to get it back.  The summary line describes the FILE.
     assert "NO cumulus parameterization" in printed
     assert "NO cumulus parameterization" in text
+    # Below 4 km a bare run takes the storm-scale suite, which carries no
+    # cumulus, so nothing was retired and nothing is said about it.
+    assert "CUMULUS OFF AT" not in printed
+
+    # The moved switch is REPORTED, not silently applied: where a
+    # Kain-Fritsch suite meets a 3 km root without asking for its cumulus
+    # (the old default named with --cumulus grid, as a saved run's rerun
+    # asks), the emission changed a switch the suite carries, and it says
+    # which one and how to get it back.  The summary line describes the FILE.
+    rc = cli_main(["domain", "--point=35.3,-97.5", "--card", "24gb",
+                   "--root-dx", "3", "--chain", "2", "--source", "gfs",
+                   "--cycle", "2026-07-29T18", "--hours", "6",
+                   "--physics-profile",
+                   "morrison-mp10-ysu-mm5-noah-kf-rte-rrtmgp-v1",
+                   "--cumulus", "grid", "--out", str(out)])
+    printed = capsys.readouterr().out
+    assert rc == 0, printed
+    text = out.read_text(encoding="utf-8")
+    exp = experiment_from_text(text, source=str(out))
+    assert [dc.run.cu_physics for dc in exp.domains] == [0, 0]
+    assert exp.root.run.cudt_minutes == 0.0
+    assert "counted twice" not in printed
+    assert "NO cumulus parameterization" in printed
     assert "advisory: CUMULUS OFF AT 3 KM" in printed
     assert "CUMULUS OFF AT 3 KM" in text
     assert "--physics-profile" in text
@@ -2860,6 +2914,11 @@ def test_no_fit_advice_names_only_profiles_the_same_source_accepts(
         if rc != 0 and "does not fit" in text:
             message, vram = text, candidate
             break
+        if rc != 0 and "cannot be forced by" in text and "even at the minimum layout" in text:
+            # The source grid is smaller than the minimum 12 km ladder root (the 2.5 km Hawaii
+            # REFS member grid, 321 x 225 cells, about 800 x 560 km, against 720 x 576 km): the
+            # coverage refusal comes first on every card, so no fit ranking exists to check.
+            pytest.skip(f"{source}: its grid cannot hold the minimum 12 km ladder root")
     # Watched firing: the no-fit refusal this test is about, not some
     # other gate reached first.
     assert message is not None, f"{source}: no-fit refusal never forced"
@@ -3286,9 +3345,21 @@ def test_the_reserve_the_loop_targets_is_the_one_the_verifier_uses(tmp_path):
     exp = experiment_from_text(out.read_text(encoding="utf-8"),
                                source=str(out))
     interval = 10800.0
-    estimate = estimate_experiment(exp, forcing_interval_seconds=interval,
-                                   vram_gib=16.0)
     free_bytes = int(card_assumed_free_gib(16.0) * GIB)
+    # The card the fit was made for, priced as the wizard prices it: with a
+    # 3 km finest grid the draft takes the storm-scale suite, whose MYNN
+    # workspace and legacy RRTMG call take the widths this card holds
+    # (mynn_pricing_memory, estimate_phases card_free_bytes).  The bare
+    # estimate_experiment, with no card, prices the widths of the largest
+    # card (18.97 GiB here against 13.68), which this card never runs.
+    from woof.core.mynn_pbl_scratch import (mynn_pricing_memory,
+                                             mynn_pricing_total_bytes)
+    with mynn_pricing_memory(total_bytes=mynn_pricing_total_bytes(16.0, measured=False),
+                             free_bytes=free_bytes):
+        phases = estimate_phases(exp, source="gfs",
+                                 forcing_interval_seconds=interval,
+                                 vram_gib=16.0, card_free_bytes=free_bytes)
+    estimate = phases.forecast
     fit_budget = sizing_budget_bytes(
         exp, free_bytes=free_bytes, vram_gib=16.0,
         forcing_interval_seconds=interval)
@@ -3304,7 +3375,7 @@ def test_the_reserve_the_loop_targets_is_the_one_the_verifier_uses(tmp_path):
     verifier = ReservePolicy.n0_alloc(
         exp, profile=card_local_memory_profile(16.0),
         estimate_bytes=estimate.alloc_estimate_bytes)
-    assert estimate.peak_envelope_bytes <= fit_budget
+    assert phases.peak_envelope_bytes <= fit_budget
     assert estimate.alloc_estimate_bytes <= verifier.budget_bytes(free_bytes)
 
 
@@ -3776,11 +3847,17 @@ def test_a_nested_emission_speaks_the_cadence_on_the_default_screen(
 def test_explain_speaks_the_full_cadence_advisory(tmp_path, capsys):
     """--explain: exactly one advisory line, carrying the root's
     cadence, the word "inherit", and the override path."""
-    rc, _ = _run_wizard(tmp_path, "--explain", ladder="12-3")
+    rc, out = _run_wizard(tmp_path, "--explain", ladder="12-3")
     assert rc == 0
     lines = _radt_advisories(capsys.readouterr().out)
     assert len(lines) == 1
-    assert "radt 12" in lines[0]
+    # The root's own cadence: a 3 km finest grid takes the storm-scale
+    # suite (physics_menu.CONVECTION_PERMITTING_BELOW_M), radt 15.
+    exp = experiment_from_text(out.read_text(encoding="utf-8"), source=str(out))
+    from woof.config import effective_radt_minutes
+    radt = effective_radt_minutes(exp.root.run)
+    assert f"radt {radt:g}" in lines[0]
+    assert radt == 15
     assert "inherit" in lines[0]
     assert "emitted config" in lines[0]
 

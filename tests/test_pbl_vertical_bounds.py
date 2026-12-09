@@ -65,6 +65,12 @@ def test_the_declared_ceiling_is_the_compiled_kernel_ceiling(
               .read_text(encoding="utf-8"))
     line = next(ln for ln in source.splitlines()
                 if ln.startswith(f"#define {define} "))
+    if bounds[1] is None:
+        # No ceiling: the file's value is the shipped guard a deeper column
+        # replaces (woof.core.ysu.ysu_level_defines).
+        from woof.core import ysu
+        assert int(line.split()[-1]) == ysu._KMAX
+        return
     assert int(line.split()[-1]) == bounds[1]
 
 
@@ -72,17 +78,18 @@ def _column(nz: int) -> np.ndarray:
     return np.zeros((nz, 2, 2), dtype=np.float32)
 
 
-def test_ysu_refuses_too_many_levels_by_name():
-    from woof.core.ysu import launch_ysu
-
-    with pytest.raises(PhysicsVerticalPreflightError) as caught:
-        launch_ysu(*(_column(130) for _ in range(6)), None, None, None, None,
-                   psfc=None, znt=None, ust=None, hfx=None, qfx=None,
-                   wspd=None, br=None, psim=None, psih=None, xland=None,
-                   u10=None, v10=None, dt=60.0)
-    message = str(caught.value)
-    assert "YSU PBL requires 4 <= nz <= 128, got nz=130" in message
-    assert "woof check" in message
+def test_ysu_has_no_level_ceiling_and_a_deep_column_compiles_its_own_guard():
+    # Refusal audit, 3 Dec 2026: YSU_KMAX sizes nothing (runtime workspace), so
+    # a 130-level column compiles YSU_KMAX=130 instead of being refused.
+    from woof.core import ysu
+    from woof.core.kernels import lift_in_file_limits
+    assert ysu.VERTICAL_LEVEL_BOUNDS == (4, None)
+    assert ysu.ysu_level_defines(128) == ()
+    assert ysu.ysu_level_defines(130) == (("YSU_KMAX", 130),)
+    text = "#define YSU_KMAX 128\nif (nz > YSU_KMAX) return;\n"
+    assert lift_in_file_limits(text, ()) == text
+    lifted = lift_in_file_limits(text, (("YSU_KMAX", 130),))
+    assert "#define YSU_KMAX 128" not in lifted and "nz > YSU_KMAX" in lifted
 
 
 def test_ysu_refuses_too_few_levels_by_name():
@@ -93,7 +100,7 @@ def test_ysu_refuses_too_few_levels_by_name():
                    psfc=None, znt=None, ust=None, hfx=None, qfx=None,
                    wspd=None, br=None, psim=None, psih=None, xland=None,
                    u10=None, v10=None, dt=60.0)
-    assert "YSU PBL requires 4 <= nz <= 128, got nz=3" in str(caught.value)
+    assert "YSU PBL requires nz >= 4, got nz=3" in str(caught.value)
 
 
 def test_shinhong_refuses_out_of_range_levels_by_name():
@@ -134,9 +141,9 @@ def test_the_preflight_and_the_launcher_name_the_same_thing():
     assert CompatError is PhysicsVerticalPreflightError
     with pytest.raises(PhysicsVerticalPreflightError) as caught:
         validate_resolved_physics_vertical_levels({
-            "nz": 130, "cu_physics": 0, "sf_surface_physics": 0,
+            "nz": 3, "cu_physics": 0, "sf_surface_physics": 0,
             "mp_physics": 8, "bl_pbl_physics": 1, "ra_lw_physics": 0,
             "ra_sw_physics": 0, "sf_sfclay_physics": 0,
             "ra_rrtmg_variant": "rte-rrtmgp",
         })
-    assert "YSU PBL requires 4 <= nz <= 128, got nz=130" in str(caught.value)
+    assert "YSU PBL requires nz >= 4, got nz=3" in str(caught.value)

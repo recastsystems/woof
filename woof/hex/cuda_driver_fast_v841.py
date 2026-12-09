@@ -132,6 +132,9 @@ def _advance_dynamics_subcycle_v841(
     acoustic_output_callback: Any | None = None,
     dynamics_substep: int = 1,
     final_diagnostics: bool = True,
+    is_final_subcycle: bool = False,
+    keep_final_theta_m: bool = True,
+    split_flux_accum: list[Any] | None = None,
 ) -> _CudaDynamicsSubcycleResult:
     from .cuda_dycore_fast_v841 import invalidate_mass_divergence_cache
     prev_mdiv_scope = getattr(self.horizontal, "_fast_mdiv_scope_active", False)
@@ -151,6 +154,9 @@ def _advance_dynamics_subcycle_v841(
             acoustic_output_callback=acoustic_output_callback,
             dynamics_substep=dynamics_substep,
             final_diagnostics=final_diagnostics,
+            is_final_subcycle=is_final_subcycle,
+            keep_final_theta_m=keep_final_theta_m,
+            split_flux_accum=split_flux_accum,
         )
     finally:
         self.horizontal._fast_mdiv_scope_active = prev_mdiv_scope
@@ -173,6 +179,9 @@ def _advance_dynamics_subcycle_v841_body(
     acoustic_output_callback: Any | None = None,
     dynamics_substep: int = 1,
     final_diagnostics: bool = True,
+    is_final_subcycle: bool = False,
+    keep_final_theta_m: bool = True,
+    split_flux_accum: list[Any] | None = None,
 ) -> _CudaDynamicsSubcycleResult:
     """Advance one native chained v8.4.1 dynamics subcycle on device.
 
@@ -190,6 +199,15 @@ def _advance_dynamics_subcycle_v841_body(
 
     if self.v841_context is None:
         raise RuntimeError("v8.4.1 device context is missing")
+    if not getattr(self, "_fast_caches_warmed", False):
+        # The fast dycore's per-driver caches (the minimum-level table read back once, the helper launches, the
+        # mixing scale) are filled on the first fast step, as the subcycle graphs fill them before capture; a mesh
+        # above the graph size (40,962 cells) otherwise refilled them on the host every step. The same words.
+        from .turbo_controls import fast_dycore_enabled as _fast_dycore_on
+        if _fast_dycore_on():
+            from .cuda_dycore_fast_v841 import warm_fast_dycore_caches
+            warm_fast_dycore_caches(self)
+            self._fast_caches_warmed = True
     if (physics_tendencies is not None or physics_stage_callback is not None) and moist_coefficients is None:
         # Full physics without the moist coefficients would run the dry
         # pressure-gradient/buoyancy forms under a moist state.  The other
@@ -468,10 +486,12 @@ def _advance_dynamics_subcycle_v841_body(
         is CudaDryDycoreDriver._recover_candidate
     )
     _regional_ok = (self.regional_v841 is None) or _fwd_speed_ac()
+    # 0.7.3: a regional run over several cards takes the fast acoustic path with the ordinary exchangers, as the
+    # global branch does (it fell back to the slow path without a word).
     _regional_ac_ok = (
         self.regional_v841 is not None
         and _fwd_speed_ac()
-        and self.halo_exchanger_v841 is None
+        and _fast_halo_exchanger_admitted(self.halo_exchanger_v841)
     )
     _global_ac_ok = (
         self.regional_v841 is None
@@ -486,7 +506,6 @@ def _advance_dynamics_subcycle_v841_body(
         and not _acoustic_v841_module.ru_kernel_is_tapped(
             self.cache, (("nlev", self.nlev), ("nedges", self.nedges), ("ncells", self.ncells))
         )
-        and self.nlev <= 127
         and advance_acoustic_step_cuda_v841
         is _acoustic_v841_module.advance_acoustic_step_cuda_v841
         and _can_fast_recover_method
@@ -938,9 +957,42 @@ def _advance_dynamics_subcycle_v841_body(
             and getattr(self._recover_candidate, '__func__', None)
             is CudaDryDycoreDriver._recover_candidate
         )
+        _hx = self.halo_exchanger_v841
+        _stage_cb_safe = (
+            physics_stage_callback is None
+            or bool(getattr(physics_stage_callback, "_trim_round_b_safe", False))
+            or (
+                type(getattr(physics_stage_callback, "__self__", None)).__name__ == "ResidentNativeCoupling"
+                and getattr(getattr(physics_stage_callback, "__func__", None), "__name__", None) == "stage"
+            )
+        )
+        _trim_b_ok = (
+            _hx is not None
+            and bool(getattr(_hx, "trim_round_b", False))
+            and self.regional_v841 is None
+            and self.les_dissipation is None
+            and acoustic_output_callback is None
+            and _stage_cb_safe
+            and not bool(getattr(self.config, "config_scalar_eddy_mix", False))
+        )
+        _b_role = "full"
+        if _trim_b_ok:
+            if stage.stage == 1:
+                _b_role = "rk1"
+            elif stage.stage == 2:
+                _b_role = "rk2"
+            elif stage.stage == 3:
+                _b_role = (
+                    "rk3_final"
+                    if (is_final_subcycle and not final_diagnostics)
+                    else "rk3_subcycle"
+                )
         if _use_fast_recover:
             from .cuda_dycore_fast_v841 import recover_candidate_fast
             _rec_extents = self._rank_owned_extents_v841()
+            # When Round B trims unchanged exner/pressure_perturbation on RK1/2, nothing
+            # scatters into them so binding directly to read-only saved_diag skips 12 copies/step.
+            _copy_unchanged = (_hx is not None) and (_b_role not in ("rk1", "rk2"))
             current_state, current_diag, flux_u, flux_w = recover_candidate_fast(
                 self,
                 saved_state,
@@ -958,7 +1010,7 @@ def _advance_dynamics_subcycle_v841_body(
                 owned_cells=None if _rec_extents is None else _rec_extents[0],
                 owned_edges=None if _rec_extents is None else _rec_extents[1],
                 check_valid=_should_validate_ac(),
-                copy_unchanged_diag=(self.halo_exchanger_v841 is not None),
+                copy_unchanged_diag=_copy_unchanged,
             )
             _pending_final_damp = None
         else:
@@ -983,12 +1035,51 @@ def _advance_dynamics_subcycle_v841_body(
         if not _use_fast_recover:
             self._validate_recovered_stage_v841(current_state, current_diag, validation_flag)
         if self.halo_exchanger_v841 is not None:
-            # Round B (design 44-round schedule): the recovered state and
-            # saved diagnostics become owner truth on the halo BEFORE
-            # solve_diagnostics reads ring-1 rho at owned cut edges.
-            self.halo_exchanger_v841.round_stage_entry(
-                current_state, current_diag
-            )
+            # Round B: the recovered state and saved diagnostics become owner
+            # truth on the halo BEFORE solve_diagnostics reads ring-1 rho.
+            _b_work = None
+            _b_called = None
+            if (
+                stage.stage == 3
+                and split_flux_accum is not None
+                and _fast_halo_exchanger_admitted(self.halo_exchanger_v841)
+                and hasattr(self.halo_exchanger_v841, "link")
+            ):
+                from .cuda_transport_fast_v841 import _transport_inline_overlap_admitted
+                if _transport_inline_overlap_admitted(self.halo_exchanger_v841):
+                    _b_called = [0]
+
+                    def _b_flux_work(_fu=flux_u, _fw=flux_w, _acc=split_flux_accum, _c=_b_called) -> None:
+                        if _c[0] != 0:
+                            raise RuntimeError(
+                                f"round_stage_entry interior_work invoked {_c[0] + 1} times (expected 1)"
+                            )
+                        _c[0] = 1
+                        _acc[0] = accumulate_split_flux_cuda_v841(_fu, _acc[0], kernel_cache=self.cache)
+                        _acc[1] = accumulate_split_flux_cuda_v841(_fw, _acc[1], kernel_cache=self.cache)
+                        _acc[2] = True
+
+                    _b_work = _b_flux_work
+            if _b_role != "full" or _b_work is not None:
+                try:
+                    self.halo_exchanger_v841.round_stage_entry(
+                        current_state,
+                        current_diag,
+                        role=_b_role,
+                        order=int(self.config.config_time_integration_order),
+                        keep_theta_m=bool(keep_final_theta_m),
+                        interior_work=_b_work,
+                    )
+                finally:
+                    del _b_work
+                if _b_called is not None and _b_called[0] != 1:
+                    raise RuntimeError(
+                        f"round_stage_entry interior_work invoked {_b_called[0]} times (expected 1)"
+                    )
+            else:
+                self.halo_exchanger_v841.round_stage_entry(
+                    current_state, current_diag
+                )
         if stage.stage == 3:
             final_flux_u = flux_u
             final_flux_w = flux_w
@@ -1289,6 +1380,20 @@ def _step_device_v841(
             # one-based, as in driver.py's loop.
             self.regional_v841.begin_dynamics_substep(_subcycle + 1)
         final_modified_theta_dynamics_rate = None
+        _is_last_sub = (_subcycle == dynamics_splits - 1)
+        _has_hx = self.halo_exchanger_v841 is not None
+        _flux_accum_box = [split_flux_u_sum, split_flux_w_sum, False] if _has_hx else None
+        # Only pass halo-specific kwargs on multi-card runs so single-card CUDA graph keys stay invariant (M5).
+        _post_cb_issues_p = bool(getattr(physics_post_transport_callback, "_issues_round_p_first", False))
+        _halo_sub_kwargs = (
+            {
+                "is_final_subcycle": _is_last_sub,
+                "keep_final_theta_m": bool(full_physics or not _post_cb_issues_p),
+                "split_flux_accum": _flux_accum_box,
+            }
+            if _has_hx
+            else {}
+        )
         result = self._advance_dynamics_subcycle_v841(
             current,
             time_level_one=carried,
@@ -1300,15 +1405,16 @@ def _step_device_v841(
             moist_coefficients=moist_coefficients,
             physics_stage_callback=_subcycle_stage_cb,
             dynamics_substep=_subcycle + 1,
+            **_halo_sub_kwargs,
             **({"acoustic_output_callback": acoustic_output_callback}
                if acoustic_output_callback is not None and
-               _subcycle == dynamics_splits - 1 else {}),
+               _is_last_sub else {}),
             # Lean: each substep forms its start solve and skips its
             # unread stage-3 solve, so no diagnostics set is held here
             # across a substep, the scalar transport or the physics.
             **({"final_diagnostics": False} if lean_diagnostics and not (
                 getattr(self.config, "config_scalar_eddy_mix", False) and
-                _subcycle == dynamics_splits - 1) else {}),
+                _is_last_sub) else {}),
         )
         if _subcycle_stage_cb is not None:
             physics_tendencies = result.stage_physics_tendencies
@@ -1318,16 +1424,21 @@ def _step_device_v841(
         final_modified_theta_dynamics_rate = (
             result.modified_theta_dynamics_rate
         )
-        split_flux_u_sum = accumulate_split_flux_cuda_v841(
-            result.mass_flux_u,
-            split_flux_u_sum,
-            kernel_cache=self.cache,
-        )
-        split_flux_w_sum = accumulate_split_flux_cuda_v841(
-            result.mass_flux_w,
-            split_flux_w_sum,
-            kernel_cache=self.cache,
-        )
+        if _flux_accum_box is not None and _flux_accum_box[2]:
+            split_flux_u_sum, split_flux_w_sum = _flux_accum_box[0], _flux_accum_box[1]
+            _flux_accum_box.clear()
+        else:
+            split_flux_u_sum = accumulate_split_flux_cuda_v841(
+                result.mass_flux_u,
+                split_flux_u_sum,
+                kernel_cache=self.cache,
+            )
+            split_flux_w_sum = accumulate_split_flux_cuda_v841(
+                result.mass_flux_w,
+                split_flux_w_sum,
+                kernel_cache=self.cache,
+            )
+        _flux_accum_box = None
         del result
     if split_flux_u_sum is None or split_flux_w_sum is None:
         raise RuntimeError("v8.4.1 dynamics subcycle loop did not execute")
@@ -1396,203 +1507,216 @@ def _step_device_v841(
                 )
             )
         )
-        if (
-            _fast_dycore_enabled()
-            and self.regional_v841 is not None
-            and _fwd_speed_tr()
-            and self.halo_exchanger_v841 is None
-            and self.config.config_monotonic
-            and not self.config.config_positive_definite
-            and len(scalar_schedule.stages) == 3
-            and _regional_tr_carriers_ok
-        ):
-            from .cuda_transport_fast_v841 import advance_scalars_rk3_regional_fast_v841
-            scalar_stage = advance_scalars_rk3_regional_fast_v841(
-                self.regional_v841,
-                self.atmosphere.mesh,
-                self.v841_context,
-                outer_saved.scalars,
-                outer_saved.rho,
-                current.rho,
-                split_flux_u,
-                split_flux_w,
-                scalar_schedule.stages,
-                coefficients=self.coefficients,
-                fzm=self.atmosphere.vertical.fzm,
-                fzp=self.atmosphere.vertical.fzp,
-                rdzw=self.atmosphere.vertical.rdzw,
-                config_time_integration_order=self.config.config_time_integration_order,
-                config_coef_3rd_order=self.config.config_coef_3rd_order,
-                scalar_tendency=scalar_source,
-                validation_flag=column_flag,
-                kernel_cache=self.cache,
-            )
-        elif (
-            _fast_dycore_enabled()
-            and _fast_transport_preflight_ok(
-                self,
-                scalar_schedule=scalar_schedule,
-                outer_scalars=outer_saved.scalars,
-                scalar_source=scalar_source,
-            )
-        ):
-            from .cuda_transport_fast_v841 import advance_scalars_rk3_fast_v841
-            _tr_extents = self._rank_owned_extents_v841()
-            scalar_stage = advance_scalars_rk3_fast_v841(
-                self.atmosphere.mesh,
-                self.v841_context,
-                outer_saved.scalars,
-                outer_saved.rho,
-                current.rho,
-                split_flux_u,
-                split_flux_w,
-                scalar_schedule.stages,
-                coefficients=self.coefficients,
-                fzm=self.atmosphere.vertical.fzm,
-                fzp=self.atmosphere.vertical.fzp,
-                rdzw=self.atmosphere.vertical.rdzw,
-                config_time_integration_order=self.config.config_time_integration_order,
-                config_coef_3rd_order=self.config.config_coef_3rd_order,
-                scalar_tendency=scalar_source,
-                validation_flag=validation_flag,
-                column_flag=column_flag,
-                owned_cells=None if _tr_extents is None else _tr_extents[0],
-                check_finite=_should_validate_tr(),
-                halo_exchange=self.halo_exchanger_v841,
-                kernel_cache=self.cache,
-            )
-        else:
-            scalar_stage = cp.array(outer_saved.scalars, copy=True)
-            for stage in scalar_schedule.stages:
-                if self.halo_exchanger_v841 is not None:
-                    # Round D: the six-species stage block becomes owner truth
-                    # before the stage's edge fluxes read it at ring<=2.
-                    self.halo_exchanger_v841.round_transport(scalar_stage)
-                if self.regional_v841 is not None:
-                    # driver.py:3186-3257: the regional split transport, with
-                    # the mask-4/5 first-order edge downgrade and the
-                    # specified-zone cell skip of F:4764-4861, then the
-                    # per-stage boundary adjust of atm_srk3:2688-2717.
-                    from .cuda_regional_forecast_v841 import (
-                        advance_scalars_regional_cuda_v841,
-                    )
-
-                    # Native takes the limited routine on the last stage when
-                    # EITHER switch is on (mpas_atm_time_integration.F:2953,
-                    # "rk_step < 3 .or. (.not. config_monotonic .and. .not.
-                    # config_positive_definite)" selects the unlimited one),
-                    # as the global path does (cuda_transport_v841).  Testing
-                    # config_monotonic alone left a regional run with
-                    # positive_definite=True and monotonic off unlimited
-                    # while its receipt recorded the switch as on.
-                    if (
-                        self.config.config_monotonic
-                        or self.config.config_positive_definite
-                    ) and stage.stage == 3:
-                        transported = advance_scalar_transport_cuda_v841(
-                            self.atmosphere.mesh, self.v841_context,
-                            outer_saved.scalars, scalar_stage, outer_saved.rho,
-                            current.rho, split_flux_u, split_flux_w, stage.large_timestep,
-                            rk_step=3, config_scalar_advection=True,
-                            config_monotonic=bool(self.config.config_monotonic),
-                            config_positive_definite=bool(self.config.config_positive_definite),
-                            config_split_dynamics_transport=True,
-                            config_time_integration_order=self.config.config_time_integration_order,
-                            config_scalar_adv_order=3, config_scalar_vadv_order=3,
-                            config_coef_3rd_order=self.config.config_coef_3rd_order,
-                            coefficients=self.coefficients, fzm=self.atmosphere.vertical.fzm,
-                            fzp=self.atmosphere.vertical.fzp, rdzw=self.atmosphere.vertical.rdzw,
-                            validation_flag=column_flag, indices_prevalidated=True,
-                            rho_old_prevalidated=True, kernel_cache=self.cache,
-                            config_apply_lbcs=True,
-                            bdy_mask_cell=self.regional_v841.bdy_mask_cell,
-                            bdy_mask_edge=self.regional_v841.bdy_mask_edge,
-                            garbage_cell=int(self.regional_v841.padded.garbage_cell),
-                            bind_density_pool=self.regional_v841.bind_state_rho,
-                            # Round E on N ranks, as on the global path: the
-                            # limiter reads both endpoint cells' scale factors
-                            # at owned seam edges.  One card has no exchanger.
-                            halo_exchange=self.halo_exchanger_v841,
-                            **({} if scalar_source is None else {"scalar_tendency": scalar_source}),
-                        )
-                        scalar_stage = transported.scalars
-                        self.regional_v841.bdy_adjust_scalars(scalar_stage, stage.stage)
-                        self._validate_finite_scalars_v841(scalar_stage, validation_flag)
-                        continue
-                    scalar_stage, _target = advance_scalars_regional_cuda_v841(
-                        self.regional_v841,
-                        self.atmosphere.mesh,
-                        self.v841_context,
-                        outer_saved.scalars,
-                        scalar_stage,
-                        outer_saved.rho,
-                        current.rho,
-                        split_flux_u,
-                        split_flux_w,
-                        stage.large_timestep,
-                        coefficients=self.coefficients,
-                        fzm=self.atmosphere.vertical.fzm,
-                        fzp=self.atmosphere.vertical.fzp,
-                        rdzw=self.atmosphere.vertical.rdzw,
-                        rk_step=stage.stage,
-                        config_time_integration_order=self.config.config_time_integration_order,
-                        config_coef_3rd_order=(
-                            self.config.config_coef_3rd_order
-                        ),
-                        validation_flag=column_flag,
-                        scalar_tendency=scalar_source,
-                    )
-                    self.regional_v841.bdy_adjust_scalars(
-                        scalar_stage, stage.stage
-                    )
-                    self._validate_finite_scalars_v841(scalar_stage, validation_flag)
-                    continue
-                transported = advance_scalar_transport_cuda_v841(
+        # Scalar sub-steps (woof.hex.scalar_substep): a step whose scalar vertical Courant number passes 1 moves
+        # its scalars in N sub-steps of dt/N; at or under 1 this loop runs once with the step's own arrays.
+        from .scalar_substep import plan as _ss_plan
+        _ss = _ss_plan(self, split_flux_w, outer_saved.rho, current.rho, scalar_schedule)
+        _ss_old = outer_saved.scalars
+        for _ss_index in range(_ss.count):
+            _ss_rho0, _ss_rho1, _ss_schedule = _ss.window(_ss_index, outer_saved.rho, current.rho, scalar_schedule)
+            if (
+                _fast_dycore_enabled()
+                and self.regional_v841 is not None
+                and _fwd_speed_tr()
+                and self.halo_exchanger_v841 is None
+                and self.config.config_monotonic
+                and not self.config.config_positive_definite
+                and len(_ss_schedule.stages) == 3
+                and _regional_tr_carriers_ok
+            ):
+                from .cuda_transport_fast_v841 import advance_scalars_rk3_regional_fast_v841
+                scalar_stage = advance_scalars_rk3_regional_fast_v841(
+                    self.regional_v841,
                     self.atmosphere.mesh,
                     self.v841_context,
-                    outer_saved.scalars,
-                    scalar_stage,
-                    outer_saved.rho,
-                    current.rho,
+                    _ss_old,
+                    _ss_rho0,
+                    _ss_rho1,
                     split_flux_u,
                     split_flux_w,
-                    stage.large_timestep,
-                    rk_step=stage.stage,
-                    config_scalar_advection=True,
-                    config_monotonic=self.config.config_monotonic,
-                    config_positive_definite=self.config.config_positive_definite,
-                    config_split_dynamics_transport=True,
-                    config_time_integration_order=self.config.config_time_integration_order,
+                    _ss_schedule.stages,
                     coefficients=self.coefficients,
                     fzm=self.atmosphere.vertical.fzm,
                     fzp=self.atmosphere.vertical.fzp,
                     rdzw=self.atmosphere.vertical.rdzw,
-                    config_scalar_adv_order=3,
-                    config_scalar_vadv_order=3,
+                    config_time_integration_order=self.config.config_time_integration_order,
                     config_coef_3rd_order=self.config.config_coef_3rd_order,
+                    scalar_tendency=scalar_source,
                     validation_flag=column_flag,
-                    indices_prevalidated=True,
-                    rho_old_prevalidated=True,
                     kernel_cache=self.cache,
-                    halo_exchange=self.halo_exchanger_v841,
-                    **(
-                        {}
-                        if scalar_source is None
-                        else {"scalar_tendency": scalar_source}
-                    ),
                 )
-                scalar_stage = transported.scalars
-                self._validate_finite_scalars_v841(scalar_stage, validation_flag)
+            elif (
+                _fast_dycore_enabled()
+                and _fast_transport_preflight_ok(
+                    self,
+                    scalar_schedule=_ss_schedule,
+                    outer_scalars=_ss_old,
+                    scalar_source=scalar_source,
+                )
+            ):
+                from .cuda_transport_fast_v841 import advance_scalars_rk3_fast_v841
+                _tr_extents = self._rank_owned_extents_v841()
+                scalar_stage = advance_scalars_rk3_fast_v841(
+                    self.atmosphere.mesh,
+                    self.v841_context,
+                    _ss_old,
+                    _ss_rho0,
+                    _ss_rho1,
+                    split_flux_u,
+                    split_flux_w,
+                    _ss_schedule.stages,
+                    coefficients=self.coefficients,
+                    fzm=self.atmosphere.vertical.fzm,
+                    fzp=self.atmosphere.vertical.fzp,
+                    rdzw=self.atmosphere.vertical.rdzw,
+                    config_time_integration_order=self.config.config_time_integration_order,
+                    config_coef_3rd_order=self.config.config_coef_3rd_order,
+                    scalar_tendency=scalar_source,
+                    validation_flag=validation_flag,
+                    column_flag=column_flag,
+                    owned_cells=None if _tr_extents is None else _tr_extents[0],
+                    check_finite=_should_validate_tr(),
+                    halo_exchange=self.halo_exchanger_v841,
+                    kernel_cache=self.cache,
+                )
+            else:
+                scalar_stage = cp.array(_ss_old, copy=True)
+                _skip_d1_fb = bool(getattr(self.halo_exchanger_v841, "skip_d1", False))
+                for stage in _ss_schedule.stages:
+                    if self.halo_exchanger_v841 is not None and not (_skip_d1_fb and stage.stage == 1):
+                        # Round D: the six-species stage block becomes owner truth
+                        # before the stage's edge fluxes read it at ring<=2.
+                        self.halo_exchanger_v841.round_transport(scalar_stage)
+                    if self.regional_v841 is not None:
+                        # driver.py:3186-3257: the regional split transport, with
+                        # the mask-4/5 first-order edge downgrade and the
+                        # specified-zone cell skip of F:4764-4861, then the
+                        # per-stage boundary adjust of atm_srk3:2688-2717.
+                        from .cuda_regional_forecast_v841 import (
+                            advance_scalars_regional_cuda_v841,
+                        )
+
+                        # Native takes the limited routine on the last stage when
+                        # EITHER switch is on (mpas_atm_time_integration.F:2953,
+                        # "rk_step < 3 .or. (.not. config_monotonic .and. .not.
+                        # config_positive_definite)" selects the unlimited one),
+                        # as the global path does (cuda_transport_v841).  Testing
+                        # config_monotonic alone left a regional run with
+                        # positive_definite=True and monotonic off unlimited
+                        # while its receipt recorded the switch as on.
+                        if (
+                            self.config.config_monotonic
+                            or self.config.config_positive_definite
+                        ) and stage.stage == 3:
+                            transported = advance_scalar_transport_cuda_v841(
+                                self.atmosphere.mesh, self.v841_context,
+                                _ss_old, scalar_stage, _ss_rho0,
+                                _ss_rho1, split_flux_u, split_flux_w, stage.large_timestep,
+                                rk_step=3, config_scalar_advection=True,
+                                config_monotonic=bool(self.config.config_monotonic),
+                                config_positive_definite=bool(self.config.config_positive_definite),
+                                config_split_dynamics_transport=True,
+                                config_time_integration_order=self.config.config_time_integration_order,
+                                config_scalar_adv_order=3, config_scalar_vadv_order=3,
+                                config_coef_3rd_order=self.config.config_coef_3rd_order,
+                                coefficients=self.coefficients, fzm=self.atmosphere.vertical.fzm,
+                                fzp=self.atmosphere.vertical.fzp, rdzw=self.atmosphere.vertical.rdzw,
+                                validation_flag=column_flag, indices_prevalidated=True,
+                                rho_old_prevalidated=True, kernel_cache=self.cache,
+                                config_apply_lbcs=True,
+                                bdy_mask_cell=self.regional_v841.bdy_mask_cell,
+                                bdy_mask_edge=self.regional_v841.bdy_mask_edge,
+                                garbage_cell=int(self.regional_v841.padded.garbage_cell),
+                                bind_density_pool=self.regional_v841.bind_state_rho,
+                                # Round E on N ranks, as on the global path: the
+                                # limiter reads both endpoint cells' scale factors
+                                # at owned seam edges.  One card has no exchanger.
+                                halo_exchange=self.halo_exchanger_v841,
+                                **({} if scalar_source is None else {"scalar_tendency": scalar_source}),
+                            )
+                            scalar_stage = transported.scalars
+                            self.regional_v841.bdy_adjust_scalars(scalar_stage, stage.stage)
+                            self._validate_finite_scalars_v841(scalar_stage, validation_flag)
+                            continue
+                        scalar_stage, _target = advance_scalars_regional_cuda_v841(
+                            self.regional_v841,
+                            self.atmosphere.mesh,
+                            self.v841_context,
+                            _ss_old,
+                            scalar_stage,
+                            _ss_rho0,
+                            _ss_rho1,
+                            split_flux_u,
+                            split_flux_w,
+                            stage.large_timestep,
+                            coefficients=self.coefficients,
+                            fzm=self.atmosphere.vertical.fzm,
+                            fzp=self.atmosphere.vertical.fzp,
+                            rdzw=self.atmosphere.vertical.rdzw,
+                            rk_step=stage.stage,
+                            config_time_integration_order=self.config.config_time_integration_order,
+                            config_coef_3rd_order=(
+                                self.config.config_coef_3rd_order
+                            ),
+                            validation_flag=column_flag,
+                            scalar_tendency=scalar_source,
+                        )
+                        self.regional_v841.bdy_adjust_scalars(
+                            scalar_stage, stage.stage
+                        )
+                        self._validate_finite_scalars_v841(scalar_stage, validation_flag)
+                        continue
+                    transported = advance_scalar_transport_cuda_v841(
+                        self.atmosphere.mesh,
+                        self.v841_context,
+                        _ss_old,
+                        scalar_stage,
+                        _ss_rho0,
+                        _ss_rho1,
+                        split_flux_u,
+                        split_flux_w,
+                        stage.large_timestep,
+                        rk_step=stage.stage,
+                        config_scalar_advection=True,
+                        config_monotonic=self.config.config_monotonic,
+                        config_positive_definite=self.config.config_positive_definite,
+                        config_split_dynamics_transport=True,
+                        config_time_integration_order=self.config.config_time_integration_order,
+                        coefficients=self.coefficients,
+                        fzm=self.atmosphere.vertical.fzm,
+                        fzp=self.atmosphere.vertical.fzp,
+                        rdzw=self.atmosphere.vertical.rdzw,
+                        config_scalar_adv_order=3,
+                        config_scalar_vadv_order=3,
+                        config_coef_3rd_order=self.config.config_coef_3rd_order,
+                        validation_flag=column_flag,
+                        indices_prevalidated=True,
+                        rho_old_prevalidated=True,
+                        kernel_cache=self.cache,
+                        halo_exchange=self.halo_exchanger_v841,
+                        **(
+                            {}
+                            if scalar_source is None
+                            else {"scalar_tendency": scalar_source}
+                        ),
+                    )
+                    scalar_stage = transported.scalars
+                    self._validate_finite_scalars_v841(scalar_stage, validation_flag)
+            _ss_old = scalar_stage
         if self.halo_exchanger_v841 is not None:
-            # Final D round: the last stage's transported scalars become
-            # owner truth on the halo BEFORE phase-2 (WSM6) consumes the
-            # halo columns.  Without it, phase-2 writes backend-held
-            # per-column products (h_diabatic, effc/effi) from garbage
-            # halo scalars; the next radiation call freezes that garbage
-            # into held tendencies whose ring-1 values owned cut edges
-            # consume -- the measured step-12 divergence of the first
-            # cross-node run.
-            self.halo_exchanger_v841.round_transport(scalar_stage)
+            if bool(getattr(self.halo_exchanger_v841, "skip_final_d", False)):
+                if not (
+                    physics_post_transport_callback is not None
+                    and bool(getattr(physics_post_transport_callback, "_issues_round_p_first", False))
+                ):
+                    from .partition_executor_v841 import ExecutorError
+                    raise ExecutorError(
+                        "skip_final_d=True requires an immediate-Round-P post_transport callback"
+                    )
+            else:
+                # Final D round: the last stage's transported scalars become
+                # owner truth on the halo BEFORE phase-2 consumes the halo columns.
+                self.halo_exchanger_v841.round_transport(scalar_stage)
         current.scalars = scalar_stage
         scalar_stage_timesteps = tuple(
             stage.large_timestep for stage in scalar_schedule.stages

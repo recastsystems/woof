@@ -110,11 +110,9 @@ def test_every_ordered_edge_requires_its_explicit_policy():
             )
             assert contract.mixed is (source != target)
             resolved.append((source, target))
-    # Nine ported selectors -- mp=50 joined with its rime-pair closure,
-    # mp=9 with the scheme's own consistency-block closure, and mp=16 and
-    # mp=28 with their entry closures -- give 72 ordered mixed edges plus
-    # 9 same-scheme edges.
-    assert len(resolved) == 144
+    # Fourteen ported selectors (WSM5 and WSM6R appended last as mass-only
+    # edges) give 182 ordered mixed edges plus 14 same-scheme edges.
+    assert len(resolved) == 196
 
     with pytest.raises(ValueError, match="closure of another edge"):
         resolve_microphysics_transition(
@@ -341,7 +339,7 @@ def test_a_mixed_p3_edge_resolves_both_directions_with_the_matrix_policy():
     from woof.core import microphysics_transition as mt
 
     partners = [mp for mp in mt.PORTED_MP_PHYSICS if mp != 50]
-    assert partners == [1, 6, 8, 10, 18, 9, 16, 28, 2, 24, 13]
+    assert partners == [1, 6, 8, 10, 18, 9, 16, 28, 2, 24, 13, 4, 106]
     for other in partners:
         for source, target in ((other, 50), (50, other)):
             contract = resolve_microphysics_transition(
@@ -1110,7 +1108,7 @@ def test_the_registry_publishes_every_ratified_cross_edge():
          ).read_text(encoding="utf-8"))
     rows = registry["transitions"]["microphysics-one-way-v1"]["cross_options"]
     n = len(mt.PORTED_MP_PHYSICS)
-    assert len(rows) == n * (n - 1) == 132
+    assert len(rows) == n * (n - 1) == 182
     published = {(row["parent_option_id"], row["child_option_id"])
                  for row in rows}
     assert ("wdm6-mp16", "thompson-aerosol-mp28") in published

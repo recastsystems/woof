@@ -41,9 +41,52 @@ def test_the_gfs_rows_decode_the_first_guess_hydrometeors_and_vtable_gfs_is_unch
         # The hex init door hands exactly these to rw_mpas_init --first-guess-hydrometeors.
         assert {"QC", "QR", "QI", "QS", "QG"} <= names <= {"TT", "UU", "VV", "RH", "HGT", "QC", "QR", "QI", "QS", "QG"}
         assert {"QC", "QR", "QI", "QS", "QG"} <= set(FIRST_GUESS_SPECIES)
-    # GEFS, the Earth-2 rows and woof's WRF path share Vtable.GFS: it carries none of them.
-    shared = src.resolve_vtable(gefs).read_text()
+    # The Earth-2 rows and woof's WRF path share Vtable.GFS: it carries none of them, and is unchanged.
+    shared = (src.VTABLE_ROOT / "vtables" / "Vtable.GFS").read_text()
     assert "| QC " not in shared and "| QR " not in shared
+
+
+#: A GEFS v12 member's pgrb2b .idx as NOAA posts it (gec00.t00z.pgrb2b.0p50.f000, 2026-12-08 00Z: CLMR on 26
+#: isobaric levels 1000-10 mb, CWAT the column; no ICMR, RWMR, SNMR or GRLE in pgrb2a, pgrb2b or pgrb2s).
+GEFS_B_IDX = "\n".join((
+    "1:0:d=2026120800:HGT:1 mb:anl:ENS=low-res ctl",
+    "2:120:d=2026120800:CLMR:10 mb:anl:ENS=low-res ctl",
+    "3:200:d=2026120800:O3MR:125 mb:anl:ENS=low-res ctl",
+    "4:260:d=2026120800:CLMR:850 mb:anl:ENS=low-res ctl",
+    "5:330:d=2026120800:CWAT:entire atmosphere (considered as a single layer):anl:ENS=low-res ctl",
+    "6:380:d=2026120800:CLMR:500 mb:anl:ENS=low-res ctl",
+    "7:450:d=2026120800:TMP:500 mb:anl:ENS=low-res ctl",
+))
+
+
+def test_the_gefs_row_decodes_the_cloud_water_gefs_publishes():
+    """THE BREAKAGE (woof hex 0.7.5 known issue): the gefs row's Vtable and .idx selection named no hydrometeor, so
+    a gefs start carried no cloud and its first hour cleared and cooled (land 2 m temperature -0.54 K over the first
+    hour, against -0.25 K from the gfs start of 4 Dec 2026 00Z)."""
+    _, _, gefs = _gfs_rows()
+    vtable = src.resolve_vtable(gefs).read_text()
+    qc = [line for line in vtable.splitlines() if line.count("|") >= 10 and line.split("|")[4].strip() == "QC"]
+    # GEFS's CLMR is GRIB2 0-1-22 on isobaric levels: the Vtable row that writes it as QC.
+    assert [[c.strip() for c in line.split("|")[7:11]] for line in qc] == [["0", "1", "22", "100"]]
+    for product in gefs["products"]:
+        chosen = [r["record"] for r in src.select_ncep_idx_records(GEFS_B_IDX, product["index"]["select"])]
+        assert chosen == ["HGT:1 mb", "CLMR:10 mb", "CLMR:850 mb", "CLMR:500 mb", "TMP:500 mb"]
+
+
+def test_a_gefs_first_guess_starts_from_its_cloud(monkeypatch):
+    """The init door hands rw_mpas_init --first-guess-hydrometeors yes for the fields the gefs Vtable writes."""
+    from types import SimpleNamespace
+    from woof.hex import init_door, numerics
+    _, _, gefs = _gfs_rows()
+    vtable = src.resolve_vtable(gefs).read_text()
+    names = {line.split("|")[4].strip() for line in vtable.splitlines() if line.count("|") >= 10}
+    # What a GEFS member's decode holds: the Vtable's names less the species GEFS does not publish.
+    fields = sorted(names - {"QR", "QI", "QS", "QG"})
+    monkeypatch.setattr(init_door, "engine_reads_first_guess_hydrometeors", lambda engine: True)
+    monkeypatch.setattr(numerics, "is_strict", lambda: False)
+    record = init_door.first_guess_hydrometeors(SimpleNamespace(first_guess_hydrometeors=None), "rw_mpas_init", fields)
+    assert record["first_guess_records"] == ["QC"]
+    assert record["applied"] is True and record["argv"] == ["--first-guess-hydrometeors", "yes"]
 
 
 def test_the_gfs_index_selection_takes_the_isobaric_hydrometeors_only():

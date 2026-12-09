@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TABLE = ROOT / "benchmarks/gfs-v17-and-hrrrv5.v1.json"
-PAGE = ROOT / "docs/benchmarks.md"
+PAGE = ROOT / "docs/benchmark-ledger.md"
 FIELDS = set("""id suite mesh spacing_km cells levels step_s cycle precision mode cache cards
 ranks card_name card_memory_gb forecast_hours first_output_s last_output_closed_s last_output_mtime_s
 steady_s_per_fh steady_hours statistic steady_includes_output minutes_per_forecast_day
@@ -112,7 +112,7 @@ def render(path):
     comparison = checked_receipt(ledger["comparison"], path.parent)
     diff = comparison["fields"]
     regional = comparison["comparison_3km"]["hex"][:9]
-    text = ["# GPU forecast benchmarks", "",
+    text = ["# GPU forecast benchmarks: the ledger", "", "The measurements below were made on earlier releases, each with its receipt. The recipe for the current speed rows is [benchmarks.md](benchmarks.md).", "",
             "The global benchmarks use the 21 May 2024 00 UTC cycle and hourly history output. "
             "The regional case covers southern California on 30 November 2026 at 12 UTC. "
             "Cold runs start with empty kernel caches. Warm runs repeat the forecast with those caches populated.", "",
@@ -234,15 +234,25 @@ def render(path):
             text += table(["Hex revision","Ranks / cards","Run","Cache","Hours","Median s/h","Peak MiB per card"], [
                 [link(r,r["hex_commit"][:9]),f"{r['ranks']} / {r['cards']}",r["protocol"].split(",")[0],r["cache"],
                  hours(r["steady_hours"]),num(r["steady_s_per_fh"])," / ".join(f"{v:,}" for v in r["peak_mib_per_card"])] for r in proof])
+    kentucky = path.parent / "kentucky-regional.md.in"
+    if kentucky.is_file():
+        section = kentucky.read_text().rstrip()
+        # An unfilled slot would print on the public page as if it were a result. What is not measured is
+        # stated in this file's prose, so the page is regenerated from it and never edited by hand.
+        slot = re.search(r"\[measured:[^\]]*\]|\bTODO\b", section)
+        if slot:
+            raise ValueError(f"unfilled measurement slot in {kentucky.name}: {slot.group(0)}")
+        text += [section, ""]
     text += ["## Repeat a run", "",
-             "From the hex distribution source directory, use the forecast environment built from the two revisions in the receipt. "
+             "`tools/bench/run_row.py` is a repository tool: it needs source checkouts of both trees. From the hex repository, use the forecast environment built from the two revisions in the receipt. "
              "Set `BENCH_LEASE` to the allocation name, `BENCH_POOL` to the exclusive GPU pool runner, `BENCH_GEOG` to the staged geography directory, and "
              "`BENCH_ENGINE_SOURCE` and `BENCH_HEX_SOURCE` to the matching source checkouts. Point `WOOF_HEX_GLOBAL_CACHE` at the populated mesh and static cache. "
              "This example measures two forecast days of computation in two separate 24-hour invocations, one cold and one warm.", "",
              "```sh", "python3 tools/bench/run_row.py --km 60 --hours 24 --mode fast --host-mib 48000 --out results/60-fast", "```", "",
              "The runner writes a command log, file events, per-card telemetry, receipts and run rows. Use a fresh output directory per pair. "
              "Copy the emitted receipts into `benchmarks/receipts/` and append the entries from `rows.json` to the ledger’s `runs` array. " "For the regional deck, set `BENCH_REGIONAL` to its input directory. Run `python3 tools/bench/run_row.py --help` for the deck layout and rank options. "
-             "Regenerate this page with `python3 tools/bench/render_benchmarks.py`. [Machine-readable measurements](../benchmarks/gfs-v17-and-hrrrv5.v1.json)", ""]
+             "Regenerate this page with `python3 tools/bench/render_benchmarks.py`; `--check` compares it with the committed page. "
+             "The Kentucky section comes from `benchmarks/kentucky-regional.md.in`, and the renderer refuses that file while it holds an unfilled measurement slot. [Machine-readable measurements](../benchmarks/gfs-v17-and-hrrrv5.v1.json)", ""]
     return "\n".join(text)
 
 

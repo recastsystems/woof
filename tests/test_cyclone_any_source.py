@@ -478,6 +478,18 @@ def _candidate_points() -> list[tuple[float, float]]:
                 south, west, north, east = envelope
                 _CANDIDATE_POINTS.append(((south + north) / 2.,
                                           (west + east) / 2.))
+        # A projected window whose envelope crosses the antimeridian (the Alaska polar
+        # grids of hrrr-ak and rrfs-ens-ak) has its envelope midpoint an ocean away from
+        # the grid; the grid's own centre cell cannot be.
+        from woof.source_adapters import source_coverage_window
+        for row in cs.source_options():
+            try:
+                window = source_coverage_window(row["source"])
+            except (KeyError, ValueError):
+                continue
+            if window is not None and hasattr(window, "grid"):
+                lat, lon = window.grid().ij_to_latlon(0.5 * (window.nx + 1), 0.5 * (window.ny + 1))
+                _CANDIDATE_POINTS.append((float(lat), float(lon)))
     return _CANDIDATE_POINTS
 
 

@@ -311,14 +311,11 @@ def refuse_over_ceiling(cells: float, ceiling: float, slot_id: str) -> None:
     """
 
     if cells > ceiling:
-        raise SwathCapacityRefusal(
-            f"swath {slot_id} predicts {cells:,.0f} cells against a declared "
-            f"maximum_cells_per_swath of {ceiling:,.0f}. The regional ceiling is "
-            "what a card admits with its boundary pool; a swath above it does not "
-            "fail at generation, it fails during the forecast that consumes it, "
-            "after the mesh, the statics and the boundaries have all been paid for. "
-            "Reduce swath.lead_hours, reduce the half-width, or coarsen spacing_km"
-        )
+        # 0.7.3: one line, not a refusal.  The ceiling is a constant from one card class (116,244 cells), not a price
+        # on the card the forecast is granted; the forecast door's device admission prices the swath on that card
+        # before it starts.  Until 0.7.3 a swath above it was refused even for a 96 GB card.
+        print(f"woof hex: swath {slot_id} predicts {cells:,.0f} cells, above the policy's {ceiling:,.0f}; the "
+              "forecast's device admission prices it on the granted card", flush=True)
 
 
 __all__ = [

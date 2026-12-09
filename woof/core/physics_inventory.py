@@ -205,8 +205,24 @@ def physics_reuses_pbl_composition(cfg: RunConfig) -> bool:
     every composition, so radiation/cumulus can be accumulated into it once
     without corrupting a value needed by the next step.
     """
+    # Not woof.core.multirate: its module body imports cupy, and this query sizes CPU-only wizard runs.
+    from woof.core.storm_scale_fast import multirate_pbl_steps as _mr_pbl_steps
+    if _mr_pbl_steps() > 1:
+        return False
     return bool(cfg.bl_pbl_physics and cfg.bldt == 0.0
                 and (radiation_enabled(cfg) or cfg.cu_physics or getattr(cfg,"shcu_physics",0)))
+
+
+def inactive_les_tendency_components(cfg: RunConfig) -> tuple[str, ...]:
+    """Zero-only components of each inactive PBL and cumulus stack in LES.
+
+    Radiation gives these runs a separate RK composition target. The two
+    inactive stacks are still read and carried through restart and halos.
+    """
+    if (cfg.km_opt in (2, 3) and radiation_enabled(cfg)
+            and not (cfg.bl_pbl_physics or cfg.cu_physics or cfg.shcu_physics)):
+        return ("ru", "rv", "rtheta", "rqv", "rqc")
+    return ()
 
 
 #: ``mp_physics`` values whose WRF Registry ``moist`` package carries QI,

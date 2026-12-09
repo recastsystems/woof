@@ -256,8 +256,12 @@ def mesh_vortex(init: Path, vitals_record: dict[str, Any], *, static: Path | Non
     mslp = psfc * np.exp(9.80665 * ter / (287.04 * (tv + 0.5 * 0.0065 * ter)))
     lat0, lon0 = float(vitals_record["latitude_deg"]), float(vitals_record["longitude_deg"])
     near = _dist_m(lat, lon, lat0, lon0) <= search_km * 1000.0
-    if land is not None:
+    if land is not None and (near & (land == 0)).any():
         near &= land == 0
+    elif land is not None and near.any():
+        # 0.7.3: an inland storm is searched over land too (it was refused: "no water cell"), with one line.
+        print(f"woof hex: TC vortex: no water cell within {search_km} km of the vitals centre; searching land cells",
+              flush=True)
     if not near.any():
         raise TcVortexRefusal(f"{init}: no water cell within {search_km} km of the vitals centre")
     k = int(np.argmin(np.where(near, mslp, np.inf)))
@@ -288,12 +292,18 @@ def mesh_vortex(init: Path, vitals_record: dict[str, Any], *, static: Path | Non
 
 def check_mesh_vortex(diagnosis: dict[str, Any], *, max_centre_error_km: float = 60.0,
                       min_deficit_hpa: float = 2.0) -> None:
+    # 0.7.3: the two rule-of-thumb numbers (60 km, 2 hPa) are logged, not refused: an inland, coastal or weak storm
+    # meets them and still runs.  Only an init with no low at all at the vitals centre (deficit at or under zero) is
+    # refused, because the member would then forecast no storm.
     if diagnosis["centre_error_km"] > max_centre_error_km:
-        raise TcVortexRefusal(f"the hex init's vortex centre is {diagnosis['centre_error_km']} km from the vitals "
-                              f"(limit {max_centre_error_km} km): the relocated vortex did not reach the mesh")
+        print(f"woof hex: TC vortex: the init's centre is {diagnosis['centre_error_km']} km from the vitals "
+              f"(rule of thumb {max_centre_error_km} km); running", flush=True)
     deficit = diagnosis.get("central_deficit_hpa")
+    if deficit is not None and deficit <= 0.0:
+        raise TcVortexRefusal(f"the hex init holds no low at the vitals centre (deficit {deficit} hPa)")
     if deficit is not None and deficit < min_deficit_hpa:
-        raise TcVortexRefusal(f"the hex init holds no closed low at the vitals centre (deficit {deficit} hPa)")
+        print(f"woof hex: TC vortex: a weak low at the vitals centre (deficit {deficit} hPa, rule of thumb "
+              f"{min_deficit_hpa} hPa); running", flush=True)
 
 
 def vitals_record(path: Path, valid_time: str) -> dict[str, Any]:

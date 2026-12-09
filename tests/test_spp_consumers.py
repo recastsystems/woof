@@ -214,7 +214,12 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # branch and reworded its header comment (the default #else arm
             # is the retained code), and 51bb93111ee reworded two comments in
             # glibc_flt32.cuh. Previously b5b0d38c.
-            "gf": "704111403acd51eeae88e0715108bf8633cf3830f8a606d12cfec721bc81aa19",
+            # RE-PINNED for 3.0.13, default compiled program unchanged:
+            # 9d4064b193 restores gf.cu's GPUWM_WRF_EXACT-only normalizer arm
+            # (glibc tgammaf, as gfortran runs WRF 4.6.1) and rewords the header
+            # comment; the default #else arm is the retained code (default A071
+            # history byte-identical before and after). Previously 70411140.
+            "gf": "c3ef8af833e67ae643be5ac9673ef92b0f90395beb46eb44973ca8735929ec65",
             # Accepted staging adds source-selected GSD41 entry points.
             # This pins the actual default compiler string and checks that
             # constructing an SPP specialization leaves that string intact.

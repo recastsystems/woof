@@ -1,0 +1,1083 @@
+#!/usr/bin/env python3
+"""General CONUS Cycle Observation Builder & Real-Time NEXRAD Chunk Ingestor.
+
+Zero hardcoded dates, zero hardcoded domains, zero MRMS.
+Builds pure Level-II WSR-88D 3D radar superobs (Z + clear-air + dealiased Vr)
+and lower-48 IEM ASOS/METAR surface observations (20% station-ID-disjoint holdout)
+for any CONUS box and any UTC analysis time T0.
+
+Surface files are named by cycle hour:
+    <out_dir>/surface_obs_YYYYMMDD_HHZ.nc4
+    <out_dir>/surface_obs_YYYYMMDD_HHZ_holdout.nc4
+
+Radar windows are written under:
+    <out_dir>/w<cadence>_<HHMM>_<HHMM>Z/{radar_z.nc4, radar_vr.nc4, radar_clear_air_3d.nc4}
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import csv
+import datetime as dt
+import hashlib
+import io
+import json
+import math
+import os
+import re
+import sys
+import threading
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+
+from .level2_decoder import DecodedRadarData, decode_nexrad_bytes, decode_nexrad_file
+from .nexrad_sites import NEXRAD_SITES, find_covering_radars_for_box
+from .radar_3d_obs_builder import (
+    R_EFF_M,
+    GridSpec3D,
+    WindBackground3D,
+    build_multi_radar_3d_obs,
+    write_obs_group_nc4,
+    write_radar_obs_bundle,
+)
+from .stream_nexrad_chunks import (
+    BUCKET as CHUNKS_BUCKET,
+    S3_BASE as CHUNKS_S3_BASE,
+    discover_active_volume,
+    poll_site_volume,
+)
+
+S3_NS = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
+_ECCODES_LOCK = threading.Lock()
+
+# Approximate bounding boxes (south, north, west, east) for all 48 lower-48 CONUS states + DC
+CONUS_STATE_BOUNDS: Dict[str, Tuple[float, float, float, float]] = {
+    "AL": (30.1, 35.1, -88.5, -84.8), "AZ": (31.3, 37.1, -114.9, -109.0),
+    "AR": (33.0, 36.6, -94.7, -89.6), "CA": (32.5, 42.1, -124.5, -114.1),
+    "CO": (36.9, 41.1, -109.1, -102.0), "CT": (40.9, 42.1, -73.8, -71.7),
+    "DE": (38.4, 39.9, -75.8, -75.0), "FL": (24.4, 31.1, -87.7, -79.9),
+    "GA": (30.3, 35.1, -85.7, -80.7), "ID": (41.9, 49.1, -117.3, -111.0),
+    "IL": (36.9, 42.6, -91.6, -87.4), "IN": (37.7, 41.8, -88.2, -84.7),
+    "IA": (40.3, 43.6, -96.7, -90.1), "KS": (36.9, 40.1, -102.1, -94.5),
+    "KY": (36.4, 39.2, -89.6, -81.9), "LA": (28.9, 33.1, -94.1, -88.8),
+    "ME": (43.0, 47.5, -71.1, -66.9), "MD": (37.9, 39.8, -79.5, -75.0),
+    "MA": (41.2, 42.9, -73.6, -69.9), "MI": (41.6, 48.3, -90.5, -82.3),
+    "MN": (43.4, 49.4, -97.3, -89.4), "MS": (30.1, 35.1, -91.7, -88.0),
+    "MO": (35.9, 40.7, -95.8, -89.0), "MT": (44.3, 49.1, -116.1, -104.0),
+    "NE": (39.9, 43.1, -104.1, -95.3), "NV": (35.0, 42.1, -120.1, -114.0),
+    "NH": (42.6, 45.4, -72.6, -70.6), "NJ": (38.9, 41.4, -75.6, -73.8),
+    "NM": (31.3, 37.1, -109.1, -103.0), "NY": (40.4, 45.1, -79.8, -71.8),
+    "NC": (33.8, 36.6, -84.4, -75.4), "ND": (45.9, 49.1, -104.1, -96.5),
+    "OH": (38.4, 42.0, -84.9, -80.5), "OK": (33.6, 37.1, -103.1, -94.4),
+    "OR": (41.9, 46.3, -124.7, -116.4), "PA": (39.7, 42.3, -80.6, -74.6),
+    "RI": (41.1, 42.1, -71.9, -71.1), "SC": (32.0, 35.3, -83.4, -78.5),
+    "SD": (42.4, 46.0, -104.1, -96.4), "TN": (34.9, 36.7, -90.4, -81.6),
+    "TX": (25.8, 36.6, -106.7, -93.5), "UT": (36.9, 42.1, -114.1, -109.0),
+    "VT": (42.7, 45.1, -73.5, -71.4), "VA": (36.5, 39.5, -83.7, -75.2),
+    "WA": (45.5, 49.1, -124.9, -116.9), "WV": (37.2, 40.7, -82.7, -77.7),
+    "WI": (42.4, 47.1, -92.9, -86.2), "WY": (40.9, 45.1, -111.1, -104.0),
+}
+
+HRRR_WIND_LEVELS_MB = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150]
+STD_HGT_M = {
+    1000: 111, 950: 540, 925: 762, 900: 988, 850: 1457, 800: 1949, 750: 2466,
+    700: 3012, 650: 3591, 600: 4206, 550: 4865, 500: 5574, 450: 6344, 400: 7185,
+    350: 8117, 300: 9164, 250: 10363, 200: 11784, 150: 13608,
+}
+
+_WORKER_WIND_BG: Optional[WindBackground3D] = None
+
+
+# Salt of the station holdout hash. It changed in 1.2.3, so the held-out stations differ from earlier
+# unreleased runs; it stays fixed from here, so the
+# 20% of stations held out for verification stay the same set; changing it would change which
+# stations the analysis may use.
+HOLDOUT_SALT = "woof-rda-holdout:"
+
+
+def _init_worker(wind_bg_npz: str) -> None:
+    global _WORKER_WIND_BG
+    _WORKER_WIND_BG = WindBackground3D.from_npz(Path(wind_bg_npz)) if wind_bg_npz else None
+
+
+def surface_obs_filename(t0_dt: dt.datetime, holdout: bool = False, minute_stamped: bool = False) -> str:
+    """Surface obs filename: cycle-hour surface_obs_YYYYMMDD_HHZ or minute-stamped surface_obs_YYYYMMDD_HHMMZ."""
+    tag = t0_dt.strftime("%Y%m%d_%H%MZ") if minute_stamped else t0_dt.strftime("%Y%m%d_%HZ")
+    return f"surface_obs_{tag}_holdout.nc4" if holdout else f"surface_obs_{tag}.nc4"
+
+
+def select_states_for_bounds(west: float, east: float, south: float, north: float, pad_deg: float = 0.5) -> List[str]:
+    """Return all lower-48 US states whose bounding box overlaps [west,east]x[south,north]."""
+    out: List[str] = []
+    for st, (s, n, w, e) in CONUS_STATE_BOUNDS.items():
+        if not (e < west - pad_deg or w > east + pad_deg or n < south - pad_deg or s > north + pad_deg):
+            out.append(st)
+    return sorted(out)
+
+
+def make_session(pool_size: int = 32) -> requests.Session:
+    s = requests.Session()
+    retry = Retry(total=3, backoff_factor=0.3, status_forcelist=(429, 500, 502, 503, 504))
+    ad = HTTPAdapter(pool_connections=pool_size, pool_maxsize=pool_size, max_retries=retry)
+    s.mount("https://", ad)
+    s.mount("http://", ad)
+    s.headers.update({"User-Agent": "woof-rda-obs-builder/1.0"})
+    return s
+
+
+def s3_list_all(sess: requests.Session, bucket: str, prefix: str, timeout: float = 15.0) -> List[str]:
+    keys: List[str] = []
+    token: Optional[str] = None
+    while True:
+        params = {"list-type": "2", "prefix": prefix, "max-keys": "1000"}
+        if token:
+            params["continuation-token"] = token
+        url = f"https://{bucket}.s3.amazonaws.com/?{urllib.parse.urlencode(params)}"
+        r = sess.get(url, timeout=timeout)
+        r.raise_for_status()
+        root = ET.fromstring(r.content)
+        for el in root.findall(".//s3:Contents/s3:Key", S3_NS):
+            if el.text:
+                keys.append(el.text)
+        tr = root.find(".//s3:IsTruncated", S3_NS)
+        if tr is not None and tr.text == "true":
+            token = root.find(".//s3:NextContinuationToken", S3_NS).text
+        else:
+            break
+    return keys
+
+
+def download_url(sess: requests.Session, url: str, dest: Path, timeout: float = 45.0) -> Optional[Path]:
+    if dest.exists() and dest.stat().st_size > 128:
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    for attempt in range(3):
+        try:
+            with sess.get(url, stream=True, timeout=timeout) as r:
+                r.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in r.iter_content(chunk_size=131072):
+                        if chunk:
+                            f.write(chunk)
+            os.replace(tmp, dest)
+            return dest
+        except Exception:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+            time.sleep(0.4 * (attempt + 1))
+    return None
+
+
+def try_build_hrrr_wind_bg(
+    sess: requests.Session,
+    raw_dir: Path,
+    ref_dt: dt.datetime,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+) -> Optional[Path]:
+    """Fetch 3D HRRR wind background via byte-range .idx pull for dealiasing; returns None if unavailable."""
+    ref_hr = ref_dt.replace(minute=0, second=0, microsecond=0)
+    npz_cache = raw_dir / f"hrrr_{ref_hr:%Y%m%d_%HZ}_wind_bg_3d.npz"
+    if npz_cache.is_file():
+        return npz_cache
+    try:
+        import eccodes
+        from scipy.spatial import cKDTree
+    except Exception:
+        return None
+
+    # Try ref_hr then ref_hr - 1h (for real-time cycles before current hour HRRR lands)
+    for dt_try in (ref_hr, ref_hr - dt.timedelta(hours=1)):
+        base = f"https://noaa-hrrr-bdp-pds.s3.amazonaws.com/hrrr.{dt_try:%Y%m%d}/conus/hrrr.t{dt_try:%H}z.wrfprsf00.grib2"
+        try:
+            r_idx = sess.get(base + ".idx", timeout=15.0)
+            if r_idx.status_code != 200:
+                continue
+            parsed = []
+            for line in r_idx.text.splitlines():
+                parts = line.split(":")
+                if len(parts) >= 5:
+                    parsed.append((int(parts[1]), parts[3], parts[4]))
+            want_levels = {f"{p} mb" for p in HRRR_WIND_LEVELS_MB}
+            recs = []
+            for i, (sb, var, lev) in enumerate(parsed):
+                eb = parsed[i + 1][0] - 1 if i + 1 < len(parsed) else -1
+                if var in ("UGRD", "VGRD") and lev in want_levels:
+                    recs.append((sb, eb, var, lev))
+            if not recs:
+                continue
+
+            def fetch_msg(item: Tuple[int, int, str, str]):
+                sb, eb, var, lev = item
+                mb = int(lev.split()[0])
+                hdr = {"Range": f"bytes={sb}-{eb}" if eb >= 0 else f"bytes={sb}-"}
+                data = sess.get(base, headers=hdr, timeout=25.0).content
+                with _ECCODES_LOCK:
+                    mid = eccodes.codes_new_from_message(data)
+                    ni = eccodes.codes_get(mid, "Ni")
+                    nj = eccodes.codes_get(mid, "Nj")
+                    vals = eccodes.codes_get_values(mid).reshape(nj, ni).astype(np.float32)
+                    lats = lons = None
+                    if var == "UGRD" and mb == 850:
+                        lats = eccodes.codes_get_array(mid, "latitudes").reshape(nj, ni).astype(np.float32)
+                        lons = eccodes.codes_get_array(mid, "longitudes").reshape(nj, ni).astype(np.float32)
+                        lons = np.where(lons > 180.0, lons - 360.0, lons)
+                    eccodes.codes_release(mid)
+                return var, mb, vals, lats, lons
+
+            u_raw: Dict[int, np.ndarray] = {}
+            v_raw: Dict[int, np.ndarray] = {}
+            hlat = hlon = None
+            with cf.ThreadPoolExecutor(max_workers=12) as ex:
+                for var, mb, vals, la, lo in ex.map(fetch_msg, recs):
+                    if var == "UGRD":
+                        u_raw[mb] = vals
+                    else:
+                        v_raw[mb] = vals
+                    if la is not None:
+                        hlat, hlon = la, lo
+            if hlat is None or hlon is None:
+                continue
+
+            reg_lats = np.arange(south - 1.5, north + 1.51, 0.10, dtype=np.float32)
+            reg_lons = np.arange(west - 1.5, east + 1.51, 0.10, dtype=np.float32)
+            mask = (hlat >= south - 2.0) & (hlat <= north + 2.0) & (hlon >= west - 2.0) & (hlon <= east + 2.0)
+            ys, xs = np.nonzero(mask)
+            if ys.size == 0:
+                continue
+            y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+            sub_la, sub_lo = hlat[y0:y1, x0:x1], hlon[y0:y1, x0:x1]
+            tree = cKDTree(np.column_stack([sub_la.ravel(), sub_lo.ravel()]))
+            gla, glo = np.meshgrid(reg_lats, reg_lons, indexing="ij")
+            _, nn = tree.query(np.column_stack([gla.ravel(), glo.ravel()]))
+            nny, nnx = nn // sub_la.shape[1], nn % sub_la.shape[1]
+
+            mbs = sorted([mb for mb in HRRR_WIND_LEVELS_MB if mb in u_raw and mb in v_raw], reverse=True)
+            z_m = np.array([STD_HGT_M[mb] for mb in mbs], dtype=np.float32)
+            u3 = np.zeros((len(mbs), len(reg_lats), len(reg_lons)), dtype=np.float32)
+            v3 = np.zeros((len(mbs), len(reg_lats), len(reg_lons)), dtype=np.float32)
+            for kz, mb in enumerate(mbs):
+                u3[kz] = u_raw[mb][y0:y1, x0:x1][nny, nnx].reshape(len(reg_lats), len(reg_lons))
+                v3[kz] = v_raw[mb][y0:y1, x0:x1][nny, nnx].reshape(len(reg_lats), len(reg_lons))
+            bg = WindBackground3D(z_levels_m=z_m, lats=reg_lats, lons=reg_lons, u_grid=u3, v_grid=v3, source=f"HRRR_{dt_try:%Y%m%d_%HZ}_F000_3D")
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            bg.save_npz(npz_cache)
+            return npz_cache
+        except Exception:
+            continue
+    return None
+
+
+def _process_one_volume_worker(
+    args: Tuple[str, str, float, float, float, float, float, float, float, float]
+) -> Optional[Dict[str, Any]]:
+    site, path_str, south, north, west, east, dx_km, dz_m, t_start_utc, t_end_utc = args
+    try:
+        dec = decode_nexrad_file(path_str, moments=("REF", "VEL", "SW", "RHO"), fallback_icao=site, decompress_workers=1)
+        if dec.n_radials_total == 0 or not dec.sweeps:
+            return None
+        return _decoded_to_vol_result(dec, south, north, west, east, dx_km, dz_m, t_start_utc, t_end_utc, _WORKER_WIND_BG)
+    except Exception:
+        return None
+
+
+def _decoded_to_vol_result(
+    dec: DecodedRadarData,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+    dx_km: float,
+    dz_m: float,
+    t_start_utc: float,
+    t_end_utc: float,
+    wind_bg: Optional[WindBackground3D],
+) -> Dict[str, Any]:
+    grid = GridSpec3D(
+        south=south, north=north, west=west, east=east,
+        dx_km=dx_km, dz_m=dz_m, z_min_m=500.0, z_max_m=15000.0, dt_sec=120,
+    )
+    res = build_multi_radar_3d_obs(
+        [dec], grid=grid, t_start_utc=t_start_utc, t_end_utc=t_end_utc,
+        wind_bg=wind_bg, sigma_z_dbz=12.0, min_gates_z=2, min_gates_vr=2,
+        build_clear_air=False,
+    )
+    els = [sw.elev_deg_mean for sw in dec.sweeps if 0.25 <= sw.elev_deg_mean <= 20.0]
+    return {
+        "icao": dec.icao,
+        "lat": dec.site_lat,
+        "lon": dec.site_lon,
+        "alt_m": dec.site_alt_m,
+        "min_el": min(els) if els else 0.5,
+        "max_el": max(els) if els else 19.5,
+        "n_radials": dec.n_radials_total,
+        "z": res["z"],
+        "vr": res["vr"],
+        "dealiasing": res["dealiasing"],
+        "per_radar": res["multi_doppler"]["per_radar"].get(dec.icao, {}),
+    }
+
+
+def assemble_window_from_volume_results(
+    vol_results: Sequence[Dict[str, Any]],
+    grid: GridSpec3D,
+    t_s: float,
+    t_e: float,
+    clear_air_dx_km: float = 6.0,
+    clear_air_levels_m: Sequence[float] = (1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 6000.0, 7000.0, 8000.0, 9000.0, 10000.0),
+    sigma_z_dbz: float = 12.0,
+) -> Dict[str, Any]:
+    """Fuse multi-radar Z superobs, keep per-radar Vr superobs, and build 3D clear-air (Z=0 dBZ)."""
+    z_parts = {k: [] for k in ("latitude", "longitude", "height", "dateTime", "reflectivity")}
+    vr_parts = {k: [] for k in (
+        "latitude", "longitude", "height", "stationElevation", "beamAzimuthAngle",
+        "beamTiltAngle", "sinTilt", "cosAzimuthCosTilt", "sinAzimuthCosTilt",
+        "dateTime", "stationIdentification", "radialVelocity", "error",
+    )}
+    radar_meta: Dict[str, Dict[str, Any]] = {}
+    per_radar: Dict[str, Dict[str, int]] = {}
+    da_agg: Dict[str, Any] = {
+        "wind_bg_source": "VAD_or_HRRR_3D",
+        "n_sweeps_z": 0, "n_sweeps_vr": 0, "n_gates_z_raw": 0, "n_gates_z_qc_pass": 0,
+        "n_gates_vr_raw": 0, "n_gates_vr_qc_pass": 0,
+        "n_gates_vr_unfolded_bg": 0, "n_gates_vr_unfolded_spatial": 0,
+    }
+
+    for vr_item in vol_results:
+        ic = vr_item["icao"]
+        z_d, v_d = vr_item["z"], vr_item["vr"]
+        zm = (z_d["dateTime"] >= t_s) & (z_d["dateTime"] <= t_e) if len(z_d["dateTime"]) else np.zeros(0, dtype=bool)
+        vm = (v_d["dateTime"] >= t_s) & (v_d["dateTime"] <= t_e) if len(v_d["dateTime"]) else np.zeros(0, dtype=bool)
+        if not np.any(zm) and not np.any(vm):
+            continue
+        rm = radar_meta.setdefault(ic, {
+            "lat": vr_item["lat"], "lon": vr_item["lon"], "alt_m": vr_item["alt_m"],
+            "min_el": vr_item["min_el"], "max_el": vr_item["max_el"],
+        })
+        rm["min_el"] = min(rm["min_el"], vr_item["min_el"])
+        rm["max_el"] = max(rm["max_el"], vr_item["max_el"])
+        pr = per_radar.setdefault(ic, {"volumes": 0, "z_superobs_raw": 0, "vr_superobs": 0})
+        pr["volumes"] += 1
+        if np.any(zm):
+            for k in z_parts:
+                z_parts[k].append(z_d[k][zm])
+            pr["z_superobs_raw"] += int(np.sum(zm))
+        if np.any(vm):
+            for k in vr_parts:
+                vr_parts[k].append(v_d[k][vm])
+            pr["vr_superobs"] += int(np.sum(vm))
+        da = vr_item.get("dealiasing", {})
+        if da.get("wind_bg_source"):
+            da_agg["wind_bg_source"] = str(da["wind_bg_source"])
+        for k in (
+            "n_sweeps_z", "n_sweeps_vr", "n_gates_z_raw", "n_gates_z_qc_pass",
+            "n_gates_vr_raw", "n_gates_vr_qc_pass",
+            "n_gates_vr_unfolded_bg", "n_gates_vr_unfolded_spatial",
+        ):
+            da_agg[k] += int(da.get(k, 0))
+
+    ny, nx, nz = grid.ny, grid.nx, grid.nz
+    stride_y, stride_z, stride_t = nx, nx * ny, nx * ny * nz
+
+    if z_parts["latitude"]:
+        zla = np.concatenate(z_parts["latitude"])
+        zlo = np.concatenate(z_parts["longitude"])
+        zh = np.concatenate(z_parts["height"])
+        zt = np.concatenate(z_parts["dateTime"])
+        zz = np.concatenate(z_parts["reflectivity"])
+        ix = np.clip(((zlo - grid.west) / grid.dlon).astype(np.int64), 0, nx - 1)
+        iy = np.clip(((zla - grid.south) / grid.dlat).astype(np.int64), 0, ny - 1)
+        iz = np.clip(((zh - grid.z_min_m) / grid.dz_m).astype(np.int64), 0, nz - 1)
+        it = np.maximum(0, ((zt - t_s) // grid.dt_sec).astype(np.int64))
+        keys = it * stride_t + iz * stride_z + iy * stride_y + ix
+        order = np.argsort(keys)
+        uniq, fidx, cnts = np.unique(keys[order], return_index=True, return_counts=True)
+        cntf = cnts.astype(np.float64)
+        zlin = np.power(10.0, zz[order].astype(np.float64) * 0.1)
+        z_dbz = (10.0 * np.log10(np.maximum(1e-3, np.add.reduceat(zlin, fidx) / cntf))).astype(np.float32)
+        z_lat = (np.add.reduceat(zla[order].astype(np.float64), fidx) / cntf).astype(np.float32)
+        z_lon = (np.add.reduceat(zlo[order].astype(np.float64), fidx) / cntf).astype(np.float32)
+        z_h = (np.add.reduceat(zh[order].astype(np.float64), fidx) / cntf).astype(np.float32)
+        z_t = np.rint(np.add.reduceat(zt[order].astype(np.float64), fidx) / cntf).astype(np.int64)
+        z_err = np.full(len(uniq), sigma_z_dbz, dtype=np.float32)
+        z_sid = np.array(["MULTI3D"] * len(uniq), dtype=object)
+        z_isca = np.zeros(len(uniq), dtype=np.int32)
+    else:
+        z_lat = z_lon = z_h = z_dbz = z_err = np.zeros(0, dtype=np.float32)
+        z_t = np.zeros(0, dtype=np.int64)
+        z_sid = np.zeros(0, dtype=object)
+        z_isca = np.zeros(0, dtype=np.int32)
+
+    if vr_parts["latitude"]:
+        vr_out = {k: np.concatenate(vr_parts[k]) for k in vr_parts}
+    else:
+        vr_out = {
+            k: (np.zeros(0, dtype=np.int64) if k == "dateTime" else (np.zeros(0, dtype=object) if k == "stationIdentification" else np.zeros(0, dtype=np.float32)))
+            for k in vr_parts
+        }
+
+    # 3D Clear-Air (Z = 0 dBZ) in radar-covered volumes with 1-cell echo halo guard
+    ca_dlat = clear_air_dx_km / 111.195
+    ca_dlon = clear_air_dx_km / (111.195 * max(0.2, math.cos(math.radians(grid.center_lat))))
+    ca_ny = max(1, int(math.ceil((grid.north - grid.south) / ca_dlat)))
+    ca_nx = max(1, int(math.ceil((grid.east - grid.west) / ca_dlon)))
+    ca_z_arr = np.asarray(clear_air_levels_m, dtype=np.float32)
+    ca_nz = len(ca_z_arr)
+    ca_echo = np.zeros((ca_nz, ca_ny, ca_nx), dtype=bool)
+    base_elev = float(np.median([rm["alt_m"] for rm in radar_meta.values()])) if radar_meta else 200.0
+    if len(z_lat) > 0:
+        cy = np.clip(((z_lat - grid.south) / ca_dlat).astype(np.int32), 0, ca_ny - 1)
+        cx = np.clip(((z_lon - grid.west) / ca_dlon).astype(np.int32), 0, ca_nx - 1)
+        cz = np.clip(np.rint((z_h - base_elev - ca_z_arr[0]) / 1000.0).astype(np.int32), 0, ca_nz - 1)
+        ca_echo[cz, cy, cx] = True
+    pad = np.pad(ca_echo, ((1, 1), (1, 1), (1, 1)), mode="constant", constant_values=False)
+    echo_halo = np.zeros_like(ca_echo)
+    for dz_s in range(3):
+        for dy_s in range(3):
+            for dx_s in range(3):
+                echo_halo |= pad[dz_s : dz_s + ca_nz, dy_s : dy_s + ca_ny, dx_s : dx_s + ca_nx]
+
+    lats_1d = grid.south + (np.arange(ca_ny, dtype=np.float64) + 0.5) * ca_dlat
+    lons_1d = grid.west + (np.arange(ca_nx, dtype=np.float64) + 0.5) * ca_dlon
+    la2, lo2 = np.meshgrid(lats_1d, lons_1d, indexing="ij")
+    cover_cnt = np.zeros((ca_nz, ca_ny, ca_nx), dtype=np.int16)
+    cos_c = math.cos(math.radians(grid.center_lat))
+    for rm in radar_meta.values():
+        s_m = np.hypot((lo2 - rm["lon"]) * 111195.0 * cos_c, (la2 - rm["lat"]) * 111195.0)
+        in_rng = (s_m >= 15000.0) & (s_m <= 180000.0)
+        if not np.any(in_rng):
+            continue
+        max_el = max(4.5, min(19.5, rm["max_el"] - 0.3))
+        min_el = max(0.3, rm["min_el"] - 0.2)
+        h_bot = rm["alt_m"] + s_m * math.tan(math.radians(min_el)) + (s_m * s_m) / (2.0 * R_EFF_M)
+        h_top = rm["alt_m"] + s_m * math.tan(math.radians(max_el)) + (s_m * s_m) / (2.0 * R_EFF_M)
+        for kz, z_agl in enumerate(ca_z_arr):
+            z_msl = float(z_agl) + rm["alt_m"]
+            cover_cnt[kz] += (in_rng & (z_msl >= h_bot) & (z_msl <= h_top)).astype(np.int16)
+
+    valid_ca = (cover_cnt >= 1) & (~echo_halo)
+    kz_i, ky_i, kx_i = np.nonzero(valid_ca)
+    n_ca = int(kz_i.size)
+    ca_out = {
+        "latitude": lats_1d[ky_i].astype(np.float32),
+        "longitude": lons_1d[kx_i].astype(np.float32),
+        "height": (ca_z_arr[kz_i] + base_elev).astype(np.float32),
+        "dateTime": np.full(n_ca, int(round(t_e - 60.0)), dtype=np.int64),
+        "stationIdentification": np.array(["CLEAR3D"] * n_ca, dtype=object),
+        "isClearAir": np.ones(n_ca, dtype=np.int32),
+        "reflectivity": np.zeros(n_ca, dtype=np.float32),
+        "error": np.full(n_ca, sigma_z_dbz, dtype=np.float32),
+    }
+    return {
+        "z": {
+            "latitude": z_lat, "longitude": z_lon, "height": z_h,
+            "dateTime": z_t, "stationIdentification": z_sid,
+            "isClearAir": z_isca, "reflectivity": z_dbz, "error": z_err,
+        },
+        "clear_air": ca_out,
+        "vr": vr_out,
+        "dealiasing": da_agg,
+        "multi_doppler": {"n_radars_active": len(radar_meta), "radars": sorted(radar_meta.keys()), "per_radar": per_radar},
+        "clear_air_stats": {"enabled": True, "n_obs": n_ca},
+    }
+
+
+def fetch_and_build_surface_obs(
+    sess: requests.Session,
+    out_dir: Path,
+    t0_dt: dt.datetime,
+    window_min: int,
+    south: float,
+    north: float,
+    west: float,
+    east: float,
+) -> Dict[str, Any]:
+    """Fetch lower-48 IEM ASOS/METAR observations strictly for [T0-window-30m, T0] (no future obs after T0).
+    Uses a single polite multi-network HTTP request (avoiding IEM 16-thread rate-limiting that dropped 85% of stations)
+    with polite sequential per-state fallback if the combined query fails, and writes both minute-stamped
+    (surface_obs_YYYYMMDD_HHMMZ.nc4) and cycle-hour (surface_obs_YYYYMMDD_HHZ.nc4) files."""
+    t0_wall = time.time()
+    states = select_states_for_bounds(west, east, south, north)
+    t_q1 = t0_dt - dt.timedelta(minutes=window_min + 30)
+    t_q2 = t0_dt  # Strictly <= T0: no observation after the analysis time
+    t_end_epoch = t0_dt.timestamp()
+
+    def _parse_csv(csv_text: str) -> List[dict]:
+        rows = []
+        for row in csv.DictReader(io.StringIO(csv_text)):
+            try:
+                lat, lon = float(row["lat"]), float(row["lon"])
+                if not (south <= lat <= north and west <= lon <= east):
+                    continue
+                ts = dt.datetime.strptime(row["valid"], "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone.utc).timestamp()
+                if ts > t_end_epoch:
+                    continue  # Strictly enforce <= T0.
+                elev = float(row["elevation"]) if row["elevation"] not in ("M", "") else 100.0
+                tmpf = float(row["tmpf"]) if row["tmpf"] not in ("M", "") else float("nan")
+                dwpf = float(row["dwpf"]) if row["dwpf"] not in ("M", "") else float("nan")
+                drct = float(row["drct"]) if row["drct"] not in ("M", "") else float("nan")
+                sknt = float(row["sknt"]) if row["sknt"] not in ("M", "") else float("nan")
+                alti = float(row["alti"]) if row["alti"] not in ("M", "") else float("nan")
+                tk = (tmpf - 32.0) * 5.0 / 9.0 + 273.15 if math.isfinite(tmpf) else float("nan")
+                tdk = (dwpf - 32.0) * 5.0 / 9.0 + 273.15 if math.isfinite(dwpf) else float("nan")
+                if math.isfinite(drct) and math.isfinite(sknt):
+                    wspd = sknt * 0.514444
+                    rad = math.radians(drct)
+                    u, v = -wspd * math.sin(rad), -wspd * math.cos(rad)
+                else:
+                    u = v = float("nan")
+                ps_pa = (alti * 3386.389) * ((1.0 - 2.25577e-5 * elev) ** 5.25588) if (math.isfinite(alti) and 27.0 < alti < 32.0) else float("nan")
+                q = float("nan")
+                if math.isfinite(tdk) and 200.0 < tdk < 320.0:
+                    tc = tdk - 273.15
+                    es = 611.2 * math.exp(17.67 * tc / (tc + 243.5))
+                    pp = ps_pa if math.isfinite(ps_pa) and ps_pa > 50000.0 else 100000.0
+                    q = max(1e-5, min(0.035, 0.622 * es / max(1000.0, pp - 0.378 * es)))
+                if not any(math.isfinite(x) for x in (tk, q, u, v, ps_pa)):
+                    continue
+                rows.append({
+                    "sid": f"K{row['station']}" if len(row["station"]) == 3 else row["station"],
+                    "lat": lat, "lon": lon, "elev": elev, "t": ts,
+                    "tk": tk, "q": q, "u": u, "v": v, "ps": ps_pa,
+                })
+            except Exception:
+                continue
+        return rows
+
+    all_rows: List[dict] = []
+    fetch_mode = "single_multi_network"
+    if states:
+        net_params = "&".join(f"network={st}_ASOS" for st in states)
+        url_all = (
+            f"https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?"
+            f"{net_params}&data=tmpf&data=dwpf&data=drct&data=sknt&data=alti&data=mslp"
+            f"&year1={t_q1.year}&month1={t_q1.month}&day1={t_q1.day}&hour1={t_q1.hour}&minute1={t_q1.minute}"
+            f"&year2={t_q2.year}&month2={t_q2.month}&day2={t_q2.day}&hour2={t_q2.hour}&minute2={t_q2.minute}"
+            f"&tz=Etc%2FUTC&format=onlycomma&latlon=yes&elev=yes&missing=M"
+        )
+        ok_multi = False
+        for attempt in range(3):
+            try:
+                r = sess.get(url_all, timeout=45.0)
+                r.raise_for_status()
+                all_rows = _parse_csv(r.text)
+                ok_multi = True
+                break
+            except Exception:
+                time.sleep(0.5 * (attempt + 1))
+        if not ok_multi:
+            fetch_mode = "polite_sequential_fallback"
+            for st in states:
+                url_st = (
+                    f"https://mesonet.agron.iastate.edu/cgi-bin/request/asos.py?"
+                    f"network={st}_ASOS&data=tmpf&data=dwpf&data=drct&data=sknt&data=alti&data=mslp"
+                    f"&year1={t_q1.year}&month1={t_q1.month}&day1={t_q1.day}&hour1={t_q1.hour}&minute1={t_q1.minute}"
+                    f"&year2={t_q2.year}&month2={t_q2.month}&day2={t_q2.day}&hour2={t_q2.hour}&minute2={t_q2.minute}"
+                    f"&tz=Etc%2FUTC&format=onlycomma&latlon=yes&elev=yes&missing=M"
+                )
+                for attempt in range(3):
+                    try:
+                        r = sess.get(url_st, timeout=25.0)
+                        r.raise_for_status()
+                        all_rows.extend(_parse_csv(r.text))
+                        break
+                    except Exception:
+                        time.sleep(0.3 * (attempt + 1))
+
+    def is_holdout(sid: str) -> bool:
+        h = hashlib.sha256(f"{HOLDOUT_SALT}{sid}".encode("utf-8")).hexdigest()
+        return (int(h[:8], 16) % 10000) < 2000
+
+    train_sids = {r["sid"] for r in all_rows if not is_holdout(r["sid"])}
+    hold_sids = {r["sid"] for r in all_rows if is_holdout(r["sid"])}
+    assert train_sids.isdisjoint(hold_sids)
+
+    def write_subset(sub: List[dict], t_s: float, t_e: float, dest: Path) -> int:
+        by_key: Dict[Tuple[str, int], dict] = {}
+        for r in sub:
+            if t_s - 1800 <= r["t"] <= t_e:  # Strictly <= t_e (no future obs after T0)
+                slot = int((r["t"] - t_s) // 900)
+                k = (r["sid"], slot)
+                prev = by_key.get(k)
+                if prev is None or abs(r["t"] - t_e) < abs(prev["t"] - t_e):
+                    by_key[k] = r
+        rows = list(by_key.values())
+        la = np.array([r["lat"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        lo = np.array([r["lon"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        el = np.array([r["elev"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        hh = (el + 2.0).astype(np.float32)
+        tt = np.array([int(round(r["t"])) for r in rows], dtype=np.int64) if rows else np.zeros(0, dtype=np.int64)
+        st = np.array([r["sid"] for r in rows], dtype=object) if rows else np.zeros(0, dtype=object)
+        ps = np.array([r["ps"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        tk = np.array([r["tk"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        q = np.array([r["q"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        u = np.array([r["u"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        v = np.array([r["v"] for r in rows], dtype=np.float32) if rows else np.zeros(0, dtype=np.float32)
+        return write_obs_group_nc4(
+            dest,
+            {
+                "latitude": (la, "degrees_north"),
+                "longitude": (lo, "degrees_east"),
+                "height": (hh, "m"),
+                "stationElevation": (el, "m"),
+                "pressure": (np.where(np.isfinite(ps), ps, 100000.0).astype(np.float32), "Pa"),
+                "dateTime": (tt, "seconds since 1970-01-01T00:00:00Z"),
+                "stationIdentification": (st, ""),
+            },
+            {
+                "airTemperature": (tk, np.full(len(rows), 1.5, dtype=np.float32), "K"),
+                "specificHumidity": (q, np.full(len(rows), 0.0015, dtype=np.float32), "kg kg-1"),
+                "windEastward": (u, np.full(len(rows), 2.0, dtype=np.float32), "m s-1"),
+                "windNorthward": (v, np.full(len(rows), 2.0, dtype=np.float32), "m s-1"),
+                "stationPressure": (ps, np.full(len(rows), 120.0, dtype=np.float32), "Pa"),
+            },
+            {"source": "IEM_ASOS_METAR_PUBLIC", "cycle_t0_utc": t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), "fetch_mode": fetch_mode},
+        )
+
+    t_s = (t0_dt - dt.timedelta(minutes=window_min)).timestamp()
+    t_e = t0_dt.timestamp()
+    p_train_min = out_dir / surface_obs_filename(t0_dt, holdout=False, minute_stamped=True)
+    p_hold_min = out_dir / surface_obs_filename(t0_dt, holdout=True, minute_stamped=True)
+    p_train_hr = out_dir / surface_obs_filename(t0_dt, holdout=False, minute_stamped=False)
+    p_hold_hr = out_dir / surface_obs_filename(t0_dt, holdout=True, minute_stamped=False)
+    tr_sub = [r for r in all_rows if r["sid"] in train_sids]
+    ho_sub = [r for r in all_rows if r["sid"] in hold_sids]
+    n_tr = write_subset(tr_sub, t_s, t_e, p_train_min)
+    n_ho = write_subset(ho_sub, t_s, t_e, p_hold_min)
+    # Keep hour-named copy for backward compatibility
+    import shutil as _sh
+    _sh.copy2(p_train_min, p_train_hr)
+    _sh.copy2(p_hold_min, p_hold_hr)
+    return {
+        "states_queried": states,
+        "fetch_mode": fetch_mode,
+        "train_path": str(p_train_min),
+        "train_hour_compat_path": str(p_train_hr),
+        "holdout_path": str(p_hold_min),
+        "n_train_obs": n_tr,
+        "n_holdout_obs": n_ho,
+        "n_unique_train_stations": len(train_sids),
+        "n_unique_holdout_stations": len(hold_sids),
+        "n_total_stations_reported": len(train_sids) + len(hold_sids),
+        "max_obs_utc_strictly_le_t0": True,
+        "station_id_overlap": 0,
+        "wall_s": round(time.time() - t0_wall, 2),
+    }
+
+def collect_live_cycle_obs(
+    t0_dt: dt.datetime,
+    bounds_wesn: Tuple[float, float, float, float],
+    out_dir: Path,
+    window_min: int = 15,
+    cadence_min: int = 15,
+    chunk_duration_sec: float = 20.0,
+    max_radars: int = 0,
+    dx_km: float = 3.0,
+    dz_m: float = 500.0,
+    workers_http: int = 24,
+) -> Dict[str, Any]:
+    """Stream real-time WSR-88D Level-II chunks from s3://unidata-nexrad-level2-chunks/ + live surface obs,
+    and build a ready-to-assimilate cycle obs directory with exact latency receipts."""
+    t_wall0 = time.time()
+    west, east, south, north = bounds_wesn
+    covering = find_covering_radars_for_box(west, east, south, north, max_range_km=230.0)
+    if not covering:
+        raise FileNotFoundError(f"NO COVERING WSR-88D RADARS for bounds {bounds_wesn}")
+    sites = [c[0] for c in (covering[:max_radars] if max_radars > 0 else covering)]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sess = make_session(pool_size=max(32, workers_http + 8))
+
+    # 1. Discover active live volumes across all covering sites
+    t_disc0 = time.time()
+    active_vols: Dict[str, int] = {}
+    seen_keys: Dict[str, set] = {}
+    initial_chunks: List[Tuple[str, str, str, int]] = []
+    with cf.ThreadPoolExecutor(max_workers=min(workers_http, len(sites))) as ex:
+        futs = {ex.submit(discover_active_volume, sess, s): s for s in sites}
+        for fut in cf.as_completed(futs):
+            s = futs[fut]
+            try:
+                site, vol, chunks = fut.result()
+                active_vols[site] = vol
+                seen_keys[site] = {k for _, k, _ in chunks}
+                # Take the newest chunks of the active volume (skip metadata -S if tiny)
+                for lm, k, sz in chunks[-16:]:
+                    if not k.endswith("-S"):
+                        initial_chunks.append((site, lm, k, sz))
+            except Exception:
+                continue
+    disc_s = round(time.time() - t_disc0, 3)
+    if not active_vols:
+        raise FileNotFoundError(
+            f"LIVE UPSTREAM UNREACHABLE: could not discover active volumes in s3://{CHUNKS_BUCKET}/ for {sites}"
+        )
+
+    # 2. Fetch & decode active volume chunks + live arriving chunks over chunk_duration_sec
+    def fetch_decode_chunk(item: Tuple[str, str, str, int], arrival_mode: str) -> Optional[Dict[str, Any]]:
+        site, lm, key, sz = item
+        t_fs = time.time()
+        r = sess.get(f"{CHUNKS_S3_BASE}/{key}", timeout=15.0)
+        r.raise_for_status()
+        raw = r.content
+        t_fd = time.time()
+        dec = decode_nexrad_bytes(raw, moments=("REF", "VEL", "SW", "RHO"), fallback_icao=site, decompress_workers=1)
+        t_dd = time.time()
+        if dec.n_radials_total == 0 or dec.max_timestamp_utc <= 0:
+            return None
+        lm_ts = dt.datetime.fromisoformat(lm.replace("Z", "+00:00")).timestamp()
+        return {
+            "site": site,
+            "key": key,
+            "size_bytes": len(raw),
+            "arrival_mode": arrival_mode,
+            "dec": dec,
+            "s3_publish_lag_s": round(lm_ts - dec.max_timestamp_utc, 3),
+            "fetch_s": round(t_fd - t_fs, 4),
+            "decode_s": round(t_dd - t_fd, 4),
+            "total_sweep_to_ready_s": round(t_dd - dec.max_timestamp_utc, 3),
+        }
+
+    decoded_recs: List[Dict[str, Any]] = []
+    with cf.ThreadPoolExecutor(max_workers=workers_http) as ex:
+        futs = [ex.submit(fetch_decode_chunk, it, "active_volume_snapshot") for it in initial_chunks]
+        for fut in cf.as_completed(futs):
+            try:
+                rec = fut.result()
+                if rec is not None:
+                    decoded_recs.append(rec)
+            except Exception:
+                pass
+
+    t_live_start = time.time()
+    t_live_end = t_live_start + max(0.0, chunk_duration_sec)
+    live_recs: List[Dict[str, Any]] = []
+    while time.time() < t_live_end:
+        t_p0 = time.time()
+        new_items: List[Tuple[str, str, str, int]] = []
+        with cf.ThreadPoolExecutor(max_workers=min(workers_http, len(active_vols))) as ex:
+            futs = {ex.submit(poll_site_volume, sess, s, v): s for s, v in active_vols.items()}
+            for fut in cf.as_completed(futs):
+                try:
+                    site, nvol, chunks = fut.result()
+                    active_vols[site] = nvol
+                    sk = seen_keys[site]
+                    for lm, k, sz in chunks:
+                        if k not in sk:
+                            sk.add(k)
+                            if not k.endswith("-S"):
+                                lm_ts = dt.datetime.fromisoformat(lm.replace("Z", "+00:00")).timestamp()
+                                if lm_ts >= t_live_start - 5.0:
+                                    new_items.append((site, lm, k, sz))
+                except Exception:
+                    pass
+        if new_items:
+            with cf.ThreadPoolExecutor(max_workers=min(workers_http, len(new_items))) as ex:
+                for fut in cf.as_completed([ex.submit(fetch_decode_chunk, it, "live_arriving_chunk") for it in new_items]):
+                    try:
+                        rec = fut.result()
+                        if rec is not None:
+                            decoded_recs.append(rec)
+                            live_recs.append(rec)
+                    except Exception:
+                        pass
+        rem = 2.0 - (time.time() - t_p0)
+        if rem > 0.1 and time.time() + rem < t_live_end:
+            time.sleep(rem)
+
+    if not decoded_recs:
+        raise FileNotFoundError(f"LIVE INGEST RETURNED ZERO VALID RADAR CHUNKS from s3://{CHUNKS_BUCKET}/")
+
+    # 3. Superob all decoded live chunks into the requested cycle window(s)
+    t_end = t0_dt.timestamp()
+    t_beg = (t0_dt - dt.timedelta(minutes=window_min)).timestamp()
+    # In live mode, also include the actual live chunk timestamp span if t0_dt is 'now'
+    chunk_ts_min = min(r["dec"].min_timestamp_utc for r in decoded_recs)
+    chunk_ts_max = max(r["dec"].max_timestamp_utc for r in decoded_recs)
+    eff_beg = min(t_beg, chunk_ts_min - 10.0)
+    eff_end = max(t_end, chunk_ts_max + 10.0)
+
+    vol_results = [
+        _decoded_to_vol_result(r["dec"], south, north, west, east, dx_km, dz_m, eff_beg, eff_end, None)
+        for r in decoded_recs
+    ]
+    grid = GridSpec3D(south=south, north=north, west=west, east=east, dx_km=dx_km, dz_m=dz_m, z_min_m=500.0, z_max_m=15000.0, dt_sec=120)
+    win_summaries: Dict[str, Any] = {}
+    n_wins = max(1, window_min // cadence_min)
+    win_defs: List[Tuple[str, float, float]] = []
+    for wi in range(n_wins):
+        wb = t0_dt - dt.timedelta(minutes=window_min) + dt.timedelta(minutes=wi * cadence_min)
+        we = wb + dt.timedelta(minutes=cadence_min)
+        win_defs.append((f"w{cadence_min}_{wb:%H%M}_{we:%H%M}Z", wb.timestamp(), we.timestamp()))
+    w15_b = t0_dt - dt.timedelta(minutes=15)
+    w15_name = f"w15_{w15_b:%H%M}_{t0_dt:%H%M}Z"
+    if not any(w[0] == w15_name for w in win_defs):
+        win_defs.append((w15_name, w15_b.timestamp(), t0_dt.timestamp()))
+
+    for wname, ws, we in win_defs:
+        # In live smoke test, assign all fresh live chunks within [eff_beg, eff_end] to the latest window
+        res = assemble_window_from_volume_results(vol_results, grid=grid, t_s=min(ws, eff_beg), t_e=max(we, eff_end))
+        obs_info = write_radar_obs_bundle(res, out_dir / wname)
+        win_summaries[wname] = {"counts": obs_info["counts"], "n_radars_active": res["multi_doppler"]["n_radars_active"]}
+
+    # 4. Live surface ASOS observations
+    sfc_info = fetch_and_build_surface_obs(sess, out_dir, t0_dt, window_min, south, north, west, east)
+
+    tot_bytes = sum(r["size_bytes"] for r in decoded_recs)
+    live_lat = [r["total_sweep_to_ready_s"] for r in live_recs]
+    pub_lat = [r["s3_publish_lag_s"] for r in live_recs]
+    receipt = {
+        "schema": "woof-rda-live-ingest/1",
+        "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bucket": CHUNKS_BUCKET,
+        "t0_utc": t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "bounds_wesn": list(bounds_wesn),
+        "sites_requested": sites,
+        "sites_discovered": sorted(active_vols.keys()),
+        "discovery_wall_s": disc_s,
+        "chunk_poll_duration_s": chunk_duration_sec,
+        "total_chunks_decoded": len(decoded_recs),
+        "live_arriving_chunks": len(live_recs),
+        "bandwidth_mb": round(tot_bytes / 1e6, 3),
+        "live_arriving_latency_s": {
+            "count": len(live_lat),
+            "min": round(float(np.min(live_lat)), 3) if live_lat else None,
+            "median": round(float(np.median(live_lat)), 3) if live_lat else None,
+            "p95": round(float(np.percentile(live_lat, 95)), 3) if live_lat else None,
+            "max": round(float(np.max(live_lat)), 3) if live_lat else None,
+            "s3_publish_lag_median_s": round(float(np.median(pub_lat)), 3) if pub_lat else None,
+        },
+        "radar_windows": win_summaries,
+        "surface_obs": sfc_info,
+        "total_wall_s": round(time.time() - t_wall0, 2),
+    }
+    (out_dir / "live_ingest_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
+def build_archive_cycle_obs(
+    t0_dt: dt.datetime,
+    bounds_wesn: Tuple[float, float, float, float],
+    out_dir: Path,
+    window_min: int = 60,
+    cadence_min: int = 30,
+    max_radars: int = 0,
+    dx_km: float = 3.0,
+    dz_m: float = 500.0,
+    use_hrrr_bg: bool = True,
+    workers_http: int = 24,
+    workers_cpu: int = 32,
+) -> Dict[str, Any]:
+    """Fetch archived WSR-88D Level-II volumes + IEM surface obs for any CONUS box & UTC time T0."""
+    t_wall0 = time.time()
+    west, east, south, north = bounds_wesn
+    covering = find_covering_radars_for_box(west, east, south, north, max_range_km=230.0)
+    if not covering:
+        raise FileNotFoundError(f"NO COVERING WSR-88D RADARS for bounds {bounds_wesn}")
+    sites = [c[0] for c in (covering[:max_radars] if max_radars > 0 else covering)]
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raw_dir = out_dir / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    sess = make_session(pool_size=max(32, workers_http + 8))
+
+    t_beg_dt = t0_dt - dt.timedelta(minutes=window_min)
+    t_lo = (t_beg_dt - dt.timedelta(minutes=10)).timestamp()
+    t_hi = (t0_dt + dt.timedelta(minutes=5)).timestamp()
+
+    wind_bg_npz = try_build_hrrr_wind_bg(sess, raw_dir, t_beg_dt, south, north, west, east) if use_hrrr_bg else None
+
+    # Handle UTC midnight crossings cleanly by listing all dates touched by [t_lo, t_hi]
+    dates = sorted({
+        dt.datetime.fromtimestamp(t_lo, dt.timezone.utc).date(),
+        dt.datetime.fromtimestamp(t_hi, dt.timezone.utc).date(),
+    })
+
+    def list_site(site: str) -> Tuple[str, List[str]]:
+        sel: List[str] = []
+        for d in dates:
+            ymd_slash = f"{d:%Y/%m/%d}"
+            ymd_flat = f"{d:%Y%m%d}"
+            try:
+                keys = s3_list_all(sess, "unidata-nexrad-level2", f"{ymd_slash}/{site}/")
+            except Exception:
+                continue
+            for k in keys:
+                if k.endswith("_MDM"):
+                    continue
+                m = re.search(rf"{ymd_flat}_(\d{{2}})(\d{{2}})(\d{{2}})_V", k)
+                if not m:
+                    continue
+                vt = dt.datetime(d.year, d.month, d.day, int(m.group(1)), int(m.group(2)), int(m.group(3)), tzinfo=dt.timezone.utc).timestamp()
+                if t_lo <= vt <= t_hi:
+                    sel.append(k)
+        return site, sorted(sel)
+
+    to_dl: List[Tuple[str, str, Path]] = []
+    with cf.ThreadPoolExecutor(max_workers=min(workers_http, len(sites))) as ex:
+        for site, sel in ex.map(list_site, sites):
+            for k in sel:
+                dest = raw_dir / "nexrad_l2" / site / Path(k).name
+                to_dl.append((site, f"https://unidata-nexrad-level2.s3.amazonaws.com/{k}", dest))
+
+    downloaded: List[Tuple[str, Path]] = []
+    with cf.ThreadPoolExecutor(max_workers=workers_http) as ex:
+        futs = {ex.submit(download_url, sess, url, dest, 60.0): (site, dest) for site, url, dest in to_dl}
+        for fut in cf.as_completed(futs):
+            site, dest = futs[fut]
+            p = fut.result()
+            if p is not None:
+                downloaded.append((site, p))
+    if not downloaded:
+        raise FileNotFoundError(f"NO NEXRAD LEVEL-II VOLUMES FOUND for {sites} in [{t_beg_dt.isoformat()}, {t0_dt.isoformat()}]")
+
+    n_cpu = min(workers_cpu, os.cpu_count() or 8, max(1, len(downloaded)))
+    jobs = [
+        (s, str(p), south, north, west, east, dx_km, dz_m, t_beg_dt.timestamp(), t0_dt.timestamp())
+        for s, p in sorted(downloaded)
+    ]
+    vol_results: List[Dict[str, Any]] = []
+    with cf.ProcessPoolExecutor(max_workers=n_cpu, initializer=_init_worker, initargs=(str(wind_bg_npz) if wind_bg_npz else "",)) as ex:
+        for res in ex.map(_process_one_volume_worker, jobs):
+            if res is not None:
+                vol_results.append(res)
+
+    grid = GridSpec3D(south=south, north=north, west=west, east=east, dx_km=dx_km, dz_m=dz_m, z_min_m=500.0, z_max_m=15000.0, dt_sec=120)
+    win_defs: List[Tuple[str, float, float]] = []
+    n_wins = max(1, window_min // cadence_min)
+    for wi in range(n_wins):
+        wb = t_beg_dt + dt.timedelta(minutes=wi * cadence_min)
+        we = wb + dt.timedelta(minutes=cadence_min)
+        win_defs.append((f"w{cadence_min}_{wb:%H%M}_{we:%H%M}Z", wb.timestamp(), we.timestamp()))
+    w15_b = t0_dt - dt.timedelta(minutes=15)
+    w15_name = f"w15_{w15_b:%H%M}_{t0_dt:%H%M}Z"
+    if not any(w[0] == w15_name for w in win_defs):
+        win_defs.append((w15_name, w15_b.timestamp(), t0_dt.timestamp()))
+
+    win_summaries: Dict[str, Any] = {}
+    for wname, ws, we in win_defs:
+        res = assemble_window_from_volume_results(vol_results, grid=grid, t_s=ws, t_e=we)
+        obs_info = write_radar_obs_bundle(res, out_dir / wname)
+        win_summaries[wname] = {
+            "counts": obs_info["counts"],
+            "n_radars_active": res["multi_doppler"]["n_radars_active"],
+            "radars": res["multi_doppler"]["radars"],
+        }
+
+    sfc_info = fetch_and_build_surface_obs(sess, out_dir, t0_dt, window_min, south, north, west, east)
+
+    receipt = {
+        "schema": "woof-rda-obs-build/1",
+        "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "t0_utc": t0_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "window_min": window_min,
+        "cadence_min": cadence_min,
+        "bounds_wesn": list(bounds_wesn),
+        "sites": sites,
+        "n_volumes_downloaded": len(downloaded),
+        "n_volumes_processed": len(vol_results),
+        "wind_bg_npz": str(wind_bg_npz) if wind_bg_npz else None,
+        "radar_windows": win_summaries,
+        "surface_obs": sfc_info,
+        "total_wall_s": round(time.time() - t_wall0, 2),
+    }
+    (out_dir / "obs_build_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    return receipt
+
+
+def main() -> int:
+    from woof_rda.errors import RefusedInputError
+
+    class _ObsArgParser(argparse.ArgumentParser):
+        def error(self, message: str) -> None:
+            raise RefusedInputError(f"INVALID ARGUMENT: {message}")
+
+    ap = _ObsArgParser(description="General CONUS Cycle Observation Builder & Live NEXRAD Chunk Ingestor")
+    ap.add_argument("--t0", type=str, required=True, help="Analysis valid time UTC ISO (e.g. 2026-12-06T19:15:00Z) or 'now'")
+    ap.add_argument("--bounds", type=str, required=True, help="Domain bounds W,E,S,N (degrees)")
+    ap.add_argument("--out-dir", type=Path, required=True, help="Output observation directory")
+    ap.add_argument("--window-min", type=int, default=60, help="Total assimilation lookback minutes (e.g. 60 cold, 15 warm)")
+    ap.add_argument("--cadence-min", type=int, default=30, help="Radar sub-window cadence minutes (30 or 15)")
+    ap.add_argument("--live-chunks", action="store_true", help="Stream live Level-II chunks from s3://unidata-nexrad-level2-chunks/")
+    ap.add_argument("--chunk-duration-sec", type=float, default=20.0, help="Live chunk polling duration seconds")
+    ap.add_argument("--max-radars", type=int, default=0, help="Maximum closest covering WSR-88D sites (0 = all covering sites)")
+    ap.add_argument("--dx-km", type=float, default=3.0)
+    ap.add_argument("--dz-m", type=float, default=500.0)
+    ap.add_argument("--no-hrrr-bg", action="store_true", help="Skip HRRR 3D wind background (use automatic VAD)")
+    ap.add_argument("--workers-http", type=int, default=24)
+    ap.add_argument("--workers-cpu", type=int, default=32)
+    args = ap.parse_args()
+
+    if args.t0.strip().lower() == "now":
+        now_utc = dt.datetime.now(dt.timezone.utc).replace(second=0, microsecond=0)
+        t0_dt = now_utc - dt.timedelta(minutes=now_utc.minute % 15)
+    else:
+        t0_dt = dt.datetime.fromisoformat(args.t0.replace("Z", "+00:00")).astimezone(dt.timezone.utc)
+
+    w, e, s, n = [float(x) for x in args.bounds.split(",")]
+    if args.live_chunks:
+        rec = collect_live_cycle_obs(
+            t0_dt=t0_dt, bounds_wesn=(w, e, s, n), out_dir=args.out_dir,
+            window_min=args.window_min, cadence_min=args.cadence_min,
+            chunk_duration_sec=args.chunk_duration_sec, max_radars=args.max_radars,
+            dx_km=args.dx_km, dz_m=args.dz_m, workers_http=args.workers_http,
+        )
+    else:
+        rec = build_archive_cycle_obs(
+            t0_dt=t0_dt, bounds_wesn=(w, e, s, n), out_dir=args.out_dir,
+            window_min=args.window_min, cadence_min=args.cadence_min,
+            max_radars=args.max_radars, dx_km=args.dx_km, dz_m=args.dz_m,
+            use_hrrr_bg=not args.no_hrrr_bg,
+            workers_http=args.workers_http, workers_cpu=args.workers_cpu,
+        )
+    print(json.dumps(rec, indent=2), flush=True)
+    return 0
+
+
+
+def assert_zero_mrms_obs_paths(paths: Sequence[str | Path]) -> List[str]:
+    """Strict guard ensuring zero MRMS files were opened or staged during observation build."""
+    mrms_hits = [str(p) for p in paths if "mrms" in str(p).lower()]
+    if mrms_hits:
+        raise ValueError(f"STRICT ZERO-MRMS GUARD VIOLATION in obs builder: {mrms_hits}")
+    return []
+
+
+def discover_aux_obs_bundle(aux_obs_root: Optional[Path]) -> Dict[str, Any]:
+    """Discover optional staged GOES ABI, GOES GLM, and radar VAD files without touching MRMS."""
+    out: Dict[str, Any] = {
+        "mrms_files_opened": [],
+        "vad_files": [],
+        "goes_abi_files": [],
+        "goes_glm_files": [],
+        "dense_surface_files": [],
+    }
+    if aux_obs_root is None or not aux_obs_root.is_dir():
+        return out
+    all_seen: List[Path] = []
+    for key, pat in (
+        ("vad_files", "vad_winds*.npz"),
+        ("goes_abi_files", "goes*_abi_*.npz"),
+        ("goes_glm_files", "goes*_glm_*.npz"),
+        ("dense_surface_files", "surface_dense_*.npz"),
+    ):
+        hits = [p for p in sorted(aux_obs_root.glob(pat)) if "verif" not in p.name.lower()]
+        all_seen.extend(hits)
+        out[key] = [str(p) for p in hits]
+    assert_zero_mrms_obs_paths(all_seen)
+    return out
+
+
+if __name__ == "__main__":
+    sys.exit(main())

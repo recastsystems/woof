@@ -63,6 +63,12 @@ def update_diagnostics(state: DomainState, hypsometric_opt: int = 1,
     if isinstance(state.p, np.ndarray):
         _update_diagnostics_numpy(state, hypsometric_opt, window)
         return
+    if window is None and muts is None and not preparation and not DIAGNOSTICS_ENABLED:
+        from woof.core import dycore_fast
+        if dycore_fast.slow_enabled():
+            # GPUWM_DYCORE_FAST_SLOW (experimental, opt-in): one thread per cell, hardware power.
+            dycore_fast.launch_eos(state, hypsometric_opt)
+            return
     nz, ny, nx = state.p.shape
     j0, i0, nyw, nxw = _validated_window(window, ny, nx)
     moist = state.qv is not None and not getattr(state, "use_theta_m", 0)

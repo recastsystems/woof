@@ -26,16 +26,6 @@ SELECTED = "default"
 _EXPLICIT_DEFAULT = False
 
 
-#: THE BREAKAGE THIS REFUSAL PREVENTS: with the guardrails below, hex's 3 km hrrrv5 forecast (51,671 cells, HRRR
-#: 2023-03-31 18Z, 1 h, RTX 5090, 27 Nov 2026) wrote NaN in 18 to 21 % of refl10cm from the first diagnostic frame on
-#: (549,466 of 3,048,589 values at 18:15Z; 637,628 at 19:00Z), most of them where the default column has echo, so
-#: the renderer refused the run's maps.  The prognostic fields stayed finite.  Lift it when the reflectivity
-#: guardrail writes finite values on that case.
-MIXED_REFUSAL = (f"{KEY}=mixed is refused on hex's own TEMPO column: its binary64 reflectivity wrote NaN in 18 to "
-                 "21 % of refl10cm on a 3 km hrrrv5 forecast; the tempo_edmf suite's TEMPO is the engine's, "
-                 "--physics tempo_precision=mixed")
-
-
 class TempoMathRefusal(ValueError):
     """A TEMPO arithmetic selection the run cannot honour, refused by name before any step."""
 
@@ -66,12 +56,6 @@ def configure(config, explicit: Mapping[str, Any] | None = None):
                 f"{KEY}=mixed is a fast-numerics option; strict numerics runs the exact TEMPO column it proves"
             )
         value = "default"
-    if value == "mixed":
-        if KEY in explicit_keys:
-            raise TempoMathRefusal(MIXED_REFUSAL)
-        # The word alone: hex's own TEMPO keeps its default column (MIXED_REFUSAL); the engine's
-        # tempo_edmf TEMPO still reads the word (woof tempo_precision).
-        value = "default"
     SELECTED = value
     if value == "mixed":
         os.environ[WORD] = "1"
@@ -89,8 +73,9 @@ def mixed_selected() -> bool:
 
     if _numerics.mode() != "fast":
         return False
-    # Refused on this column (MIXED_REFUSAL): configure never installs "mixed", and the word does not reach it.
-    return SELECTED == "mixed"
+    if SELECTED == "mixed":
+        return True
+    return SELECTED == "default" and os.environ.get(WORD, "0").strip() == "1" and not _EXPLICIT_DEFAULT
 
 
 def exact_selected() -> bool:
@@ -159,16 +144,33 @@ def _matching(text: str, start: int, op: str, cl: str) -> int:
     raise ValueError("tempo_math: unbalanced delimiters")
 
 
+#: The fast column's mixed-kind pow: it converts both operands to their common kind and calls the overload of that
+#: kind.  The binary64 maths go in before it (THE BREAKAGE THIS PREVENTS, below).
+_GENERIC_POW = ("template<class A,class B> TEMPO_HD auto tempo_pow(A x,B y)->decltype(x+y) "
+                "{using T=decltype(x+y);return tempo_pow(T(x),T(y));}\n")
+
+
 def apply_mixed_guardrails(source: str) -> str:
     """Promote numerically sensitive functions in hexcore's all-float TEMPO source to mp_acc (double).
 
     Keeps all bulk 3D arrays, TempoWork/TempoTend/TPV views, TempoBlob (__ldg), and
     constant-bank scalars in float32 while executing sensitive physics guardrails in double.
+
+    THE BREAKAGE THIS PREVENTS (the binary64 maths before the generic pow): a promoted routine calls tempo_pow
+    with a binary64 and a binary32 operand (reflectivity_10cm's rain and graupel intercepts, tempo_pow(lamr,
+    cre(2)); snow_moments' ns).  That call takes the generic template with T = double, and the template's own call
+    tempo_pow(T(x), T(y)) sees only what was declared before the template (two-phase lookup; double has no
+    associated namespace).  With the binary64 overload declared after it, the template called itself without end;
+    NVRTC 12.9 treats that as undefined and deletes the code, so refl10cm was NaN in 18 to 21 % of the values of a
+    3 km hrrrv5 forecast (HRRR 2023-03-31 18Z, 27 Nov 2026) and config_tempo_math=mixed was refused until this.
     """
     anchor = "TEMPO_HD float tempo_gamma(float x) {return tgammaf(x);}\n"
     if source.count(anchor) != 1:
         raise ValueError(f"tempo_math: expected one tempo_gamma anchor, found {source.count(anchor)}")
-    source = source.replace(anchor, anchor + _MIXED_PRELUDE, 1)
+    if source.count(_GENERIC_POW) != 1 or source.index(_GENERIC_POW) > source.index(anchor):
+        raise ValueError(f"tempo_math: expected one generic tempo_pow template before the tempo_gamma anchor, "
+                         f"found {source.count(_GENERIC_POW)}")
+    source = source.replace(_GENERIC_POW, _MIXED_PRELUDE + _GENERIC_POW, 1)
 
     # Promote TempoPowBaseF in snow_moments etc. to double-precision pow inside guardrails only:
     # guardrails call tempo_pow_base_d / tempo_pow_with_d (hardware double log/exp).
@@ -177,7 +179,7 @@ def apply_mixed_guardrails(source: str) -> str:
         "TEMPO_HD TempoPowBaseD tempo_pow_base_d(double x) { TempoPowBaseD b; b.x = x; return b; }\n"
         "TEMPO_HD double tempo_pow_with_d(const TempoPowBaseD& b, double y) { return pow(b.x, y); }\n"
     )
-    source = source.replace(anchor + _MIXED_PRELUDE, anchor + _MIXED_PRELUDE + pow_d, 1)
+    source = source.replace(_MIXED_PRELUDE + _GENERIC_POW, _MIXED_PRELUDE + pow_d + _GENERIC_POW, 1)
 
     pieces: list[str] = []
     pos = 0

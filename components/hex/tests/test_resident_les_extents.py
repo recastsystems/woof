@@ -25,7 +25,7 @@ def test_les_writeback_matches_regional_and_global_strides(padded):
         "tend_theta_euler": np.ones((levels, cells + 1), dtype=np.float32, order="F"),
     }
     les = SimpleNamespace(
-        cp=np, frame=frame, initialized=set(), set=lambda *_: None,
+        cp=np, frame=frame, initialized=set(), set=lambda *_: None, exchange=lambda *_: None,
         dispatch=lambda *_: None, config=SimpleNamespace(config_mpas_cam_coef=0),
     )
     saved = SimpleNamespace(normal_velocity=None, vertical_velocity=None, theta_m=None,

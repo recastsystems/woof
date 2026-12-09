@@ -101,7 +101,7 @@ def test_no_download_when_the_intermediate_stage_will_not_run(tmp_path, wired, e
 
 
 def test_the_background_half_downloads_every_hour_at_once(tmp_path, monkeypatch):
-    """Two hours each holding the fetch for 0.4 s finish in well under 0.8 s, with the stage's own request fields."""
+    """Two hours are fetched at the same time (each waits for the other), with the stage's own request fields."""
     import threading
     import time
     from woof.hex import hrrr_intermediate
@@ -115,9 +115,9 @@ def test_the_background_half_downloads_every_hour_at_once(tmp_path, monkeypatch)
         return request.out_dir
 
     monkeypatch.setattr(hrrr_intermediate, "_ensure_hour", ensure)
-    started = time.monotonic()
     assert door._prefetch_source(["hrrr", str(tmp_path / "grib"), "2026-10-28T12", str(tmp_path / "met"), "16", "0", "1"]) == 0
-    assert time.monotonic() - started < 0.75
+    # No wall-time bar: the barrier above already fails a run that fetches the hours one after the other, and a
+    # wall-time bar only failed on a loaded host (0.81 s under a 40-worker battery, 3 Dec 2026).
     assert sorted(item[-1] for item in seen) == [0, 1] and {item[3] for item in seen} == {16}
 
 

@@ -214,10 +214,10 @@ def update(state, cfg):
              state.scratch(plane,"hailcast_runmax")),nx,ny,nz,
             state.scratch(workspace_shape(nz,nx*ny),"hail_column_workspace"))
 def reset_window(state):
-    from woof.core.uh_diag import _zero_domain_slot
+    from woof.core.uh_diag import _zero_domain_slot, native_nwp_owns_windows
     existing = getattr(state, "existing_scratch", None)
     gsd_active = existing is not None and (existing("gsd_step_count") is not None
-                                            or getattr(state, "_native_nwp_prepared", False))
+                                            or native_nwp_owns_windows(state))
     for slot in WINDOW:
         if slot in ("hail_maxk1", "hail_max2d") and gsd_active:
             continue

@@ -61,8 +61,8 @@ def test_read_only_rank_source_is_lazy_and_preserves_host_truth(monkeypatch, fal
     truth = np.arange(42, dtype=np.float32).reshape(6, 7)
     host = np.full_like(truth, 113.)
     geography = np.full_like(truth, 3.)
-    run = SimpleNamespace(ranked=True, raw_store={'state/mup': host})
-    def read_window(key, window):
+    run = SimpleNamespace(ranked=True, raw_store={'state/mup': host}, global_keys=())
+    def read_window(key, window, *, report_host_bytes=None):
         calls.append(('window', key))
         if fallback is not None or key not in run.raw_store:
             return None
@@ -103,15 +103,19 @@ def test_rank_read_store_keeps_prior_writes_and_avoids_read_only_gather(monkeypa
         configure_tile=lambda *args: None))
     run = RankedRun.__new__(RankedRun)
     run._closed, run._ahead, run._exposed = False, True, False
+    run._health = {}          # no rank health ledgers attached (RankedRun.__init__ sets the same)
     run._home = {'state/mup': np.zeros((2, 3), np.float32)}
     run.tiles = [{'state/mup': np.arange(6, dtype=np.float32).reshape(2, 3)}]
     run.devices, run.specs, run.compute_streams = [0], [None], [nullcontext()]
     run.nz, run.inventory_fn = 1, None
-    run.output_report = dict(full_drains=0, full_gathers=0, full_drain_seconds=0.)
+    run._step_timings, run._gather_timing = None, []
+    run.output_report = dict(full_drains=0, full_gathers=0, full_drain_seconds=0.,
+                             full_gather_issue_seconds=0.)
     for method in ('_await_download', '_guard_store', 'sync_all', 'refresh_arrays', 'sync_compute'):
         setattr(run, method, lambda: None)
     def scatter(tile, home, *args, **kwargs):
         home['state/mup'][...] = tile['state/mup']
+        return SimpleNamespace(nbytes=tile['state/mup'].nbytes)
     def upload(home, tile, *args, **kwargs):
         tile['state/mup'][...] = home['state/mup']
     monkeypatch.setattr(gather, 'scatter_tile', scatter)
@@ -161,21 +165,46 @@ def test_transaction_chunks_use_the_actual_streamed_endpoint(owners, expected):
     assert coupler._feedback_child_is_bounded() == owners[1]
 
 
-@pytest.mark.parametrize('parent_streams', [False, True])
-def test_force_dispatch_and_transfer_counts_include_parent_only_owner(monkeypatch, parent_streams):
+@pytest.mark.parametrize('parent_road', ['resident', 'tiled', 'ranked'])
+def test_force_dispatch_and_transfer_counts_include_parent_only_owner(monkeypatch, parent_road):
+    from woof import wrf_exact
     from woof.core import nest as nest_mod, nest_operands, cam_ozone
+    from woof.core import nest_round_trip
     from test_nest_coupler import _nodes
     parent, child = _nodes()
+    parent_streams = parent_road != 'resident'
     if parent_streams:
         parent.state = _host_facade(parent.state)
     coupler = nest_mod.NestCoupler(child)
     calls = []
+    updates = []
+
     class Source:
         def __init__(self, state, *, read_only=False):
-            assert read_only
-            self.host_to_device_bytes = 11 if hasattr(state, '_streamed_domain') else 0
+            self.state = state
+            self.owner = getattr(state, '_streamed_domain', None)
+            self.read_only = read_only
+            self._ranked = None
+            if self.owner is not None and parent_road == 'ranked':
+                assert read_only
+                self._ranked = SimpleNamespace(couple_round_trip=lambda *, has_msf:
+                                               updates.append(('ranked', has_msf)))
+            self.host_to_device_bytes = (11 if read_only else 7) if self.owner else 0
             self.device_to_host_bytes = 0
+
+        def array(self, name):
+            assert name == 'has_msf'
+            return True
+
+    def update_canonical(source, run, *, chunk_shape):
+        assert not source.read_only
+        updates.append(('tiled', source.state))
+
+    monkeypatch.setattr(wrf_exact, 'ENABLED', True)
     monkeypatch.setattr(nest_operands, 'NestWindowSource', Source)
+    monkeypatch.setattr(nest_operands, 'couple_round_trip_canonical', update_canonical)
+    monkeypatch.setattr(nest_round_trip, 'couple_round_trip',
+                        lambda state, run: updates.append(('resident', state)))
     monkeypatch.setattr(coupler, '_bind_geometry', lambda: None)
     monkeypatch.setattr(cam_ozone, 'transfer_parent_ozone', lambda *args: 0)
     monkeypatch.setattr(nest_mod, 'attach_nest_boundaries', lambda *args, **kwargs: None)
@@ -189,7 +218,10 @@ def test_force_dispatch_and_transfer_counts_include_parent_only_owner(monkeypatc
     coupler.force(child)
     assert calls and {route for route, _ in calls} == {
         'window' if parent_streams else 'resident'}
-    assert coupler.force_sync_bytes == (11 if parent_streams else 0)
+    expected_parent = (('ranked', True) if parent_road == 'ranked'
+                       else (parent_road, parent.state))
+    assert updates == [('resident', child.state), expected_parent]
+    assert coupler.force_sync_bytes == {'resident': 0, 'tiled': 18, 'ranked': 11}[parent_road]
     assert coupler.force_count == 1
 
 

@@ -88,7 +88,8 @@ A corrupt cache entry, inputs that change during a build, and an existing
 `out` that differs (unless `clobber=True`) are refused.
 
 The cache is `WOOF_HEX_STATIC_CACHE`, else `$WOOF_HEX_CACHE_ROOT/static`,
-else `~/.cache/gpuwm-hex/static`. `woof hex mesh-plan --point` uses it only
+else `$XDG_CACHE_HOME/gpuwm-hex/static`, else `~/.cache/gpuwm-hex/static`
+([caches.md](caches.md)). `woof hex mesh-plan --point` uses it only
 when `WOOF_HEX_STATIC_CACHE` or `WOOF_HEX_CACHE_ROOT` is set (its statics
 are then links into the cache); otherwise it writes real files as before.
 `WOOF_HEX_STATIC_CACHE=off` turns the door's use off.

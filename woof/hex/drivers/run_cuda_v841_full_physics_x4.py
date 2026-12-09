@@ -253,14 +253,20 @@ NONCLAIMS = (
 # eddy sponge (EddyZonalBands, apply_rayleigh_eddy_cuda), cuda_driver.py calls it after the MPAS Rayleigh damping
 # only when config_rayleigh_damp_eddy_levels > 0, and config_v841.py's upper-damping types carry that option
 # (default 0).  With it off a 120 km L127 run is word for word the base (4 frames, 590,505,328 words, 0 differ).
+# Re-derived 2026-12-05 with tools/repin_source_tables.py (0.7.6, the gfs_v17 coupled ocean): cuda_arwen_physics_v841.py
+# hands the coupled ocean its window sums at the end of a gfs_v17 step (_step_coupled_ocean_gfs_v17), only when a
+# coupled ocean is on and the GFS suite runs; with --ocean-mode unset nothing runs (the 120 km gfs_v17 runs of that day
+# wrote their history and checkpoints byte for byte as those of 0.7.5).
+# Re-derived 2026-12-09 with tools/repin_source_tables.py (0.7.6, morrison hour-0 reflectivity): cuda_arwen_physics_v841.py
+# gives the allocated default at hour 0 when the between-steps reflectivity is non-finite; diagnostic only.
 EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/diagnostic_export.py": "c63ee455e737c6800300e61368010fd4b77810b2811838773cdf5f5faf84c54a",
     "src/hexcore/snapshot_transfer.py": "cb79242d9dc9eaaee41f9b60e6f0880ec84092dd0a17b6de290b77d7afb39e76",
     "src/hexcore/history_ready.py": "287840b7ece3cb97185340f3e161c997bbfd9a11233ff5da4198cca42e1f9523",
     "src/hexcore/history_writer.py": "3ae3be6e97ad956c9f705423b24bb816dcce95c7f4c52c6627feb808f5663fbd",
-    "src/hexcore/cuda_arwen_helper_scope_v2.py": "03f122b7835a92536c52218713744bd1bfc0385cf88ac102a3295fe3f9ae9c4e",
+    "src/hexcore/cuda_arwen_helper_scope_v2.py": "0e04c7dcf67228e72a9ad95d3f5a29f69f973a4763f080e19941fd76670049b8",
     "src/hexcore/radiation_source_sets.json": "4fdb41a8102a0c4891771ed476d2eb7cf870e89a66c1a2dd4a92b8cd42dac802",
-    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "2d2d1cce9784780b81970af2fd20c0746728accb2a4294886bcbfe0850f7ebfc",
+    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "4c913df3f690c3de8e96402f0fe410b61f2a43be349e4a288710f59e50a8649d",
     # Native upper damping: Rust and CUDA match compiled source blocks.
     "src/hexcore/native/upper_damping.rs": "5483b2c1e7da45317ffe4213c5879b583070d9e28d591ec52a9c697a052e81f1",
     "src/hexcore/upper_damping_v841.py": "947f477d5f56b41d95fb5a0b92adb21d68be95b5fac19ba524181cb373710860",
@@ -491,7 +497,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # functions of the code object and package, so every key is the same; no
     # array computation moved.  Re-ran: tests/test_prep_cache.py.
     "src/hexcore/prep_cache.py": (
-        "38e6bbbfdeceb117468ad6d577dabfc281cbba137633bcdf59e99e04fe9a9092"
+        "9fdd9d60f8d64887e62e1c3226630f4cda83456422f8fe71d18cac62cda2fe55"
     ),
     # THE BREAKAGE THIS PREVENTS: the same lane that re-froze cuda_driver.py
     # also changed ``recover_state`` -- it gained ``include_pressure`` and
@@ -570,7 +576,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # x4 proof passes mpas_defaults.X4_RECORDED_SCHEDULE explicitly, so the
     # recorded configuration is unchanged.
     "src/hexcore/config_v841.py": (
-        "b3326042da36cea1b83d6a93908aafd1f49f86a2cda24ce4af2206e2de2d5b00"
+        "37a494443895e17fcfa5a5619151924e2bac626b8111d707d5fc2bfa29fa99a8"
     ),
     # Order-2 admission depends on both the keyed certificate selector and
     # its table. Moving either without this pin would change the admitted
@@ -621,8 +627,13 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # reads were added, so a rank process can replay the forecast process's run-time
     # registrations.  Additive only: the file's AST is identical to the previous pin's
     # once those two new top-level nodes are dropped; no admission decision moved.
+    # Re-frozen 2026-12-08 (0.7.6, fix/076-walk-code-doors): a request a named physics
+    # suite registered (an engine cumulus such as gfs_v17's GFS SAS) records source
+    # "suite" and a note naming it as the suite's own scheme, not an A/B arm.  The
+    # selected scheme is unchanged for every request; the x4 proof's cu_grell_freitas
+    # request ("gf") keeps source "explicit" and its note.
     "src/hexcore/convection_admission.py": (
-        "5a0f1b6571c8fbbe0ada2ffcf3328ab81c46f79b7892e611359327d9b0a067e6"
+        "60477f568086c4d2429f7161d0c5af163f6c4664cc953244057f3644e62b03b6"
     ),
     # THE BREAKAGE THIS PREVENTS: config_v841.validate() now ADMITS the
     # model timestep from this module, so the pinned config's meaning
@@ -695,7 +706,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # and one comment only, measured inert by AST; no number, branch or name
     # moved.
     "src/hexcore/dt_admission.py": (
-        "f4be4df0d09b297f68ec68fd5a48e5532231fb43461ab4f82b3308fcf5d499e4"
+        "89fe8a0603858fd4a9935621c01e501bcfdee5789e095de91fa7721a85c58b0d"
     ),
     # New pin (surface/PBL cadence, 2026-08-26): this module decides
     # config_bldt_seconds, a knob the frozen timestep registry keys on, so
@@ -827,8 +838,20 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # output.dtheta exactly as before and its steps are unmoved. No card run of this proof.
     # Re-frozen 2026-12-01 (opt-in GFS v17 drag, woof.hex.arwen_gfs_drag): the same two hooks for gfs_v17_drag=true,
     # bound only on a suite row; this proof binds none, so its steps are unmoved. No card run of this proof.
+    # Re-frozen 2026-12-03 (opt-in coupled ocean, woof.hex.ocean_coupled): the history writer asks an ocean object for
+    # its own history fields when it has them (--ocean-mode coupled only); this proof runs no coupled ocean, so its
+    # history and steps are unmoved. No card run of this proof.
+    # Re-frozen 2026-12-08 (gfs_v17 history psfc): after phase one the backend writes the seam psfc from the
+    # step's bottom interface pressure only when the seam runs the GFS v17 physics group; this proof binds the
+    # ArWen suite, so the hook returns at once and its steps and history are unmoved. No card run of this proof.
+    # Re-frozen 2026-12-08 (gfs_v17 history qfx and GWDO placeholders): diagnostic_snapshot forms qfx from lh and
+    # leaves out the zero GWDO fields only when the seam runs the GFS v17 physics group; this proof binds the ArWen
+    # suite, so its snapshots, steps and history are unmoved. No card run of this proof.
+    # Re-frozen 2026-12-09 (gfs_v17 frame rule moved to one module-level function that both the frozen and the
+    # column-suite diagnostic_snapshot call): on this ArWen-suite proof the rule returns at once, so its snapshots,
+    # steps and history are unmoved.
     "src/hexcore/cuda_arwen_physics_v841.py": (
-        "3d348866de4c92d5ec4d369d95f139039a213e230d7c063855366d27e76e5554"
+        "1dd3d67d9c6f0a2b4bda1a301a904a18f55c1c6d892d4d5c9fd5beed99ec9009"
     ),
     # New pin 2026-10-05: the New Tiedtke row's seam (the frozen column-batch
     # class subclassed, driver built at cu_physics=16, raw cumulus momentum
@@ -913,7 +936,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # host wait; the hoisted FCT kernels settle on regional meshes) in one file.  Device requalification
     # of the regional routes is the release's proving runs.
     "src/hexcore/cuda_transport_v841.py": (
-        "4f488fd1b0d6f2c2344f0e01e4a1f1a62470256d6dba3eb9c753717aa4741707"
+        "ce6ad0a5b3353ff563c724024fa9b238ad3c4fcf889339055f70f07cac521209"
     ),
     # THE BREAKAGE THESE TWO PREVENT, found by the NVRTC reciprocal-rewrite
     # lane (the NVRTC reciprocal-rewrite defect): a pinned translation unit does not compile its own file.
@@ -932,8 +955,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/cuda_fp32.py": (
         "ba6b962cac42454846b96d87bba73ef3ceedbf69cdf8ae6a7f880b31f25cc28e"
     ),
+    # Re-frozen 2026-12-03 (hex 0.7.4): the same-host rank layouts are built per partition over its own
+    # cells (03f8a6425); the npz and part files are the same bytes, peak 8.3-8.8 -> 6.0 GiB at 40 ranks.
     "src/hexcore/partition_assets_v841.py": (
-        "ddc7054ba296f5ae6d3e17a601276f698e37f622beb066e17a47f919ba79040b"
+        "cdb3d8e455d2211c68552318c6ea02c226a995d0c821c502cc9a5d720506ff39"
     ),
     "src/hexcore/partition_local_mesh_v841.py": (
         "3d860e5bc9695173bcf05efaaea40fdca8e545ae0f88a26a250befbacb3ee3fe"
@@ -950,10 +975,10 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # follow-up: the partition-invariance gate needs the two-node pair).
     "src/hexcore/partition_device_scheduler_v841.py": (
         # re-frozen 2026-12-03: no return inside finally (Python 3.14); same behaviour
-        "0715aeb5b2d9ee20b1d2d5a7231d1d41fda680bec4c36e5ec8ace55380133578"
+        "7f5c9414eeedfc1ed6921efc6f695ba69e96d908242b4c77fd6de8b4be3da7af"
     ),
     "src/hexcore/partition_executor_v841.py": (
-        "9821e7e3b7c7238d48e40edadbc2c99afbf7e157d08b078649b51cef2c445009"
+        "86e4a7cf59800ab6701ed7b78542009aef6416f87e0df4e34f5055c4f7312831"
     ),
     "src/hexcore/partition_net_v841.py": (
         "707a7c455641c45a7e6c42b72c40272cfb184258177feba7a6c8e70414d45134"
@@ -996,7 +1021,7 @@ KNOWN_CONTRACT_PINS = MappingProxyType(
             "fb0aa7da49c1a5e7f5d6bacce6503214d1e550b9a60c4faaaeff237e2d719e4b"
         ),
         "adapter_contract_sha256": (
-            "977298d4130706e32999afe112d034b325c832b2839569422e6a1e41692af6a1"
+            "850db80fa31e15c1b3be121c34f59537b8ad6f84219e73402a220ba5e1a73179"
         ),
         "arwen_contract_surface_sha256": ARWEN_CONTRACT_SURFACE_SHA256,
         "arwen_glacier_composed_tu_sha256": ARWEN_GLACIER_COMPOSED_TU_SHA256,
@@ -3498,7 +3523,8 @@ def capture_snapshot(
 
     if label != SNAPSHOT_LABELS.get(step):
         raise ValueError("snapshot label/step mismatch")
-    if float(driver.atmosphere.state.time_seconds) != step * DT_SECONDS:
+    from woof.hex.dt_admission import clock_at_step
+    if not clock_at_step(driver.atmosphere.state.time_seconds, step, DT_SECONDS):
         raise ValueError("snapshot model time does not equal its exact step")
     phase = _phase_from_receipt(backend)
     if phase not in ("complete", "boundary", "restored"):
@@ -3615,6 +3641,7 @@ def capture_snapshot(
                         arrays, f000_surface_diagnostics["arrays"]
                     ),
                 }
+            from woof.hex.cuda_arwen_physics_v841 import gfs_v17_history_frame as _gfs_v17_history_frame
             required_diagnostics = {
                 "tsk",
                 # A zero-level soil row (land surface off) publishes no soil column;
@@ -3628,12 +3655,15 @@ def capture_snapshot(
                 "v10",
                 "rainc",
                 *surface_accumulators,
-                "dusfcg",
-                "dvsfcg",
-                "dtaux3d",
-                "dtauy3d",
-                "rubldiff",
-                "rvbldiff",
+                # A gfs_v17 frame carries no MPAS drag diagnostics (cuda_arwen_physics_v841.apply_gfs_v17_history_frame).
+                *(() if _gfs_v17_history_frame(getattr(backend, "_seam", None)) else (
+                    "dusfcg",
+                    "dvsfcg",
+                    "dtaux3d",
+                    "dtauy3d",
+                    "rubldiff",
+                    "rvbldiff",
+                )),
             }
             missing = sorted(required_diagnostics - set(arrays))
             if missing:
@@ -4175,10 +4205,14 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             return write_snapshot_netcdf(path, snapshot, static, _hash_file=_hash_file)
     arrays = snapshot["arrays"]
     names = sorted(arrays)
+    # The init's water mask and land-masked SST (_history_water_fields): written where the frame has none of its
+    # own; a surface service's own sst is written with its land cells at 0 K, as MPAS-A's sst is.
+    water = {name: static[name] for name in HISTORY_WATER_FIELDS if name in static and name not in arrays}
+    sst_land = static.get("sst_land")
     # What rw_mpas_convert adds the cumulus scheme's rain to (woof.hex.cuda_arwen_physics_v841
     # .history_cumulus_rain_rate says why); a frame with no scheme is written as it was.
     derive_max = "cuprec" in names and "refl10cm" in names
-    order = sorted(set(names) | ({"refl10cm_max"} if derive_max else set()))
+    order = sorted(set(names) | set(water) | ({"refl10cm_max"} if derive_max else set()))
     valid_time = snapshot.get("valid_time")
     if valid_time is not None:
         # Public forecasts carry their schedule clock through both writer
@@ -4270,6 +4304,7 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
             "w": "m s^{-1}",
             "tsk": "K",
             "sst": "K",
+            "xland": "1",
             "sstsk": "K",
             "ocean_pwp_mixing_failures": "1",
             "ocean_ohc26": "kJ cm-2", "ocean_d26": "m", "ocean_ild": "m",
@@ -4328,9 +4363,13 @@ def write_snapshot_netcdf(path: Path, snapshot: Mapping[str, Any], static: Mappi
         def prepare(name):
             if name == "refl10cm_max" and derive_max:
                 value = np.max(np.asarray(last_refl.pop("refl10cm")), axis=0)
+            elif name in water:
+                value = water[name]
             else:
                 value = arrays[name]
             array = np.asarray(value, dtype=np.float32)
+            if name == "sst" and name not in water and sst_land is not None and array.shape == sst_land.shape:
+                array = np.where(sst_land, np.float32(0.0), array).astype(np.float32)
             if name == "refl10cm" and derive_max:
                 last_refl["refl10cm"] = value
             if name in ("ocean_temperature", "ocean_salinity", "ocean_layer_bottom"):
@@ -4872,6 +4911,10 @@ def _run_steps(
                 f000_surface_diagnostics=stack["f000_surface_diagnostics"],
                 solve_cells=stack.get("solve_cells"),
             )
+    _su = getattr(stack.get("backend"), "_surface_updates", None)
+    _ocn = getattr(_su, "ocean", None) if _su is not None else None
+    if _ocn is not None and hasattr(_ocn, "log_final_books"):
+        _ocn.log_final_books()
     return snapshots, previous, receipts
 
 
@@ -4895,7 +4938,7 @@ def _static_output_fields(host: Mapping[str, Any]) -> dict[str, np.ndarray]:
             f"{solve_cells}; a history frame cannot say which cell each "
             "height belongs to"
         )
-    return {
+    static = {
         "indexToCellID": np.ascontiguousarray(_mesh_value(mesh, "indexToCellID"), dtype=np.int32),
         "indexToEdgeID": np.ascontiguousarray(_mesh_value(mesh, "indexToEdgeID"), dtype=np.int32),
         "latEdge": np.ascontiguousarray(_mesh_value(mesh, "latEdge"), dtype=np.float32),
@@ -4904,6 +4947,45 @@ def _static_output_fields(host: Mapping[str, Any]) -> dict[str, np.ndarray]:
         "lonCell": np.ascontiguousarray(_mesh_value(mesh, "lonCell"), dtype=np.float32),
         "ter": np.ascontiguousarray(terrain[:solve_cells], dtype=np.float32),
     }
+    static.update(_history_water_fields(host, solve_cells))
+    return static
+
+
+#: The water fields every forecast frame carries, as the MPAS-route history does: ``xland`` (1 land, 2 water) and
+#: ``sst`` in MPAS-A's own form, the sea-surface temperature over water and 0 K over land.
+HISTORY_WATER_FIELDS = ("xland", "sst")
+
+
+def _history_water_fields(host: Mapping[str, Any], solve_cells: int) -> dict[str, np.ndarray]:
+    """The init's water mask and land-masked sea-surface temperature, for a forecast host that names its init.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.6 walk, global-options-1, 8 Dec 2026): a gfs_v17 global run's
+    cuda-history frames carried no ``xland`` or ``landmask``, so the products stage (products_door.regime_fields)
+    never found open sea and rendered no ``var:wrf_sst`` map; a plain run wrote no ``sst``, and a coupled-ocean run wrote
+    ``sst`` with every land cell's surface temperature, so an SST map drawn through the render door filled the
+    continents. The MPAS-route history carries ``xland`` and MPAS-A's ``sst`` (0 K over land, which the map leaves
+    blank). The land/water split is the init's ``landmask``, as MPAS-A's init interpolates ``sst`` over
+    ``landmask == 0`` cells only (sea-ice cells keep their water temperature); ``xland`` is the init's, as the
+    physics constructor consumes it. A host with no ``surface_init_path`` (the sealed x4 proof) adds nothing, so its
+    frames are written as before.
+    """
+
+    init_path = host.get("surface_init_path")
+    values = host.get("constructor_values") or {}
+    if not init_path or "landmask" not in values or "xland" not in values:
+        return {}
+    land = np.asarray(values["landmask"])[:solve_cells] >= 0.5
+    fields = {"xland": np.ascontiguousarray(np.asarray(values["xland"])[:solve_cells], dtype=np.float32),
+              "sst_land": land}
+    from netCDF4 import Dataset
+
+    with Dataset(init_path, "r") as dataset:
+        if "sst" in dataset.variables:
+            sst = np.asarray(dataset.variables["sst"][:], dtype=np.float32).reshape(-1)[:solve_cells]
+            fields["sst"] = np.ascontiguousarray(np.where(land, np.float32(0.0), sst), dtype=np.float32)
+    if any(np.asarray(value).shape != (solve_cells,) for value in fields.values()):
+        raise ValueError(f"init water fields do not cover the {solve_cells} cells the history frame publishes")
+    return fields
 
 
 
@@ -5881,6 +5963,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     from woof.hex import turbo_controls as _tc_x4
+    _tc_x4.refuse_fast_parts_if_strict()
     if _tc_x4.fwd_speed_enabled() or _tc_x4.fast_dycore_enabled():
         _tc_x4.require_proven_fwd_speed_shape(
             suite="mpas_x4",
