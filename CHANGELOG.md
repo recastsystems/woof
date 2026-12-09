@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.2.4 (2026-12-09)
+
+WOOF 1.2.4 is a patch release on 1.2.3. `recast-woof` and `recast-woof-data`
+move to 1.2.4 with it and change in nothing but their version: the same
+engines (gpuwm 3.0.14, gpuwm-hex 0.7.6) and the same forecasts.
+
+Fixed (all in the WOOF-RDA distribution, `recast-woof-rda`):
+
+- The `4dvar` engine's kernel source
+  (`woof_rda/engines/fourdvar/uf_zero_atomic_gather_ad.cu`) was missing from
+  the 1.2.3 wheel and source archive, so every
+  `woof rda run --engine 4dvar` stopped at start-up with a
+  `FileNotFoundError`. The file ships from 1.2.4. A new test reads the built
+  wheel and fails if any file the package opens next to its own modules is
+  missing from it. The `fast` engine was not affected.
+- On RTX 50-series and RTX PRO Blackwell cards with CUDA 12.9 (the NVRTC
+  that the `gpu` extra installs), the `4dvar` engine's boundary-layer inner
+  model computed wrong values in 1.2.3, with no compiler error: the compiler
+  mistranslated two inlined tridiagonal solvers. They are no longer inlined,
+  and the results match a debug build.
+- The boundary-layer adjoint now takes the `freeze_diff_coeff` argument the
+  `4dvar` inner model passes to it; in 1.2.3 that call raised a `TypeError`.
+- A `4dvar` run split across several cards stopped with a `TypeError` when it
+  loaded the optional extra observation files (three arguments the loader
+  does not take).
+- A `4dvar` cycle started with `--restart-from` handed the WOOF-HEX-A
+  forecast the analysis time as its start and lengths counted from the
+  analysis, so the restarted forecast was refused. It now passes the
+  original start time and the lengths counted from it.
+- In a `4dvar` run split across several cards, one card's failed trial step
+  in the line search left the other cards waiting in the boundary exchange,
+  and the run stopped on a buffer-size mismatch. The cards now check the
+  exchanged state together, so all of them stop the trial step at once.
+
 ## 1.2.3 (2026-12-09)
 
 WOOF 1.2.3 takes gpuwm 3.0.14 and gpuwm-hex 0.7.6; their own release notes

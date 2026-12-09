@@ -16,7 +16,7 @@ release before these rules, word for word.
 
 ## What the switch does
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 `--hrrrv5-rules experimental` on `woof hex tangent`, `adjoint-test`, `sensitivity` and `param-grad` sets one
 environment word, `AD_HRRRV5_RULES=1`, for the recorder's coverage and the window runner. It gives them these rules:

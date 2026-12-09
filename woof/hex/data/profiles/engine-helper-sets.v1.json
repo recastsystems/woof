@@ -224,7 +224,7 @@
       }
     },
     {
-      "id": "recast-woof-1.2.3",
+      "id": "recast-woof-1.2.4",
       "engine_commit": "ae1e73b498e76010d9d580a6f4b4d1760a9d26eb",
       "sources": {
         "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
@@ -234,7 +234,7 @@
         "woof/core/rrtmg_sw.py": "45d63a4b5b9ac2a19c14547405c8a3da92a2bbb646ec6f533636cb16a895997f",
         "woof/ingest/wrf_ozone.py": "f7a38ba78799f033be3ee1412c46ea6a5df4e7986387ffb54b9cc627ed59296f"
       },
-      "description": "Recast WOOF 1.2.3: the radiation helpers of the engine this distribution was assembled from (ae1e73b498e7) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); byte-equal in source to the hex row engine-3.0.13-source. Admission establishes source identity only."
+      "description": "Recast WOOF 1.2.4: the radiation helpers of the engine this distribution was assembled from (ae1e73b498e7) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); byte-equal in source to the hex row engine-3.0.13-source. Admission establishes source identity only."
     }
   ]
 }

@@ -40,7 +40,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the linear model is of
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Experimental compiled reverse (`--reverse compiled`, off by default).** See
   [COMPILED-REVERSE.md](COMPILED-REVERSE.md): the dry v8.4.1 dynamical core step only (no physics), one rank on one
@@ -83,7 +83,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the checks show, and what they do not
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Radiation's cloud sample sets a floor under how small a change of the start a real forecast follows**
   (from 0.6.2). Under MPAS's seed rule, the default, RRTMG seeds each column's sub-column clouds from the fractional
@@ -300,7 +300,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## Recordings
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - A plan recorded with `--init` has not passed the strict check; the receipt runs it.
 - A plan replays only on the card family that recorded it.

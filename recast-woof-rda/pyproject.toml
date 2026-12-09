@@ -26,7 +26,7 @@ requires-python = ">=3.11"
 # (tests/test_distribution.py holds the two together, and the pin below with them).
 dynamic = ["version"]
 dependencies = [
-    "recast-woof==1.2.3",
+    "recast-woof==1.2.4",
     "numpy>=2.0",
     "scipy>=1.11",
     "netCDF4>=1.6",
@@ -69,6 +69,7 @@ include = ["woof_rda", "woof_rda.*"]
 [tool.setuptools.package-data]
 woof_rda = ["VERSION"]
 "woof_rda.configs" = ["*.yaml", "*.json"]
+"woof_rda.engines.fourdvar" = ["*.cu"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

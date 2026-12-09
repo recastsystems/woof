@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recast-woof"
-version = "1.2.3"
+version = "1.2.4"
 description = "Recast WOOF: WOOF-ArWen (WRF-ARW on NVIDIA GPUs, for regions you draw) and WOOF-HEX-A (MPAS-Atmosphere v8.4.2, NOAA's hrrrv5 configuration and, experimental, GFS v17 physics on hexagonal meshes, regional and global), with native preprocessing and maps"
 readme = "README.md"
 license = "Apache-2.0"
@@ -28,7 +28,7 @@ requires-python = ">=3.11"
 # companions of the engine it folds, pinned exactly.
 dependencies = ["numpy>=2.0", "netCDF4>=1.6", "matplotlib>=3.8",
                 "jsonschema>=4.0", "threadpoolctl>=3.1",
-                "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.2.3",
+                "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.2.4",
                 "gpuwm-kernels==3.0.14", "gpuwm-kernels-startup==3.0.14",
                 # (1.1.6) hex 0.4.12's global door decodes the MPAS mesh archives with the rapidgzip
                 # command (woof.hex.global_door); gpuwm-hex declares it, this list did not, so a fresh
@@ -96,7 +96,7 @@ regional-torch-cu12 = ["recast-woof[gpu-cu12]", "torch>=2.4"]
 # (1.2.3) WOOF-RDA, rapid data assimilation on GPUs: experimental, off by default, its own distribution
 # (recast-woof-rda/ in this repository), pinned to this version; installed, it adds the `woof rda` door
 # and nothing else (woof/components.py OPTIONAL_COMPONENTS)
-rda = ["recast-woof-rda==1.2.3"]
+rda = ["recast-woof-rda==1.2.4"]
 # (1.2.0) gpuwm-hex 0.7.0's NCCL extras, for the multi-card and multi-host hex forecast (opt-in)
 nccl-cu12 = ["nvidia-nccl-cu12>=2.32"]
 nccl-cu13 = ["nvidia-nccl-cu13>=2.32"]

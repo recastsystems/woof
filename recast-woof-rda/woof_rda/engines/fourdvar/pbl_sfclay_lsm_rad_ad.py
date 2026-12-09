@@ -722,7 +722,10 @@ __device__ __forceinline__ void eval_k_profile_f32(
     }
 }
 
-__device__ __forceinline__ void thomas_fwd_f32(
+// NVIDIA NVRTC 12.9 (nvidia-cuda-nvrtc-cu12==12.9.86) silently miscompiles pbl_sfclay_fwd_f32
+// on Blackwell sm_120 when thomas_fwd_f32 is __forceinline__ (dv=1e9, th=-51); __noinline__
+// matches -O0 to 6 digits and passes the AD dot test (rel_err=6.29e-4).
+__device__ __noinline__ void thomas_fwd_f32(
     const int K, const float* a, const float* b, const float* c, const float* r, float* y
 ) {
     float cp_t[KPBL];
@@ -741,7 +744,7 @@ __device__ __forceinline__ void thomas_fwd_f32(
     }
 }
 
-__device__ __forceinline__ void thomas_adj_f32(
+__device__ __noinline__ void thomas_adj_f32(
     const int K, const float* a, const float* b, const float* c, const float* ybar, float* lam
 ) {
     float aT[KPBL], cT[KPBL];
@@ -929,7 +932,8 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
     float* __restrict__ a_v_in,
     float* __restrict__ a_th_in,
     float* __restrict__ a_qv_in,
-    float* __restrict__ a_tskin
+    float* __restrict__ a_tskin,
+    const int freeze_diff_coeff
 ) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= nCells) return;
@@ -1043,6 +1047,13 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
         aqv[k] += lam_qv[k];
     }
 
+    float a_c_drag  = 0.0f;
+    float a_chv     = 0.0f;
+    float a_theta_s = lam_th[0] * fac_h0;
+    float a_q_sat_s = lam_qv[0] * fac_h0 * sfc.beta_q;
+    float a_h_kin   = 0.0f;
+
+    if (freeze_diff_coeff == 0) {
     float a_Km[KPBL], a_Kh[KPBL];
     for (int k = 0; k < K - 1; ++k) { a_Km[k] = a_km_ext[k * stride_c + c]; a_Kh[k] = 0.0f; }
     a_Km[K - 1] = 0.0f; a_Kh[K - 1] = 0.0f;
@@ -1073,12 +1084,10 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
     const float a_bh0 = -(lam_th[0] * yth[0]);
     const float a_bq0 = -(lam_qv[0] * yqv[0]);
 
-    float a_c_drag  = a_cdrag_ext[c] + a_bm0 * (dt / dzk[0]);
-    float a_chv     = a_chv_out[c]
-                    + (a_bh0 + lam_th[0] * sfc.theta_s) * (dt / dzk[0])
-                    + (a_bq0 + lam_qv[0] * sfc.q_sat_s) * (dt * sfc.beta_q / dzk[0]);
-    float a_theta_s = lam_th[0] * fac_h0;
-    float a_q_sat_s = lam_qv[0] * fac_h0 * sfc.beta_q;
+    a_c_drag  = a_cdrag_ext[c] + a_bm0 * (dt / dzk[0]);
+    a_chv     = a_chv_out[c]
+              + (a_bh0 + lam_th[0] * sfc.theta_s) * (dt / dzk[0])
+              + (a_bq0 + lam_qv[0] * sfc.q_sat_s) * (dt * sfc.beta_q / dzk[0]);
 
     const float G = 9.80665f;
     const float KAPPA = 0.40f;
@@ -1176,7 +1185,8 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
     a_hpbl += a_warg * (G / 300.0f) * h_pos;
     const float th_hp = tanhf(h_pos / 0.15f);
     const float a_hpos = a_warg * (G / 300.0f) * hpbl + a_hpbl * (1200.0f / 0.15f) * (1.0f - th_hp * th_hp);
-    const float a_h_kin = a_hpos * dsp_f32(sfc.h_kin, 0.01f);
+    a_h_kin = a_hpos * dsp_f32(sfc.h_kin, 0.01f);
+    }
 
     float a_ts_loc = 0.0f;
     adj_sfc_mo_f32(
@@ -2008,6 +2018,7 @@ class PblSfclayF32Adjoint:
         a_v10: Optional[cp.ndarray] = None,
         a_km_ext: Optional[cp.ndarray] = None,
         a_cdrag_ext: Optional[cp.ndarray] = None,
+        freeze_diff_coeff: bool = False,
     ) -> Dict[str, cp.ndarray]:
         z1d = cp.zeros((self.n_cells_pad,), dtype=cp.float32)
         zkm = cp.zeros((min(self.nz, K_PBL_MAX) - 1, self.n_cells_pad), dtype=cp.float32)
@@ -2032,6 +2043,7 @@ class PblSfclayF32Adjoint:
                 zkm if a_km_ext is None else a_km_ext,
                 z1d if a_cdrag_ext is None else a_cdrag_ext,
                 a_u_in, a_v_in, a_th_in, a_qv_in, a_tskin,
+                np.int32(1 if freeze_diff_coeff else 0),
             ),
         )
         return {"u": a_u_in, "v": a_v_in, "theta": a_th_in, "qv": a_qv_in, "tskin": a_tskin}

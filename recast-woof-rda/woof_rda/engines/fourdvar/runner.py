@@ -20,6 +20,7 @@ import datetime as dt
 import json
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -164,6 +165,146 @@ def fp32_forecast_env(gpu_id: int, mesh_rows_json: Optional[str | Path] = None) 
     return env
 
 
+def _parse_mpas_time_utc(text: str) -> Optional[dt.datetime]:
+    s = str(text).strip().strip("'\"")
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})[_T ](\d{2})[:.](\d{2})[:.](\d{2})", s)
+    if not m:
+        return None
+    y, mo, d, H, M, S = (int(g) for g in m.groups())
+    return dt.datetime(y, mo, d, H, M, S, tzinfo=dt.timezone.utc)
+
+
+def resolve_restart_origin_start_and_hours(
+    *,
+    start_time_mpas: str,
+    hours: float,
+    restart_from: Optional[Path] = None,
+    init_nc: Optional[Path] = None,
+    checkpoint_hours: Optional[float] = None,
+    restart_origin_start_time_mpas: Optional[str] = None,
+) -> Tuple[str, float, Optional[float], float]:
+    """Resolve `woof hex` / `gpuwm-hex` origin `--start-time` and total `--hours` when `--restart-from` is active.
+
+    Prevents the moving-carrier refusal:
+        "the moving carrier belongs to a run that started <origin_time>; this case starts <T0>"
+
+    When resuming from a checkpoint at T0 = origin_time + spinup_hours, `woof hex` / `gpuwm-hex` expects:
+      - `--start-time` = origin_time (`T0 - spinup_hours`)
+      - `--hours` = `spinup_hours + lead_hours`
+      - `--checkpoint-hours` = `spinup_hours + checkpoint_hours` (if set)
+
+    Returns `(eff_start_time_mpas, eff_hours, eff_checkpoint_hours, spinup_hours)`.
+    """
+    lead_h = float(hours)
+    if restart_from is None:
+        return str(start_time_mpas), lead_h, checkpoint_hours, 0.0
+
+    t0_dt = _parse_mpas_time_utc(start_time_mpas)
+    if t0_dt is None:
+        return str(start_time_mpas), lead_h, checkpoint_hours, 0.0
+
+    origin_dt: Optional[dt.datetime] = None
+    spinup_h: float = 0.0
+
+    # Priority 1: explicit origin override
+    if restart_origin_start_time_mpas:
+        cand = _parse_mpas_time_utc(restart_origin_start_time_mpas)
+        if cand is not None:
+            origin_dt = cand
+            if origin_dt < t0_dt:
+                spinup_h = (t0_dt - origin_dt).total_seconds() / 3600.0
+
+    # Priority 2a: inspect tiny JSON sidecar (<ckpt>.pkl.json) before touching multi-GB pickle
+    if origin_dt is None and restart_from is not None:
+        rp = Path(restart_from)
+        sidecar = Path(f"{rp}.json")
+        if sidecar.is_file():
+            try:
+                meta = json.loads(sidecar.read_text(encoding="utf-8"))
+                if isinstance(meta, Mapping):
+                    t_sec_val = None
+                    for k_sec in ("time_seconds", "elapsed_seconds", "sim_time_s"):
+                        if meta.get(k_sec) is not None:
+                            try:
+                                t_sec_val = float(meta[k_sec])
+                                break
+                            except (TypeError, ValueError):
+                                pass
+                    for k_orig in ("origin_time", "run_start_time", "origin_start_time", "start_time", "initial_time"):
+                        if meta.get(k_orig):
+                            cand = _parse_mpas_time_utc(str(meta[k_orig]))
+                            if cand is not None:
+                                origin_dt = cand
+                                break
+                    vt_meta = _parse_mpas_time_utc(str(meta["valid_time"])) if meta.get("valid_time") else t0_dt
+                    if origin_dt is not None:
+                        if origin_dt < t0_dt:
+                            if t_sec_val is not None and t_sec_val > 0.0:
+                                spinup_h = t_sec_val / 3600.0
+                            else:
+                                spinup_h = (t0_dt - origin_dt).total_seconds() / 3600.0
+                    elif t_sec_val is not None and t_sec_val > 0.0 and vt_meta is not None:
+                        cand_origin = vt_meta - dt.timedelta(seconds=t_sec_val)
+                        if cand_origin < t0_dt:
+                            origin_dt = cand_origin
+                            spinup_h = (t0_dt - origin_dt).total_seconds() / 3600.0
+            except Exception:
+                pass
+
+    # Priority 2b: inspect small (<256 MiB) checkpoint pickle (`origin_time` / `time_seconds`)
+    if origin_dt is None and restart_from is not None:
+        rp = Path(restart_from)
+        if rp.is_file() and 16 < rp.stat().st_size < (256 * 1024 * 1024):
+            try:
+                import pickle
+
+                with rp.open("rb") as fh:
+                    obj = pickle.load(fh)
+                if isinstance(obj, Mapping):
+                    for k_orig in ("origin_time", "run_start_time", "origin_start_time", "start_time", "initial_time"):
+                        if obj.get(k_orig):
+                            cand = _parse_mpas_time_utc(str(obj[k_orig]))
+                            if cand is not None:
+                                origin_dt = cand
+                                break
+                    t_sec_val = None
+                    for k_sec in ("time_seconds", "elapsed_seconds", "sim_time_s"):
+                        if obj.get(k_sec) is not None:
+                            try:
+                                t_sec_val = float(obj[k_sec])
+                                break
+                            except (TypeError, ValueError):
+                                pass
+                    vt_obj = _parse_mpas_time_utc(str(obj["valid_time"])) if obj.get("valid_time") else t0_dt
+                    if origin_dt is not None:
+                        if origin_dt < t0_dt:
+                            if t_sec_val is not None and t_sec_val > 0.0:
+                                spinup_h = t_sec_val / 3600.0
+                            else:
+                                spinup_h = (t0_dt - origin_dt).total_seconds() / 3600.0
+                    elif t_sec_val is not None and t_sec_val > 0.0 and vt_obj is not None:
+                        cand_origin = vt_obj - dt.timedelta(seconds=t_sec_val)
+                        if cand_origin < t0_dt:
+                            origin_dt = cand_origin
+                            spinup_h = (t0_dt - origin_dt).total_seconds() / 3600.0
+            except Exception:
+                pass
+
+    # Priority 3: read cold origin xtime from init_nc when strictly earlier than T0
+    if origin_dt is None and init_nc is not None and Path(init_nc).is_file():
+        init_xt = _read_xtime_utc(Path(init_nc))
+        if init_xt is not None and init_xt < t0_dt:
+            origin_dt = init_xt
+            spinup_h = (t0_dt - origin_dt).total_seconds() / 3600.0
+
+    if origin_dt is not None and spinup_h > 0.0:
+        eff_start = origin_dt.strftime("%Y-%m-%d_%H:%M:%S")
+        eff_hours = lead_h + spinup_h
+        eff_ckpt = (float(checkpoint_hours) + spinup_h) if checkpoint_hours is not None else None
+        return eff_start, eff_hours, eff_ckpt, spinup_h
+    return str(start_time_mpas), lead_h, checkpoint_hours, 0.0
+
+
 def build_gpuwm_hex_forecast_cmd(
     *,
     mesh_row: str,
@@ -186,6 +327,13 @@ def build_gpuwm_hex_forecast_cmd(
     python_exe: Optional[str] = None,
 ) -> List[str]:
     """Construct standalone WOOF-HEX-A forecast CLI command with --restart-from + --da-analysis warm-chain support."""
+    eff_start_time, eff_hours, eff_ckpt_hours, _ = resolve_restart_origin_start_and_hours(
+        start_time_mpas=start_time_mpas,
+        hours=hours,
+        restart_from=restart_from,
+        init_nc=init_nc,
+        checkpoint_hours=checkpoint_hours,
+    )
     cmd = [
         python_exe or sys.executable,
         "-m",
@@ -202,11 +350,11 @@ def build_gpuwm_hex_forecast_cmd(
         "--lbc-dir",
         str(lbc_dir),
         "--start-time",
-        str(start_time_mpas),
+        str(eff_start_time),
         "--init-source",
         str(case_label),
         "--hours",
-        f"{float(hours):.4f}",
+        f"{float(eff_hours):.4f}",
         "--dt",
         str(int(dt_s)),
         "--radiation-seconds",
@@ -230,8 +378,8 @@ def build_gpuwm_hex_forecast_cmd(
         "--out",
         str(out_dir),
     ]
-    if checkpoint_hours is not None:
-        cmd.extend(["--checkpoint-hours", repr(float(checkpoint_hours))])
+    if eff_ckpt_hours is not None:
+        cmd.extend(["--checkpoint-hours", repr(float(eff_ckpt_hours))])
     if restart_from is not None:
         cmd.extend(["--restart-from", str(restart_from)])
     if da_analysis is not None:
@@ -1352,15 +1500,27 @@ def _run_full_cycle_locked(
         smi_fc = NvidiaSmiPeakMonitor(gpu_id=gpu_id, interval_s=0.5)
         smi_fc.start(phase="free_forecast")
         use_warm_chain = routing["restart_from"] is not None
+        fc_init_nc = routing["init_nc"] if use_warm_chain else Path(da_rec["out_an_nc"])
+        fc_start_time_mpas = t0_dt.strftime("%Y-%m-%d_%H:%M:%S")
+        fc_hours = float(m_cfg["free_forecast_hours"])
+        fc_checkpoint_hours = checkpoint_hours
+        if use_warm_chain:
+            fc_start_time_mpas, fc_hours, fc_checkpoint_hours, _ = resolve_restart_origin_start_and_hours(
+                start_time_mpas=fc_start_time_mpas,
+                hours=fc_hours,
+                restart_from=routing["restart_from"],
+                init_nc=fc_init_nc,
+                checkpoint_hours=fc_checkpoint_hours,
+            )
         fc_wall = run_gpuwm_hex_forecast(
             gpu_id=gpu_id,
             mesh_row=routing["mesh_row"],
             grid_nc=routing["grid_nc"],
             static_nc=routing["static_nc"],
-            init_nc=routing["init_nc"] if use_warm_chain else Path(da_rec["out_an_nc"]),
+            init_nc=fc_init_nc,
             lbc_dir=Path(da_rec["lbc_dir"]),
-            start_time_mpas=t0_dt.strftime("%Y-%m-%d_%H:%M:%S"),
-            hours=float(m_cfg["free_forecast_hours"]),
+            start_time_mpas=fc_start_time_mpas,
+            hours=fc_hours,
             out_dir=fc_dir,
             dt_s=int(m_cfg["free_forecast_dt_s"]),
             radiation_seconds=int(m_cfg["free_forecast_radiation_seconds"]),
@@ -1370,7 +1530,7 @@ def _run_full_cycle_locked(
             mesh_rows_json=routing["mesh_rows_json"],
             restart_from=routing["restart_from"],
             da_analysis=Path(da_rec["out_an_nc"]) if use_warm_chain else None,
-            checkpoint_hours=checkpoint_hours,
+            checkpoint_hours=fc_checkpoint_hours,
         )
         fc_vram = smi_fc.stop()
 

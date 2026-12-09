@@ -10,7 +10,7 @@ door and nothing else; nothing runs until `woof rda` is called.
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.3"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.4"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -98,7 +98,7 @@ and `status.json` says `failed` with the reason.
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.3"
+pip install "recast-woof-rda[gpu,dev]==1.2.4"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

@@ -118,7 +118,7 @@ is in [LIMITS.md](LIMITS.md)).
 
 ## Larger meshes: what box to bring, and how long a gradient takes
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 These were measured with the engine on one 96 GB RTX PRO 6000 Blackwell card. The 60 km mesh and the larger 3 km box are not commands of this release. The 3 km storm box (38,278 cells) ships as a second example: `--row hrrrv5-q3.96.38278.n40.60w91.30` downloads its mesh and a one-hour plan of the HRRR 2023-03-31 18Z start (about 2.4 GB more; 3 steps when `--steps` is not given, up to 239; the README's commands give `--steps 59`), and `--init example` records a plan of its own from that start (not yet run through to a gradient on a card in this release; [GUIDE.md](GUIDE.md), section 4). It needs one 96 GB card with 96,600 MiB free on the default route of `sensitivity` and of `adjoint-test` (93,000 MiB on the exact route, and for `tangent` and `param-grad`). A 59-step `sensitivity` is admitted on 258,057 MiB of host memory for a first call (the answer check; it held 241,895 MiB) and on 249,661 MiB as a later command, which keeps its forward for the next gradient (it held 233,216 MiB; 158,617 MiB with `--keep-forward off`), and the command states its need and stops on a host with less; the three-step windows need 110,592 MiB. On this row the boundary layer's backward runs without its tape by default (the tape-free route). From this build it is a different linear model from the exact route: it differentiates the boundary layer's turbulence closure, the plume's transport with the plume's own coefficients held, and the boundary-layer height the column returns, which the exact route holds at the forecast's values, so its answer differs from the exact route's by design; the size of that difference was not measured on this build. `--boundary-layer taped` runs the exact route. Through the command on one 96 GB card, `sensitivity` and the 59-step `adjoint-test` (PASS on the default route: the number cloud route and the live transport limiter; [LIMITS.md](LIMITS.md)) have run on this row.
 
@@ -320,7 +320,7 @@ table and reruns the window's forward with the constants it moves; `param-grad` 
 
 ## Options the four commands share
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 A card reading on this page names the command it came from; an option below that is not in that command was not
 part of the reading, and this page claims no reading for it.
@@ -375,7 +375,7 @@ longer windows, the edge-wind fields. The command refuses a target outside the s
 
 ## Other meshes and other card families
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 The rows in `data/ad-doors.v1.json` are a seed, not a whitelist. `--mesh NAME|GRID|DIR` makes the row for that mesh
 from the suite template (`--suite`, default hrrrv5): cells, edges and levels from the mesh files, the timestep from
@@ -394,7 +394,7 @@ caches the result; with none named it refuses before it downloads anything. No c
 
 ## Limits
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Consistency is not accuracy.** See "How far the gradient can be trusted".
 - **Reflectivity.** A composite-reflectivity measure does not pass the gradient check on any setup tried, because the

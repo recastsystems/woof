@@ -2,7 +2,7 @@
 
 ## The differentiable engine (tangent-linear and adjoint)
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 Scope: the tangent-linear and adjoint model of the exact-mode hrrrv5 forecast step, dynamics and physics, reached through four
 commands on one card of the newest NVIDIA family (compute capability 12.0). Three examples ship. The first is a 12 km

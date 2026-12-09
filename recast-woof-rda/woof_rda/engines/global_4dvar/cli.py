@@ -2,7 +2,7 @@
 
 It writes the execution plan of a global 4D-Var for the gfs_v17 suite (``execution_plan.json``, and in
 ``fullres_mgpu`` mode a partition manifest) and stops: this command runs no analysis, and WOOF has no run
-command for the global engine in 1.2.3. Without ``--dry-run-plan`` it writes the plan and exits 3 with one
+command for the global engine in this release. Without ``--dry-run-plan`` it writes the plan and exits 3 with one
 REFUSED line. The driver that runs a global analysis is ``woof_rda.engines.global_4dvar.native_15km_8gpu_4dvar``
 (15 km, 8 cards; ran on the builder's 8 Dec build on 8x 96 GB cards; not yet rerun from the recast-woof-rda
 wheel). The three planned modes, via ``--mode``:
@@ -254,7 +254,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"est_peak_vram={plan['memory_estimate']['peak_vram_per_gpu_gib']} GiB/GPU"
     )
     print(f"REFUSED (rc=3): this command writes a plan only ({out_dir / 'execution_plan.json'}); "
-          "the global engine has no run command in 1.2.3", file=sys.stderr)
+          "the global engine has no run command in this release", file=sys.stderr)
     return 3
 
 

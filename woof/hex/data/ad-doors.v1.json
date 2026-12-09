@@ -519,7 +519,7 @@
           "1": 61650
         }
       },
-      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 1 step held 61,650 MiB (a plan recorded from a start of this mesh with --init). It is under the row's own figure, so the door is not priced higher by it; tangent and sensitivity of this build have no receipt on such a card, so the row's figure stands for them (recording from --init is not supported in WOOF 1.2.3)",
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 1 step held 61,650 MiB (a plan recorded from a start of this mesh with --init). It is under the row's own figure, so the door is not priced higher by it; tangent and sensitivity of this build have no receipt on such a card, so the row's figure stands for them (recording from --init is not supported in WOOF 1.2.4)",
       "suite": "hrrrv5",
       "levels": 59,
       "default_steps": 3,
@@ -1041,7 +1041,7 @@
       "example_plan_steps": 239,
       "example_plan_steps_what": "the 3 km storm example plan is recorded for 240 steps of 15 s; its window covers 1 to 239 steps, as the README says",
       "example_case": "cases/q3.96.38278.n40.60w91.30-20230331T18/case.env",
-      "example_case_what": "the storm box's start, static file, boundaries at 18Z and 19Z, mesh rows and contract deck, for --init (record a plan of your own from the same start: --init <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/init.nc --case <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/case.env) (recording from --init is not supported in WOOF 1.2.3)",
+      "example_case_what": "the storm box's start, static file, boundaries at 18Z and 19Z, mesh rows and contract deck, for --init (record a plan of your own from the same start: --init <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/init.nc --case <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/case.env) (recording from --init is not supported in WOOF 1.2.4)",
       "gradient_line": {
         "what": "the 3 km storm box's gradient line: the run words of the measured whole-window gradients that held their answer (the same answer files, grad-raw 37096b881573276a and sensitivity 585ddd1ac9456ab8, at 59 steps on one 96 GB card, first gradient and later ones from one loaded program): checkpoints sqrt, a card tape of 34 GiB with 4 GiB of scratch, the boundary store in host memory, and the drain, snapshot-reuse, free-beside, boundary-layer forward-lane, fused boundary-layer launch, previous-step count and unchecked re-run words",
         "replace_args": {
@@ -1967,7 +1967,7 @@
       "record_physics": {
         "config_convection_scheme": "off"
       },
-      "record_physics_why": "the forecast options a recording from --init on this row runs (--physics KEY=VALUE, after the radiation seed's words): the deck the row's example plan was recorded with, so a plan recorded on another card family is the same model as the one every number on this row is about. The example plan (recorded 2026-11-14) ran no cumulus scheme: its plan.json physics.active reads radiation_lw and radiation_sw on and convection off. Since 2026-11-16 the hrrrv5 deck takes NOAA's conus12km row on a 12 km mesh (config_convection_scheme = cu_ntiedtke, config_gfl_sub3d = 1). THE BREAKAGE THIS PREVENTS: adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --init <the example start> recorded with New Tiedtke on, so its frames carried convection on where the example plan has it off, and the pair could not seal (stage-2 residual: 637 unresolved arguments, 48 of them in the convection phase, and 57 allocations first used without a whole write; a compute capability 9.0 card, 2026-12-01). --cumulus cu_ntiedtke still records NOAA's 12 km cumulus (the window holds it by name) (recording from --init is not supported in WOOF 1.2.3)",
+      "record_physics_why": "the forecast options a recording from --init on this row runs (--physics KEY=VALUE, after the radiation seed's words): the deck the row's example plan was recorded with, so a plan recorded on another card family is the same model as the one every number on this row is about. The example plan (recorded 2026-11-14) ran no cumulus scheme: its plan.json physics.active reads radiation_lw and radiation_sw on and convection off. Since 2026-11-16 the hrrrv5 deck takes NOAA's conus12km row on a 12 km mesh (config_convection_scheme = cu_ntiedtke, config_gfl_sub3d = 1). THE BREAKAGE THIS PREVENTS: adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --init <the example start> recorded with New Tiedtke on, so its frames carried convection on where the example plan has it off, and the pair could not seal (stage-2 residual: 637 unresolved arguments, 48 of them in the convection phase, and 57 allocations first used without a whole write; a compute capability 9.0 card, 2026-12-01). --cumulus cu_ntiedtke still records NOAA's 12 km cumulus (the window holds it by name) (recording from --init is not supported in WOOF 1.2.4)",
       "kset_mesh": "any",
       "assets": {
         "tempo_serial_cubin": "latest/aux/tempo_ad_serial_sm120.cubin",
@@ -2061,7 +2061,7 @@
           "15": 17012
         }
       },
-      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 2 steps held 25,040 MiB and over 6 steps 28,574 MiB (the example plan), over 15 steps 27,194 MiB (a plan recorded from the row's start with --init, 8 test directions); sensitivity over 15 steps 27,530 MiB and tangent over 15 steps 17,012 MiB (the same recorded plan). All are under the row's figure with its default route (28,700 MiB), so no door is priced higher by them (recording from --init is not supported in WOOF 1.2.3)",
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 2 steps held 25,040 MiB and over 6 steps 28,574 MiB (the example plan), over 15 steps 27,194 MiB (a plan recorded from the row's start with --init, 8 test directions); sensitivity over 15 steps 27,530 MiB and tangent over 15 steps 17,012 MiB (the same recorded plan). All are under the row's figure with its default route (28,700 MiB), so no door is priced higher by them (recording from --init is not supported in WOOF 1.2.4)",
       "need_host_mib": 47104,
       "need_host_source": "47,104 MiB covers the release check adjoint-test --directions all --dot-directions 8, which peaked at 46,681 MiB on a host with one 32 GB card of compute capability 12.0 (it was 46,080 before); host peak 44,613 MiB through adjoint-test on this row on its default route on a 512 GiB host, and 43,198 and 43,348 MiB on a 123 GiB host, each by the command's own count (fresh installs of a 2026-11-15 pre-release build, one 96 GB card of compute capability 12.0 and one 32 GB card of compute capability 12.0); 39,612 MiB on the exact route. 47,104 MiB is 0.9 per cent over the largest (46,681 MiB); sensitivity on the same row held 36,904 to 37,595 MiB over the pre-release builds' runs (36,904 MiB on expected.json's run)",
       "example_plan": "plans/hrrrv5-q12.96.2890.n40.60w91.30-20240521T15-e15",
@@ -2519,7 +2519,7 @@
           "recorded": {
             "in_this_build": true,
             "covers": "every step of the window",
-            "what": "the forecast is recorded first (--init records it; the example plans are recorded already), then the gradient replays the recording; every later gradient on the same forecast replays the same recording, so it pays the recording once (recording from --init is not supported in WOOF 1.2.3)"
+            "what": "the forecast is recorded first (--init records it; the example plans are recorded already), then the gradient replays the recording; every later gradient on the same forecast replays the same recording, so it pays the recording once (recording from --init is not supported in WOOF 1.2.4)"
           },
           "direct": {
             "in_this_build": false,

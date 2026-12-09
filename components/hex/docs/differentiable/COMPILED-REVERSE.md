@@ -64,7 +64,7 @@ and otherwise only through the transpose of the step or window they run in.
 
 ## What it covers
 
-> **In WOOF 1.2.3** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.4** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Covered:** one or more steps of `woof.hex.cuda_driver.CudaDryDycoreDriver` (`step_device`): the split-explicit
   dynamics, the acoustic substeps, divergence damping, the upper damping layer and the monotonic third-order

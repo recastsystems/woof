@@ -2,5 +2,6 @@
 # files); compiled caches never.
 include README.md LICENSE NOTICE PROVENANCE.md THIRD-PARTY-LICENSES.md
 recursive-include tests *.py
+recursive-include woof_rda *.cu VERSION *.yaml *.json
 global-exclude *.py[cod]
 prune **/__pycache__

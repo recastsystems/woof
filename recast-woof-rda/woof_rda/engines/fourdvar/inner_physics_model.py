@@ -1256,6 +1256,16 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             if _hx is not None:
                 _hx.end_step()
                 _hx.exchange_atm_state_fwd(self.dycore.atmosphere.state, tag=f"H_A_{k}")
+                _st_c = self.dycore.atmosphere.state
+                _ok_c = bool((
+                    cp.all(cp.isfinite(_st_c.rho)) & cp.all(_st_c.rho > np.float32(0.0))
+                    & cp.all(cp.isfinite(_st_c.rho_theta)) & cp.all(_st_c.rho_theta > np.float32(0.0))
+                    & cp.all(cp.isfinite(_st_c.rho_w)) & cp.all(cp.isfinite(_st_c.scalars))
+                ).item())
+                if _hx.comm.allreduce_sum_f64(0.0 if _ok_c else 1.0) > 0.5:
+                    raise FloatingPointError(
+                        f"Lockstep non-finite/non-positive state at step {k} (local_ok={_ok_c})"
+                    )
             self.prof["fwd_dycore_s"] += time.perf_counter() - td
 
             # 2. Smooth TEMPO v3.2.5 Microphysics + Lagged Diabatic Heating
@@ -1788,6 +1798,16 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             if _hx is not None:
                 _hx.end_step()
                 _hx.exchange_atm_state_fwd(self.dycore.atmosphere.state, tag=f"H_A_{k}")
+                _st_c = self.dycore.atmosphere.state
+                _ok_c = bool((
+                    cp.all(cp.isfinite(_st_c.rho)) & cp.all(_st_c.rho > np.float32(0.0))
+                    & cp.all(cp.isfinite(_st_c.rho_theta)) & cp.all(_st_c.rho_theta > np.float32(0.0))
+                    & cp.all(cp.isfinite(_st_c.rho_w)) & cp.all(cp.isfinite(_st_c.scalars))
+                ).item())
+                if _hx.comm.allreduce_sum_f64(0.0 if _ok_c else 1.0) > 0.5:
+                    raise FloatingPointError(
+                        f"Lockstep non-finite/non-positive state at step {k} (local_ok={_ok_c})"
+                    )
             self.prof["fwd_dycore_s"] += time.perf_counter() - td
 
             # 2. Smooth TEMPO v3.2.5 Microphysics

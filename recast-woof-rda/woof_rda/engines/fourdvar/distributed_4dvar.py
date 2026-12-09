@@ -4599,9 +4599,6 @@ def _phase_da_worker_main(
             o_cfg,
             float(s1_cfg["weights"]["w_vad"]),
             float(s2_cfg["weights"]["w_vad"]),
-            init_nc=init_nc,
-            bg_beg_nc=h_beg,
-            bg_end_nc=h_end,
         )
 
         # Load ABI using the EXACT global KDTree (so every pixel maps to the identical

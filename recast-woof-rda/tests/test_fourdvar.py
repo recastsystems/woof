@@ -549,6 +549,23 @@ def test_fourdvar_terrain_jacobian_uses_mul_zz_not_div():
     assert "rho_s0 / self.zz_d[0]" not in src
 
 
+
+def test_tuned_dycore_cu_packaged_and_all_kernels_present():
+    """uf_zero_atomic_gather_ad.cu must sit beside tuned_dycore_ad.py, define every kernel, and be in package-data."""
+    import re as _re
+    fourdvar_dir = SRC_ROOT / "woof_rda" / "engines" / "fourdvar"
+    cu_path = fourdvar_dir / "uf_zero_atomic_gather_ad.cu"
+    assert cu_path.is_file(), f"Missing CUDA kernel source: {cu_path}"
+    cu_src = cu_path.read_text(encoding="utf-8")
+    td_src = (fourdvar_dir / "tuned_dycore_ad.py").read_text(encoding="utf-8")
+    wanted = sorted(set(_re.findall(r'get_function\("([^"]+)"\)', td_src)))
+    assert len(wanted) >= 50
+    missing = [k for k in wanted if f"void {k}(" not in cu_src]
+    assert missing == [], f"Missing CUDA kernel definitions in {cu_path.name}: {missing}"
+    pyproj = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"*.cu"' in pyproj, "pyproject.toml must include *.cu in setuptools package-data"
+
+
 def test_goes_abi_utc_midnight_wraparound_selection(tmp_path):
     """23:55Z and 00:00Z are 5 minutes apart, not 1435."""
     abi_p = tmp_path / "goes19_abi_test.npz"
@@ -597,5 +614,193 @@ def test_goes_abi_utc_midnight_wraparound_selection(tmp_path):
             stride=1,
         )
     assert obs is not None and obs.n_obs == ny * nx
+
+
+def test_pbl_thomas_solvers_noinline_for_nvrtc129_sm120():
+    """thomas_fwd_f32 and thomas_adj_f32 must use __noinline__ (NVRTC 12.9 sm_120 miscompiles __forceinline__)."""
+    src = (SRC_ROOT / "woof_rda" / "engines" / "fourdvar" / "pbl_sfclay_lsm_rad_ad.py").read_text(encoding="utf-8")
+    assert "__device__ __noinline__ void thomas_fwd_f32(" in src
+    assert "__device__ __noinline__ void thomas_adj_f32(" in src
+    assert "__device__ __forceinline__ void thomas_fwd_f32(" not in src
+    assert "__device__ __forceinline__ void thomas_adj_f32(" not in src
+
+
+def test_pbl_adjoint_freeze_diff_coeff_signature_matches_inner_physics_calls():
+    """PblSfclayF32Adjoint.adjoint and pbl_sfclay_ad_f32 must accept freeze_diff_coeff matching inner_physics_model.py."""
+    import ast
+    import inspect
+
+    pbl_path = SRC_ROOT / "woof_rda" / "engines" / "fourdvar" / "pbl_sfclay_lsm_rad_ad.py"
+    pbl_src = pbl_path.read_text(encoding="utf-8")
+    assert "const int freeze_diff_coeff" in pbl_src
+    assert "if (freeze_diff_coeff == 0)" in pbl_src
+
+    fake_cp, _ = _make_numpy_cupy_shim()
+    sys.modules.pop("woof_rda.engines.fourdvar.pbl_sfclay_lsm_rad_ad", None)
+    with mock.patch.dict(sys.modules, {"cupy": fake_cp}):
+        pbl_mod = importlib.import_module("woof_rda.engines.fourdvar.pbl_sfclay_lsm_rad_ad")
+        sig = inspect.signature(pbl_mod.PblSfclayF32Adjoint.adjoint)
+    sys.modules.pop("woof_rda.engines.fourdvar.pbl_sfclay_lsm_rad_ad", None)
+
+    assert "freeze_diff_coeff" in sig.parameters
+    assert sig.parameters["freeze_diff_coeff"].default is False
+
+    ip_path = SRC_ROOT / "woof_rda" / "engines" / "fourdvar" / "inner_physics_model.py"
+    tree = ast.parse(ip_path.read_text(encoding="utf-8"), filename=str(ip_path))
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "adjoint"
+        and isinstance(node.func.value, ast.Attribute)
+        and node.func.value.attr == "_pbl_mod_k"
+    ]
+    assert len(calls) >= 2
+    for call in calls:
+        pos_args = [None] * (1 + len(call.args))  # self + args
+        kw_args = {kw.arg: None for kw in call.keywords if kw.arg is not None}
+        assert "freeze_diff_coeff" in kw_args
+        sig.bind(*pos_args, **kw_args)
+
+
+def test_distributed_4dvar_load_optional_aux_obs_call_matches_signature():
+    """Every call to _load_optional_aux_obs in distributed_4dvar.py must match runner._load_optional_aux_obs."""
+    import ast
+    import inspect
+
+    dist_path = SRC_ROOT / "woof_rda" / "engines" / "fourdvar" / "distributed_4dvar.py"
+    tree = ast.parse(dist_path.read_text(encoding="utf-8"), filename=str(dist_path))
+    sig = inspect.signature(R._load_optional_aux_obs)
+
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_load_optional_aux_obs"
+    ]
+    assert len(calls) >= 1, "Expected at least one _load_optional_aux_obs call in distributed_4dvar.py"
+    for call in calls:
+        pos_args = [None] * len(call.args)
+        kw_args = {kw.arg: None for kw in call.keywords if kw.arg is not None}
+        bound = sig.bind(*pos_args, **kw_args)
+        assert len(bound.arguments) == len(sig.parameters)
+
+
+def test_resolve_restart_origin_start_and_hours(tmp_path):
+    """Warm-chain restart shifts start_time_mpas, hours, and checkpoint_hours to the run's origin."""
+    import pickle
+
+    # 1. Checkpoint pickle with origin_time + time_seconds
+    ckpt_pkl = tmp_path / "checkpoint.t00004500.pkl"
+    with ckpt_pkl.open("wb") as fh:
+        pickle.dump({"origin_time": "2025-03-15_17:00:00", "time_seconds": 4500.0}, fh)
+    st, hrs, ckpt_h, spin_h = R.resolve_restart_origin_start_and_hours(
+        start_time_mpas="2025-03-15_18:15:00",
+        hours=3.0,
+        restart_from=ckpt_pkl,
+        checkpoint_hours=0.25,
+    )
+    assert st == "2025-03-15_17:00:00"
+    assert hrs == pytest.approx(4.25, abs=1e-6)
+    assert ckpt_h == pytest.approx(1.50, abs=1e-6)
+    assert spin_h == pytest.approx(1.25, abs=1e-6)
+
+    # Idempotent when already resolved to origin
+    st2, hrs2, ckpt_h2, spin_h2 = R.resolve_restart_origin_start_and_hours(
+        start_time_mpas=st,
+        hours=hrs,
+        restart_from=ckpt_pkl,
+        checkpoint_hours=ckpt_h,
+    )
+    assert (st2, hrs2, ckpt_h2, spin_h2) == (st, hrs, ckpt_h, 0.0)
+
+    # 2. Sidecar JSON with time_seconds only
+    ckpt_sc = tmp_path / "checkpoint.t00003600.pkl"
+    ckpt_sc.write_bytes(b"placeholder")
+    Path(f"{ckpt_sc}.json").write_text(json.dumps({"time_seconds": 3600.0}), encoding="utf-8")
+    st_sc, hrs_sc, ckpt_sc_h, spin_sc = R.resolve_restart_origin_start_and_hours(
+        start_time_mpas="2025-03-15_18:00:00",
+        hours=3.0,
+        restart_from=ckpt_sc,
+        checkpoint_hours=0.25,
+    )
+    assert st_sc == "2025-03-15_17:00:00"
+    assert hrs_sc == pytest.approx(4.0, abs=1e-6)
+    assert ckpt_sc_h == pytest.approx(1.25, abs=1e-6)
+    assert spin_sc == pytest.approx(1.0, abs=1e-6)
+
+    # 3. Fallback to init_nc xtime when checkpoint has no readable metadata
+    init_nc = tmp_path / "init_origin.nc"
+    with nc.Dataset(str(init_nc), "w") as ds:
+        ds.createDimension("Time", 1)
+        ds.createDimension("StrLen", 64)
+        v = ds.createVariable("xtime", "S1", ("Time", "StrLen"))
+        v[0, :] = np.array(list("2025-03-15_17:00:00".ljust(64)), dtype="S1")
+    ckpt_raw = tmp_path / "checkpoint.raw.pkl"
+    ckpt_raw.write_bytes(b"raw")
+    st_nc, hrs_nc, ckpt_nc_h, spin_nc = R.resolve_restart_origin_start_and_hours(
+        start_time_mpas="2025-03-15_18:15:00",
+        hours=3.0,
+        restart_from=ckpt_raw,
+        init_nc=init_nc,
+        checkpoint_hours=0.25,
+    )
+    assert st_nc == "2025-03-15_17:00:00"
+    assert hrs_nc == pytest.approx(4.25, abs=1e-6)
+    assert ckpt_nc_h == pytest.approx(1.50, abs=1e-6)
+    assert spin_nc == pytest.approx(1.25, abs=1e-6)
+
+    # 4. build_gpuwm_hex_forecast_cmd emits the resolved origin arguments
+    cmd = R.build_gpuwm_hex_forecast_cmd(
+        mesh_row="q3.test",
+        grid_nc=tmp_path / "g.nc",
+        static_nc=tmp_path / "s.nc",
+        init_nc=init_nc,
+        lbc_dir=tmp_path / "lbc",
+        start_time_mpas="2025-03-15_18:15:00",
+        hours=3.0,
+        out_dir=tmp_path / "fc",
+        scratch_dir=tmp_path / "sc",
+        restart_from=ckpt_pkl,
+        da_analysis=tmp_path / "an.nc",
+        checkpoint_hours=0.25,
+    )
+    assert cmd[cmd.index("--start-time") + 1] == "2025-03-15_17:00:00"
+    assert float(cmd[cmd.index("--hours") + 1]) == pytest.approx(4.25, abs=1e-4)
+    assert float(cmd[cmd.index("--checkpoint-hours") + 1]) == pytest.approx(1.50, abs=1e-4)
+
+    # 5. Cold start (restart_from=None) leaves inputs untouched
+    st_cold, hrs_cold, ckpt_cold, spin_cold = R.resolve_restart_origin_start_and_hours(
+        start_time_mpas="2025-03-15_18:15:00",
+        hours=3.0,
+        restart_from=None,
+        init_nc=init_nc,
+        checkpoint_hours=0.25,
+    )
+    assert (st_cold, hrs_cold, ckpt_cold, spin_cold) == ("2025-03-15_18:15:00", 3.0, 0.25, 0.0)
+
+
+def test_inner_physics_lockstep_allreduce_guard_in_forward_trajectories():
+    """Both forward_trajectory and forward_trajectory_segmented must run lockstep allreduce_sum_f64 after halo exchange."""
+    import ast
+
+    ip_path = SRC_ROOT / "woof_rda" / "engines" / "fourdvar" / "inner_physics_model.py"
+    src = ip_path.read_text(encoding="utf-8")
+    tree = ast.parse(src, filename=str(ip_path))
+    methods = {
+        node.name: ast.get_source_segment(src, node) or ""
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef)
+        and node.name in ("forward_trajectory", "forward_trajectory_segmented")
+    }
+    assert set(methods.keys()) == {"forward_trajectory", "forward_trajectory_segmented"}
+    for name, body in methods.items():
+        assert "_hx.exchange_atm_state_fwd(" in body, f"{name} missing exchange_atm_state_fwd"
+        assert "_hx.comm.allreduce_sum_f64(" in body, f"{name} missing lockstep allreduce_sum_f64 guard"
+        assert "Lockstep non-finite/non-positive state" in body, f"{name} missing lockstep FloatingPointError"
+
+
 
 
