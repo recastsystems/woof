@@ -7,10 +7,12 @@ brought into a WOOF-HEX-A forecast by 4D-Var, then a forecast with maps.
 help and every other door are the same with or without this distribution. Installing it adds the
 door and nothing else; nothing runs until `woof rda` is called.
 
+See [Regional gradient checks and their limits](ADJOINT.md) for the measured scope of each derivative.
+
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.4"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.5"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -24,7 +26,7 @@ and fetched on first use where the release offers that (`woof fetch-bridges` sta
 | Engine | Analysis | Forecast | Card |
 |---|---|---|---|
 | `fast` | Incremental 4D-Var with a simplified inner model (semi-Lagrangian dynamics with acoustic filtering, a TEMPO reflectivity operator), Level II reflectivity and radial velocity, then a surface-station step | WOOF-HEX-A `hrrrv5`, +2 h, maps every 15 min | one card with 28.6 GiB free (32 GB class) |
-| `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card with 80 GiB free (96 GB class) |
+| `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB RTX 5090 at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
 | `global_4dvar` | Multi-card global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the 15 km 8-card driver module; no `woof rda` run command) | | 8 cards of the 96 GB class |
 
 No analysis reads MRMS; every cycle receipt lists the files it opened.
@@ -84,8 +86,8 @@ and `status.json` says `failed` with the reason.
 - From an install, `build-obs` gathers Level II radar and surface stations. The `4dvar` recipes can also
   read dense surface, VAD, GOES water vapour and GLM files (`--aux-obs-dir`); no command here builds
   those yet.
-- The `4dvar` engine ran on the builder's 6-8 Dec builds on 96 GB cards; it has not yet been rerun from the
-  recast-woof-rda wheel. On smaller cards it stops at its memory check (exit 5).
+- The `4dvar` engine has run from the published 1.2.4 wheel on 96 GB cards, on one card and with the analysis
+  split over eight. On smaller cards it stops at its memory check (exit 5).
 - `build-obs` holds back a fixed 20% of the surface stations, chosen by a hash of the station id, to
   check the analysis against; the stations held back in this release differ from those of earlier
   unreleased runs.
@@ -98,7 +100,7 @@ and `status.json` says `failed` with the reason.
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.4"
+pip install "recast-woof-rda[gpu,dev]==1.2.5"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

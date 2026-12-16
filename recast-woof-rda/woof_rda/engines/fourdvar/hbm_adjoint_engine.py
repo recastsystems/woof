@@ -384,6 +384,8 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         if not hasattr(self, "max_vram_bytes"):
             self.max_vram_bytes = kwargs.get("max_vram_bytes", 12 * 1024**3)
         self._budget_check_counter = 0
+        edges = kwargs.get("n_edges_on_cell")
+        self._scratch_cells = int(edges.shape[0]) if edges is not None else 0   # sizes one step's scratch
         self.hbm_snap_cap_bytes: int = (
             int(self.max_vram_bytes * float(hbm_cache_frac))
             if (self.offload_intermediates and self.max_vram_bytes > 0)
@@ -416,16 +418,122 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self.host_snap_bytes_total: int = 0
         self.arena_snap_hits: int = 0
 
+    #: Card memory one reverse step's working arrays take above the last tape snapshot placed on the card, per 100,000
+    #: cells at 59 levels: at 125,667 cells the recomputed dynamics step took 2.1 GiB and the microphysics reverse,
+    #: which asks for 28 fields at once, 4.7 GiB (RTX 5090, 16 Dec 2026), rounded up.
+    STEP_SCRATCH_GIB_PER_100K_CELLS = 4.2
+    #: Placements between two readings of the card's memory outside CuPy's pool.
+    OUTSIDE_REFRESH = 16
+
+    def _outside_pool_bytes(self) -> int:
+        """Card memory in use outside CuPy's default pool: the CUDA context, compiled modules and the driver's
+        per-thread kernel stack (9.7 GiB on an RTX 5090 once the microphysics reverse has run). Never lowered."""
+        n = getattr(self, "_outside_tick", 0)
+        self._outside_tick = n + 1
+        if n % self.OUTSIDE_REFRESH == 0:
+            free, total = cp.cuda.runtime.memGetInfo()
+            outside = int(total) - int(free) - int(cp.get_default_memory_pool().total_bytes())
+            self._outside_bytes = max(getattr(self, "_outside_bytes", 0), outside)
+        return getattr(self, "_outside_bytes", 0)
+
+    def _step_scratch_bytes(self) -> int:
+        n = int(getattr(self, "_scratch_cells", 0) or 0)
+        return int(self.STEP_SCRATCH_GIB_PER_100K_CELLS * (n / 1.0e5) * (1024 ** 3))
+
+    #: Per-thread stack the driver is set back to before a step's tape is recorded (CUDA's own default).
+    LOCAL_MEMORY_STACK_BYTES = 1024
+
+    def release_local_memory(self) -> int:
+        """Give back the local memory the driver keeps for the largest per-thread stack any kernel has asked for, and
+        let the tape budget use the room. Returns the bytes given back.
+
+        THE BREAKAGE THIS PREVENTS: the microphysics reverse keeps its columns in per-thread arrays, and the driver
+        reserves that much for every thread the card can hold and keeps it for the rest of the process: 9.7 GiB of a
+        32 GB card outside CuPy's pool. The dynamics tape recorded after it then had a few GiB left, and the rest of
+        it went to host memory and back each step (247,139 snapshots in one storm stage at 129,042 cells). The
+        driver grows the reservation again when the next such kernel starts (``make_room_for_local_memory``).
+        """
+        rt = cp.cuda.runtime
+        lim = getattr(rt, "cudaLimitStackSize", 0)
+        cur = int(rt.deviceGetLimit(lim))
+        if cur <= self.LOCAL_MEMORY_STACK_BYTES:
+            return 0
+        free0, _ = rt.memGetInfo()
+        rt.deviceSetLimit(lim, self.LOCAL_MEMORY_STACK_BYTES)
+        free1, total = rt.memGetInfo()
+        given = max(0, int(free1) - int(free0))
+        self._local_memory_bytes = max(int(getattr(self, "_local_memory_bytes", 0)), given)
+        self.local_memory_releases = int(getattr(self, "local_memory_releases", 0)) + 1
+        # the budget's reading of memory outside the pool is taken again, and holds from here until the next release
+        self._outside_bytes = max(0, int(total) - int(free1) - int(cp.get_default_memory_pool().total_bytes()))
+        self._outside_tick = 1
+        return given
+
+    def make_room_for_local_memory(self) -> None:
+        """Before a kernel that asks the driver for the local memory released above: return the pool's cached blocks
+        when the card could not hold that reservation beside them."""
+        need = int(getattr(self, "_local_memory_bytes", 0))
+        if need <= 0:
+            return
+        free, _ = cp.cuda.runtime.memGetInfo()
+        if int(free) < need + (512 << 20):
+            cp.get_default_memory_pool().free_all_blocks()
+
+    def _snapshot_fits(self, nb: int) -> bool:
+        """Whether a tape snapshot of nb bytes may stay on the card; otherwise it goes to pinned host memory.
+
+        THE BREAKAGE THIS PREVENTS: the budget bounded CuPy's pool only. On a 32 GB card the analysis held 9.7 GiB
+        outside the pool, so a budget of 29 (and of 22) GiB filled the card with tape and the first adjoint sweep
+        ran out of memory (125,667 cells, 16 Dec 2026). The budget now bounds the card.
+        """
+        used = int(cp.get_default_memory_pool().used_bytes()) + int(nb)
+        if used > self.hbm_snap_cap_bytes:
+            return False
+        if self.max_vram_bytes <= 0:
+            return True
+        return used + self._outside_pool_bytes() + self._step_scratch_bytes() <= self.max_vram_bytes
+
+    def _over_budget(self) -> bool:
+        """The card is over the budget and the pool holds at least 512 MiB of freed blocks to give back."""
+        pool = cp.get_default_memory_pool()
+        total, used = int(pool.total_bytes()), int(pool.used_bytes())
+        return total + getattr(self, "_outside_bytes", 0) > self.max_vram_bytes and total - used > (512 << 20)
+
     def _enforce_vram_budget(self, *args: Any, **kwargs: Any) -> None:
         native_enforce = getattr(super(), "_enforce_vram_budget", None)
         if not self.strict_hbm and native_enforce is not None:
             return native_enforce(*args, **kwargs)
         pool = cp.get_default_memory_pool()
-        if pool.total_bytes() > self.max_vram_bytes:
+        if pool.total_bytes() > self.max_vram_bytes or self._over_budget():
             pool.free_all_blocks()
         if self.strict_hbm and pool.used_bytes() > self.max_vram_bytes:
             raise MemoryError(f"one-step live CuPy allocation {pool.used_bytes()} exceeds "
                               f"the worker budget {self.max_vram_bytes} bytes")
+
+    def _to_host(self, src: cp.ndarray) -> np.ndarray:
+        """src in new pinned host memory, copied in the stream's order without stopping the CPU.
+
+        The copy is complete once reverse_all has waited for the stream, and nothing reads a snapshot before that. With
+        an offload folder the snapshot is written to a file at once, so that route still waits here.
+        """
+        mem = cp.cuda.alloc_pinned_memory(int(src.nbytes))
+        host = np.frombuffer(mem, dtype=src.dtype, count=int(src.size)).reshape(src.shape)
+        src.get(out=host, blocking=self._offload_dir is not None)
+        return host
+
+    def _from_host(self, host: np.ndarray) -> cp.ndarray:
+        """A host snapshot back on the card, copied straight from its pinned memory in the stream's order.
+
+        ``cp.asarray`` first copies it on the CPU into a second pinned buffer. The snapshot is held in
+        ``_in_flight`` until the next reverse step has waited for the stream, so its memory is not handed out again
+        while the card still reads it.
+        """
+        if host.ndim == 0 or host.nbytes == 0 or not host.flags.c_contiguous:
+            return cp.asarray(host)
+        out = cp.empty(host.shape, dtype=host.dtype)
+        out.data.copy_from_host_async(int(host.ctypes.data), int(host.nbytes), cp.cuda.get_current_stream())
+        self.__dict__.setdefault("_in_flight", []).append(host)
+        return out
 
     def _ensure_tape_arena(self) -> bool:
         if self._arena_buf is not None:
@@ -531,7 +639,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             self.hbm_snap_bytes_total += nb
             return dst
         pool = cp.get_default_memory_pool()
-        if int(pool.used_bytes()) + nb <= self.hbm_snap_cap_bytes:
+        if self._snapshot_fits(nb):
             try:
                 copy = src.copy()
             except cp.cuda.memory.OutOfMemoryError:
@@ -606,7 +714,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             from_arena = (dst is not None)
             if dst is None:
                 pool = cp.get_default_memory_pool()
-                if int(pool.used_bytes()) + packed_nb <= self.hbm_snap_cap_bytes:
+                if self._snapshot_fits(packed_nb):
                     try:
                         dst = cp.empty(packed_shape, dtype=packed_dtype)
                     except cp.cuda.memory.OutOfMemoryError:
@@ -651,9 +759,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
 
         # Fallback: Pinned host memory spill via CuPy PinnedMemoryPool (zero page faults, ~50 GB/s PCIe DMA)
         nb = int(src.nbytes)
-        _pmem = cp.cuda.alloc_pinned_memory(nb)
-        snap = np.frombuffer(_pmem, dtype=src.dtype, count=int(src.size)).reshape(src.shape)
-        src.get(out=snap)
+        snap = self._to_host(src)
         spill = getattr(super(), "_spill_numpy", None)
         if spill is not None:
             val = spill(snap)
@@ -694,6 +800,9 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             return super().reverse_all()
         self.active = False
         self._host_val_by_bid.clear()
+        # The forward's snapshots are all in host memory, and the last reverse step's read-backs are done with theirs.
+        cp.cuda.get_current_stream().synchronize()
+        self.__dict__.setdefault("_in_flight", []).clear()
         # Pop, so mask, pointer-table, and halo closures release HBM captures immediately
         # as each reverse launch returns. The worker uses the same CUDA stream.
         while self._offload_ops:
@@ -780,7 +889,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                     )
                 )
             nb = int(vals.nbytes)
-            if int(pool.used_bytes()) <= self.hbm_snap_cap_bytes:
+            if self._snapshot_fits(0):
                 self.hbm_snap_hits += 1
                 self.hbm_snap_bytes_total += nb
                 out[ii] = (vals, targets)
@@ -791,9 +900,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                     f"live and a {self.hbm_snap_cap_bytes}-byte capture limit"
                 )
             else:
-                _pmem = cp.cuda.alloc_pinned_memory(int(vals.nbytes))
-                host_vals = np.frombuffer(_pmem, dtype=vals.dtype, count=int(vals.size)).reshape(vals.shape)
-                vals.get(out=host_vals)
+                host_vals = self._to_host(vals)
                 del vals
                 self.host_snap_spills += 1
                 self.host_snap_bytes_total += nb
@@ -881,7 +988,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             meta = self._build_meta(grid, block, kargs_list, kwargs)
             self.recorded_kernels.append(kname)
             self._budget_check_counter += 1
-            if (self._budget_check_counter & 15) == 0 and int(cp.get_default_memory_pool().total_bytes()) > self.max_vram_bytes:
+            if (self._budget_check_counter & 3) == 0 and self._over_budget():
                 self._enforce_vram_budget()
 
             def _rev_offload():
@@ -916,7 +1023,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                             tmp_refs.append(tmp)
                             rev_args.append(tmp)
                         elif isinstance(sa, np.ndarray):
-                            tmp = cp.asarray(sa)
+                            tmp = self._from_host(sa)
                             self._temp_arr_to_tok[id(tmp)] = toks[i]
                             tmp_refs.append(tmp)
                             rev_args.append(tmp)
@@ -926,7 +1033,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                         if isinstance(vals, cp.ndarray):
                             rev_args[ii] = vals
                         else:
-                            tmp = cp.asarray(vals)
+                            tmp = self._from_host(vals)
                             tmp_refs.append(tmp)
                             rev_args[ii] = tmp
                     if fwd_out_snaps_off:
@@ -939,7 +1046,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                                 tmp_refs.append(ftmp)
                                 fwd_outs_dev[oi] = ftmp
                             elif isinstance(fsa, np.ndarray):
-                                ftmp = cp.asarray(fsa)
+                                ftmp = self._from_host(fsa)
                                 tmp_refs.append(ftmp)
                                 fwd_outs_dev[oi] = ftmp
                             else:
@@ -1020,7 +1127,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                     fwd_out_snaps_off.clear()
                     ptr_rows_off.clear()
                     self._budget_check_counter += 1
-                    if int(cp.get_default_memory_pool().total_bytes()) > self.max_vram_bytes:
+                    if self._over_budget():
                         self._enforce_vram_budget(keep_bids={t.bid for t in toks.values()})
 
             self.record_custom_op(f"cuda::{kname}", _rev_offload, snapshot_ids=(), auto_restore=False)

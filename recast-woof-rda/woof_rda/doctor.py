@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from . import __version__
+from . import __version__, vram_need
 from .config import load_and_validate_config, load_config_lock_table, verify_config_sha256
 from .configs import CONFIGS_DIR
 from .errors import InsufficientVramError, MissingDataError, RefusedInputError
@@ -65,8 +65,11 @@ def run_doctor(
     engine: Optional[str] = None,
     gpu_id: Optional[int] = None,
     strict: bool = False,
+    mesh_receipt: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run comprehensive standalone health check of WOOF-RDA installation and hardware."""
+    """Run comprehensive standalone health check of WOOF-RDA installation and hardware.
+
+    With ``mesh_receipt`` the 4dvar check sizes the card's need from that mesh (``woof_rda.vram_need``)."""
     locks = load_config_lock_table()
     config_checks: Dict[str, Any] = {}
     all_configs_ok = True
@@ -109,9 +112,17 @@ def run_doctor(
                 "selected_gpu": target,
                 "gpu_missing": False,
                 "fourdvar_96gb_ready": target["free_gib"] >= 80.0,
+                "fourdvar_max_cells_59_levels": vram_need.max_cells(target["free_gib"]),
                 "fast_32gb_ready": target["free_gib"] >= 28.6,
                 "low_fp64_blackwell_guard_needed": target["compute_cap"] in ("10.3", "12.0"),
             }
+            if mesh_receipt is not None:
+                n_cells, n_levels = vram_need.mesh_size(mesh_receipt)
+                refusal, budget, need = vram_need.admit(target["free_gib"], n_cells, n_levels)
+                sku_assessment["fourdvar_mesh"] = {
+                    "cells": n_cells, "levels": n_levels, "need_gib": round(need, 2),
+                    "budget_gib": round(budget, 2), "fits": refusal is None, "refusal": refusal,
+                }
         else:
             sku_assessment = {
                 "selected_gpu": None,
@@ -151,10 +162,18 @@ def run_doctor(
         if sku_assessment.get("gpu_missing"):
             raise RefusedInputError(f"REQUESTED GPU NOT FOUND: --gpu {gpu_id} not present in nvidia-smi")
         if engine == "4dvar":
-            if not gpus or not sku_assessment.get("fourdvar_96gb_ready"):
-                free_g = (sku_assessment.get("selected_gpu") or {}).get("free_gib", 0.0)
+            # Sized from the mesh (woof_rda.vram_need), not a fixed 80 GiB: the tape goes to host memory beyond the
+            # budget. With a mesh receipt the mesh must fit; without one the card must hold some mesh.
+            free_g = (sku_assessment.get("selected_gpu") or {}).get("free_gib", 0.0)
+            if not gpus:
+                raise InsufficientVramError("INSUFFICIENT GPU VRAM for the 4dvar engine: no NVIDIA GPU detected")
+            mesh_fit = sku_assessment.get("fourdvar_mesh")
+            if mesh_fit is not None and not mesh_fit["fits"]:
+                raise InsufficientVramError(f"INSUFFICIENT GPU VRAM for the 4dvar engine: {mesh_fit['refusal']}")
+            if mesh_fit is None and sku_assessment.get("fourdvar_max_cells_59_levels", 0) <= 0:
                 raise InsufficientVramError(
-                    f"INSUFFICIENT GPU VRAM for the 4dvar engine: need >= 80.0 GiB free, found {free_g:.2f} GiB"
+                    f"INSUFFICIENT GPU VRAM for the 4dvar engine: {free_g:.2f} GiB free holds no mesh "
+                    f"(the resident need starts at {vram_need.BASE_GIB + vram_need.CARD_MARGIN_GIB:.1f} GiB)"
                 )
         elif engine == "fast":
             if not gpus or not sku_assessment.get("fast_32gb_ready"):

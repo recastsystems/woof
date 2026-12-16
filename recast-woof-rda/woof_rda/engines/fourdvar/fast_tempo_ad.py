@@ -29,6 +29,8 @@ from woof.ad.gfs_v17.analytical.tempo325_ad_fast import (
     Tempo325AnalyticalF32Twin,
     _ctx_to_f32,
     generate_fast_f32_source,
+    load_twin_module,
+    twin_compile_target,
 )
 
 # Exact zero-tape pure-FP32 analytical reverse adjoint of semilagrangian_sedimentation
@@ -359,6 +361,89 @@ __device__ __forceinline__ void rev_sl_sedi_step(
 """
 
 
+# The Eulerian sedimentation reverse (cloud, ice, snow, graupel, rain) keeps the six dual-number level arrays of a
+# reversed substep and its checkpoint rows here, one record per column of a launch, instead of on the thread's stack.
+# THE BREAKAGE THIS PREVENTS: the driver reserves a kernel's stack for every thread the card can run at once. At 35,872
+# bytes a thread that was 8.7 GiB on an RTX 5090, outside CuPy's pool and whatever the mesh, and a 125,667-cell
+# analysis ran out of a 32 GB card. The arithmetic is the same; only where the arrays live changes.
+_SEDI_SCRATCH_CUH = """
+struct SediScratch {
+  adp_rt::DF32<7> d7[6][TEMPO_NZP];
+  float rows[2][EUL_MAX_CKPT + EUL_CKPT_STRIDE][TEMPO_NZP];
+};
+extern "C" __global__ void tempo_f32_sedi_scratch_bytes(int* out) {
+  if (blockIdx.x == 0 && threadIdx.x == 0) out[0] = (int)sizeof(SediScratch);
+}
+"""
+
+
+def _sedi_scratch_in_card_memory(src: str) -> str:
+    """Move the Eulerian sedimentation reverse's level arrays and checkpoint rows off the per-thread stack."""
+    def sub(text, old, new, count=1):
+        if text.count(old) != count:
+            raise RuntimeError(f"TEMPO sedimentation source changed: {text.count(old)} x {old[:80]!r}, expected {count}")
+        return text.replace(old, new)
+
+    src = sub(src, "    float* vt_bar, float* dz_bar, float* rho_bar) {\n  using D7 = adp_rt::DF32<7>;\n"
+                   "  D7 xr[TEMPO_NZP], vt[TEMPO_NZP], dz[TEMPO_NZP], rho[TEMPO_NZP], xten[TEMPO_NZP], sed_r[TEMPO_NZP];\n",
+              "    float* vt_bar, float* dz_bar, float* rho_bar, adp_rt::DF32<7> (*S7)[TEMPO_NZP]) {\n"
+              "  using D7 = adp_rt::DF32<7>;\n"
+              "  D7 *xr = S7[0], *vt = S7[1], *dz = S7[2], *rho = S7[3], *xten = S7[4], *sed_r = S7[5];\n")
+    src = sub(src, "#define EUL_MAX_CKPT 8\n", "#define EUL_MAX_CKPT 8\n" + _SEDI_SCRATCH_CUH)
+    # every call hands over this column's record
+    lines, calls = src.split("\n"), 0
+    for i, ln in enumerate(lines):
+        if "rev_euler_sedi_df7(P, C, nz," in ln and ln.rstrip().endswith("rho_bar);"):
+            lines[i] = ln.rstrip()[:-len("rho_bar);")] + "rho_bar, W->d7);"
+            calls += 1
+    if calls != 8:
+        raise RuntimeError(f"TEMPO sedimentation source changed: {calls} reversed substeps, expected 8")
+    src = "\n".join(lines)
+    rows = lambda k, seg: f"W->rows[{k}]" + (" + EUL_MAX_CKPT" if seg else "")
+    for name, old_new in {
+        "tempo_f32_sedi_cloud_ad": (),
+        "tempo_f32_sedi_ice_ad": (
+            ("  float ri_ck[EUL_MAX_CKPT][TEMPO_NZP], ni_ck[EUL_MAX_CKPT][TEMPO_NZP];\n",
+             f"  float (*ri_ck)[TEMPO_NZP] = {rows(0, 0)}; float (*ni_ck)[TEMPO_NZP] = {rows(1, 0)};\n"),
+            ("  float ri_seg[EUL_CKPT_STRIDE][TEMPO_NZP], ni_seg[EUL_CKPT_STRIDE][TEMPO_NZP];\n",
+             f"  float (*ri_seg)[TEMPO_NZP] = {rows(0, 1)}; float (*ni_seg)[TEMPO_NZP] = {rows(1, 1)};\n")),
+        "tempo_f32_sedi_snow_ad": (
+            ("  float rs_ck[EUL_MAX_CKPT][TEMPO_NZP], rs_w[TEMPO_NZP]",
+             f"  float (*rs_ck)[TEMPO_NZP] = {rows(0, 0)}; float rs_w[TEMPO_NZP]"),
+            ("  float rs_seg[EUL_CKPT_STRIDE][TEMPO_NZP];\n",
+             f"  float (*rs_seg)[TEMPO_NZP] = {rows(0, 1)};\n")),
+        "tempo_f32_sedi_graupel_eul_ad": (
+            ("  float rg_ck[EUL_MAX_CKPT][TEMPO_NZP], rg_w[TEMPO_NZP]",
+             f"  float (*rg_ck)[TEMPO_NZP] = {rows(0, 0)}; float rg_w[TEMPO_NZP]"),
+            ("  float rg_seg[EUL_CKPT_STRIDE][TEMPO_NZP];\n",
+             f"  float (*rg_seg)[TEMPO_NZP] = {rows(0, 1)};\n")),
+        "tempo_f32_sedi_rain_eul_ad": (
+            ("  float rr_ck[EUL_MAX_CKPT][TEMPO_NZP], nr_ck[EUL_MAX_CKPT][TEMPO_NZP], rr_w[TEMPO_NZP]",
+             f"  float (*rr_ck)[TEMPO_NZP] = {rows(0, 0)}; float (*nr_ck)[TEMPO_NZP] = {rows(1, 0)}; float rr_w[TEMPO_NZP]"),
+            ("  float rr_seg[EUL_CKPT_STRIDE][TEMPO_NZP], nr_seg[EUL_CKPT_STRIDE][TEMPO_NZP];\n",
+             f"  float (*rr_seg)[TEMPO_NZP] = {rows(0, 1)}; float (*nr_seg)[TEMPO_NZP] = {rows(1, 1)};\n")),
+    }.items():
+        a = src.index(f"void __launch_bounds__(128) {name}(")
+        b = src.find('extern "C" __global__', a)
+        kern, rest = src[a:b], src[b:]
+        chunked = name == "tempo_f32_sedi_graupel_eul_ad"
+        kern = sub(kern, "float* __restrict__ xbar_out) {\n",
+                   "float* __restrict__ xbar_out" + (", int c0, int n_c" if chunked else "")
+                   + ", char* __restrict__ sedi_scr) {\n")
+        record = "  SediScratch* W = reinterpret_cast<SediScratch*>(sedi_scr) + tid;\n"
+        if chunked:
+            kern = sub(kern, "  const int c = (int)blockIdx.x * blockDim.x + threadIdx.x;\n"
+                             "  if (c >= ncol || !did_micro[c]) return;\n",
+                       "  const int tid = (int)blockIdx.x * blockDim.x + threadIdx.x;\n  const int c = c0 + tid;\n"
+                       "  if (tid >= n_c || c >= ncol || !did_micro[c]) return;\n" + record)
+        else:
+            kern = sub(kern, "  if (tid >= n_act) return;\n", "  if (tid >= n_act) return;\n" + record)
+        for old, new in old_new:
+            kern = sub(kern, old, new)
+        src = src[:a] + kern + rest
+    return src
+
+
 def _patch_tempo_source_zero_tape(src: str) -> str:
     """Replace MiniTape rev_sl_sedi_step with exact zero-tape pure-FP32 analytical adjoint."""
     anchor = "__device__ __forceinline__ void rev_sl_sedi_step("
@@ -381,7 +466,87 @@ def _patch_tempo_source_zero_tape(src: str) -> str:
     patched = src[:i0] + _ZERO_TAPE_REV_SL_SEDI_CUH.strip() + src[i1:]
     patched = re.sub(r"g_mt\[threadIdx\.x\]\.bind\([^;]*\);", "// zero-tape: no g_mt bind", patched)
     patched = re.sub(r"if\s*\(\s*g_mt\[threadIdx\.x\]\.ovf\s*\)\s*\{[^}]*\}", "// zero-tape: no ovf", patched)
-    return patched
+
+    anchor = "template<int K>\nstruct DF32 {"
+    if patched.count(anchor) != 1 or patched.count("float d[K];") != 1:
+        raise RuntimeError("Expected one TEMPO dual definition and one derivative array")
+    patched = patched.replace(anchor, _DERIVATIVE_PAIR + anchor)
+    return _pointwise_reverse(patched.replace("float d[K];", "DerivativePair d[K];"))
+
+
+def _pointwise_reverse(source: str) -> str:
+    """Use the same scalar dual arithmetic for each column of the local Jacobian.
+
+    Different widths of dual numbers can lead to different rounding of the
+    replayed values in a cell. Keep the three work lists and their sets of
+    active fields. The tangent contains the complete cell input mapping.
+    """
+    entry = source.index("void tempo_f32_stage_a_tl(")
+    start = source.index("  using D1 = ", entry)
+    end = source.index("  for (int m = 0; m < YA_NVAR;", start)
+    cell = source[start:end]
+    pattern = r"xdot_in\[(\d+) \* ntot \+ idx\]"
+    fields = [int(q) for q in re.findall(pattern, cell)]
+    if fields != [0, 1, 4, 5, 6, 7, 8, 9, 10, 11]:
+        raise RuntimeError("Unexpected TEMPO pointwise tangent inputs")
+    cell = re.sub(pattern, r"(field == \1 ? 1.0f : 0.0f)", cell)
+    for suffix in ("p0_df3", "p0_df5", "p1_df5"):
+        entry = source.index("tempo_f32_stage_a_ad_" + suffix + "(")
+        start = source.index("  using D", entry)
+        end = source.index("\n}", start)
+        old = source[start:end]
+        seeds = re.findall(r"xbar_out\[(\d+) \* ntot \+ idx\] +\+=", old)
+        if len(seeds) != int(suffix[-1]) or any(int(q) not in fields for q in seeds):
+            raise RuntimeError("Unexpected TEMPO pointwise reverse outputs")
+        loop = f"""
+  const int fields[] = {{{", ".join(seeds)}}};
+  #pragma unroll 1
+  for (int j = 0; j < {len(seeds)}; ++j) {{
+    const int field = fields[j];
+{cell}
+    float bar = 0.0f;
+    for (int m = 0; m < YA_NVAR; ++m) bar += yb[m] * ya[m].d[0];
+    xbar_out[field * ntot + idx] += bar;
+  }}"""
+        source = source[:start] + loop + source[end:]
+    return source
+
+
+_DERIVATIVE_PAIR = r"""
+// Carry a residual in the derivative only. The primal remains a float.
+// With explicit rounding, a subsequent FMA cannot absorb a product whose
+// low part is needed to recover a nearly cancelled ice number tendency.
+struct DerivativePair {
+    float hi, lo;
+    DerivativePair() = default;
+    __device__ __forceinline__ DerivativePair(float value) : hi(value), lo(0.0f) {}
+    __device__ __forceinline__ DerivativePair(float h, float l) : hi(h), lo(l) {}
+    __device__ __forceinline__ operator float() const { return __fadd_rn(hi, lo); }
+};
+__device__ __forceinline__ DerivativePair normalise_pair(float h, float l) {
+    float s = __fadd_rn(h, l);
+    return DerivativePair(s, __fadd_rn(__fsub_rn(h, s), l));
+}
+__device__ __forceinline__ DerivativePair operator+(DerivativePair a, DerivativePair b) {
+    float h = __fadd_rn(a.hi, b.hi);
+    float v = __fsub_rn(h, a.hi);
+    float l = __fadd_rn(__fsub_rn(a.hi, __fsub_rn(h, v)), __fsub_rn(b.hi, v));
+    return normalise_pair(h, __fadd_rn(l, __fadd_rn(a.lo, b.lo)));
+}
+__device__ __forceinline__ DerivativePair operator-(DerivativePair a) {
+    return DerivativePair(-a.hi, -a.lo);
+}
+__device__ __forceinline__ DerivativePair operator-(DerivativePair a, DerivativePair b) {
+    return a + (-b);
+}
+__device__ __forceinline__ DerivativePair operator*(DerivativePair a, float b) {
+    float h = __fmul_rn(a.hi, b);
+    return normalise_pair(h, __fmaf_rn(a.lo, b, __fmaf_rn(a.hi, b, -h)));
+}
+__device__ __forceinline__ DerivativePair operator*(float b, DerivativePair a) {
+    return a * b;
+}
+"""
 
 
 class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
@@ -403,14 +568,18 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
             self.blob_f32 = cp.asarray(float_blob(b_host, rt.layout))
 
         raw_src, self.manifest = generate_fast_f32_source(check=check_pins_flag)
-        self.source = _patch_tempo_source_zero_tape(raw_src)
+        self.source = _sedi_scratch_in_card_memory(_patch_tempo_source_zero_tape(raw_src))
         opts = (
             "-std=c++17",
             f"-DTEMPO_NZ_MAX={self.nz_max}",
             "-DTEMPO_GEN=325",
             "-DSEDI_BLOCK=128",
         )
-        self.module = cp.RawModule(code=self.source, options=opts)
+        # The engine's rule for this source: NVRTC 12 and 13 build the reverse wrong for a compute capability 12.x card
+        # (RTX 5070 to 5090), so there it is built as PTX of an older architecture, which the driver compiles.
+        # THE BREAKAGE: the reverse was up to 4.0e-3 from its own tangent on an RTX 5090 (8 Dec 2026, NVRTC 12.9).
+        self.compile_target = twin_compile_target(cp.cuda.nvrtc.getVersion(), cp.cuda.Device().compute_capability)
+        self.module = load_twin_module(self.source, opts, self.compile_target)
         self._k_check     = self.module.get_function("tempo_f32_check_micro")
         self._k_a_fwd     = self.module.get_function("tempo_f32_stage_a_fwd")
         self._k_a_tl      = self.module.get_function("tempo_f32_stage_a_tl")
@@ -434,6 +603,9 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
         self._k_rdry_ad   = self.module.get_function("tempo_f32_sedi_rain_dry_ad")
         self._k_rsl_ad    = self.module.get_function("tempo_f32_sedi_rain_sl_ad")
         self._k_reul_ad   = self.module.get_function("tempo_f32_sedi_rain_eul_ad")
+        b = cp.zeros(1, dtype=cp.int32)
+        self.module.get_function("tempo_f32_sedi_scratch_bytes")((1,), (1,), (b,))
+        self._sedi_record_bytes = int(b.item())
 
         self._dummy_u32 = cp.zeros(1, dtype=cp.uint32)
         self._dummy_f32 = cp.zeros(1, dtype=cp.float32)
@@ -441,6 +613,16 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
         self._sl_ck_cap = (0, 0, 0)
         self._mt_tag = self._mt_p = self._mt_av = None
         self._mt_cap = (0, 0, 0, SL_SUB_BASE)
+
+    #: Columns per launch of the Eulerian sedimentation reverse, one scratch record each (about 1 GiB at 59 levels).
+    SEDI_CHUNK = 32768
+
+    def _sedi_launch(self, kern, columns, head, tail, scratch) -> None:
+        """kern over the listed columns, SEDI_CHUNK at a time; the launches share the scratch, in order."""
+        for s in range(0, int(columns.size), self.SEDI_CHUNK):
+            part = columns[s:s + self.SEDI_CHUNK]
+            m = int(part.size)
+            kern(((m + 127) // 128,), (128,), (*head, part, np.int32(m), *tail, scratch))
 
     def release(self) -> None:
         return  # No free_all_blocks() thrashing.
@@ -598,19 +780,16 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
         self._k_cpass_ad(g_cell, (256,), (np.int32(nz), np.int32(n), rec["did_micro"], ybbar, yabar))
         active_qc = cp.flatnonzero(rec["col_any_qc"]).astype(cp.int32)
         n_qc = int(active_qc.size)
+        head = (self.blob_f32, c32, np.int32(nz), np.int32(n))
+        scratch = cp.empty(self._sedi_record_bytes * min(self.SEDI_CHUNK, ((n + 127) // 128) * 128), dtype=cp.uint8)
         if n_qc > 0:
-            self._k_cloud_ad(((n_qc + 127) // 128,), (128,), (
-                self.blob_f32, c32, np.int32(nz), np.int32(n), active_qc, np.int32(n_qc),
-                rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar))
-        self._k_ice_ad(g_col, (128,), (self.blob_f32, c32, np.int32(nz), np.int32(n),
-                                       cp.argsort(rec["col_sub_i"]).astype(cp.int32), np.int32(n),
-                                       rec["x_in"], rec["did_micro"],
-                                       rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar))
-        self._k_snow_ad(g_col, (128,), (self.blob_f32, c32, np.int32(nz), np.int32(n),
-                                        cp.argsort(rec["col_sub_s"]).astype(cp.int32), np.int32(n),
-                                        rec["x_in"], rec["did_micro"],
-                                        rec["ya_buf"], rec["yb_buf"], rec["flags_buf"],
-                                        ybbar, sfcbar_raw, yabar, xbar))
+            self._sedi_launch(self._k_cloud_ad, active_qc, head, (
+                rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
+        self._sedi_launch(self._k_ice_ad, cp.argsort(rec["col_sub_i"]).astype(cp.int32), head, (
+            rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
+        self._sedi_launch(self._k_snow_ad, cp.argsort(rec["col_sub_s"]).astype(cp.int32), head, (
+            rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["yb_buf"], rec["flags_buf"],
+            ybbar, sfcbar_raw, yabar, xbar), scratch)
 
         self._k_rdry_ad(g_cell, (256,), (np.int32(nz), np.int32(n), rec["did_micro"], rec["col_any_qr"], ybbar, yabar))
         active_qr = cp.flatnonzero(rec["col_any_qr"]).astype(cp.int32)
@@ -626,13 +805,15 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
             if int(ovf_dev.item()) != 0:
                 raise RuntimeError(f"Unexpected SL overflow in zero-tape adjoint: code={int(ovf_dev.item())}")
         else:
-            self._k_geul_ad(g_col, (128,), (self.blob_f32, c32, np.int32(nz), np.int32(n),
-                                            rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["flags_buf"],
-                                            ybbar, sfcbar_raw, yabar, xbar))
+            for c0 in range(0, n, self.SEDI_CHUNK):
+                m = min(self.SEDI_CHUNK, n - c0)
+                self._k_geul_ad(((m + 127) // 128,), (128,), (
+                    *head, rec["x_in"], rec["did_micro"], rec["ya_buf"], rec["flags_buf"],
+                    ybbar, sfcbar_raw, yabar, xbar, np.int32(c0), np.int32(m), scratch))
             if n_qr > 0:
-                self._k_reul_ad(((n_qr + 127) // 128,), (128,), (
-                    self.blob_f32, c32, np.int32(nz), np.int32(n), active_qr, np.int32(n_qr),
-                    rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar))
+                self._sedi_launch(self._k_reul_ad, active_qr, head, (
+                    rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
+        del scratch
 
         fl_flat = rec["flags_buf"].ravel()
         did_all = bool(cp.all(rec["did_micro"] != 0))

@@ -23,8 +23,41 @@ import numpy as np
 
 from .obs_and_b_gpu import eval_prog_state_obs_and_cotangent
 from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
+from ..window_steps import validate_observation_steps
 from .inner_physics_control_and_obs import eval_all7_inner_physics_extra_obs
 from .obs_norm import resolve_obs_norm_scales
+from .step_limits import StepLayout, block_preconditioner, cap_step, clip_gradient
+
+
+class _Parked:
+    """One card array kept in pinned host memory between uses. ``dev()`` gives the same bits back on the card."""
+
+    __slots__ = ("_mem", "_host")
+
+    def __init__(self, arr: cp.ndarray) -> None:
+        arr = cp.ascontiguousarray(arr)
+        self._mem = cp.cuda.alloc_pinned_memory(int(arr.nbytes))
+        self._host = np.frombuffer(self._mem, dtype=arr.dtype, count=int(arr.size)).reshape(arr.shape)
+        arr.get(out=self._host)
+
+    def dev(self) -> cp.ndarray:
+        return cp.asarray(self._host)
+
+
+class _ParkedState(Mapping):
+    """A model state kept in pinned host memory; indexing brings one field to the card."""
+
+    def __init__(self, state: Mapping[str, cp.ndarray]) -> None:
+        self._f = {k: _Parked(a) for k, a in state.items()}
+
+    def __getitem__(self, key: str) -> cp.ndarray:
+        return self._f[key].dev()
+
+    def __iter__(self):
+        return iter(self._f)
+
+    def __len__(self) -> int:
+        return len(self._f)
 
 
 def run_preconditioned_lbfgs_window(
@@ -39,6 +72,7 @@ def run_preconditioned_lbfgs_window(
     w_clear: float = 32.0,
     w_vr: float = 1.60,
     w_rh: float = 0.65,
+    w_asos: float = 0.0,
     w_upper_uv: float = 45.0,
     w_upper_tq: float = 0.0,
     w_dense_sfc: float = 40.0,
@@ -59,10 +93,33 @@ def run_preconditioned_lbfgs_window(
     min_cost_drop_pct: float = 15.0,
     relinearize_at_iter: int = 0,
     tag: str = "4dvar_lbfgs",
+    check_direction: Optional[cp.ndarray] = None,
+    check_steps: Tuple[float, ...] = (0.1, 0.03, 0.01, 0.001, 0.0001),
 ) -> Tuple[Dict[str, cp.ndarray], cp.ndarray, Dict[str, Any], Dict[str, cp.ndarray]]:
-    """Fixed Preconditioned Inner-Physics L-BFGS with alpha=1.0 snapshot reuse + stall recovery."""
+    """Fixed Preconditioned Inner-Physics L-BFGS with alpha=1.0 snapshot reuse + stall recovery.
+
+    Experimental. Supply a nonzero control-space check_direction to measure
+    the raw initial gradient against central differences of the same cost.
+    Each positive check step adds two forward trajectories. Observation
+    biases and the clear-air weight stay fixed at their initial values.
+
+    Experimental. A positive w_asos enables direct level-zero station
+    observations in obs_map[step]["asos"]. Keep them separate from the
+    dense surface observations to avoid counting a report twice.
+    """
+    validate_observation_steps(obs_map, n_steps)
+    if not math.isfinite(w_asos) or w_asos < 0.0:
+        raise ValueError("w_asos must be finite and nonnegative")
     t_wall0 = time.perf_counter()
     v = cp.zeros((xform.total_size,), dtype=cp.float32)
+
+    if check_direction is not None:
+        direction = cp.asarray(check_direction, dtype=v.dtype)
+        if (direction.shape != v.shape or not bool(cp.all(cp.isfinite(direction)))
+                or not bool(cp.any(direction))):
+            raise ValueError("check_direction must be a finite nonzero control vector")
+        if not check_steps or any(not math.isfinite(h) or h <= 0 for h in check_steps):
+            raise ValueError("check_steps must contain finite positive steps")
 
     # Read scale_z / scale_clear / scale_vr (falling back to norm_* for compatibility)
     _scales = resolve_obs_norm_scales(obs_norm)
@@ -102,6 +159,8 @@ def run_preconditioned_lbfgs_window(
             "Jo_upper_uv": 0.0, "Jo_upper_tq": 0.0, "Jo_dense_sfc": 0.0, "Jo_abi_wv": 0.0, "Jo_glm": 0.0,
             "Jo_mrms_z": 0.0,
         }
+        if w_asos > 0.0:
+            jo_parts["Jo_asos"] = 0.0
         obs_s_local = 0.0
 
         def _on_step(s_idx: int, st_pad: Dict[str, cp.ndarray]) -> None:
@@ -111,9 +170,10 @@ def run_preconditioned_lbfgs_window(
                 ob = obs_map[s_idx]
                 c_rad, cot = eval_prog_state_obs_and_cotangent(
                     model, st_pad,
-                    z_slot=ob.get("z"), vr_slot=ob.get("vr"), rh_slot=ob.get("rh"), asos_slot=None,
+                    z_slot=ob.get("z"), vr_slot=ob.get("vr"), rh_slot=ob.get("rh"),
+                    asos_slot=ob.get("asos") if w_asos > 0.0 else None,
                     n0r_cnz=atm_base.n0r_cnz, n0g_cnz=atm_base.n0g_cnz, rhog_cnz=atm_base.rhog_cnz,
-                    w_z=eff_w_z, w_clear=wc, w_vr=eff_w_vr, w_rh=w_rh, w_asos=0.0,
+                    w_z=eff_w_z, w_clear=wc, w_vr=eff_w_vr, w_rh=w_rh, w_asos=w_asos,
                     pos_z_mult=pos_z_mult, neg_z_mult=neg_z_mult,
                 )
                 for kk, vv in c_rad.items():
@@ -181,6 +241,9 @@ def run_preconditioned_lbfgs_window(
 
         t_ba = time.perf_counter()
         g_obs = xform.adjoint(xbar0, cache)
+        del xbar0
+        if isinstance(v_vec, _Parked):
+            v_vec = v_vec.dev()
         g_tot = g_obs + np.float32(xform.cfg.jb_weight) * v_vec
         cp.cuda.Stream.null.synchronize()
         ba_w = time.perf_counter() - t_ba
@@ -190,7 +253,7 @@ def run_preconditioned_lbfgs_window(
     # Initial forward at v == 0 -> captures exact endpoint_bg for incremental write-back!
     clear_guard_applied = False
     J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=True, is_v0_bg=True)
-    endpoint_bg = {k: arr.copy() for k, arr in traj0["endpoint"].items()}
+    endpoint_bg = _ParkedState(traj0["endpoint"])
     if eff_w_z > 0.0 and eff_w_clear > 0.0 and bd["Jo_nexrad_z"] > 1e4:
         cap_clear = max_clear_to_z_ratio * bd["Jo_nexrad_z"]
         if bd["Jo_nexrad_clear"] > cap_clear:
@@ -205,65 +268,43 @@ def run_preconditioned_lbfgs_window(
             del traj0, cache0, cot0
             J, traj0, cache0, cot0, bd, t0_f = _eval_forward(v, store_for_ad=True)
 
-    endpoint = {k: arr.copy() for k, arr in traj0["endpoint"].items()}
-    g_raw, t0_a = _eval_adjoint(v, traj0, cache0, cot0)
+    endpoint = _ParkedState(traj0["endpoint"])
+    traj0["endpoint"] = endpoint
+    v_parked = _Parked(v)
+    v = None
+    g_raw, t0_a = _eval_adjoint(v_parked, traj0, cache0, cot0)
+    v = v_parked.dev()
+    del v_parked
     t0_p = {**t0_f, **t0_a}
     del traj0, cache0, cot0
     J0 = J
     bd0 = dict(bd)
+    if check_direction is not None:
+        # Differentiate before clipping or L-BFGS preconditioning.
+        dot = float(cp.sum(cp.multiply(g_raw, direction, dtype=cp.float64)))
+        checks = []
+        for h in check_steps:
+            plus = _eval_forward(v + np.float32(h) * direction, store_for_ad=False)[0]
+            minus = _eval_forward(v - np.float32(h) * direction, store_for_ad=False)[0]
+            fd = (plus - minus) / (2.0 * h)
+            scale = max(abs(dot), abs(fd))
+            checks.append({
+                "step": float(h), "cost": J0, "plus": plus, "minus": minus,
+                "dot": dot, "fd": fd,
+                "relative": abs(dot - fd) / scale if scale else 0.0,
+                "residual": abs(plus - J0 - h * dot),
+            })
 
-    # FIX #2a (Global-VR sparse-block safe): Compute p999 & RMS over ACTIVE nonzero entries
-    # so unobserved global-sphere zeros (e.g. >99% of Earth in SphericalSynopticCoarseB /
-    # SphericalSurface2DCoarseB outside the observed cap) NEVER dilute rms_i and inflate
-    # P_diag by 20-26x inside the observed fine-mesh cap!
-    def _soft_clip_grad(g_in: cp.ndarray) -> cp.ndarray:
-        parts = []
-        for s0, s1 in xform.block_slices:
-            gi = g_in[s0:s1]
-            if gi.size == 0:
-                parts.append(gi)
-                continue
-            abs_g = cp.abs(gi)
-            max_g = float(abs_g.max().get())
-            if max_g <= 1e-12:
-                parts.append(gi)
-                continue
-            act = abs_g[abs_g > np.float32(1e-5 * max_g)]
-            if act.size >= 16:
-                stride = 16 if act.size > 100_000 else 1
-                p999 = float(cp.percentile(act[::stride], 99.9).get())
-            else:
-                p999 = max_g
-            cap = np.float32(max(1e-6, 3.0 * p999))
-            parts.append(gi / cp.sqrt(np.float32(1.0) + (gi / cap) ** 2))
-        return cp.concatenate(parts).astype(cp.float32)
-
-    def _build_precond(g_safe_vec: cp.ndarray) -> cp.ndarray:
-        block_scales = getattr(xform, "block_scale_rel", (1.0,) * len(xform.block_slices))
-        precond_blocks = []
-        for bi, (s0, s1) in enumerate(xform.block_slices):
-            gi = g_safe_vec[s0:s1]
-            rel = float(block_scales[bi]) if bi < len(block_scales) else 1.0
-            if gi.size == 0 or rel <= 0.0:
-                precond_blocks.append(cp.zeros((s1 - s0,), dtype=cp.float32))
-                continue
-            abs_g = cp.abs(gi)
-            max_g = float(abs_g.max().get())
-            if max_g <= 1e-12:
-                precond_blocks.append(cp.zeros((s1 - s0,), dtype=cp.float32))
-                continue
-            act = gi[abs_g > np.float32(1e-3 * max_g)]
-            if act.size >= 8:
-                rms_i = math.sqrt(float(cp.mean(act.astype(cp.float64) ** 2).get()))
-            else:
-                rms_i = math.sqrt(float(cp.mean(gi.astype(cp.float64) ** 2).get()))
-            sc = np.float32(rel / max(1e-6, rms_i)) if rms_i > 1e-12 else np.float32(0.0)
-            precond_blocks.append(cp.full((s1 - s0,), sc, dtype=cp.float32))
-        return cp.concatenate(precond_blocks)
+    # Statistics over the active entries only (step_limits), so unobserved cells never dilute them and inflate
+    # the step where the observations are.
+    layout = StepLayout(
+        xform.block_slices, getattr(xform, "block_scale_rel", (1.0,) * len(xform.block_slices))
+    )
 
     t_lb0 = time.perf_counter()
-    g_safe = _soft_clip_grad(g_raw)
-    P_diag = _build_precond(g_safe)
+    g_safe = clip_gradient(g_raw, layout)
+    del g_raw
+    P_diag = block_preconditioner(g_safe, layout)
     g_norm0 = float(cp.linalg.norm(g_safe.astype(cp.float64)).get())
     prof_tot["lbfgs_overhead_s"] += time.perf_counter() - t_lb0
 
@@ -274,6 +315,7 @@ def run_preconditioned_lbfgs_window(
         "Jo_upper_uv": round(bd["Jo_upper_uv"], 1), "Jo_upper_tq": round(bd["Jo_upper_tq"], 1),
         "Jo_dense_sfc": round(bd["Jo_dense_sfc"], 1), "Jo_abi_wv": round(bd["Jo_abi_wv"], 1),
         "Jo_glm": round(bd["Jo_glm"], 1), "Jo_mrms_z": 0.0,
+        **({"Jo_asos": round(bd["Jo_asos"], 1)} if w_asos > 0.0 else {}),
         "g_norm": round(g_norm0, 3), "alpha": 0.0,
         "fwd_s": round(t0_p["fwd_s"], 2), "ad_s": round(t0_p["ad_s"], 2),
     }]
@@ -286,15 +328,16 @@ def run_preconditioned_lbfgs_window(
         flush=True,
     )
 
-    s_hist: List[cp.ndarray] = []
-    y_hist: List[cp.ndarray] = []
+    # (s, y) pairs live in pinned host memory; the recursion brings one vector at a time to the card.
+    s_hist: List[_Parked] = []
+    y_hist: List[_Parked] = []
     rho_hist: List[float] = []
     iters_completed = 0
 
     for it in range(1, max_iters + 1):
         # Optional mid-window relinearization of P_diag & L-BFGS curvature pairs
         if relinearize_at_iter > 0 and it == relinearize_at_iter + 1:
-            P_diag = _build_precond(g_safe)
+            P_diag = block_preconditioner(g_safe, layout)
             s_hist.clear(); y_hist.clear(); rho_hist.clear()
             print(f"[{tag}] it={it} relinearized P_diag & reset L-BFGS history", flush=True)
 
@@ -309,18 +352,19 @@ def run_preconditioned_lbfgs_window(
                 m_cur = len(s_hist)
                 alphas_l = [0.0] * m_cur
                 for i in range(m_cur - 1, -1, -1):
-                    al = rho_hist[i] * float(cp.dot(s_hist[i].astype(cp.float64), q.astype(cp.float64)).get())
+                    al = rho_hist[i] * float(cp.dot(s_hist[i].dev().astype(cp.float64), q.astype(cp.float64)).get())
                     alphas_l[i] = al
-                    q = q - np.float32(al) * y_hist[i]
-                sl, yl = s_hist[-1], y_hist[-1]
+                    q = q - np.float32(al) * y_hist[i].dev()
+                sl, yl = s_hist[-1].dev(), y_hist[-1].dev()
                 yy = float(cp.dot((yl * P_diag).astype(cp.float64), yl.astype(cp.float64)).get())
                 sy = float(cp.dot(sl.astype(cp.float64), yl.astype(cp.float64)).get())
                 gamma = (sy / yy) if (yy > 1e-30 and sy > 0.0 and math.isfinite(sy / yy)) else float(init_step_scale)
                 gamma = min(1.0e6, max(1.0e-6, gamma))
+                del sl, yl
                 r_vec = (q * P_diag) * np.float32(gamma)
                 for i in range(m_cur):
-                    be = rho_hist[i] * float(cp.dot(y_hist[i].astype(cp.float64), r_vec.astype(cp.float64)).get())
-                    r_vec = r_vec + s_hist[i] * np.float32(alphas_l[i] - be)
+                    be = rho_hist[i] * float(cp.dot(y_hist[i].dev().astype(cp.float64), r_vec.astype(cp.float64)).get())
+                    r_vec = r_vec + s_hist[i].dev() * np.float32(alphas_l[i] - be)
                 d_loc = -r_vec
                 gd = float(cp.dot(g_safe.astype(cp.float64), d_loc.astype(cp.float64)).get())
                 if (not math.isfinite(gd)) or gd >= 0.0:
@@ -328,23 +372,7 @@ def run_preconditioned_lbfgs_window(
                     prof_tot["n_lbfgs_resets"] += 1
                     d_loc = -(g_safe * P_diag) * np.float32(init_step_scale * 0.85)
             d_rms = math.sqrt(float(cp.mean(d_loc.astype(cp.float64) ** 2).get()))
-            tr_scale = (max_step_rms / d_rms) if d_rms > max_step_rms else 1.0
-            block_scales = getattr(xform, "block_scale_rel", (1.0,) * len(xform.block_slices))
-            for bi, (s0, s1) in enumerate(xform.block_slices):
-                di = d_loc[s0:s1]
-                rel = float(block_scales[bi]) if bi < len(block_scales) else 1.0
-                if di.size > 0 and rel > 0.0:
-                    abs_d = cp.abs(di)
-                    max_d = float(abs_d.max().get())
-                    if max_d > 1e-12:
-                        act_d = di[abs_d > np.float32(1e-3 * max_d)]
-                        rms_d = math.sqrt(float(cp.mean(act_d.astype(cp.float64) ** 2).get())) if act_d.size >= 4 else max_d
-                        cap_b = float(max_step_rms) * max(0.5, rel)
-                        if rms_d > cap_b:
-                            tr_scale = min(tr_scale, cap_b / rms_d)
-            if tr_scale < 1.0:
-                d_loc = d_loc * np.float32(tr_scale)
-            return d_loc
+            return cap_step(d_loc, d_rms, max_step_rms, layout)
 
         d = _compute_dir(use_hist=True)
         prof_tot["lbfgs_overhead_s"] += time.perf_counter() - t_ov0
@@ -395,18 +423,25 @@ def run_preconditioned_lbfgs_window(
             break
 
         iters_completed = it
-        endpoint = {k: arr.copy() for k, arr in traj_best["endpoint"].items()}
+        endpoint = _ParkedState(traj_best["endpoint"])
         t_ad_it = {"ad_s": 0.0, "b_adj_s": 0.0}
         if need_ad:
             if not traj_best["pre_snaps"]:
                 del traj_best, cache_best, cot_best
                 J_best, traj_best, cache_best, cot_best, bd_best, tf_re = _eval_forward(v_best, store_for_ad=True)
                 t_fwd_best["fwd_s"] += tf_re["fwd_s"]
-                endpoint = {k: arr.copy() for k, arr in traj_best["endpoint"].items()}
+                endpoint = _ParkedState(traj_best["endpoint"])
             else:
                 prof_tot["n_reused_fwd_passes"] += 1
-            g_new_raw, t_ad_it = _eval_adjoint(v_best, traj_best, cache_best, cot_best)
-            g_new = _soft_clip_grad(g_new_raw)
+            # Nothing but the sweep's own arrays stays on the card while the adjoint runs.
+            traj_best["endpoint"] = endpoint
+            parked = [_Parked(a) for a in (v_best, v, g_safe, P_diag)]
+            v_best = v_try = v = g_safe = P_diag = d = None
+            g_new_raw, t_ad_it = _eval_adjoint(parked[0], traj_best, cache_best, cot_best)
+            v_best, v, g_safe, P_diag = (a.dev() for a in parked)
+            del parked
+            g_new = clip_gradient(g_new_raw, layout)
+            del g_new_raw
         else:
             g_new = g_safe
 
@@ -417,7 +452,8 @@ def run_preconditioned_lbfgs_window(
         if sy > 1e-12:
             if len(s_hist) >= lbfgs_m:
                 s_hist.pop(0); y_hist.pop(0); rho_hist.pop(0)
-            s_hist.append(s_k); y_hist.append(y_k); rho_hist.append(1.0 / sy)
+            s_hist.append(_Parked(s_k)); y_hist.append(_Parked(y_k)); rho_hist.append(1.0 / sy)
+        del s_k, y_k
 
         v, J, g_safe, bd = v_best, J_best, g_new, bd_best
         gn = float(cp.linalg.norm(g_safe.astype(cp.float64)).get())
@@ -429,6 +465,7 @@ def run_preconditioned_lbfgs_window(
             "Jo_upper_uv": round(bd["Jo_upper_uv"], 1), "Jo_upper_tq": round(bd["Jo_upper_tq"], 1),
             "Jo_dense_sfc": round(bd["Jo_dense_sfc"], 1), "Jo_abi_wv": round(bd["Jo_abi_wv"], 1),
             "Jo_glm": round(bd["Jo_glm"], 1), "Jo_mrms_z": 0.0,
+            **({"Jo_asos": round(bd["Jo_asos"], 1)} if w_asos > 0.0 else {}),
             "g_norm": round(gn, 3), "alpha": alpha_ok, "J_reduction_pct": round(red, 2),
             "fwd_s": round(t_fwd_best["fwd_s"], 2), "ad_s": round(t_ad_it["ad_s"], 2),
         })
@@ -466,6 +503,7 @@ def run_preconditioned_lbfgs_window(
         "breakdown_0": {k: round(val, 2) for k, val in bd0.items()},
         "breakdown_final": {k: round(val, 2) for k, val in bd.items()},
         "v_l2": round(float(cp.linalg.norm(v.astype(cp.float64)).get()), 3),
+        "gradient_spikes_limited": list(layout.spikes),
         "history": hist,
         "wengert_hits": int(model.metrics.get("wengert_hits", 0)),
         "host_snap_spills": int(model.metrics.get("host_snap_spills", 0)),
@@ -473,4 +511,6 @@ def run_preconditioned_lbfgs_window(
         "stage_profile_s": {k: (round(vv, 3) if isinstance(vv, float) else vv) for k, vv in prof_tot.items()},
         "model_profile_s": {k: round(vv, 3) for k, vv in model.prof.items()},
     }
+    if check_direction is not None:
+        summary["grad_check"] = checks
     return endpoint, v, summary, endpoint_bg

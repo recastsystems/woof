@@ -252,7 +252,10 @@ extern "C" __global__ void rad_swlw_ad_f32(
     float* __restrict__ a_qi,
     float* __restrict__ a_qs,
     float* __restrict__ a_qg,
-    float* __restrict__ a_tskin
+    float* __restrict__ a_tskin,
+    float* __restrict__ a_rho,
+    float* __restrict__ a_exner,
+    float* __restrict__ a_dp
 ) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= nCells) return;
@@ -373,6 +376,9 @@ extern "C" __global__ void rad_swlw_ad_f32(
         a_theta_in[idx] += a_th_o;
         const float a_raw = a_th_o * dt * sech2 / denom_h;
 
+        // Heating divides by rho * Cp * Exner * thickness.
+        if (rho[idx] > 1.0e-5f) a_rho[idx] -= a_raw * raw_rate * CP * ex_k * dz_k;
+        if (exner[idx] > 0.1f) a_exner[idx] -= a_raw * raw_rate * r * CP * dz_k;
         a_fd[k + 1] += a_raw;
         a_fd[k]     -= a_raw;
         a_fu[k + 1] -= a_raw;
@@ -419,6 +425,7 @@ extern "C" __global__ void rad_swlw_ad_f32(
         const float Tk = T_arr[k];
         a_theta_in[idx] += a_B[k] * (4.0f * SIGMA * Tk * Tk * Tk) * exner[idx] * T_in_b;
 
+        a_exner[idx] += a_B[k] * (4.0f * SIGMA * Tk * Tk * Tk) * theta_in[idx] * T_in_b;
         const float od_in_b = (od_lw_arr[k] < 25.0f) ? 1.0f : 0.0f;
         const float a_od_lw = a_eps[k] * (1.0f - eps[k]) * od_in_b;
 
@@ -426,6 +433,10 @@ extern "C" __global__ void rad_swlw_ad_f32(
         const float a_wv_path = a_pwv + a_od_lw * K_WV_LW + a_sw_wk * 0.012f;
         const float a_tk      = a_tau_tot + a_od_lw * 0.65f + a_sw_wk * 0.015f;
 
+        if (dp[idx] > 1.0f) a_dp[idx] += a_od_lw * K_CO2_LW * 1.0e-5f;
+        if (rho[idx] > 1.0e-5f) {
+            a_rho[idx] += (a_wv_path * rdz * sp_f32(qv[idx], 1.0e-6f) + a_tk * tau[k]) / r;
+        }
         a_qv[idx] += a_wv_path * rdz * dsp_f32(qv[idx], 1.0e-6f);
         a_qc[idx] += a_tk * K_LIQ * rdz * dsp_f32(qc[idx], 1.0e-6f);
         a_qi[idx] += a_tk * K_ICE * rdz * dsp_f32(qi[idx], 1.0e-6f);
@@ -581,7 +592,7 @@ __device__ __forceinline__ SfcMOState eval_sfc_mo_f32(
     return s;
 }
 
-__device__ __forceinline__ void adj_sfc_mo_f32(
+__device__ __forceinline__ float adj_sfc_mo_f32(
     const SfcMOState &s,
     float a_c_drag, float a_chv, float a_theta_s, float a_q_sat_s, float a_h_kin,
     float a_t2m, float a_q2m, float a_u10, float a_v10,
@@ -663,6 +674,14 @@ __device__ __forceinline__ void adj_sfc_mo_f32(
     a_v0 += a_V1 * (s.v0 / s.V1);
 
     a_ts += a_theta_s / s.ex_sfc + a_q_sat_s * s.dqsat_dTs;
+
+    // Both mixing and surface observations recover pressure from the state.
+    if (s.p_sfc <= 50000.0f) return 0.0f;
+    const float Tc = sclip_f32(s.ts - 273.15f, -70.0f, 55.0f);
+    const float es = 611.2f * expf(17.67f * Tc / (Tc + 243.5f));
+    const float den = s.p_sfc - 0.378f * es;
+    const float dq_dp = den > 1000.0f ? -s.q_sat_s / den : 0.0f;
+    return a_q_sat_s * dq_dp - a_theta_s * s.theta_s * (287.0f / 1004.5f) / s.p_sfc;
 }
 
 __device__ __forceinline__ void eval_k_profile_f32(
@@ -928,12 +947,15 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
     const float* __restrict__ a_v10_out,
     const float* __restrict__ a_km_ext,
     const float* __restrict__ a_cdrag_ext,
+    const int freeze_diff_coeff,
     float* __restrict__ a_u_in,
     float* __restrict__ a_v_in,
     float* __restrict__ a_th_in,
     float* __restrict__ a_qv_in,
     float* __restrict__ a_tskin,
-    const int freeze_diff_coeff
+    float* __restrict__ a_rho,
+    float* __restrict__ a_pres,
+    float* __restrict__ a_exner
 ) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= nCells) return;
@@ -952,6 +974,7 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
             a_th_in[idx] += a_th_out[idx];
             a_qv_in[idx] += a_qv_out[idx];
         }
+        a_exner[c] += a_t2m_out[c] * th_in[c];
         a_th_in[c] += a_t2m_out[c] * exner[c];
         a_qv_in[c] += a_q2m_out[c];
         a_u_in[c]  += a_u10_out[c];
@@ -1053,6 +1076,7 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
     float a_q_sat_s = lam_qv[0] * fac_h0 * sfc.beta_q;
     float a_h_kin   = 0.0f;
 
+    const float G = 9.80665f;
     if (freeze_diff_coeff == 0) {
     float a_Km[KPBL], a_Kh[KPBL];
     for (int k = 0; k < K - 1; ++k) { a_Km[k] = a_km_ext[k * stride_c + c]; a_Kh[k] = 0.0f; }
@@ -1089,7 +1113,6 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
               + (a_bh0 + lam_th[0] * sfc.theta_s) * (dt / dzk[0])
               + (a_bq0 + lam_qv[0] * sfc.q_sat_s) * (dt * sfc.beta_q / dzk[0]);
 
-    const float G = 9.80665f;
     const float KAPPA = 0.40f;
     const float L_INF = 120.0f;
     const float K_MAX = 220.0f;
@@ -1186,14 +1209,21 @@ extern "C" __global__ void pbl_sfclay_ad_f32(
     const float th_hp = tanhf(h_pos / 0.15f);
     const float a_hpos = a_warg * (G / 300.0f) * hpbl + a_hpbl * (1200.0f / 0.15f) * (1.0f - th_hp * th_hp);
     a_h_kin = a_hpos * dsp_f32(sfc.h_kin, 0.01f);
+    } else {
+        // Frozen linearisation (opt-in): the coefficients in the diffusion matrix are held fixed,
+        // the heat-exchange output keeps its own seed.
+        a_chv = a_chv_out[c];
     }
 
     float a_ts_loc = 0.0f;
-    adj_sfc_mo_f32(
+    const float ap = adj_sfc_mo_f32(
         sfc, a_c_drag, a_chv, a_theta_s, a_q_sat_s, a_h_kin,
         a_t2m_out[c], a_q2m_out[c], a_u10_out[c], a_v10_out[c],
         au[0], av[0], ath[0], aqv[0], a_ts_loc
     );
+    a_pres[c] += ap;
+    if (rho[c] > 1.0e-5f) a_rho[c] += ap * G * sfc.z1;
+    a_exner[c] += a_t2m_out[c] * sfc.alpha_2h * sfc.th0;
     a_tskin[c] += a_ts_loc;
 
     for (int k = 0; k < K; ++k) {
@@ -1263,7 +1293,9 @@ extern "C" __global__ void diag_sfc_2m10m_ad_f32(
     float* __restrict__ a_th0,
     float* __restrict__ a_qv0,
     float* __restrict__ a_tskin,
-    float* __restrict__ a_ex0
+    float* __restrict__ a_ex0,
+    float* __restrict__ a_rho0,
+    float* __restrict__ a_p0
 ) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= nCells) return;
@@ -1274,7 +1306,7 @@ extern "C" __global__ void diag_sfc_2m10m_ad_f32(
         smois0[c], vegfra[c], landmask[c]
     );
     float au = 0.0f, av = 0.0f, ath = 0.0f, aqv = 0.0f, ats = 0.0f;
-    adj_sfc_mo_f32(
+    const float ap = adj_sfc_mo_f32(
         sfc, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
         a_t2m[c], a_q2m[c], a_u10[c], a_v10[c],
         au, av, ath, aqv, ats
@@ -1285,6 +1317,8 @@ extern "C" __global__ void diag_sfc_2m10m_ad_f32(
     a_qv0[c]   += aqv;
     a_tskin[c] += ats;
     a_ex0[c]   += a_t2m[c] * sfc.alpha_2h * sfc.th0;
+    a_p0[c] += ap;
+    if (rho0_arr[c] > 1.0e-5f) a_rho0[c] += ap * 9.80665f * sfc.z1;
 }
 
 // Unconditionally stable direct edge-column implicit tridiagonal momentum diffusion (M-matrix on u_edge)
@@ -1586,7 +1620,9 @@ extern "C" __global__ void ruc_lsm_ad_f32(
     float* __restrict__ a_lw_down,
     float* __restrict__ a_chv,
     float* __restrict__ a_th0,
-    float* __restrict__ a_qv0
+    float* __restrict__ a_qv0,
+    float* __restrict__ a_rho0,
+    float* __restrict__ a_p0
 ) {
     const int c = blockIdx.x * blockDim.x + threadIdx.x;
     if (c >= nCells) return;
@@ -1681,6 +1717,17 @@ extern "C" __global__ void ruc_lsm_ad_f32(
     a_Ts += a_a11 * (12.0f * EMISS * SIGMA * Ts2 + k_q * d2qsat);
     a_chv_loc += a_a11 * (kh_unit + kq_unit * dqsat);
 
+    // Differentiate both the heat flux and the implicit solve coefficient.
+    // The saturation value and its temperature derivative scale as 1/p.
+    const float a_kh = a_a11 - a_r1 * (Ts - th0[c] * ex_sfc);
+    const float a_kq = a_a11 * dqsat - a_r1 * (qsat - qv0[c]);
+    const float a_ex = a_r1 * k_h * th0[c] - a_kh * k_h / ex_sfc;
+    const float ap = p_sfc > 50000.0f
+        ? (a_ex * ex_sfc * RCP + k_q * (a_r1 * qsat - a_a11 * dqsat)) / p_sfc : 0.0f;
+    a_p0[c] += ap;
+    if (rho0[c] > 1.0e-5f) {
+        a_rho0[c] += (a_kh * k_h + a_kq * k_q) / r0 + ap * G * fmaxf(2.0f, z1[c]);
+    }
     a_chv[c]      += a_chv_loc * chv_gt;
     a_tskin_in[c] += a_Ts;
     a_tsoil_in[c] += a_T1;
@@ -1708,6 +1755,12 @@ extern "C" __global__ void smooth_tempo_gate_fwd_f32(
         return;
     }
     const float r = q / qs;
+    // Above 2^21 the gate rounds to one. Avoid overflowing the cube.
+    if (r > 2097152.0f) {
+        q_eff[i] = q;
+        q_pass[i] = 0.0f;
+        return;
+    }
     const float r3 = r * r * r;
     const float g = r3 / (r3 + 1.0f);
     const float qe = q * g;
@@ -1730,6 +1783,15 @@ extern "C" __global__ void smooth_tempo_gate_ad_f32(
         return;
     }
     const float r = q / qs;
+    // Squaring r^3 can overflow even when the forward is finite.
+    // Use t = (qs/q)^3 for d(q_pass)/dq = t(t-2)/(1+t)^2.
+    if (r > 2097152.0f) {
+        const float inv = qs / q;
+        const float t = inv * inv * inv;
+        const float dp = t * (t - 2.0f) / ((1.0f + t) * (1.0f + t));
+        a_q_in[i] = (1.0f - dp) * a_q_eff[i] + dp * a_q_pass[i];
+        return;
+    }
     const float r3 = r * r * r;
     const float den = r3 + 1.0f;
     const float dphi = (r3 * (r3 + 4.0f)) / (den * den);
@@ -1765,7 +1827,85 @@ extern "C" __global__ void smooth_tanh_clamp_ad_f32(
     a_th_phy[i] = ao * sech2;
     a_th0[i]    = ao * (1.0f - sech2);
 }
+
+// The gated share of an amount takes the same share of its number along, so the mean particle mass is kept.
+extern "C" __global__ void number_share_fwd_f32(
+    const int n, const float qs,
+    const float* __restrict__ q,
+    const float* __restrict__ num,
+    float* __restrict__ num_eff,
+    float* __restrict__ num_pass
+) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float r = q[i] / qs;
+    if (!(q[i] > 0.0f) || r > 2097152.0f) {
+        num_eff[i] = num[i];
+        num_pass[i] = 0.0f;
+        return;
+    }
+    const float r3 = r * r * r;
+    num_eff[i] = num[i] * (r3 / (r3 + 1.0f));
+    num_pass[i] = num[i] * (1.0f / (r3 + 1.0f));
+}
+
+extern "C" __global__ void number_share_ad_f32(
+    const int n, const float qs,
+    const float* __restrict__ q,
+    const float* __restrict__ num,
+    const float* __restrict__ a_eff,
+    const float* __restrict__ a_pass,
+    float* __restrict__ a_num,
+    float* __restrict__ a_q
+) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const float r = q[i] / qs;
+    if (!(q[i] > 0.0f) || r > 2097152.0f) {
+        a_num[i] = a_eff[i];
+        return;
+    }
+    const float r3 = r * r * r;
+    const float den = r3 + 1.0f;
+    a_num[i] = a_eff[i] * (r3 / den) + a_pass[i] * (1.0f / den);
+    a_q[i] += (a_eff[i] - a_pass[i]) * num[i] * (3.0f * r * r / (den * den) / qs);
+}
+
+// Rain of q kg/kg holds at least q / drop_mass drops per kg: n_out = sqrt(n^2 + (q / drop_mass)^2).
+extern "C" __global__ void rain_number_floor_fwd_f32(
+    const int n, const float drop_mass,
+    const float* __restrict__ q,
+    const float* __restrict__ nr,
+    float* __restrict__ nr_out
+) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    nr_out[i] = (q[i] > 0.0f) ? hypotf(fmaxf(nr[i], 0.0f), q[i] / drop_mass) : nr[i];
+}
+
+extern "C" __global__ void rain_number_floor_ad_f32(
+    const int n, const float drop_mass,
+    const float* __restrict__ q,
+    const float* __restrict__ nr,
+    const float* __restrict__ nr_out,
+    const float* __restrict__ a_nr_out,
+    float* __restrict__ a_nr,
+    float* __restrict__ a_q
+) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    if (!(q[i] > 0.0f) || !(nr_out[i] > 0.0f)) {
+        a_nr[i] = a_nr_out[i];
+        return;
+    }
+    a_nr[i] = a_nr_out[i] * (fmaxf(nr[i], 0.0f) / nr_out[i]);
+    a_q[i] += a_nr_out[i] * ((q[i] / drop_mass) / nr_out[i]) / drop_mass;
+}
 """
+
+#: Mean drop mass (kg) of the rain number floor: ten times that of the largest rain spectrum TEMPO keeps (median volume
+#: diameter 2.5 mm), so the floor lies below every number the scheme itself would leave.
+RAIN_FLOOR_DROP_MASS = 10.0 * 3.141592653589793 * 1000.0 / (3.672 / 2.5e-3) ** 3
 
 
 # =============================================================================
@@ -1899,6 +2039,9 @@ class RadiationF32Adjoint:
         a_qs = cp.zeros_like(qs)
         a_qg = cp.zeros_like(qg)
         a_tskin = cp.zeros_like(tskin)
+        a_rho = cp.zeros_like(rho)
+        a_exner = cp.zeros_like(exner)
+        a_dp = cp.zeros_like(dp)
         self._k_ad(
             self._grid, self._block,
             (
@@ -1907,12 +2050,14 @@ class RadiationF32Adjoint:
                 np.int32(self.n_cells_pad),
                 a_theta_out, a_sw_down, a_lw_down,
                 a_theta_in, a_qv, a_qc, a_qi, a_qs, a_qg, a_tskin,
+                a_rho, a_exner, a_dp,
             ),
         )
         return {
             "theta": a_theta_in,
             "qv": a_qv, "qc": a_qc, "qi": a_qi, "qs": a_qs, "qg": a_qg,
             "tskin": a_tskin,
+            "rho": a_rho, "exner": a_exner, "dp": a_dp,
         }
 
 
@@ -2027,6 +2172,9 @@ class PblSfclayF32Adjoint:
         a_th_in = cp.zeros_like(th_in)
         a_qv_in = cp.zeros_like(qv_in)
         a_tskin = cp.zeros_like(tskin)
+        a_rho = cp.zeros_like(rho)
+        a_pres = cp.zeros_like(pres)
+        a_exner = cp.zeros_like(exner)
         self._k_ad(
             self._grid, self._block,
             (
@@ -2042,11 +2190,13 @@ class PblSfclayF32Adjoint:
                 z1d if a_v10 is None else a_v10,
                 zkm if a_km_ext is None else a_km_ext,
                 z1d if a_cdrag_ext is None else a_cdrag_ext,
-                a_u_in, a_v_in, a_th_in, a_qv_in, a_tskin,
                 np.int32(1 if freeze_diff_coeff else 0),
+                a_u_in, a_v_in, a_th_in, a_qv_in, a_tskin,
+                a_rho, a_pres, a_exner,
             ),
         )
-        return {"u": a_u_in, "v": a_v_in, "theta": a_th_in, "qv": a_qv_in, "tskin": a_tskin}
+        return {"u": a_u_in, "v": a_v_in, "theta": a_th_in, "qv": a_qv_in, "tskin": a_tskin,
+                "rho": a_rho, "pres": a_pres, "exner": a_exner}
 
     def diffuse_edge_momentum(
         self,
@@ -2141,6 +2291,8 @@ class PblSfclayF32Adjoint:
         a_qv0 = cp.zeros((self.n_cells,), dtype=cp.float32)
         a_ts = cp.zeros((self.n_cells,), dtype=cp.float32)
         a_ex0 = cp.zeros((self.n_cells,), dtype=cp.float32)
+        a_rho0 = cp.zeros_like(a_ex0)
+        a_p0 = cp.zeros_like(a_ex0)
         self._k_diag_ad(
             self._grid, self._block,
             (
@@ -2154,10 +2306,11 @@ class PblSfclayF32Adjoint:
                 cp.ascontiguousarray(z0[:self.n_cells]),
                 cp.ascontiguousarray(a_t2m[:self.n_cells]), cp.ascontiguousarray(a_q2m[:self.n_cells]),
                 cp.ascontiguousarray(a_u10[:self.n_cells]), cp.ascontiguousarray(a_v10[:self.n_cells]),
-                a_u0, a_v0, a_th0, a_qv0, a_ts, a_ex0,
+                a_u0, a_v0, a_th0, a_qv0, a_ts, a_ex0, a_rho0, a_p0,
             ),
         )
-        return {"u0": a_u0, "v0": a_v0, "th0": a_th0, "qv0": a_qv0, "tskin": a_ts, "ex0": a_ex0}
+        return {"u0": a_u0, "v0": a_v0, "th0": a_th0, "qv0": a_qv0, "tskin": a_ts,
+                "ex0": a_ex0, "rho0": a_rho0, "p0": a_p0}
 
 
 class RucLsmF32Adjoint:
@@ -2214,6 +2367,8 @@ class RucLsmF32Adjoint:
         a_chv = cp.zeros_like(chv)
         a_th0 = cp.zeros((self.n_cells_pad,), dtype=cp.float32)
         a_qv0 = cp.zeros((self.n_cells_pad,), dtype=cp.float32)
+        a_rho0 = cp.zeros_like(rho0)
+        a_p0 = cp.zeros_like(p0)
         self._k_ad(
             self._grid, self._block,
             (
@@ -2225,12 +2380,14 @@ class RucLsmF32Adjoint:
                 albedo, smois0, vegfra, landmask, keep_mask,
                 a_tskin_out, a_tsoil_out,
                 a_ts_in, a_t1_in, a_sw, a_lw, a_chv, a_th0, a_qv0,
+                a_rho0, a_p0,
             ),
         )
         return {
             "tskin": a_ts_in, "tsoil": a_t1_in,
             "sw_down": a_sw, "lw_down": a_lw, "chv": a_chv,
             "th0": a_th0, "qv0": a_qv0,
+            "rho0": a_rho0, "p0": a_p0,
         }
 
 
@@ -2243,6 +2400,13 @@ class SmoothTempo325F32Twin:
       - Exact mass conservation: q_in = q_eff + q_pass, q_out = tempo(q_eff) + q_pass
       - Quartic rational gate: q_eff = q * q^3 / (q^3 + qs^3), qs = 2.0e-6 kg/kg
       - Exact analytical reverse-mode adjoint matching the regularized forward.
+      - Rain number floor: at least q / RAIN_FLOOR_DROP_MASS drops per kg. THE BREAKAGE THIS PREVENTS: fall speed depends
+        on rain per drop, so the reverse grows as 1 / nr. At trace rain with 2.3e-6 drops per kg (a real analysis) one
+        reverse step grew by 1.4e9, each field in its natural size; with the floor by 970.
+      - The gated share of cloud ice takes its share of the crystals along. THE BREAKAGE THIS PREVENTS: 2 % of the trace
+        ice with all of its crystals looked like crystals 50 times too light; TEMPO's smallest-crystal limit then gave
+        the crystal number a slope of -4 to -5 from step to step, and 36 reverse steps of the microphysics on real
+        columns grew by 1e10 and more near 14 km; with the share kept by at most 2e4.
     """
 
     GATED_SPECIES = ("qc", "qr", "qi", "qs", "qg")
@@ -2274,9 +2438,34 @@ class SmoothTempo325F32Twin:
         self._k_gate_ad = mod.get_function("smooth_tempo_gate_ad_f32")
         self._k_clamp_fwd = mod.get_function("smooth_tanh_clamp_fwd_f32")
         self._k_clamp_ad = mod.get_function("smooth_tanh_clamp_ad_f32")
+        self._k_floor_fwd = mod.get_function("rain_number_floor_fwd_f32")
+        self._k_floor_ad = mod.get_function("rain_number_floor_ad_f32")
+        self._k_share_fwd = mod.get_function("number_share_fwd_f32")
+        self._k_share_ad = mod.get_function("number_share_ad_f32")
 
     def release(self) -> None:
         self.phase2.release()
+
+    def _share_ice_number(self, species, q_eff: Dict[str, cp.ndarray], q_pass: Dict[str, cp.ndarray], grid, n_tot: int):
+        """Split ni as the gate split qi, into ``q_eff`` and ``q_pass``; returns what the reverse needs (or None)."""
+        if "qi" not in q_pass or "ni" not in species:
+            return None
+        qs = np.float32(self.q_scale_by_species["qi"])
+        q = cp.ascontiguousarray(species["qi"], dtype=cp.float32)
+        ni = cp.ascontiguousarray(species["ni"], dtype=cp.float32)
+        q_eff["ni"], q_pass["ni"] = cp.empty_like(ni), cp.empty_like(ni)
+        self._k_share_fwd(grid, (256,), (np.int32(n_tot), qs, q, ni, q_eff["ni"], q_pass["ni"]))
+        return qs, q, ni
+
+    def _floor_rain_number(self, species: Mapping[str, cp.ndarray], grid, n_tot: int):
+        """The species with the floored rain number, and what the reverse needs of it (None without rain fields)."""
+        if "qr" not in species or "nr" not in species:
+            return species, None
+        q = cp.ascontiguousarray(species["qr"], dtype=cp.float32)
+        nr = cp.ascontiguousarray(species["nr"], dtype=cp.float32)
+        nr_out = cp.empty_like(nr)
+        self._k_floor_fwd(grid, (256,), (np.int32(n_tot), np.float32(RAIN_FLOOR_DROP_MASS), q, nr, nr_out))
+        return {**species, "nr": nr_out}, (q, nr, nr_out)
 
     def forward(
         self,
@@ -2291,6 +2480,7 @@ class SmoothTempo325F32Twin:
         q_pass: Dict[str, cp.ndarray] = {}
         n_tot = int(theta.size)
         grid = ((n_tot + 255) // 256,)
+        species, nr_floor = self._floor_rain_number(species, grid, n_tot)
 
         for k, arr in species.items():
             qs_k = self.q_scale_by_species.get(k, 0.0) if k in self.GATED_SPECIES else 0.0
@@ -2304,6 +2494,7 @@ class SmoothTempo325F32Twin:
                 q_pass[k] = qp
             else:
                 q_eff[k] = arr
+        ice = self._share_ice_number(species, q_eff, q_pass, grid, n_tot)
 
         rec = self.phase2.forward(theta, pressure, z_interface, w_interface, q_eff)
 
@@ -2323,6 +2514,8 @@ class SmoothTempo325F32Twin:
         return {
             "base_rec": rec,
             "q_in_saved": q_in_saved,
+            "nr_floor": nr_floor,
+            "ice_number": ice,
             "lim": lim,
             "theta": th_out,
             "species": sp_out,
@@ -2366,5 +2559,21 @@ class SmoothTempo325F32Twin:
             a_qi = cp.empty_like(a_qe)
             self._k_gate_ad(grid, (256,), (np.int32(n_tot), np.float32(qs_k), q_in_k, a_qe, a_qp, a_qi))
             sp_back[k] = a_qi
+        if srec.get("ice_number") is not None:
+            qs, q, ni = srec["ice_number"]
+            a_ni = cp.empty_like(ni)
+            a_q = cp.array(sp_back["qi"], dtype=cp.float32, order="C")
+            self._k_share_ad(grid, (256,), (
+                np.int32(n_tot), qs, q, ni, cp.ascontiguousarray(sp_back["ni"], dtype=cp.float32),
+                cp.ascontiguousarray(a_species["ni"], dtype=cp.float32), a_ni, a_q))
+            sp_back["ni"], sp_back["qi"] = a_ni, a_q
+        if srec.get("nr_floor") is not None:
+            q, nr, nr_out = srec["nr_floor"]
+            a_nr = cp.empty_like(nr)
+            a_q = cp.array(sp_back["qr"], dtype=cp.float32, order="C")
+            self._k_floor_ad(grid, (256,), (
+                np.int32(n_tot), np.float32(RAIN_FLOOR_DROP_MASS), q, nr, nr_out,
+                cp.ascontiguousarray(sp_back["nr"], dtype=cp.float32), a_nr, a_q))
+            sp_back["nr"], sp_back["qr"] = a_nr, a_q
         back["species"] = sp_back
         return back

@@ -2187,6 +2187,18 @@ def assemble_and_write_zero_shock_analysis(
 # 8. Driver Entrypoint (rank 0)
 # ---------------------------------------------------------------------------
 
+def frozen_limiter_ad(window_minutes: float, force_on: bool, force_off: bool) -> bool:
+    """Whether the reverse holds the transport limiter's weights fixed along the trajectory.
+
+    Off unless asked for, whatever the window. Before 1.2.5 it came on by itself for windows over 30 minutes.
+    THE BREAKAGE THIS PREVENTS: with the weights held, the reverse of the shared inner-loop model gave a first
+    gradient of 2.6e21 (entries up to 1e26) on a 15-minute storm window, against centred differences of 3 to 90,
+    with the tuned reverse kernels on and off alike; a minimiser cannot follow it. The exact reverse passes there.
+    """
+    del window_minutes
+    return bool(force_on) and not bool(force_off)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="8-GPU Native 15 km Global 4D-Var Driver")
     ap.add_argument("--grid-nc", default="<grid_nc>")
@@ -2226,8 +2238,8 @@ def main() -> int:
     ap.add_argument("--freeze-pbl-diff-coeff-ad", action="store_true", help="Freeze d(Km,Kh,cdrag,chv)/d(Ri,S2) in PBL AD (Mahfouf 1999 / ECMWF IFS; auto-ON for window > 30m)")
     ap.add_argument("--no-freeze-pbl-diff-coeff-ad", action="store_true", help="Force-disable frozen-K PBL AD even for windows > 30m")
     ap.add_argument("--tempo-ad-mode", type=str, default="auto", choices=["auto", "full", "damped", "passthrough"], help="Phase-2 TEMPO AD mode (auto: full for <=30m, passthrough for >30m)")
-    ap.add_argument("--freeze-fct-limiter-ad", action="store_true", help="Freeze FCT monotonic limiter weights in scalar transport AD (auto-ON for window > 30m)")
-    ap.add_argument("--no-freeze-fct-limiter-ad", action="store_true", help="Force-disable frozen FCT limiter AD even for windows > 30m")
+    ap.add_argument("--freeze-fct-limiter-ad", action="store_true", help="Hold the FCT monotonic limiter weights in the scalar transport reverse (experimental: its gradient is wrong in 1.2.5, see ADJOINT.md)")
+    ap.add_argument("--no-freeze-fct-limiter-ad", action="store_true", help="Differentiate the FCT limiter weights (the default since 1.2.5)")
     args = ap.parse_args()
 
     from woof_rda.engines.fourdvar.distributed_4dvar import (
@@ -2357,9 +2369,8 @@ def main() -> int:
             if str(args.tempo_ad_mode) == "auto"
             else str(args.tempo_ad_mode)
         ),
-        "freeze_fct_limiter_ad": (
-            False if bool(args.no_freeze_fct_limiter_ad)
-            else (True if bool(args.freeze_fct_limiter_ad) else (window_minutes > 30.0))
+        "freeze_fct_limiter_ad": frozen_limiter_ad(
+            window_minutes, bool(args.freeze_fct_limiter_ad), bool(args.no_freeze_fct_limiter_ad)
         ),
     }
 

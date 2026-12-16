@@ -41,7 +41,10 @@ def _make_numpy_cupy_shim():
     """Minimal NumPy-backed CuPy shim so real lbfgs_solver and diagnostic writer execute on CPU in pytest."""
 
     class _FakeArray(np.ndarray):
-        def get(self):
+        def get(self, out=None):
+            if out is not None:
+                out[...] = np.asarray(self)
+                return out
             return np.asarray(self)
 
         def copy(self, order="C"):
@@ -69,7 +72,11 @@ def _make_numpy_cupy_shim():
     fake_cp.dot = lambda a, b: _wrap(np.dot(np.asarray(a), np.asarray(b)))
     fake_cp.percentile = lambda a, q: _wrap(np.percentile(np.asarray(a), q))
     fake_cp.linalg = types.SimpleNamespace(norm=lambda a: _wrap(np.linalg.norm(np.asarray(a))))
-    fake_cp.cuda = types.SimpleNamespace(Stream=types.SimpleNamespace(null=types.SimpleNamespace(synchronize=lambda: None)))
+    fake_cp.cuda = types.SimpleNamespace(
+        Stream=types.SimpleNamespace(null=types.SimpleNamespace(synchronize=lambda: None)),
+        alloc_pinned_memory=lambda nbytes: bytearray(nbytes),
+    )
+    fake_cp.ascontiguousarray = lambda a: _wrap(np.ascontiguousarray(a))
     fake_cp.get_default_memory_pool = lambda: types.SimpleNamespace(free_all_blocks=lambda: None)
     return fake_cp, _wrap
 
@@ -189,7 +196,8 @@ def test_lbfgs_solver_obs_norm_scale_lookup_and_pdiag_persistence():
     fake_inner_obs = types.ModuleType("woof_rda.engines.fourdvar.inner_physics_control_and_obs")
     fake_inner_obs.eval_all7_inner_physics_extra_obs = _fake_eval_ext
 
-    # Ensure clean import of lbfgs_solver with shim
+    # Ensure clean import of lbfgs_solver and its step limits with shim
+    real_limits = sys.modules.pop("woof_rda.engines.fourdvar.step_limits", None)
     sys.modules.pop("woof_rda.engines.fourdvar.lbfgs_solver", None)
     with mock.patch.dict(
         sys.modules,
@@ -217,6 +225,9 @@ def test_lbfgs_solver_obs_norm_scale_lookup_and_pdiag_persistence():
             tag="unit_test_fourdvar",
         )
     sys.modules.pop("woof_rda.engines.fourdvar.lbfgs_solver", None)
+    sys.modules.pop("woof_rda.engines.fourdvar.step_limits", None)
+    if real_limits is not None:
+        sys.modules["woof_rda.engines.fourdvar.step_limits"] = real_limits
 
     # scale_* keys multiplied eff_weights.
     assert summary["eff_weights"]["w_z"] == pytest.approx(0.35, abs=1e-4)
@@ -477,12 +488,116 @@ def test_fourdvar_subprocess_isolation_and_warm_chain_dispatch(tmp_path):
     assert receipt["warm_chain_restart_from"] == str(ckpt)
 
 
-def test_fourdvar_vram_gate_refusal_rc5():
+def _sized_receipt(tmp_path, n_cells, n_levels=59):
+    p = tmp_path / f"mesh_receipt_{n_cells}.json"
+    p.write_text(json.dumps({"schema": "woof-rda-mesh-receipt/1", "nCells": n_cells, "nVertLevels": n_levels}),
+                 encoding="utf-8")
+    return p
+
+
+def _card(free_gib, total_gib=31.84):
+    return [{"index": 0, "name": "TestGPU", "total_gib": total_gib, "free_gib": free_gib, "compute_cap": "12.0"}]
+
+
+# 1.2.5: the 4dvar gate sizes the card's need from the mesh, not a fixed 80 GiB (the tape spills to host memory)
+def test_fourdvar_vram_gate_admits_a_32gb_card_for_a_mesh_it_holds(tmp_path):
+    # the builtin recipe still says min_vram_gib: 80; it is no longer a floor
     cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
-    with mock.patch.object(R, "query_nvidia_gpus", return_value=[{"index": 0, "name": "TestGPU", "total_gib": 32.0, "free_gib": 30.0, "compute_cap": "12.0"}]):
+    assert cfg["hardware_gates"]["min_vram_gib"] == 80.0
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(31.36)):
+        budget = R.check_fourdvar_vram_upfront(
+            0, cfg, mesh_receipt_path=_sized_receipt(tmp_path, 125_667), max_vram_gib=29.0
+        )
+    assert budget == 29.0
+
+
+def test_fourdvar_vram_gate_budget_without_max_vram_gib(tmp_path):
+    cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
+    rec = _sized_receipt(tmp_path, 125_667)
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(31.36)):
+        assert R.check_fourdvar_vram_upfront(0, cfg, mesh_receipt_path=rec) == pytest.approx(30.36)
+    # a 96 GB card keeps the analysis's long-standing 88 GiB default
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(94.5, 95.6)):
+        assert R.check_fourdvar_vram_upfront(0, cfg, mesh_receipt_path=rec) == 88.0
+
+
+def test_fourdvar_vram_gate_refuses_a_mesh_the_card_cannot_hold_rc5(tmp_path):
+    cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(31.36)):
         with pytest.raises(InsufficientVramError) as exc:
-            R.check_fourdvar_vram_upfront(0, cfg)
-        assert exc.value.exit_code == 5
+            R.check_fourdvar_vram_upfront(0, cfg, mesh_receipt_path=_sized_receipt(tmp_path, 2_000_000))
+    assert exc.value.exit_code == 5
+    assert "2,000,000 cells x 59 levels" in str(exc.value) and "at most" in str(exc.value)
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(31.36)):
+        with pytest.raises(InsufficientVramError) as exc_cap:
+            R.check_fourdvar_vram_upfront(
+                0, cfg, mesh_receipt_path=_sized_receipt(tmp_path, 125_667), max_vram_gib=4.0
+            )
+    assert exc_cap.value.exit_code == 5 and "below" in str(exc_cap.value)
+
+
+def test_fourdvar_vram_gate_refuses_a_budget_larger_than_the_card_rc5(tmp_path):
+    # --max-vram-gib 92 on a 32 GB card: the tape would never spill and the card would run out
+    cfg, _, _ = load_and_validate_config("4dvar", background="rrfs", verify_lock=True)
+    with mock.patch.object(R, "query_nvidia_gpus", return_value=_card(31.36)):
+        with pytest.raises(InsufficientVramError) as exc:
+            R.check_fourdvar_vram_upfront(
+                0, cfg, mesh_receipt_path=_sized_receipt(tmp_path, 125_667), max_vram_gib=92.0
+            )
+    assert exc.value.exit_code == 5 and "never spill" in str(exc.value)
+
+
+def test_fourdvar_vram_need_scales_with_cells_and_levels():
+    from woof_rda import vram_need as VN
+    assert VN.need_gib(200_000) > VN.need_gib(100_000) > VN.need_gib(0) == VN.BASE_GIB
+    assert VN.need_gib(100_000, 118) - VN.BASE_GIB == pytest.approx(2.0 * (VN.need_gib(100_000, 59) - VN.BASE_GIB))
+    n = VN.max_cells(31.36)
+    assert VN.need_gib(n) <= 31.36 - VN.CARD_MARGIN_GIB + 1e-6 < VN.need_gib(n + 1000)
+    hw = {"vram_need_base_gib": 1.0, "vram_need_gib_per_100k_cells": 2.0}
+    assert VN.need_gib(100_000, 59, hw) == pytest.approx(3.0)
+
+
+def test_run_full_cycle_hands_the_gate_budget_to_the_analysis(tmp_path):
+    # the budget the gate admitted (29 GiB on a 32 GB card) must reach the analysis subprocess, or it budgets 88
+    rec, bg_beg, bg_end = _make_dummy_mesh_receipt(tmp_path)
+    obs_dir = tmp_path / "obs"; obs_dir.mkdir()
+    ckpt = tmp_path / "prev_restart.pkl"; ckpt.write_bytes(b"ckpt")
+    out_dir = tmp_path / "run_out"
+    t0 = dt.datetime(2026, 12, 6, 19, 0, tzinfo=dt.timezone.utc)
+    seen = {}
+
+    def fake_subproc_run(cmd, **kw):
+        seen["cmd"] = list(cmd)
+        return types.SimpleNamespace(returncode=7)
+
+    class _NoopMon:
+        def __init__(self, *a, **kw): pass
+        def start(self, *a, **kw): pass
+        def stop(self): return {"overall_peak_gib": 0.0}
+
+    with mock.patch.object(R, "check_fourdvar_vram_upfront", return_value=29.0), \
+         mock.patch.object(R, "NvidiaSmiPeakMonitor", _NoopMon), \
+         mock.patch.object(R.subprocess, "run", side_effect=fake_subproc_run):
+        with pytest.raises(Exception):
+            R.run_full_cycle(
+                background="rrfs", config_path=None, mesh_receipt_path=rec, obs_win_dir=obs_dir, t0_dt=t0,
+                gpu_id=0, out_dir=out_dir, bg_beg_nc=bg_beg, bg_end_nc=bg_end, restart_from=ckpt, warm_start=True,
+            )
+    cmd = seen["cmd"]
+    assert "--max-vram-gib" in cmd and cmd[cmd.index("--max-vram-gib") + 1] == "29.0"
+
+
+def test_doctor_4dvar_strict_sizes_the_card_from_the_mesh(tmp_path):
+    from woof_rda import doctor as D
+    with mock.patch.object(D, "query_nvidia_gpus", return_value=_card(31.36)), \
+         mock.patch.object(D, "_check_module", return_value={"available": True, "version": "t"}):
+        rep = D.run_doctor(engine="4dvar", gpu_id=0, strict=True)
+        assert rep["sku_assessment"]["fourdvar_max_cells_59_levels"] > 125_667
+        rep = D.run_doctor(engine="4dvar", gpu_id=0, strict=True, mesh_receipt=_sized_receipt(tmp_path, 125_667))
+        assert rep["sku_assessment"]["fourdvar_mesh"]["fits"] is True
+        with pytest.raises(InsufficientVramError) as exc:
+            D.run_doctor(engine="4dvar", gpu_id=0, strict=True, mesh_receipt=_sized_receipt(tmp_path, 2_000_000))
+    assert exc.value.exit_code == 5
 
 
 def test_scale_selective_synoptic_anchor_eos_and_boundary(tmp_path):
@@ -613,6 +728,125 @@ def test_goes_abi_utc_midnight_wraparound_selection(tmp_path):
             wrap(np.full((40, 4), 50000.0, dtype=np.float32)),
             stride=1,
         )
+    assert obs is not None and obs.n_obs == ny * nx
+
+
+# 1.2.5: every file of each observation family in a cycle's aux folder is read (until 1.2.5 only the first was)
+_T0 = dt.datetime(2026, 12, 10, 4, 30, tzinfo=dt.timezone.utc)
+
+
+def _aux_modules():
+    fake_cp, wrap = _make_numpy_cupy_shim()
+    fake_mr = types.ModuleType("woof_rda.engines.fast.multi_radar_obs_gpu")
+    fake_mr.build_obs_interp3d = lambda geom, tree, lat, lon, z: (types.SimpleNamespace(nObs=len(lat)), np.arange(len(lat)))
+    fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
+    for name in ("DenseSurfaceObs", "GoesGlmSlotObs", "UpperAir3DObs"):
+        setattr(fake_all7, name, lambda **kw: types.SimpleNamespace(**kw))
+    mods = {"cupy": fake_cp, "woof_rda.engines.fast.multi_radar_obs_gpu": fake_mr,
+            "woof_rda.engines.fourdvar.all7_obs_operators_gpu": fake_all7}
+    return mods, wrap
+
+
+class _LatTree:
+    """Each point's mesh cell is its latitude in tenths of a degree above 30N (distinct cells for distinct points)."""
+
+    def query(self, pts, k=1):
+        lat = np.asarray(pts)[:, 0]
+        return np.zeros(len(lat)), np.round((lat - 30.0) * 10.0).astype(np.int64)
+
+
+def _load_aux(root):
+    mods, wrap = _aux_modules()
+    geom = types.SimpleNamespace(lat_deg=np.full(4, 30.5), bdyWeight=wrap(np.ones(200, dtype=np.float32)))
+    ep = _T0.timestamp()
+    with mock.patch.dict(sys.modules, mods):
+        return R._load_optional_aux_obs(root, geom, _LatTree(), ep - 900.0, _T0, [ep],
+                                        {"dense_sfc_half_win_sec": 1200.0, "vad_qc_flag_good": 0}, 1.0, 1.0)
+
+
+def _save_surface(p, stations, lats):
+    n = len(stations)
+    np.savez(p, station=np.array(stations), lat=np.array(lats), lon=np.full(n, -81.0), epoch=np.full(n, _T0.timestamp()),
+             split_withheld=np.zeros(n, dtype=np.int8), T2m_k=np.full(n, 290.0), qv2m=np.full(n, 0.01),
+             u10=np.full(n, 2.0), v10=np.full(n, -1.0))
+
+
+def test_aux_obs_reads_every_surface_dense_file_and_counts_a_repeated_row_once(tmp_path):
+    _save_surface(tmp_path / "surface_dense_20261210_04Z.npz", ["KAAA", "KBBB"], [30.1, 30.2])
+    _save_surface(tmp_path / "surface_dense_range_towers.npz", ["TWR01"], [30.3])
+    _save_surface(tmp_path / "surface_dense_zcopy.npz", ["KAAA", "KBBB"], [30.1, 30.2])   # the public rows again
+    slot = _load_aux(tmp_path)["sfc_slots"][0]
+    assert slot.n_obs == 3 and slot.n_train_stations == 3
+
+
+def test_aux_obs_reads_every_vad_file(tmp_path):
+    for name, n, lat0 in (("vad_winds_20261210_04Z.npz", 2, 30.1), ("vad_winds_range_profilers.npz", 3, 31.0)):
+        np.savez(tmp_path / name, epoch=np.full(n, _T0.timestamp() - 60.0), qc_flag=np.zeros(n, dtype=np.int8),
+                 u=np.full(n, 5.0), v=np.full(n, 1.0), lat=lat0 + 0.1 * np.arange(n), lon=np.full(n, -81.0),
+                 z_msl=np.full(n, 500.0), se_u=np.full(n, 1.5), se_v=np.full(n, 1.5))
+    aux = _load_aux(tmp_path)
+    assert aux["vad_s1"].counts["vad"] == 5 and aux["vad_s2"].counts["vad"] == 5
+
+
+def _save_glm(p, fed_by_lat):
+    np.savez(p, bin_start_epoch=np.array([_T0.timestamp() - 150.0]), lat_centers=np.array([30.0, 30.1, 30.2]),
+             lon_centers=np.array([-81.0]), fed_5min_10km=np.array(fed_by_lat, dtype=np.float32).reshape(1, 3, 1))
+
+
+def test_aux_obs_merges_lightning_sources_one_value_per_cell(tmp_path):
+    _save_glm(tmp_path / "goes16_glm_20261210.npz", [1.0, 0.0, 2.0])
+    _save_glm(tmp_path / "goes16_glm_range_lightning.npz", [3.0, 0.0, 0.0])   # the same storm, seen by the range
+    slot = _load_aux(tmp_path)["glm_slots"][0]
+    got = dict(zip(np.asarray(slot.cell_idx).tolist(), np.asarray(slot.fed).tolist()))
+    assert got == {0: 3.0, 2: 2.0} and slot.n_obs == 2
+
+
+def test_aux_obs_reads_the_sparse_lightning_layout(tmp_path):
+    # the GLM fetcher's own files: one row per lit 10 km cell and 5-min bin, epoch = the bin's end
+    _save_glm(tmp_path / "goes16_glm_20261210.npz", [1.0, 0.0, 2.0])
+    end = _T0.timestamp() + 150.0   # the bin centred on the slot
+    np.savez(tmp_path / "goes_glm_range_sparse.npz", lat=np.array([30.0, 30.1, 30.2]), lon=np.full(3, -81.0),
+             epoch=np.array([end, end, end - 300.0]), fed_5min_10km=np.array([3.0, 4.0, 9.0], dtype=np.float32))
+    slot = _load_aux(tmp_path)["glm_slots"][0]
+    got = dict(zip(np.asarray(slot.cell_idx).tolist(), np.asarray(slot.fed).tolist()))
+    assert got == {0: 3.0, 1: 4.0, 2: 2.0}   # the earlier bin's 9.0 is not the slot's bin
+
+
+def test_aux_obs_refuses_a_lightning_file_in_neither_layout(tmp_path):
+    _save_glm(tmp_path / "goes16_glm_20261210.npz", [1.0, 0.0, 2.0])
+    np.savez(tmp_path / "goes16_glm_zbroken.npz", lat=np.array([30.1]), lon=np.array([-81.0]), fed=np.array([4.0]))
+    with pytest.raises(MissingDataError) as exc:
+        _load_aux(tmp_path)
+    assert "neither layout" in str(exc.value) and "goes16_glm_zbroken.npz" in str(exc.value)
+
+
+def test_goes_abi_closest_slot_over_every_file(tmp_path):
+    ny, nx = 4, 4
+    for name, slot in (("goes16_abi_a.npz", "23:30Z"), ("goes18_abi_b.npz", "00:00Z")):
+        np.savez(tmp_path / name, slots=np.array([slot]), lat=np.full((ny, nx), 35.0, dtype=np.float32),
+                 lon=np.full((ny, nx), -90.0, dtype=np.float32), clear_sky_mask=np.ones((1, ny, nx), dtype=np.int8),
+                 box_mask=np.ones((ny, nx), dtype=np.int8), tb_C08=np.full((1, ny, nx), 235.0, dtype=np.float32),
+                 tb_C09=np.full((1, ny, nx), 245.0, dtype=np.float32), tb_C10=np.full((1, ny, nx), 255.0, dtype=np.float32))
+    fake_cp, wrap = _make_numpy_cupy_shim()
+    fake_cp.log = lambda a: wrap(np.log(np.asarray(a)))
+    fake_all7 = types.ModuleType("woof_rda.engines.fourdvar.all7_obs_operators_gpu")
+    fake_all7.GoesAbiClearWvObs = lambda **kw: types.SimpleNamespace(**kw)
+    fake_ob = types.ModuleType("woof_rda.engines.fourdvar.obs_and_b_gpu")
+    fake_ob.compute_qvs_gpu = lambda t, p: wrap(np.full_like(np.asarray(t), 0.01))
+
+    class _FakeTree:
+        def query(self, pts, k=1):
+            return np.zeros(len(pts)), np.zeros(len(pts), dtype=np.int32)
+
+    geom = types.SimpleNamespace(bdyWeight=wrap(np.ones(4, dtype=np.float32)))
+    with mock.patch.dict(sys.modules, {"cupy": fake_cp, "woof_rda.engines.fourdvar.all7_obs_operators_gpu": fake_all7,
+                                       "woof_rda.engines.fourdvar.obs_and_b_gpu": fake_ob}):
+        obs = R._load_goes_abi_closest(
+            tmp_path, geom, _FakeTree(), dt.datetime(2026, 12, 7, 0, 0, tzinfo=dt.timezone.utc), 35.0,
+            wrap(np.full((40, 4), 260.0, dtype=np.float32)), wrap(np.full((40, 4), 0.005, dtype=np.float32)),
+            wrap(np.full((40, 4), 50000.0, dtype=np.float32)), stride=1,
+        )
+    # the 23:30Z file sorts first and is 30 min off (refused); the 00:00Z slot in the second file is taken
     assert obs is not None and obs.n_obs == ny * nx
 
 

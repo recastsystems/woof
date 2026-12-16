@@ -56,8 +56,13 @@ __device__ __forceinline__ float snow_poly(const float* c, float tc, float m) {
          + c[5]*m2 + c[6]*tc2*m + c[7]*tc*m2 + c[8]*tc2*tc + c[9]*m2*m;
 }
 
+__device__ __forceinline__ float snow_poly_dt(const float* c, float tc, float m) {
+    return c[1] + c[3]*m + 2.0f*tc*(c[4] + c[6]*m) + c[7]*m*m + 3.0f*c[8]*tc*tc;
+}
+
 // Compute exact TEMPO snow power-law parameters: ze_snow * 1e18 = C_s * (rs)^gamma_s
-__device__ __forceinline__ void tempo_snow_params(float temp_k, float& C_s, float& gamma_s) {
+__device__ __forceinline__ void tempo_snow_params(float temp_k, float& C_s, float& gamma_s,
+                                                   float* dlogC = nullptr, float* dgamma = nullptr) {
     const float sa[10] = {5.065339f, -0.062659f, -3.032362f, 0.029469f, -0.000285f,
                           0.312550f,  0.000204f,  0.003199f, 0.0f,     -0.015952f};
     const float sb[10] = {0.476221f, -0.015896f,  0.165977f, 0.007468f, -0.000141f,
@@ -77,6 +82,14 @@ __device__ __forceinline__ void tempo_snow_params(float temp_k, float& C_s, floa
     const float pref = (0.176f / 0.93f) * (6.0f / pi) * (6.0f / pi) * (am_s / 900.0f) * (am_s / 900.0f) * 1.0e18f;
     float log10_fac = loga4 - gamma_s * loga2 - gamma_s * log10f(am_s);
     C_s = pref * powf(10.0f, log10_fac);
+    if (dlogC) {
+        *dlogC = *dgamma = 0.0f;
+        if (tc > -60.0f && tc < -0.1f) {
+            *dgamma = (snow_poly_dt(sb, tc, 4.0f) - gamma_s*snow_poly_dt(sb, tc, 2.0f)) / b2;
+            *dlogC = 2.302585092994045684f * (snow_poly_dt(sa, tc, 4.0f) - gamma_s*snow_poly_dt(sa, tc, 2.0f)
+                                    - *dgamma * (loga2 + log10f(am_s)));
+        }
+    }
 }
 
 // Forward + Analytical Derivative of TEMPO 3D Reflectivity wrt (sr, ss, sg) where q_eff = s^2
@@ -97,13 +110,15 @@ extern "C" __global__ void tempo_refl_fwd_grad_s_f32(
     float* __restrict__ Z_out,
     float* __restrict__ dJ_dsr,
     float* __restrict__ dJ_dss,
-    float* __restrict__ dJ_dsg
+    float* __restrict__ dJ_dsg,
+    float* __restrict__ dJ_drho,
+    float* __restrict__ dJ_dtemp
 ) {
     int idx = blockDim.x * blockIdx.x + threadIdx.x;
     if (idx >= n) return;
 
     const float pi = 3.14159265f;
-    const float ln10_inv10 = 10.0f / 2.30258509f; // 4.3429448
+    const float ln10_inv10 = 10.0f / 2.302585092994045684f; // 4.3429448
 
     float rh = fmaxf(0.05f, rho[idx]);
     float tk = temp[idx];
@@ -140,7 +155,8 @@ extern "C" __global__ void tempo_refl_fwd_grad_s_f32(
     // --- 2. snow: exact TEMPO Field et al. (2005) moments ---
     float rs = rh * qs;
     float C_s, gamma_s;
-    tempo_snow_params(tk, C_s, gamma_s);
+    float dlogC, dgamma;
+    tempo_snow_params(tk, C_s, gamma_s, dJ_dtemp ? &dlogC : nullptr, &dgamma);
     // Smooth warm-layer melting enhancement (brightband proxy matching TEMPO melting snow gently without discontinuities)
     float ze_s = C_s * powf(fmaxf(1.0e-15f, rs), gamma_s);
     float dzes_dss = (2.0f * gamma_s) * ze_s / ss_v;
@@ -171,9 +187,15 @@ extern "C" __global__ void tempo_refl_fwd_grad_s_f32(
     if (dJ_dZ != nullptr) {
         float g_z = dJ_dZ[idx];
         float fac = g_z * ln10_inv10 / ze_tot;
-        dJ_dsr[idx] = fac * dzer_dsr;
-        dJ_dss[idx] = fac * dzes_dss;
-        dJ_dsg[idx] = fac * dzeg_dsg;
+        dJ_dsr[idx] = sr[idx] > 1.0e-5f ? fac * dzer_dsr : 0.0f;
+        dJ_dss[idx] = ss[idx] > 1.0e-5f ? fac * dzes_dss : 0.0f;
+        dJ_dsg[idx] = sg[idx] > 1.0e-5f ? fac * dzeg_dsg : 0.0f;
+        if (dJ_drho) {
+            // Each species enters through mass density rho * s_eff^2.
+            float sum = dzer_dsr*sr_v + dzes_dss*ss_v + dzeg_dsg*sg_v;
+            dJ_drho[idx] = rho[idx] > 0.05f ? fac * 0.5f * sum / rh : 0.0f;
+            dJ_dtemp[idx] = fac * ze_s * (dlogC + dgamma * logf(rs));
+        }
     }
 }
 
@@ -384,8 +406,20 @@ def tempo_refl_fwd_adj_s(
     rhog_eff: cp.ndarray,
     dJ_dZ: cp.ndarray | None = None,
     z_floor: float = 1.0,
+    *,
+    thermo_grads: tuple[cp.ndarray, cp.ndarray] | None = None,
 ) -> tuple[cp.ndarray, cp.ndarray | None, cp.ndarray | None, cp.ndarray | None]:
-    """Forward (and optional adjoint) of exact TEMPO reflectivity in s = sqrt(q + q_eps) space."""
+    """Reflectivity and its reverse in s = sqrt(q + q_eps) space.
+
+    The prognostic state path also supplies two output buffers for
+    cotangents of density and temperature. The fast path holds both fixed.
+    """
+    if thermo_grads is not None:
+        if dJ_dZ is None or len(thermo_grads) != 2 or any(
+            a.shape != sr.shape or a.dtype != cp.float32 or not a.flags.c_contiguous
+            for a in thermo_grads
+        ):
+            raise ValueError("thermo_grads requires dJ_dZ and two contiguous float32 fields shaped like sr")
     mod = _get_mod()
     kern = mod.get_function("tempo_refl_fwd_grad_s_f32")
     n = int(sr.size)
@@ -409,6 +443,8 @@ def tempo_refl_fwd_adj_s(
             g_sr if g_sr is not None else 0,
             g_ss if g_ss is not None else 0,
             g_sg if g_sg is not None else 0,
+            thermo_grads[0] if thermo_grads is not None else 0,
+            thermo_grads[1] if thermo_grads is not None else 0,
         ),
     )
     return Z_out, g_sr, g_ss, g_sg

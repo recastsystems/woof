@@ -17,6 +17,8 @@ import cupy as cp
 import netCDF4 as nc
 import numpy as np
 
+from ..window_steps import validate_observation_steps
+from .checkpoints import reverse_states
 from .mpas_4dvar_dyn_gpu import (
     Mpas4DVarTrajectory,
     MpasContinuityBalance,
@@ -258,12 +260,27 @@ def solve_nl4dvar_window(
     asos_train: Optional[AsosSlotObs],
     cfg: NL4DVarConfig,
     verify_grad: bool = False,
+    *,
+    checkpoint_stride: int = 1,
+    check_direction: cp.ndarray | None = None,
+    check_steps: tuple[float, ...] = (1.e-2, 1.e-3, 1.e-4, 1.e-5, 1.e-6),
 ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
     """Run GPU-Resident Nonlinear sqrt(q) Multi-Radar 4D-Var (L-BFGS + exact reverse adjoint).
+    Experimental: pass a flat check_direction in control units to check
+    the full cost at the zero control before optimization. Step sizes
+    multiply this direction without normalization. The existing verify_grad
+    check uses a random control and direction when no direction is given.
+
+    Experimental checkpoint_stride > 1 trades recomputation for lower
+    memory use. By default each forward state is stored.
+
     Returns:
       - analysis_t_beg: dict of 3D numpy arrays at t_beg (u, v, w, theta, qv, qr, qs, qg)
       - diagnostics: cost history, timing, gradient verification, increment stats
     """
+    if not len(z_slots) == len(vr_slots) == len(slot_step_indices):
+        raise ValueError("radar slot lists and observation steps must have equal lengths")
+    validate_observation_steps(slot_step_indices, cfg.n_steps)
     t_start = time.time()
     nC, nV = geom.nCells, geom.nVert
     shape = (nC, nV)
@@ -399,12 +416,8 @@ def solve_nl4dvar_window(
             cp.maximum(sg_min, sg_raw),
         )
 
-        # Forward 4D nonlinear trajectory (store checkpoints in VRAM)
-        hist = [st0]
-        cur = st0
-        for _ in range(cfg.n_steps):
-            cur = traj.step_fwd(cur, bg.theta, bg.dth_dz, bg.dqv_dz)
-            hist.append(cur)
+        def advance(state):
+            return traj.step_fwd(state, bg.theta, bg.dth_dz, bg.dqv_dz)
 
         # Reverse adjoint sweep accumulating observation forcing at each step.
         adj = tuple(cp.zeros(shape, dtype=cp.float32) for _ in range(8))
@@ -414,8 +427,7 @@ def solve_nl4dvar_window(
         jo_rh = 0.0
         jo_asos = 0.0
 
-        for step_i in range(cfg.n_steps, -1, -1):
-            st = hist[step_i]
+        for step_i, st, prior in reverse_states(st0, advance, cfg.n_steps, checkpoint_stride):
             u_s, v_s, w_s, dth_s, dqv_s, sr_s, ss_s, sg_s = st
             au, av, aw, ath, aqv, asr, ass, asg = adj
 
@@ -463,7 +475,7 @@ def solve_nl4dvar_window(
 
             adj = (au, av, aw, ath, aqv, asr, ass, asg)
             if step_i > 0:
-                adj = traj.step_adj(hist[step_i - 1], adj, bg.theta, bg.dth_dz, bg.dqv_dz)
+                adj = traj.step_adj(prior, adj, bg.theta, bg.dth_dz, bg.dqv_dz)
 
         # Adjoint through floor clamp on sr0, ss0, sg0
         adj_dx = (adj[0], adj[1], adj[2], adj[3], adj[4], adj[5] * m_sr, adj[6] * m_ss, adj[7] * m_sg)
@@ -485,7 +497,25 @@ def solve_nl4dvar_window(
 
     # Optional end-to-end finite-difference gradient check
     grad_check = None
-    if verify_grad:
+    if check_direction is not None:
+        direction = cp.asarray(check_direction, dtype=cp.float32)
+        if direction.shape != (8 * nC * nV,) or not bool(cp.isfinite(direction).all() & direction.any()):
+            raise ValueError("check_direction must be a finite nonzero flat control vector")
+        if not check_steps or any(not math.isfinite(h) or h <= 0 for h in check_steps):
+            raise ValueError("check_steps must be finite and positive")
+        f0, g0 = eval_cost_and_grad(cp.zeros_like(direction))
+        ad = float(cp.sum(g0.astype(cp.float64) * direction.astype(cp.float64)))
+        del g0
+        samples = []
+        for h in check_steps:
+            fp = eval_cost_and_grad(np.float32(h) * direction)[0]
+            fm = eval_cost_and_grad(np.float32(-h) * direction)[0]
+            fd = (fp - fm) / (2 * h)
+            samples.append(dict(step=float(h), plus=fp, minus=fm, fd_dir=fd,
+                                remainder=abs(fp - f0 - h * ad),
+                                rel_err=abs(ad - fd) / max(1.e-30, abs(ad), abs(fd))))
+        grad_check = dict(cost=f0, ad_dir=ad, samples=samples)
+    elif verify_grad:
         rng = np.random.default_rng(7)
         v_t = cp.asarray(rng.normal(0.0, 0.05, 8 * nC * nV), dtype=cp.float32)
         d_t = cp.asarray(rng.normal(0.0, 1.0, 8 * nC * nV), dtype=cp.float32)

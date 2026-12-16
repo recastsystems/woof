@@ -766,7 +766,16 @@ def eval_mrms_3d_grid_and_cloud_rh(
             comp_obs_safe = cp.where(comp_valid > 0.5, comp_obs, np.float32(0.0))
             lzc, dJ_dZc = huber_loss_and_grad(z_comp_mod, comp_obs_safe, inv_sig_c, w_c, np.float32(4.0))
             loss_z += lzc
-            dzc_dZ = sm_w * (np.float32(1.0) + tau * (Z_grid - z_comp_mod[:, None]))
+            # Below the exponential floor only the weighted value depends on Z.
+            # Moving the column maximum shifts every unfloored logit. The full
+            # normalized logit gradient sums to zero, so transfer the omitted
+            # terms to the maximum. Split that subgradient across tied maxima.
+            floored = tau * (Z_grid - z_max) <= np.float32(-30.)
+            top = Z_grid == z_max
+            centered = tau * (Z_grid - z_comp_mod[:, None])
+            shift = cp.sum(cp.where(floored, sm_w * centered, np.float32(0)), axis=1, keepdims=True)
+            dzc_dZ = cp.where(floored, sm_w, sm_w * (np.float32(1.) + centered))
+            dzc_dZ += top * (shift / cp.sum(top, axis=1, keepdims=True, dtype=cp.float32))
             dJ_dZ_tot += dJ_dZc[:, None] * dzc_dZ
 
         _, g_sr, g_ss, g_sg = tempo_refl_fwd_adj_s(sr, ss, sg, rho, temp, n0r, n0g, rhog, dJ_dZ=dJ_dZ_tot, z_floor=1.0)
@@ -797,7 +806,9 @@ def eval_mrms_3d_grid_and_cloud_rh(
         def_rh = cp.maximum(np.float32(0.0), rh_tgt - rh) * is_storm
         inv_s_c = np.float32(1.0 / sigma_rh_cloud)
         l_moist = float(cp.sum((0.5 * w_cloud_rh * 0.85) * (def_rh * inv_s_c).astype(cp.float64) ** 2).get())
-        adj_qv -= (np.float32(w_cloud_rh * 0.85) * def_rh * (inv_s_c * inv_s_c)) / cp.maximum(np.float32(1.0e-5), qvs)
+        # The cost squares the gated deficit. Differentiate the gate
+        # multiplier too, even where it lies strictly between zero and one.
+        adj_qv -= (np.float32(w_cloud_rh * 0.85) * def_rh * is_storm * (inv_s_c * inv_s_c)) / cp.maximum(np.float32(1.0e-5), qvs)
 
         in_dry_z = ((z_agl >= 1400.0) & (z_agl <= 8500.0)).astype(cp.float32) * mrms.valid_mask
         is_false = mrms.clear_mask * ((comp_obs_g[:, None] < 10.0).astype(cp.float32)) * ((z_bg_3d >= 10.0).astype(cp.float32)) * in_dry_z

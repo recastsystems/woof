@@ -6,6 +6,8 @@ Pure FP32 / INT32 GPU tables — zero double precision, zero per-step allocation
 """
 from __future__ import annotations
 
+import hashlib
+import functools
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 import cupy as cp
 import numpy as np
@@ -242,6 +244,47 @@ def _pack_soa_from_pairs(
     return cp.asarray(counts), cp.asarray(src_soa), tuple(ext_soas), ovf_res
 
 
+RECENT_ADDRESSES = 3
+
+
+def _by_content(fn):
+    """A mesh table getter keyed by its arrays' card addresses also matches by their content.
+
+    THE BREAKAGE THIS PREVENTS: each reverse step hands the getters restored copies of the same mesh arrays at new
+    addresses. The address key missed every time, so the table was rebuilt on the CPU (a third of the adjoint sweep)
+    and both it and the copies were kept for ever: about 4 GiB of card memory a sweep at 129,000 cells, until the
+    analysis ran out. A content match returns the table already built. The last RECENT_ADDRESSES sets of arrays of
+    each content stay registered by address, and are held while they are, because the card hands a freed address
+    out again; so the dycore's own arrays are compared once and the copies of a reverse step pass through.
+    """
+    @functools.wraps(fn)
+    def get(self, *args, **kwargs):
+        items = [*args, *(kwargs[k] for k in sorted(kwargs))]
+        arrays = [a for a in items if isinstance(a, cp.ndarray)]
+        rest = tuple(a for a in items if not isinstance(a, cp.ndarray))
+        if fn.__name__ != "get_soa_t":   # the tape learns which arguments are mesh constants
+            self.table_args.update(id(a) for a in arrays)
+        where = (fn.__name__, tuple((int(a.data.ptr), tuple(a.shape), a.dtype.str) for a in arrays), rest)
+        if where in self._tables_by_address:
+            return self._tables_by_address[where]
+        digest = hashlib.blake2b(digest_size=16)
+        for a in arrays:
+            host = np.ascontiguousarray(cp.asnumpy(a))
+            digest.update(f"{host.dtype.str}{host.shape}".encode())
+            digest.update(host.view(np.uint8).reshape(-1).data)
+        what = (fn.__name__, digest.digest(), rest)
+        if what not in self._tables_by_content:
+            self._tables_by_content[what] = fn(self, *args, **kwargs)
+        table = self._tables_by_address[where] = self._tables_by_content[what]
+        recent = self._recent_addresses.setdefault(what, [])
+        recent.append((where, arrays))
+        if len(recent) > RECENT_ADDRESSES:
+            self._tables_by_address.pop(recent.pop(0)[0], None)
+        return table
+
+    return get
+
+
 class SoaGatherMeshCache:
     """Builds and caches static coalesced SOA gather tables ONCE per mesh on GPU."""
 
@@ -256,6 +299,10 @@ class SoaGatherMeshCache:
         self._adv_in: Dict[Tuple[Any, ...], Tuple[Any, ...]] = {}
         self._eoe_in: Dict[Tuple[Any, ...], Tuple[Any, ...]] = {}
         self._owners: list[Any] = []
+        self.table_args: set[int] = set()
+        self._tables_by_address: dict[Any, Any] = {}
+        self._tables_by_content: dict[Any, Any] = {}
+        self._recent_addresses: dict[Any, list[Any]] = {}
 
     def clear(self) -> None:
         self._soa_t.clear()
@@ -268,7 +315,11 @@ class SoaGatherMeshCache:
         self._adv_in.clear()
         self._eoe_in.clear()
         self._owners.clear()
+        self._tables_by_address.clear()
+        self._tables_by_content.clear()
+        self._recent_addresses.clear()
 
+    @_by_content
     def get_soa_t(self, arr: cp.ndarray) -> cp.ndarray:
         key = (int(arr.data.ptr), tuple(arr.shape))
         t = self._soa_t.get(key)
@@ -278,6 +329,7 @@ class SoaGatherMeshCache:
             self._owners.append(arr)
         return t
 
+    @_by_content
     def get_coe_topo_soa(
         self,
         cells_on_edge: cp.ndarray,
@@ -306,6 +358,7 @@ class SoaGatherMeshCache:
         self._owners.append(cells_on_edge)
         return res
 
+    @_by_content
     def get_coe_soa(
         self,
         cells_on_edge: cp.ndarray,
@@ -339,6 +392,7 @@ class SoaGatherMeshCache:
         self._owners.extend((cells_on_edge, inv_dc_edge))
         return res
 
+    @_by_content
     def get_coe_damp_soa(
         self,
         cells_on_edge: cp.ndarray,
@@ -375,6 +429,7 @@ class SoaGatherMeshCache:
         self._owners.extend((cells_on_edge, spec_mask))
         return res
 
+    @_by_content
     def get_eoc_2cell_soa(
         self,
         edges_on_cell: cp.ndarray,
@@ -509,6 +564,7 @@ class SoaGatherMeshCache:
             self._owners.append(inv_area_cell)
         return res
 
+    @_by_content
     def get_rs_ts_soa(
         self,
         cells_on_edge: cp.ndarray,
@@ -628,6 +684,7 @@ class SoaGatherMeshCache:
         self._owners.append(cells_on_edge)
         return res
 
+    @_by_content
     def get_voe_soa(
         self,
         vertices_on_edge: cp.ndarray,
@@ -657,6 +714,7 @@ class SoaGatherMeshCache:
         self._owners.extend((vertices_on_edge, inv_dv_edge))
         return res
 
+    @_by_content
     def get_adv_in_soa(
         self,
         adv_cells: cp.ndarray,
@@ -727,6 +785,7 @@ class SoaGatherMeshCache:
         self._owners.extend((adv_cells, n_adv, adv, adv3))
         return res
 
+    @_by_content
     def get_eoe_in_soa(
         self,
         edges_on_edge: cp.ndarray,

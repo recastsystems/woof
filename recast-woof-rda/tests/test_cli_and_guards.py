@@ -188,6 +188,12 @@ def test_cli_verify_receipt_passes_valid_and_rejects_mrms_rc3(tmp_path):
     assert r_ok.returncode == 0, r_ok.stderr
     assert json.loads(r_ok.stdout)["ok"] is True
 
+    # a run whose tape went to host memory (209,703 snapshots on a 32 GB card) is a good receipt
+    spilled = tmp_path / "spilled.json"
+    spilled.write_text(json.dumps({**json.loads(good.read_text(encoding="utf-8")), "host_snap_spills": 209703}), encoding="utf-8")
+    r_sp = _run_cli("verify-receipt", str(spilled), "--json")
+    assert r_sp.returncode == 0, r_sp.stderr
+
     bad = tmp_path / "bad_mrms.json"
     bad.write_text(json.dumps({
         "recipe_version": "4dvar_rrfs_2026-12-07",
@@ -240,8 +246,23 @@ def test_cli_refusal_exit_codes_3_4_5_single_line_no_traceback(tmp_path):
     assert "Traceback" not in r4.stderr
     assert len([ln for ln in r4.stderr.splitlines() if ln.strip()]) == 1
 
-    # rc=5: insufficient VRAM cap (--max-vram-gib 12 for the 96 GB 4dvar engine)
-    dummy_rec = tmp_path / "rec.json"; dummy_rec.write_text("{}", encoding="utf-8")
+    # rc=3: a mesh receipt that gives no cells (the card check is sized from the mesh)
+    empty_rec = tmp_path / "rec_empty.json"; empty_rec.write_text("{}", encoding="utf-8")
+    r3c = _run_cli(
+        "run", "--engine", "4dvar", "--background", "rrfs",
+        "--start", "2026-12-06T19:00:00Z",
+        "--mesh-receipt", str(empty_rec),
+        "--obs-dir", str(tmp_path),
+        "--max-vram-gib", "12",
+        "--out-dir", str(tmp_path / "out_empty"),
+    )
+    assert r3c.returncode == 3
+    assert "Traceback" not in r3c.stderr
+    assert len([ln for ln in r3c.stderr.splitlines() if ln.strip()]) == 1
+
+    # rc=5: insufficient VRAM cap (--max-vram-gib 12 for a 2,000,000-cell mesh)
+    dummy_rec = tmp_path / "rec.json"
+    dummy_rec.write_text('{"nCells": 2000000, "nVertLevels": 59}', encoding="utf-8")
     dummy_obs = tmp_path / "obs"; dummy_obs.mkdir()
     r5 = _run_cli(
         "run", "--engine", "4dvar", "--background", "rrfs",

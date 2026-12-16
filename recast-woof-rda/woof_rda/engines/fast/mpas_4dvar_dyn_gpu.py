@@ -110,6 +110,18 @@ extern "C" __global__ void mpas_div_fwd_f32(
     div_out[tid] = wi * acc;
 }
 
+// Use the coefficient actually stored by the peer. Reconstructing it
+// as -coefficient[i] * area[i] / area[j] can change the upwind branch.
+static __device__ __forceinline__ int incoming_slot(
+    int i, int nb, int maxEdges, const int* cellsOnCell, const int* nEdgesOnCell
+) {
+    int base = nb * maxEdges;
+    for (int k = 0; k < nEdgesOnCell[nb]; ++k) {
+        if (cellsOnCell[base + k] == i) return base + k;
+    }
+    return -1;
+}
+
 // 3b. Exact atomic-free adjoint of mpas_div_fwd_f32.
 extern "C" __global__ void mpas_div_adj_f32(
     const int nCells, const int nVert, const int maxEdges,
@@ -129,7 +141,6 @@ extern "C" __global__ void mpas_div_adj_f32(
     int k = tid - i * nVert;
 
     float wi = bdyWeight[i];
-    float ai = areaCell[i];
     float d_i = wi * adj_div[tid];
     int ne = nEdgesOnCell[i];
     int base = i * maxEdges;
@@ -142,9 +153,10 @@ extern "C" __global__ void mpas_div_adj_f32(
             gu += fc_i * d_i;
             gv += fs_i * d_i;
             float d_nb = bdyWeight[nb] * adj_div[nb * nVert + k];
-            float ratio = ai / areaCell[nb];
-            gu -= (fc_i * ratio) * d_nb;
-            gv -= (fs_i * ratio) * d_nb;
+            int peer = incoming_slot(i, nb, maxEdges, cellsOnCell, nEdgesOnCell);
+            if (peer < 0) continue;
+            gu += edgeFluxCos[peer] * d_nb;
+            gv += edgeFluxSin[peer] * d_nb;
         }
     }
     adj_u[tid] += gu;
@@ -338,7 +350,6 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
     int i = tid / nVert;
     int k = tid - i * nVert;
     float wi = bdyWeight[i];
-    float ai = areaCell[i];
 
     float u0 = u_in[tid], v0 = v_in[tid], w0 = w_in[tid];
     float th0 = dth_in[tid], qv0 = dqv_in[tid];
@@ -402,9 +413,10 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
 
         float wnb = bdyWeight[nb];
         if (wnb > 0.0f) {
-            float ratio = ai / areaCell[nb];
-            float ec_nb = -ec_i * ratio;
-            float es_nb = -es_i * ratio;
+            int peer = incoming_slot(i, nb, maxEdges, cellsOnCell, nEdgesOnCell);
+            if (peer < 0) continue;
+            float ec_nb = edgeCosArea[peer];
+            float es_nb = edgeSinArea[peer];
             float c_in_nb = ec_nb * (u_nb + u0) + es_nb * (v_nb + v0);
             if (c_in_nb > 0.0f) {
                 float fac = dt * c_in_nb;
@@ -546,6 +558,100 @@ extern "C" __global__ void mpas_4d_step_adj_f32(
     ass_in[tid] = gss;
     asg_in[tid] = gsg;
 }
+
+// Experimental tangent-linear of the eight prognostic fields.
+extern "C" __global__ void mpas_4d_step_tl_f32(
+    const int nCells, const int nVert, const int maxEdges,
+    const int* __restrict__ cellsOnCell,
+    const int* __restrict__ nEdgesOnCell,
+    const float* __restrict__ edgeCosArea,
+    const float* __restrict__ edgeSinArea,
+    const float* __restrict__ invDz,
+    const float* __restrict__ bdyWeight,
+    const float* __restrict__ fCoriolis,
+    const float* __restrict__ thBg,
+    const float* __restrict__ dThBgDz,
+    const float* __restrict__ dQvBgDz,
+    const float dt,
+    const float vt_r, const float vt_s, const float vt_g,
+    const float w_damp,
+    const float* __restrict__ x_u,
+    const float* __restrict__ x_v,
+    const float* __restrict__ x_w,
+    const float* __restrict__ x_dth,
+    const float* __restrict__ x_dqv,
+    const float* __restrict__ x_sr,
+    const float* __restrict__ x_ss,
+    const float* __restrict__ x_sg,
+    const float* __restrict__ d_u,
+    const float* __restrict__ d_v,
+    const float* __restrict__ d_w,
+    const float* __restrict__ d_dth,
+    const float* __restrict__ d_dqv,
+    const float* __restrict__ d_sr,
+    const float* __restrict__ d_ss,
+    const float* __restrict__ d_sg,
+    float* __restrict__ out_u,
+    float* __restrict__ out_v,
+    float* __restrict__ out_w,
+    float* __restrict__ out_dth,
+    float* __restrict__ out_dqv,
+    float* __restrict__ out_sr,
+    float* __restrict__ out_ss,
+    float* __restrict__ out_sg
+) {
+    int tid = blockDim.x * blockIdx.x + threadIdx.x;
+    if (tid >= nCells * nVert) return;
+    int i = tid / nVert;
+    int k = tid - i * nVert;
+    const float* x[8] = {x_u,x_v,x_w,x_dth,x_dqv,x_sr,x_ss,x_sg};
+    const float* d[8] = {d_u,d_v,d_w,d_dth,d_dqv,d_sr,d_ss,d_sg};
+    float* out[8] = {out_u,out_v,out_w,out_dth,out_dqv,out_sr,out_ss,out_sg};
+    float wi = bdyWeight[i];
+    if (wi <= 0.0f) {
+        #pragma unroll
+        for (int l = 0; l < 8; ++l) out[l][tid] = d[l][tid];
+        return;
+    }
+
+    // Differentiate the upwind branch chosen by the unperturbed state.
+    float rhs[8] = {};
+    for (int j = 0; j < nEdgesOnCell[i]; ++j) {
+        int e = i * maxEdges + j;
+        int nb = cellsOnCell[e];
+        if (nb < 0 || nb >= nCells) continue;
+        int t = nb * nVert + k;
+        float c = edgeCosArea[e] * (x_u[tid] + x_u[t]) + edgeSinArea[e] * (x_v[tid] + x_v[t]);
+        if (c > 0.0f) {
+            float dc = edgeCosArea[e] * (d_u[tid] + d_u[t]) + edgeSinArea[e] * (d_v[tid] + d_v[t]);
+            #pragma unroll
+            for (int l = 0; l < 8; ++l) {
+                rhs[l] += dt * (dc * (x[l][t] - x[l][tid]) + c * (d[l][t] - d[l][tid]));
+            }
+        }
+    }
+    const float fall[8] = {0,0,0,0,0,vt_r,vt_s,vt_g};
+    #pragma unroll
+    for (int l = 0; l < 8; ++l) {
+        float speed = x_w[tid] - fall[l];
+        int sign = (speed > 0.0f) - (speed < 0.0f);
+        if (k - sign < 0 || k - sign >= nVert || sign == 0) continue;
+        int t = tid - sign;
+        rhs[l] += dt * invDz[tid] * sign * (
+            d_w[tid] * (x[l][t] - x[l][tid]) + speed * (d[l][t] - d[l][tid]));
+    }
+    float r = x_sr[tid], s = x_ss[tid], g = x_sg[tid];
+    float dl = r*r + s*s + g*g > 1.3e-6f ?
+        2.0f * (r*d_sr[tid] + s*d_ss[tid] + g*d_sg[tid]) : 0.0f;
+    rhs[0] += dt * fCoriolis[i] * d_v[tid];
+    rhs[1] -= dt * fCoriolis[i] * d_u[tid];
+    rhs[2] += dt * (9.80665f * (d_dth[tid] / fmaxf(200.0f, thBg[tid]) + 0.608f * d_dqv[tid] - dl)
+                    - w_damp * d_w[tid]);
+    rhs[3] -= dt * dThBgDz[tid] * d_w[tid];
+    rhs[4] -= dt * dQvBgDz[tid] * d_w[tid];
+    #pragma unroll
+    for (int l = 0; l < 8; ++l) out[l][tid] = d[l][tid] + wi * rhs[l];
+}
 """
 
 _DYN_MOD = None
@@ -614,6 +720,14 @@ class MpasGpuGeometry:
         for j in range(maxEdges):
             valid[:, j] = (j < neoc) & (coc[:, j] >= 0) & (coc[:, j] < nCells) & (eoc[:, j] >= 0)
         coc_clean = np.where(valid, coc, -1).astype(np.int32)
+
+        # Both the symmetric filter and the two reverse gathers require
+        # exactly one opposite slot for each live directed edge.
+        for j in range(maxEdges):
+            rows = np.flatnonzero(valid[:, j])
+            peers = coc_clean[rows, j]
+            if np.any(np.sum(coc_clean[peers] == rows[:, None], axis=1) != 1):
+                raise ValueError("Expected one reciprocal cellsOnCell entry per interior edge")
 
         has_open = np.any((np.arange(maxEdges)[None, :] < neoc[:, None]) & (~valid), axis=1)
         bdy_w = np.where(bdy == 0, 1.0, np.clip((5.0 - bdy) / 5.0, 0.0, 1.0)).astype(np.float32)
@@ -803,6 +917,41 @@ class Mpas4DVarTrajectory:
                 np.float32(self.dt), np.float32(self.vt_r), np.float32(self.vt_s),
                 np.float32(self.vt_g), np.float32(self.w_damp),
                 *st, *out,
+            ),
+        )
+        return out
+
+    def step_tl(
+        self,
+        st: tuple[cp.ndarray, ...],
+        direction: tuple[cp.ndarray, ...],
+        th_bg: cp.ndarray, dth_dz: cp.ndarray, dqv_dz: cp.ndarray,
+    ) -> tuple[cp.ndarray, ...]:
+        """Experimental state tangent. Geometry and background stay fixed.
+
+        At a zero upwind velocity or loading switch this follows the inactive
+        branch used by step_adj. A two-sided derivative need not exist there.
+        """
+        g = self.geom
+        if len(st) != 8 or len(direction) != 8:
+            raise ValueError("expected eight state arrays and eight directions")
+        for a in (*st, *direction, th_bg, dth_dz, dqv_dz):
+            if (not isinstance(a, cp.ndarray) or a.dtype != cp.float32
+                    or a.shape != (g.nCells, g.nVert) or not a.flags.c_contiguous
+                    or a.device.id != cp.cuda.runtime.getDevice()):
+                raise ValueError("expected contiguous float32 cell-by-level arrays on the active device")
+        n = g.nCells * g.nVert
+        out = tuple(cp.empty_like(a) for a in st)
+        kernel = _get_dyn_mod().get_function("mpas_4d_step_tl_f32")
+        kernel(
+            ((n + 255) // 256,), (256,),
+            (
+                g.nCells, g.nVert, g.maxEdges,
+                g.cellsOnCell, g.nEdgesOnCell, g.edgeCosArea, g.edgeSinArea,
+                g.invDz, g.bdyWeight, g.fCoriolis, th_bg, dth_dz, dqv_dz,
+                np.float32(self.dt), np.float32(self.vt_r), np.float32(self.vt_s),
+                np.float32(self.vt_g), np.float32(self.w_damp),
+                *st, *direction, *out,
             ),
         )
         return out

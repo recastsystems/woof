@@ -25,7 +25,7 @@ from scipy.spatial import cKDTree
 from woof_rda.engines.fast.mpas_4dvar_dyn_gpu import MpasGpuGeometry
 from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D, build_obs_interp3d, huber_loss_and_grad
 from .compiled_hrrrv5_model import CV, GAMMA, P0, RCP, RD, RVORD, RegionalCompiledHrrrv5Model
-from .obs_and_b_gpu import compute_qvs_gpu
+from .obs_and_b_gpu import compute_qvs_gpu, _add_interface_density, _log_qvs_slopes, _thermo_reverse
 
 
 # =============================================================================
@@ -697,6 +697,7 @@ def eval_all7_extra_obs_and_cotangent(
     av_tot = cp.zeros((nz, nC), dtype=cp.float32)
     at_tot = cp.zeros((nz, nC), dtype=cp.float32)
     aqv_tot = cp.zeros((nz, nC), dtype=cp.float32)
+    ap_tot = 0
     need_uv_back = False
     need_t_back = False
 
@@ -742,6 +743,7 @@ def eval_all7_extra_obs_and_cotangent(
     if abi_wv is not None and abi_wv.n_obs > 0 and w_abi_wv > 0.0:
         ci = abi_wv.cell_idx
         qvs = compute_qvs_gpu(temp, p)
+        ap_tot = cp.zeros_like(temp)
         rh = cp.clip(qv / qvs, np.float32(0.02), np.float32(1.2))
         for k0, k1, a_c, bias_c, tb_obs in (
             (30, 38, np.float32(9.0), np.float32(abi_wv.bias_c08), abi_wv.tb_c08),
@@ -754,14 +756,15 @@ def eval_all7_extra_obs_and_cotangent(
             j_c, g_c = huber_loss_and_grad(tb_mod, tb_obs, cp.full_like(tb_mod, np.float32(1.0 / 2.5)), cp.full_like(tb_mod, np.float32(w_abi_wv)), 3.0)
             costs["Jo_abi_wv"] += j_c
             g_k = (g_c / np.float32(nk))[None, :]
-            # Exact d(tb_mod)/dT = (1 + a_c * d(ln qvs)/dT)/nk, d(tb_mod)/dqv = (-a_c / nk) / (rh * qvs)
-            qv_eff = cp.maximum(np.float32(1e-5), rh_sub * qvs[k0:k1, ci])
-            tc_sub = cp.clip(temp[k0:k1, ci] - np.float32(273.15), np.float32(-80.0), np.float32(45.0))
-            dlnqvs_dt = np.float32(4302.645) / cp.maximum(np.float32(100.0), (tc_sub + np.float32(243.5)) ** 2)
-            dtb_dt = np.float32(1.0) + a_c * dlnqvs_dt
-            for kk in range(k0, k1):
-                cp.add.at(at_tot[kk], ci, g_k[0] * dtb_dt[kk - k0])
-                cp.add.at(aqv_tot[kk], ci, -a_c * g_k[0] / qv_eff[kk - k0])
+            # The clipped humidity has no slope outside the admitted range.
+            ix = (slice(k0, k1), ci)
+            live = (rh_sub > np.float32(.02)) & (rh_sub < np.float32(1.2))
+            st, sp = _log_qvs_slopes(temp[ix], p[ix])
+            alog = g_k * a_c * live
+            for j, kk in enumerate(range(k0, k1)):
+                cp.add.at(at_tot[kk], ci, g_k[0] + alog[j] * st[j])
+                cp.add.at(ap_tot[kk], ci, alog[j] * sp[j])
+                cp.add.at(aqv_tot[kk], ci, -alog[j] / qv[kk, ci])
         need_t_back = True
 
     # --- D. GOES-19 GLM Lightning (Mixed-Phase Graupel-Updraft Flux) ---
@@ -790,17 +793,18 @@ def eval_all7_extra_obs_and_cotangent(
         costs["Jo_glm"] += jq + jw
         aw_if = cp.zeros((nz + 1, nC), dtype=cp.float32)
         for kk in range(k0, k1):
-            cp.add.at(cot_pad["scalars"][5, kk, :nC], ci, gq / np.float32(nk))
+            cp.add.at(cot_pad["scalars"][5, kk, :nC], ci, gq / np.float32(nk) * (sc[5, kk, ci] >= 0))
             cp.add.at(aw_if[kk], ci, np.float32(0.5) * gw / np.float32(nk))
             cp.add.at(aw_if[kk + 1], ci, np.float32(0.5) * gw / np.float32(nk))
         cot_pad["rho_w"][:, :nC] += aw_if / rho_if
+        _add_interface_density(model, cot_pad["rho"][:, :nC], rho_if, w_if, aw_if)
 
     # Backprop accumulated (au_tot, av_tot) -> (rho_u, rho)
     if need_uv_back:
         adj_ue_pad = model.edge_to_cell_uv_adj(cp.ascontiguousarray(au_tot), cp.ascontiguousarray(av_tot))
         adj_ue = adj_ue_pad[:, :nE]
         cot_pad["rho_u"][:, :nE] += adj_ue / rho_e
-        adj_re = -adj_ue * u_e_pad[:, :nE] / rho_e
+        adj_re = -adj_ue * u_e_pad[:, :nE] / rho_e * (rho_e > np.float32(1.e-5))
         k_off = cp.arange(nz, dtype=cp.int32)[:, None] * np.int32(nC)
         flat_r = cot_pad["rho"][:, :nC].ravel()
         cp.add.at(flat_r, (k_off + model.coe_c0_d[None, :]).ravel(), (adj_re * model.w0_e_d[None, :]).ravel())
@@ -809,11 +813,10 @@ def eval_all7_extra_obs_and_cotangent(
 
     # Backprop accumulated (at_tot, aqv_tot) -> (rho_theta, rho, qv)
     if need_t_back:
-        rt_s = cp.maximum(np.float32(1e-3), rt)
-        rh_s = cp.maximum(np.float32(1e-5), rho_zz)
-        cot_pad["rho_theta"][:, :nC] += at_tot * np.float32(1.0 + RD / CV) * temp / rt_s
-        cot_pad["rho"][:, :nC] += -at_tot * temp / rh_s
-        cot_pad["scalars"][0, :, :nC] += aqv_tot - at_tot * temp * np.float32(RVORD) / denom_q
+        dr, drt, dq = _thermo_reverse(rho_zz, rt, sc[0], temp, p, exner, at_tot, ap_tot, aqv_tot)
+        cot_pad["rho_theta"][:, :nC] += drt
+        cot_pad["rho"][:, :nC] += dr
+        cot_pad["scalars"][0, :, :nC] += dq
 
     return costs
 

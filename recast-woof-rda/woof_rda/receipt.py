@@ -164,7 +164,7 @@ def verify_cycle_receipt(receipt_path: Path) -> Dict[str, Any]:
       - Zero MRMS cost contribution (Jo_mrms_z == 0.0 when present)
       - Non-degraded analysis (degraded == False when present)
       - 4dvar engine: subprocess isolation verified (da_process_exited_before_forecast == True),
-        zero wengert_hits, zero host_snap_spills, inner_window_omitted_physics == [],
+        zero wengert_hits, a host_snap_spills count, inner_window_omitted_physics == [],
         recipe_sha256 present and 64-char hex.
       - fast engine: config_sha256 present and 64-char hex, mrms_used_in_da == False (when present).
     """
@@ -210,10 +210,13 @@ def verify_cycle_receipt(receipt_path: Path) -> Dict[str, Any]:
     if is_fourdvar:
         if doc.get("da_process_exited_before_forecast") is not True:
             failures.append("4dvar receipt missing da_process_exited_before_forecast=True")
-        for int_key in ("wengert_hits", "host_snap_spills"):
+        # A tape snapshot in host memory is the same analysis, only slower (the normal case on a 32 GB card), so its
+        # count is recorded and not judged; a wengert hit is a missing derivative and is.
+        for int_key, judged in (("wengert_hits", True), ("host_snap_spills", False)):
             try:
-                if int(doc.get(int_key, -1)) != 0:
-                    failures.append(f"{int_key} must be 0, got {doc.get(int_key)}")
+                n = int(doc.get(int_key, -1))
+                if n < 0 or (judged and n != 0):
+                    failures.append(f"{int_key} must be {'0' if judged else 'a count'}, got {doc.get(int_key)}")
             except (TypeError, ValueError):
                 failures.append(f"malformed {int_key}: {doc.get(int_key)!r}")
         if doc.get("inner_window_omitted_physics") != []:

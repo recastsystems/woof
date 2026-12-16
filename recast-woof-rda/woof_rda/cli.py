@@ -6,7 +6,7 @@ Reached as ``woof rda ...`` (the WOOF door, present only when recast-woof-rda is
 
 Subcommands:
   - woof-rda run --engine 4dvar|fast [--background rrfs|hrrr] [--config ...]
-  - woof-rda doctor [--engine 4dvar|fast] [--gpu 0] [--strict] [--json]
+  - woof-rda doctor [--engine 4dvar|fast] [--gpu 0] [--mesh-receipt PATH] [--strict] [--json]
   - woof-rda verify-receipt <cycle_receipt.json> [--json]
   - woof-rda build-obs ...
   - woof-rda mesh-receipt ...
@@ -71,10 +71,12 @@ def _cmd_doctor(argv: Sequence[str]) -> int:
     ap = _SingleLineArgumentParser(prog=f"{_prog()} doctor", description="Check WOOF-RDA installation, config locks, and GPUs")
     ap.add_argument("--engine", choices=("4dvar", "fast"), default=None)
     ap.add_argument("--gpu", type=int, default=None)
+    ap.add_argument("--mesh-receipt", type=Path, default=None,
+                    help="size the 4dvar card check from this mesh receipt (cells and levels)")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--json", action="store_true", dest="as_json")
     args = ap.parse_args(argv)
-    rep = run_doctor(engine=args.engine, gpu_id=args.gpu, strict=args.strict)
+    rep = run_doctor(engine=args.engine, gpu_id=args.gpu, strict=args.strict, mesh_receipt=args.mesh_receipt)
     print(format_doctor_report(rep, as_json=args.as_json))
     return EXIT_OK if rep["ok"] else EXIT_REFUSED_INPUT
 

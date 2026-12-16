@@ -676,6 +676,20 @@ def fetch_and_build_surface_obs(
         "wall_s": round(time.time() - t0_wall, 2),
     }
 
+def screened_window(res: Dict[str, Any], on: bool) -> Tuple[Dict[str, Any], Optional[Dict[str, Any]]]:
+    """``res`` with its weak echo far from precipitation turned into no-echo reports (``--echo-screen``), and the screen's
+    receipt; unchanged and None when ``on`` is False."""
+    if not on:
+        return res, None
+    from .echo_screen import screen_weak_echo
+    z = res["z"]
+    dbz, clear, receipt = screen_weak_echo(z["latitude"], z["longitude"], z["height"], z["reflectivity"], z["isClearAir"])
+    out = dict(res)
+    out["z"] = dict(z, reflectivity=dbz.astype(np.asarray(z["reflectivity"]).dtype),
+                    isClearAir=clear.astype(np.asarray(z["isClearAir"]).dtype))
+    return out, receipt
+
+
 def collect_live_cycle_obs(
     t0_dt: dt.datetime,
     bounds_wesn: Tuple[float, float, float, float],
@@ -687,6 +701,7 @@ def collect_live_cycle_obs(
     dx_km: float = 3.0,
     dz_m: float = 500.0,
     workers_http: int = 24,
+    echo_screen: bool = False,
 ) -> Dict[str, Any]:
     """Stream real-time WSR-88D Level-II chunks from s3://unidata-nexrad-level2-chunks/ + live surface obs,
     and build a ready-to-assimilate cycle obs directory with exact latency receipts."""
@@ -828,8 +843,11 @@ def collect_live_cycle_obs(
     for wname, ws, we in win_defs:
         # In live smoke test, assign all fresh live chunks within [eff_beg, eff_end] to the latest window
         res = assemble_window_from_volume_results(vol_results, grid=grid, t_s=min(ws, eff_beg), t_e=max(we, eff_end))
+        res, screen = screened_window(res, echo_screen)
         obs_info = write_radar_obs_bundle(res, out_dir / wname)
         win_summaries[wname] = {"counts": obs_info["counts"], "n_radars_active": res["multi_doppler"]["n_radars_active"]}
+        if screen is not None:
+            win_summaries[wname]["echo_screen"] = screen
 
     # 4. Live surface ASOS observations
     sfc_info = fetch_and_build_surface_obs(sess, out_dir, t0_dt, window_min, south, north, west, east)
@@ -878,6 +896,7 @@ def build_archive_cycle_obs(
     use_hrrr_bg: bool = True,
     workers_http: int = 24,
     workers_cpu: int = 32,
+    echo_screen: bool = False,
 ) -> Dict[str, Any]:
     """Fetch archived WSR-88D Level-II volumes + IEM surface obs for any CONUS box & UTC time T0."""
     t_wall0 = time.time()
@@ -968,12 +987,15 @@ def build_archive_cycle_obs(
     win_summaries: Dict[str, Any] = {}
     for wname, ws, we in win_defs:
         res = assemble_window_from_volume_results(vol_results, grid=grid, t_s=ws, t_e=we)
+        res, screen = screened_window(res, echo_screen)
         obs_info = write_radar_obs_bundle(res, out_dir / wname)
         win_summaries[wname] = {
             "counts": obs_info["counts"],
             "n_radars_active": res["multi_doppler"]["n_radars_active"],
             "radars": res["multi_doppler"]["radars"],
         }
+        if screen is not None:
+            win_summaries[wname]["echo_screen"] = screen
 
     sfc_info = fetch_and_build_surface_obs(sess, out_dir, t0_dt, window_min, south, north, west, east)
 
@@ -1017,6 +1039,9 @@ def main() -> int:
     ap.add_argument("--no-hrrr-bg", action="store_true", help="Skip HRRR 3D wind background (use automatic VAD)")
     ap.add_argument("--workers-http", type=int, default=24)
     ap.add_argument("--workers-cpu", type=int, default=32)
+    ap.add_argument("--echo-screen", action="store_true",
+                    help="Experimental, off by default: turn radar echo with no precipitation within 8 km (insects, "
+                         "sea-breeze fine lines, residual clutter) into no-echo reports")
     args = ap.parse_args()
 
     if args.t0.strip().lower() == "now":
@@ -1032,6 +1057,7 @@ def main() -> int:
             window_min=args.window_min, cadence_min=args.cadence_min,
             chunk_duration_sec=args.chunk_duration_sec, max_radars=args.max_radars,
             dx_km=args.dx_km, dz_m=args.dz_m, workers_http=args.workers_http,
+            echo_screen=args.echo_screen,
         )
     else:
         rec = build_archive_cycle_obs(
@@ -1040,6 +1066,7 @@ def main() -> int:
             max_radars=args.max_radars, dx_km=args.dx_km, dz_m=args.dz_m,
             use_hrrr_bg=not args.no_hrrr_bg,
             workers_http=args.workers_http, workers_cpu=args.workers_cpu,
+            echo_screen=args.echo_screen,
         )
     print(json.dumps(rec, indent=2), flush=True)
     return 0

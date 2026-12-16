@@ -97,6 +97,85 @@ def _ensure_tempo_scheme_row(scalar_names: Sequence[str]) -> str:
     return ET._ensure_gfs_v17_species_row(tuple(scalar_names))
 
 
+def load_earth_mesh(grid_nc: Path | str, init_nc: Path | str) -> Mesh:
+    """The Earth-scaled mesh of a regional or global init file, with its derived geometry."""
+    with nc.Dataset(str(grid_nc), "r") as ds_g, nc.Dataset(str(init_nc), "r") as ds_i:
+        ds_i.set_auto_maskandscale(False)
+        required = {"fEdge", "fVertex", "deriv_two", "coeffs_reconstruct", "cellTangentPlane"}
+        keep = set(ds_g.variables) | required
+        if float(getattr(ds_i, "sphere_radius", 0.0)) < 1000.0 or not required.issubset(ds_i.variables):
+            raise ValueError(f"{init_nc}: expected Earth-scaled native MPAS init")
+        mesh = Mesh.from_netcdf(init_nc, exclude_variables=frozenset(set(ds_i.variables) - keep))
+    for k, v in derived_geometry(mesh).items():
+        mesh.arrays.setdefault(k, v)
+    for k in ("defc_a", "defc_b"):
+        mesh.arrays.setdefault(k, np.zeros((mesh.n_cells, mesh.max_edges), dtype=np.float32))
+    return mesh
+
+
+def wind_projection_tables(
+    lat: np.ndarray,
+    lon: np.ndarray,
+    coeffs_rec: np.ndarray,
+    eoc_1b: np.ndarray,
+    neoc: np.ndarray,
+    coe_1b: np.ndarray,
+    env_vec: Optional[np.ndarray],
+    n_edges: int,
+    angle_edge: Optional[np.ndarray] = None,
+) -> Dict[str, np.ndarray]:
+    """Edge to cell wind reconstruction weights and cell to edge projection weights, on the host."""
+    n_cells, max_edges = eoc_1b.shape
+    slat = np.sin(lat)
+    clat = np.cos(lat)
+    slon = np.sin(lon)
+    clon = np.cos(lon)
+    we = (-slon[:, None] * coeffs_rec[:, :, 0] + clon[:, None] * coeffs_rec[:, :, 1]).astype(np.float32)
+    wn = (
+        -slat[:, None] * clon[:, None] * coeffs_rec[:, :, 0]
+        - slat[:, None] * slon[:, None] * coeffs_rec[:, :, 1]
+        + clat[:, None] * coeffs_rec[:, :, 2]
+    ).astype(np.float32)
+    eoc0 = eoc_1b - 1
+    valid_j = (np.arange(max_edges)[None, :] < neoc[:, None]) & (eoc0 >= 0) & (eoc0 < n_edges)
+    we = np.where(valid_j, we, 0.0).astype(np.float32)
+    wn = np.where(valid_j, wn, 0.0).astype(np.float32)
+    eoc_safe = np.where(valid_j, eoc0, 0).astype(np.int32)
+
+    c0 = coe_1b[:, 0] - 1
+    c1 = coe_1b[:, 1] - 1
+    v0 = (c0 >= 0) & (c0 < n_cells)
+    v1 = (c1 >= 0) & (c1 < n_cells)
+    c0_s = np.where(v0, c0, 0).astype(np.int32)
+    c1_s = np.where(v1, c1, 0).astype(np.int32)
+    w0 = np.where(v0 & v1, 0.5, np.where(v0, 1.0, 0.0)).astype(np.float64)
+    w1 = np.where(v0 & v1, 0.5, np.where(v1, 1.0, 0.0)).astype(np.float64)
+
+    if env_vec is not None:
+        ex0 = (-np.sin(lon[c0_s]) * env_vec[:, 0] + np.cos(lon[c0_s]) * env_vec[:, 1])
+        ny0 = (
+            -np.sin(lat[c0_s]) * np.cos(lon[c0_s]) * env_vec[:, 0]
+            - np.sin(lat[c0_s]) * np.sin(lon[c0_s]) * env_vec[:, 1]
+            + np.cos(lat[c0_s]) * env_vec[:, 2]
+        )
+        ex1 = (-np.sin(lon[c1_s]) * env_vec[:, 0] + np.cos(lon[c1_s]) * env_vec[:, 1])
+        ny1 = (
+            -np.sin(lat[c1_s]) * np.cos(lon[c1_s]) * env_vec[:, 0]
+            - np.sin(lat[c1_s]) * np.sin(lon[c1_s]) * env_vec[:, 1]
+            + np.cos(lat[c1_s]) * env_vec[:, 2]
+        )
+    else:
+        ang = np.asarray(angle_edge, dtype=np.float64)
+        ex0 = ex1 = np.cos(ang)
+        ny0 = ny1 = np.sin(ang)
+    return {
+        "eoc": eoc_safe, "we": we, "wn": wn, "c0": c0_s, "c1": c1_s,
+        "ex0": (w0 * ex0).astype(np.float32), "ny0": (w0 * ny0).astype(np.float32),
+        "ex1": (w1 * ex1).astype(np.float32), "ny1": (w1 * ny1).astype(np.float32),
+        "w0": w0.astype(np.float32), "w1": w1.astype(np.float32),
+    }
+
+
 class _DeferredTempoPhase2:
     """Lightweight TempoRuntime holder so InnerLoopModel avoids building & discarding stock TempoPhase2."""
 
@@ -160,13 +239,9 @@ class RegionalCompiledHrrrv5Model:
         self.halo_exchanger = halo_exchanger
 
         # 1. Load Earth-scaled regional mesh from init_template_nc
-        with nc.Dataset(str(self.grid_nc), "r") as ds_g, nc.Dataset(str(self.init_template_nc), "r") as ds_i:
+        mesh = load_earth_mesh(self.grid_nc, self.init_template_nc)
+        with nc.Dataset(str(self.init_template_nc), "r") as ds_i:
             ds_i.set_auto_maskandscale(False)
-            required = {"fEdge", "fVertex", "deriv_two", "coeffs_reconstruct", "cellTangentPlane"}
-            keep = set(ds_g.variables) | required
-            if float(getattr(ds_i, "sphere_radius", 0.0)) < 1000.0 or not required.issubset(ds_i.variables):
-                raise ValueError(f"{self.init_template_nc}: expected Earth-scaled native MPAS init")
-            mesh = Mesh.from_netcdf(self.init_template_nc, exclude_variables=frozenset(set(ds_i.variables) - keep))
             n_c_tmp = int(len(ds_i.dimensions["nCells"]))
             n_e_tmp = int(len(ds_i.dimensions["nEdges"]))
             self.bdy_mask_cell = (
@@ -193,12 +268,6 @@ class RegionalCompiledHrrrv5Model:
             neoc = np.asarray(ds_i["nEdgesOnCell"][:], dtype=np.int64)
             coe_1b = np.asarray(ds_i["cellsOnEdge"][:], dtype=np.int64)
             env_vec = np.asarray(ds_i["edgeNormalVectors"][:], dtype=np.float64) if "edgeNormalVectors" in ds_i.variables else None
-
-        geom = derived_geometry(mesh)
-        for k, v in geom.items():
-            mesh.arrays.setdefault(k, v)
-        for k in ("defc_a", "defc_b"):
-            mesh.arrays.setdefault(k, np.zeros((mesh.n_cells, mesh.max_edges), dtype=np.float32))
 
         # 2. Load native 59-level vertical grid & terrain metrics from init_template_nc
         native = load_mpas_vertical_grid(self.init_template_nc, mesh, allow_regional_sentinels=True)
@@ -581,60 +650,21 @@ class RegionalCompiledHrrrv5Model:
         coe_1b: np.ndarray,
         env_vec: Optional[np.ndarray],
     ) -> None:
-        slat = np.sin(self.lat_cell)
-        clat = np.cos(self.lat_cell)
-        slon = np.sin(self.lon_cell)
-        clon = np.cos(self.lon_cell)
-        we = (-slon[:, None] * coeffs_rec[:, :, 0] + clon[:, None] * coeffs_rec[:, :, 1]).astype(np.float32)
-        wn = (
-            -slat[:, None] * clon[:, None] * coeffs_rec[:, :, 0]
-            - slat[:, None] * slon[:, None] * coeffs_rec[:, :, 1]
-            + clat[:, None] * coeffs_rec[:, :, 2]
-        ).astype(np.float32)
-        eoc0 = eoc_1b - 1
-        valid_j = (np.arange(self.max_edges)[None, :] < neoc[:, None]) & (eoc0 >= 0) & (eoc0 < self.n_edges)
-        we = np.where(valid_j, we, 0.0).astype(np.float32)
-        wn = np.where(valid_j, wn, 0.0).astype(np.float32)
-        eoc_safe = np.where(valid_j, eoc0, 0).astype(np.int32)
-
-        c0 = coe_1b[:, 0] - 1
-        c1 = coe_1b[:, 1] - 1
-        v0 = (c0 >= 0) & (c0 < self.n_cells)
-        v1 = (c1 >= 0) & (c1 < self.n_cells)
-        c0_s = np.where(v0, c0, 0).astype(np.int32)
-        c1_s = np.where(v1, c1, 0).astype(np.int32)
-        w0 = np.where(v0 & v1, 0.5, np.where(v0, 1.0, 0.0)).astype(np.float64)
-        w1 = np.where(v0 & v1, 0.5, np.where(v1, 1.0, 0.0)).astype(np.float64)
-
-        if env_vec is not None:
-            ex0 = (-np.sin(self.lon_cell[c0_s]) * env_vec[:, 0] + np.cos(self.lon_cell[c0_s]) * env_vec[:, 1])
-            ny0 = (
-                -np.sin(self.lat_cell[c0_s]) * np.cos(self.lon_cell[c0_s]) * env_vec[:, 0]
-                - np.sin(self.lat_cell[c0_s]) * np.sin(self.lon_cell[c0_s]) * env_vec[:, 1]
-                + np.cos(self.lat_cell[c0_s]) * env_vec[:, 2]
-            )
-            ex1 = (-np.sin(self.lon_cell[c1_s]) * env_vec[:, 0] + np.cos(self.lon_cell[c1_s]) * env_vec[:, 1])
-            ny1 = (
-                -np.sin(self.lat_cell[c1_s]) * np.cos(self.lon_cell[c1_s]) * env_vec[:, 0]
-                - np.sin(self.lat_cell[c1_s]) * np.sin(self.lon_cell[c1_s]) * env_vec[:, 1]
-                + np.cos(self.lat_cell[c1_s]) * env_vec[:, 2]
-            )
-        else:
-            ang = np.asarray(self.mesh.arrays["angleEdge"], dtype=np.float64)
-            ex0 = ex1 = np.cos(ang)
-            ny0 = ny1 = np.sin(ang)
-
-        self.eoc_d = cp.asarray(eoc_safe)
-        self.we_d = cp.asarray(we)
-        self.wn_d = cp.asarray(wn)
-        self.coe_c0_d = cp.asarray(c0_s)
-        self.coe_c1_d = cp.asarray(c1_s)
-        self.proj_ex0_d = cp.asarray((w0 * ex0).astype(np.float32))
-        self.proj_ny0_d = cp.asarray((w0 * ny0).astype(np.float32))
-        self.proj_ex1_d = cp.asarray((w1 * ex1).astype(np.float32))
-        self.proj_ny1_d = cp.asarray((w1 * ny1).astype(np.float32))
-        self.w0_e_d = cp.asarray(w0.astype(np.float32))
-        self.w1_e_d = cp.asarray(w1.astype(np.float32))
+        t = wind_projection_tables(
+            self.lat_cell, self.lon_cell, coeffs_rec, eoc_1b, neoc, coe_1b, env_vec, self.n_edges,
+            None if env_vec is not None else self.mesh.arrays["angleEdge"],
+        )
+        self.eoc_d = cp.asarray(t["eoc"])
+        self.we_d = cp.asarray(t["we"])
+        self.wn_d = cp.asarray(t["wn"])
+        self.coe_c0_d = cp.asarray(t["c0"])
+        self.coe_c1_d = cp.asarray(t["c1"])
+        self.proj_ex0_d = cp.asarray(t["ex0"])
+        self.proj_ny0_d = cp.asarray(t["ny0"])
+        self.proj_ex1_d = cp.asarray(t["ex1"])
+        self.proj_ny1_d = cp.asarray(t["ny1"])
+        self.w0_e_d = cp.asarray(t["w0"])
+        self.w1_e_d = cp.asarray(t["w1"])
 
         self._wind_mod = cp.RawModule(code=r"""
         extern "C" __global__ void edge_to_cell_uv_f32(
@@ -894,6 +924,11 @@ class RegionalCompiledHrrrv5Model:
                 return
 
     def mask_cotangent_lbc(self, xbar: Dict[str, cp.ndarray]) -> Dict[str, cp.ndarray]:
+        # Mirror _apply_lbc_clamp_inplace. With no prescribed boundary,
+        # even the padded atmospheric entries pass through unchanged.
+        # Surface temperatures have a separate clamp in the inner model.
+        if not self.config_apply_lbcs or not self.bdy_series:
+            return {key: xbar[key].copy() for key in PROG_KEYS}
         return {
             "rho": xbar["rho"] * self.cell_keep_d[None, :],
             "rho_theta": xbar["rho_theta"] * self.cell_keep_d[None, :],

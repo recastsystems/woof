@@ -127,6 +127,7 @@ class SmoothZeroTapeTempoPhase2(SmoothTempo325F32Twin):
         q_pass: Dict[str, cp.ndarray] = {}
         n_tot = int(theta.size)
         grid = ((n_tot + 255) // 256,)
+        species, nr_floor = self._floor_rain_number(species, grid, n_tot)
 
         for k, arr in species.items():
             qs_k = self.q_scale_by_species.get(k, 0.0) if k in self.GATED_SPECIES else 0.0
@@ -141,6 +142,7 @@ class SmoothZeroTapeTempoPhase2(SmoothTempo325F32Twin):
                 q_pass[k] = qp
             else:
                 q_eff[k] = arr
+        ice = self._share_ice_number(species, q_eff, q_pass, grid, n_tot)
 
         rec = self.phase2.forward(theta, pressure, z_interface, w_interface, q_eff, keep_for_ad=keep_for_ad)
 
@@ -166,6 +168,8 @@ class SmoothZeroTapeTempoPhase2(SmoothTempo325F32Twin):
         return {
             "base_rec": rec,
             "q_in_saved": q_in_saved,
+            "nr_floor": nr_floor,
+            "ice_number": ice,
             "lim": lim,
             "theta": th_out,
             "species": sp_out,
@@ -254,31 +258,7 @@ class InnerLoopModel(InnerPhysicsCompiledHrrrv5Model, TunedCompiledHrrrv5Model):
                 self.phase2 = raw_uf
                 self.metrics["tempo_twin_class"] = "ZeroTapeTempoPhase2WithPhy"
 
-        # Update provenance labels cleanly
-        diff_list = ["MPAS-A v8.4.1 nonhydrostatic RK3"]
-        if self.use_tempo:
-            diff_list.append(
-                "Smooth TEMPO v3.2.5 microphysics + lagged diabatic heating"
-                if self.smooth_switches
-                else "TEMPO v3.2.5 microphysics + lagged diabatic heating"
-            )
-        omitted_list: List[str] = []
-        if self.enable_pbl:
-            diff_list.append("MYNN-aligned Implicit PBL + Monin-Obukhov Surface Layer")
-        else:
-            omitted_list.append("PBL + Surface Layer")
-        if self.enable_lsm:
-            diff_list.append("Coupled 2-Layer RUC Skin/Soil LSM")
-        else:
-            omitted_list.append("Land Surface Model")
-        if self.enable_rad:
-            diff_list.append("Cloud-Interactive SW/LW Radiation")
-        else:
-            omitted_list.append("Radiation")
-        self.inner_window_differentiated_physics = diff_list
-        self.inner_window_omitted_physics = omitted_list
-        self.metrics["inner_window_differentiated_physics"] = list(diff_list)
-        self.metrics["inner_window_omitted_physics"] = list(omitted_list)
+        self._record_inner_physics()
         self.metrics["engine_class"] = "InnerLoopModel"
 
         split_s = int(getattr(self.cfg, "config_dynamics_split_steps", 3))

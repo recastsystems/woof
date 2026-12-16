@@ -188,8 +188,20 @@ class InnerPhysicsControlTransform:
     def adjoint(self, xbar_pad: Mapping[str, cp.ndarray], cache: Mapping[str, Any]) -> cp.ndarray:
         g_atm = self.atm_xform.adjoint(xbar_pad, cache["atm_cache"])
         nC = self.model.n_cells
-        a_ts = cp.asarray(xbar_pad.get("tskin", cp.zeros((self.model.n_cells_pad,), dtype=cp.float32)), dtype=cp.float32)[:nC]
-        a_t1 = cp.asarray(xbar_pad.get("tsoil", cp.zeros((self.model.n_cells_pad,), dtype=cp.float32)), dtype=cp.float32)[:nC]
+        def surface_seed(name: str) -> cp.ndarray:
+            if name not in xbar_pad:
+                return cp.zeros(nC, dtype=cp.float32)
+            seed = cp.asarray(xbar_pad[name], dtype=cp.float32)
+            if self.model.n_cells_pad > nC and seed.size == self.model.n_cells_pad:
+                # forward copies cell zero into the last slot. Its seed
+                # belongs to cell zero before masking and smoothing.
+                owned = seed[:nC].copy()
+                owned[:1] += seed[-1:]
+                return owned
+            return seed[:nC]
+
+        a_ts = surface_seed("tskin")
+        a_t1 = surface_seed("tsoil")
         a_dts = (a_ts + np.float32(self.soil_couple) * a_t1) * self.land_keep_nC * np.float32(self.sigma_tskin)
         g_sfc = self.sfc_B.adj(a_dts)
         return cp.concatenate([g_atm, g_sfc])

@@ -63,6 +63,11 @@ from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
 from .obs_norm import compute_obs_count_norm_factors
 
 
+def _release_local_memory_on() -> bool:
+    """WOOF_RDA_RELEASE_LOCAL_MEMORY=0 keeps the driver's local-memory reservation through the dynamics reverse."""
+    return os.environ.get("WOOF_RDA_RELEASE_LOCAL_MEMORY", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
     """Drop-in Tuned Compiled-Adjoint hrrrv5 Model (pure FP32 sm_120, 0 .f64 PTX, 0 wengert_hits)."""
 
@@ -388,6 +393,10 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
 
         td = time.perf_counter()
         eng = self._get_engine()
+        release_lmem = _release_local_memory_on() and hasattr(eng, "release_local_memory")
+        if release_lmem:
+            # the microphysics reverse's local memory, given back while this step's tape is on the card
+            eng.release_local_memory()
         self._mark_static(eng)
         in_arrs = _eng_mod.dycore_state_arrays(self.dycore, include_saved=False)
         in_handles = eng.protect_state(in_arrs)
@@ -438,6 +447,8 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             if g is not None:
                 a_rate = g.astype(cp.float32, copy=False).copy()
         eng.reset_step()
+        if release_lmem:
+            eng.make_room_for_local_memory()
         self.prof["ad_dycore_s"] += time.perf_counter() - td
         return xbar_prev, a_rate
 

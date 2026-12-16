@@ -189,6 +189,9 @@ class LevelHoistedDycoreKernelSuite:
             "tend_w_omega_eoc_ovf":   self.mod.get_function("uf_tend_w_omega_eoc_ovf_ad"),
         }
         self.soa_cache = SoaGatherMeshCache()
+        #: kernel -> its arguments that mesh tables are built from; kept here because the engine is made anew
+        #: for each reverse step and this suite is not
+        self.mesh_args: dict[str, set[int]] = {}
         self.arena = WorkspaceArena()
         self.overwrite_grad_hits = 0
 
@@ -1202,7 +1205,7 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                 self._temp_arr_to_tok[id(tmp)] = toks[i]
                 rev_args.append(tmp)
             elif isinstance(sa, np.ndarray) and sa.ndim > 0:
-                tmp = cp.asarray(sa)
+                tmp = self._from_host(sa)
                 self._temp_arr_to_tok[id(tmp)] = toks[i]
                 rev_args.append(tmp)
             else:
@@ -1343,6 +1346,12 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
             out_set = set(out_idxs)
             primal_reads = self._resolve_primal_reads(kname, kargs_list)
 
+            for at in self.tuned_suite.mesh_args.get(kname, ()):
+                if isinstance(kargs_list[at], cp.ndarray):
+                    bid = self._tok(kargs_list[at]).bid
+                    if bid not in self._written_ptrs and bid not in self._protected_grad_roots:
+                        self.mark_static(kargs_list[at])
+
             toks: dict[int, _BufToken] = {}
             saved_args: list[Any] = []
             for i, a in enumerate(kargs_list):
@@ -1397,7 +1406,7 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
 
             self.recorded_kernels.append(kname)
             self._budget_check_counter += 1
-            if (self._budget_check_counter & 31) == 0 and int(cp.get_default_memory_pool().total_bytes()) > self.max_vram_bytes:
+            if (self._budget_check_counter & 3) == 0 and self._over_budget():
                 self._enforce_vram_budget()
 
             gdtype = getattr(self, "_grad_dtype", cp.float32)
@@ -1465,13 +1474,13 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                 try:
                     rev_args = self._resolve_saved_list(saved_args, toks)
                     for ii, (vals, _targets) in ptr_rows_off.items():
-                        rev_args[ii] = cp.asarray(vals) if (isinstance(vals, np.ndarray) and vals.ndim > 0) else vals
+                        rev_args[ii] = self._from_host(vals) if (isinstance(vals, np.ndarray) and vals.ndim > 0) else vals
                     if fwd_out_snaps_off:
                         fwd_outs_dev = {
                             oi: (
                                 fsa.arr
                                 if isinstance(fsa, _HbmSnap)
-                                else (cp.asarray(fsa) if (isinstance(fsa, np.ndarray) and fsa.ndim > 0) else fsa)
+                                else (self._from_host(fsa) if (isinstance(fsa, np.ndarray) and fsa.ndim > 0) else fsa)
                             )
                             for oi, fsa in fwd_out_snaps_off.items()
                         }
@@ -1532,7 +1541,13 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                                 return
 
                     # 1. Try Tuned Pure-FP32 Zero-Atomic SOA Gather Kernel Suite first!
-                    if self.use_fast_gather and self.tuned_suite.dispatch(
+                    # An argument a mesh table is built from is a mesh constant: from the next launch of this kernel on,
+                    # the tape holds it by reference. THE BREAKAGE THIS PREVENTS: the edge signs and the transport
+                    # coefficients were copied to host memory and back at every launch, and the tables then had to
+                    # compare the content of each copy: two thirds of the deterministic sweep.
+                    tables = self.tuned_suite.soa_cache
+                    tables.table_args.clear()
+                    tuned = self.use_fast_gather and self.tuned_suite.dispatch(
                         kname,
                         rev_args,
                         cots,
@@ -1542,7 +1557,12 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                         fwd_outputs=fwd_outs_dev,
                         freeze_fct_limiter_ad=self.freeze_fct_limiter_ad,
                         fast_empty_fn=self._fast_grad_empty,
-                    ):
+                    )
+                    if tables.table_args:
+                        self.tuned_suite.mesh_args.setdefault(kname, set()).update(
+                            at for at, a in enumerate(rev_args) if id(a) in tables.table_args
+                        )
+                    if tuned:
                         self.fast_gather_hits += 1
                         self.tuned_hits += 1
                         if self.profile_kernels:

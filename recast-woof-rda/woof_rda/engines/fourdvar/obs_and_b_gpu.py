@@ -47,12 +47,53 @@ from .compiled_hrrrv5_model import CP, CV, GAMMA, P0, PROG_KEYS, RCP, RD, RVORD,
 
 
 def compute_qvs_gpu(temp: cp.ndarray, pres: cp.ndarray) -> cp.ndarray:
+    es = _saturation(temp)[0]
+    return cp.clip(np.float32(0.622) * es / cp.maximum(np.float32(100.0), pres - es), np.float32(1e-6), np.float32(0.05))
+
+
+def _saturation(temp):
     tc = cp.clip(temp - np.float32(273.15), np.float32(-80.0), np.float32(50.0))
     es_w = np.float32(611.2) * cp.exp(np.float32(17.67) * tc / (tc + np.float32(243.5)))
     es_i = np.float32(611.2) * cp.exp(np.float32(21.875) * tc / (tc + np.float32(265.5)))
     w_liq = cp.clip((temp - np.float32(253.15)) / np.float32(20.0), np.float32(0.0), np.float32(1.0))
     es = w_liq * es_w + (np.float32(1.0) - w_liq) * es_i
-    return cp.clip(np.float32(0.622) * es / cp.maximum(np.float32(100.0), pres - es), np.float32(1e-6), np.float32(0.05))
+    return es, tc, w_liq, es_w, es_i
+
+
+def _log_qvs_slopes(temp, pres):
+    """Partial derivatives of log(compute_qvs_gpu) on the active branch."""
+    es, tc, w, water, ice = _saturation(temp)
+    dw = ((w > 0) & (w < 1)) * np.float32(0.05)
+    ds = w * water * np.float32(17.67 * 243.5) / (tc + np.float32(243.5))**2
+    ds += (1 - w) * ice * np.float32(21.875 * 265.5) / (tc + np.float32(265.5))**2
+    ds = ds * ((tc > -80) & (tc < 50)) + dw * (water - ice)
+    den = cp.maximum(np.float32(100), pres - es)
+    raw = np.float32(0.622) * es / den
+    live = (raw > np.float32(1.e-6)) & (raw < np.float32(.05))
+    inv = (den > 100) / den
+    return live * ds * (1 / es + inv), -live.astype(cp.float32) * inv
+
+
+def _thermo_reverse(rho, rt, raw_qv, temp, pres, exner, at, ap=0, aq=0):
+    """Return the density, density-theta and vapour cotangents."""
+    r = cp.maximum(np.float32(1.e-5), rho)
+    den = 1 + np.float32(RVORD) * cp.maximum(np.float32(1.e-7), raw_qv)
+    a_rho = -at * temp / r * (rho > np.float32(1.e-5))
+    a_rt = at * exner / r / den
+    logp_bar = ap * pres + at * temp * np.float32(RCP) * (pres > 100)
+    p_min = np.float32(P0) * cp.power(np.float32(1.e-6), np.float32(GAMMA))
+    a_rt += cp.where(pres > p_min, logp_bar * np.float32(GAMMA) / cp.where(rt != 0, rt, 1), 0)
+    a_q = (aq - at * temp * np.float32(RVORD) / den) * (raw_qv > np.float32(1.e-7))
+    return a_rho, a_rt, a_q
+
+
+def _add_interface_density(model, dest, rho_if, w_if, aw_if):
+    """Transpose the interface velocity denominator and its level interpolation."""
+    g = -aw_if * w_if / rho_if * (rho_if > np.float32(1.e-5))
+    dest[0] += g[0]
+    dest[1:] += g[1:-1] * model.fzm_d[1:model.nz, None]
+    dest[:-1] += g[1:-1] * model.fzp_d[1:model.nz, None]
+    dest[-1] += g[-1]
 
 
 @dataclass
@@ -151,7 +192,7 @@ def eval_prog_state_obs_and_cotangent(
       - Vr = u_c * sinAz*cosEl + v_c * cosAz*cosEl + w_mid * sinEl
         where u_e = rho_u / rho_edge, (u_c, v_c) = edge_to_cell_uv(u_e),
               w_if = rho_w / rho_if, w_mid = 0.5*(w_if[:-1] + w_if[1:])
-      - RH = qv / qvs(T, p) -> dJ/dqv (with qvs frozen at state's T, p for clean moisture pull)
+      - RH = qv / qvs(T, p) -> include saturation, temperature and pressure
       - ASOS T2m/Q2m/U10/V10 at k=0 -> dJ/d(rho_theta, qv, rho_u)
     """
     nC = model.n_cells
@@ -237,9 +278,17 @@ def eval_prog_state_obs_and_cotangent(
 
         dJ_dZ_cnz = cp.zeros_like(z3d_cnz)
         z_slot.interp.adj(g_obs_tot, dJ_dZ_cnz)
+        ar = cp.empty_like(rho_cnz)
+        at = cp.empty_like(temp_cnz)
         _, g_sr_cnz, g_ss_cnz, g_sg_cnz = tempo_refl_fwd_adj_s(
-            sr_cnz, ss_cnz, sg_cnz, rho_cnz, temp_cnz, n0r_cnz, n0g_cnz, rhog_cnz, dJ_dZ_cnz, z_floor=1.0
+            sr_cnz, ss_cnz, sg_cnz, rho_cnz, temp_cnz, n0r_cnz, n0g_cnz, rhog_cnz,
+            dJ_dZ_cnz, z_floor=1.0, thermo_grads=(ar, at),
         )
+        dr, drt, dq = _thermo_reverse(rho_zz, rt, sc[0], temp, p, exner, at.T)
+        cot_rho[:, :nC] += dr + ar.T * model.zz_d
+        cot_rt[:, :nC] += drt
+        cot_sc[0, :, :nC] += dq
+        del ar, at, dr, drt, dq
         # Exact chain rule: dJ/dq = (dJ/ds) / (2 * s) (smooth & non-zero even at q=0 because Q_EPS > 0)
         # Mask where sc < 0 (active clamp)
         mr = (sc[2] >= np.float32(0.0)).astype(np.float32)
@@ -294,7 +343,7 @@ def eval_prog_state_obs_and_cotangent(
         adj_ue = adj_ue_pad[:, :nE]
         cot_ru[:, :nE] += adj_ue / rho_e
         # Exact rho contribution from u_e = rho_u / rho_e: d(u_e)/d(rho_e) = -u_e / rho_e
-        adj_rho_e = -adj_ue * u_e_pad[:, :nE] / rho_e
+        adj_rho_e = -adj_ue * u_e_pad[:, :nE] / rho_e * (rho_e > np.float32(1.e-5))
         # Scatter adj_rho_e to c0 and c1 via atomic-free cupyx.scatter_add
         # (level-by-level or flattened scatter_add)
         k_off = (cp.arange(nz, dtype=cp.int32)[:, None] * np.int32(nC))
@@ -309,11 +358,7 @@ def eval_prog_state_obs_and_cotangent(
         aw_if[:-1] += np.float32(0.5) * aw_mid
         aw_if[1:] += np.float32(0.5) * aw_mid
         cot_rw[:, :nC] += aw_if / rho_if
-        adj_rho_if = -aw_if * w_if / rho_if
-        cot_rho[0, :nC] += adj_rho_if[0]
-        cot_rho[1:nz, :nC] += adj_rho_if[1:nz] * model.fzm_d[1:nz, None]
-        cot_rho[0:nz - 1, :nC] += adj_rho_if[1:nz] * model.fzp_d[1:nz, None]
-        cot_rho[nz - 1, :nC] += adj_rho_if[nz]
+        _add_interface_density(model, cot_rho[:, :nC], rho_if, w_if, aw_if)
 
     # --- 3. NEXRAD-only 3D In-Cloud Moisture RH (where NEXRAD Z >= 20 dBZ, zero MRMS) ---
     if rh_slot is not None and rh_slot.n_obs > 0 and w_rh > 0.0:
@@ -327,9 +372,14 @@ def eval_prog_state_obs_and_cotangent(
         wt_rh = cp.where(rh_mod < rh_slot.rh_target, rh_slot.weight * np.float32(w_rh), np.float32(0.0))
         j_rh, g_rh = huber_loss_and_grad(rh_mod, rh_slot.rh_target, rh_slot.inv_sigma, wt_rh, 3.0)
         costs["Jo_nexrad_rh"] += j_rh
-        flat_qv = cot_sc[0, :, :nC].ravel()
-        cp.add.at(flat_qv, (ki * np.int32(nC) + ci), g_rh / qvs_o)
-        cot_sc[0, :, :nC] = flat_qv.reshape(nz, nC)
+        obs = (ki, ci)
+        st, sp = _log_qvs_slopes(temp[obs], p[obs])
+        dlog = -g_rh * rh_mod
+        dr, drt, dq = _thermo_reverse(rho_zz[obs], rt[obs], sc[0][obs], temp[obs], p[obs],
+                                      exner[obs], dlog * st, dlog * sp, g_rh / qvs_o)
+        cp.add.at(cot_rho, obs, dr)
+        cp.add.at(cot_rt, obs, drt)
+        cp.add.at(cot_sc[0], obs, dq)
 
     # --- 4. Strictly 80% Training ASOS Surface Obs (20% Holdout never Touched) ---
     if asos_slot is not None and asos_slot.n_obs > 0 and w_asos > 0.0:
@@ -357,14 +407,11 @@ def eval_prog_state_obs_and_cotangent(
         jv, gv = huber_loss_and_grad(v0, asos_slot.v_obs, cp.full_like(v0, np.float32(1.0 / 2.0)), wt_uv, 3.0)
         costs["Jo_asos"] += jt + jq + ju + jv
 
-        # Exact T0 = (rt0 / rho0 / (1 + RVORD * qv0)) * exner0, exner0 = (RD * zz0 * rt0 / P0)^(RCP*GAMMA)
-        # dT0/drt0 = (1 + RCP*GAMMA) * T0 / rt0  (since RCP*GAMMA = RD/CV)
-        rt0 = cp.maximum(np.float32(1e-3), rt[0, ci])
-        rh0 = cp.maximum(np.float32(1e-5), rho_zz[0, ci])
-        dq0 = np.float32(1.0) + np.float32(RVORD) * q0
-        cp.add.at(cot_rt[0, :nC], ci, gt * np.float32(1.0 + RD / CV) * t0 / rt0)
-        cp.add.at(cot_rho[0, :nC], ci, -gt * t0 / rh0)
-        cp.add.at(cot_sc[0, 0, :nC], ci, gq - gt * t0 * np.float32(RVORD) / dq0)
+        dr, drt, dq = _thermo_reverse(rho_zz[0, ci], rt[0, ci], sc[0, 0, ci], t0,
+                                      p[0, ci], exner[0, ci], gt, aq=gq)
+        cp.add.at(cot_rt[0, :nC], ci, drt)
+        cp.add.at(cot_rho[0, :nC], ci, dr)
+        cp.add.at(cot_sc[0, 0, :nC], ci, dq)
 
         au_cell = cp.zeros((nz, nC), dtype=cp.float32)
         av_cell = cp.zeros((nz, nC), dtype=cp.float32)
@@ -373,7 +420,7 @@ def eval_prog_state_obs_and_cotangent(
         adj_ue_pad = model.edge_to_cell_uv_adj(au_cell, av_cell)
         adj_ue0 = adj_ue_pad[0, :nE]
         cot_ru[0, :nE] += adj_ue0 / rho_e0
-        adj_re0 = -adj_ue0 * u_e_pad[0, :nE] / rho_e0
+        adj_re0 = -adj_ue0 * u_e_pad[0, :nE] / rho_e0 * (rho_e0 > np.float32(1.e-5))
         cp.add.at(cot_rho[0, :nC], model.coe_c0_d, adj_re0 * model.w0_e_d)
         cp.add.at(cot_rho[0, :nC], model.coe_c1_d, adj_re0 * model.w1_e_d)
 
@@ -607,6 +654,24 @@ class ControlToMpasTransform:
         return cp.concatenate([g.ravel() for g in g_fields]).astype(cp.float32)
 
 
+def trace_rain_number(qr: np.ndarray, nr: np.ndarray, rho: np.ndarray) -> np.ndarray:
+    """Drop number (per kg) for the analysis file: raised to the standard spectrum where trace rain has almost no drops.
+
+    THE BREAKAGE THIS PREVENTS: the inner model's smoothed switches leave about 2e-6 kg/kg of rain with 0.1 drops per kg
+    over most dry columns. So few drops for that rain are very large ones, and a map of the analysis showed 15 to
+    30 dBZ over dry land. Where rain is under 1e-5 kg/kg and its intercept N0 is under 1e6 m^-4, the number becomes that
+    of N0 = 8e6 m^-4 (Marshall and Palmer). The rain amount and every other point stay as analysed. On two model
+    states of a summer case no column over 30 dBZ changed; at a limit of 1e-4 the edges of real storms did.
+    """
+    q, n, r = (np.asarray(x, dtype=np.float64) for x in (qr, nr, rho))
+    water = np.maximum(r * q, 1.0e-15)
+    per_m3 = np.maximum(n * r, 1.0e-12)
+    n0 = per_m3 * np.cbrt(np.pi * 1000.0 * per_m3 / water)
+    standard = 8.0e6 / (np.pi * 1000.0 * 8.0e6 / water) ** 0.25 / r
+    thin = (q > 1.0e-12) & (q < 1.0e-5) & (n0 < 1.0e6)
+    return np.where(thin, np.maximum(n, standard), n).astype(np.asarray(nr).dtype)
+
+
 def write_trajectory_endpoint_to_init_nc(
     model: RegionalCompiledHrrrv5Model,
     endpoint_pad: Mapping[str, cp.ndarray],
@@ -671,6 +736,8 @@ def write_trajectory_endpoint_to_init_nc(
     # Consistent graupel number/volume moments from endpoint qg (TEMPO phase2 is 1-moment graupel)
     n0r_np, n0g_np, rhog_np = extract_bg_n0_rhog(qr.T, nr.T, qg.T, None, None, rho_dry.T)
     nr_cons, ng_cons, qb_cons = consistent_tempo_moments_from_q(qr.T, qg.T, rho_dry.T, n0r_np, n0g_np, rhog_np)
+
+    nr = trace_rain_number(qr, nr, rho_dry)
 
     # Transpose all cell/edge arrays from (nz, n) -> (n, nz) for MPAS NetCDF layout
     with nc.Dataset(str(out_nc), "r+") as ds:
