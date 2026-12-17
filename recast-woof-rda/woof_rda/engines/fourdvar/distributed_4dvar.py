@@ -46,6 +46,7 @@ import cupy as cp
 import netCDF4 as nc
 import numpy as np
 
+from ..det_scatter import BilinearCoarseTranspose, add_at
 from .compiled_hrrrv5_model import CP, CV, GAMMA, P0, PROG_KEYS, RCP, RD, RVORD
 from .inner_physics_model import FULL_PROG_KEYS
 from ..window_steps import regional_slot_steps, validate_observation_steps
@@ -2796,7 +2797,7 @@ class DistributedSphericalSynopticCoarseB:
     def adj(self, adj_owned_cnz: cp.ndarray) -> cp.ndarray:
         adj_sm_loc = cp.zeros((self.n_nodes, self.nz), dtype=cp.float32)
         for j in range(self.k_nn):
-            cp.add.at(adj_sm_loc, self._idx[:, j], adj_owned_cnz * self._w[:, j : j + 1])
+            add_at(adj_sm_loc, self._idx[:, j], adj_owned_cnz * self._w[:, j : j + 1])
         adj_sm = self.comm.allreduce_sum_f32(adj_sm_loc)
         return ((self._Sh.T @ adj_sm) @ self._Gz).ravel().astype(cp.float32)
 
@@ -2861,12 +2862,10 @@ class DistributedRegionalSynopticCoarseB:
 
     def adj(self, adj_owned_cnz: cp.ndarray) -> cp.ndarray:
         adj_c = cp.zeros((self.ny, self.nx, self.nz), dtype=cp.float32)
-        tot = self.nOwned * self.nz
-        tpb = 256
-        self._mod.get_function("syn_c2m_adj_f32")(
-            ((tot + tpb - 1) // tpb,), (tpb,),
-            (self.nOwned, self.nz, self.ny, self.nx, self.iy0_d, self.ix0_d, self.wy1_d, self.wx1_d, adj_owned_cnz, adj_c),
-        )
+        t = self.__dict__.get("_c2m_t")
+        if t is None:
+            t = self._c2m_t = BilinearCoarseTranspose(self.iy0_d, self.ix0_d, self.wy1_d, self.wx1_d, self.ny, self.nx)
+        t.apply(adj_owned_cnz, adj_c)
         adj_c = self.comm.allreduce_sum_f32(adj_c)
         return self._smooth_sym(adj_c).ravel()
 
@@ -2977,14 +2976,12 @@ class DistributedSurface2DCoarseB:
         if self._spherical:
             adj_s = cp.zeros((self.n_nodes,), dtype=cp.float32)
             for j in range(self.k_nn):
-                cp.add.at(adj_s, self._idx[:, j], adj_owned * self._w[:, j])
+                add_at(adj_s, self._idx[:, j], adj_owned * self._w[:, j])
             adj_s = self.comm.allreduce_sum_f32(adj_s)
             return (self._S.T @ adj_s).astype(cp.float32)
         cf = cp.zeros((self.coarse_size,), dtype=cp.float32)
-        cp.add.at(cf, self.idx00, adj_owned * self.w00)
-        cp.add.at(cf, self.idx01, adj_owned * self.w01)
-        cp.add.at(cf, self.idx10, adj_owned * self.w10)
-        cp.add.at(cf, self.idx11, adj_owned * self.w11)
+        add_at(cf, cp.concatenate([self.idx00, self.idx01, self.idx10, self.idx11]),
+               cp.concatenate([adj_owned * self.w00, adj_owned * self.w01, adj_owned * self.w10, adj_owned * self.w11]))
         cf = self.comm.allreduce_sum_f32(cf)
         return (self.Gy.T @ cf.reshape(self.ny, self.nx) @ self.Gx).ravel()
 
@@ -4334,7 +4331,10 @@ class NvidiaSmiMultiMonitor:
         self._thr.start()
 
     def _run(self) -> None:
-        id_arg = ",".join(str(g) for g in self.gpu_ids)
+        from woof_rda.devices import card_numbers_by_smi_index
+
+        by_smi = card_numbers_by_smi_index(self.gpu_ids)
+        id_arg = ",".join(by_smi)
         cmd = [
             "nvidia-smi",
             f"--id={id_arg}",
@@ -4349,7 +4349,7 @@ class NvidiaSmiMultiMonitor:
                     for line in out.splitlines():
                         parts = [x.strip() for x in line.split(",")]
                         if len(parts) >= 2:
-                            gid = int(parts[0])
+                            gid = by_smi.get(parts[0], -1)
                             mib = float(parts[1])
                             if gid in self.peak_mib_by_gpu and mib > self.peak_mib_by_gpu[gid]:
                                 self.peak_mib_by_gpu[gid] = mib
@@ -4392,7 +4392,9 @@ def _phase_da_worker_main(
     max_vram_gib: Optional[float],
 ) -> None:
     """Dedicated per-GPU worker process (isolated CUDA context, 1/P VRAM!)."""
-    os.environ["CUDA_VISIBLE_DEVICES"] = str(int(gpu_id))
+    from woof_rda.devices import card_id
+
+    os.environ["CUDA_VISIBLE_DEVICES"] = card_id(gpu_id)
     os.environ["WOOF_SATMEDMF_FAST_FLOAT"] = "1"
     os.environ["WOOF_SATMEDMF_SCALAR_PROMOTE"] = "1"
     os.environ["WOOF_SAS_FAST_FLOAT"] = "1"
@@ -4504,6 +4506,9 @@ def _phase_da_worker_main(
         # Build temporary global geometry purely for exact identical KDTree obs mapping, then immediately free it!
         geom_g = MpasGpuGeometry.from_mpas_nc(str(init_nc))
         tree_g = build_mpas_kdtree(geom_g)
+        from .runner import resolve_radar_window_dir
+
+        obs_win_dir = resolve_radar_window_dir(Path(obs_win_dir), t0_dt, int(m_cfg.get("window_minutes", 15)))
         z_slots_g, vr_slots_g = load_nexrad_window_slots(
             Path(obs_win_dir),
             geom_g,
@@ -4556,6 +4561,7 @@ def _phase_da_worker_main(
             o_cfg,
             float(s1_cfg["weights"]["w_vad"]),
             float(s2_cfg["weights"]["w_vad"]),
+            station_dirs=[d for d in (Path(aux_obs_root) if aux_obs_root else None, Path(obs_win_dir), Path(obs_win_dir).parent) if d is not None],
         )
 
         # Load ABI using the EXACT global KDTree (so every pixel maps to the identical

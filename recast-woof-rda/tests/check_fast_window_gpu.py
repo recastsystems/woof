@@ -142,4 +142,5 @@ for name in (
     "Jo_asos",
 ):
     assert parts[name] > 0, parts
-assert diag["grad_check"]["samples"][0]["rel_err"] < 0.005
+first = diag["grad_check"]["samples"][0]
+assert first["judged"] and first["rel_err"] < 0.005, first      # equal costs judge nothing

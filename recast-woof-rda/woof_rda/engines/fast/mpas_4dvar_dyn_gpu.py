@@ -1035,6 +1035,8 @@ def verify_all_dyn_adjoints(geom: MpasGpuGeometry) -> dict:
     hp = fwd_n(tuple(a + eps * d for a, d in zip(st0, dx)), 3)[-1]
     hm = fwd_n(tuple(a - eps * d for a, d in zip(st0, dx)), 3)[-1]
     fd_dot = sum(float(cp.sum(w.astype(cp.float64) * (p.astype(cp.float64) - m.astype(cp.float64))).get()) for w, p, m in zip(w_end, hp, hm)) / (2.0 * eps)
-    err_T = abs(adj_dot - fd_dot) / max(1e-12, abs(fd_dot))
+    # a difference of exactly 0 judges nothing: the trajectory check is then not judged and its error is NaN
+    traj_judged = fd_dot != 0.0 and np.isfinite(fd_dot)
+    err_T = abs(adj_dot - fd_dot) / max(1e-12, abs(fd_dot)) if traj_judged else float("nan")
 
-    return {"err_B_sym": err_B, "err_cont_adj": err_C, "err_traj_3step": err_T}
+    return {"err_B_sym": err_B, "err_cont_adj": err_C, "err_traj_3step": err_T, "traj_judged": bool(traj_judged)}

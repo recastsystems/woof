@@ -303,24 +303,20 @@ def _count_locations(paths) -> int:
     return total
 
 
-def _fourdvar_obs_counts(obs_dir: Path, t0_dt: dt.datetime) -> dict:
-    """Observations by kind in the files a 4dvar cycle at T0 reads: the 15-minute radar window (its folder
-    under --obs-dir, or --obs-dir itself) and the surface file the fast engine's resolver picks (never the
-    held-out stations)."""
-    from .engines.fast.cycle_driver import resolve_surface_obs_path
+def _fourdvar_obs_counts(obs_dir: Path, t0_dt: dt.datetime, receipt: Optional[dict] = None) -> dict:
+    """Observations by kind that a 4dvar cycle at T0 used: the 15-minute radar window (its folder under
+    --obs-dir, or --obs-dir itself) and the surface stations its analysis read, as its receipt counts them
+    (0 when it read none; before 1.2.7 this counted the stations of build-obs's file, which the analysis
+    did not read)."""
+    from .engines.fourdvar.runner import resolve_radar_window_dir
 
-    begin = t0_dt - dt.timedelta(minutes=15)
-    window = obs_dir / f"w15_{begin:%H%M}_{t0_dt:%H%M}Z"
-    radar = window if (window / "radar_z.nc4").is_file() else obs_dir
-    try:
-        surface = [resolve_surface_obs_path(obs_dir, t0_dt, begin)]
-    except MissingDataError:
-        surface = []
+    radar = resolve_radar_window_dir(obs_dir, t0_dt, 15)
+    stations = int(((receipt or {}).get("surface_stations") or {}).get("stations_used") or 0)
     return {
         "radar_z": _count_locations([radar / "radar_z.nc4"]),
         "radar_vr": _count_locations([radar / "radar_vr.nc4"]),
         "radar_wind_profile_obs": 0,
-        "asos": _count_locations(surface),
+        "asos": stations,
     }
 
 
@@ -368,7 +364,7 @@ def _fourdvar_publish(out_dir: Path, mesh_receipt: Path, obs_dir: Path, t0_dt: d
             "maps": len(rendered["products"])}
     (out_dir / "done.json").write_text(json.dumps(done, indent=2) + "\n", encoding="utf-8")
     fd.write_status_files(out_dir, cycle_id, t0_dt, "complete", receipt.get("stage_wall_times_s", {}),
-                          _fourdvar_obs_counts(obs_dir, t0_dt), "National hourly analysis", done=True,
+                          _fourdvar_obs_counts(obs_dir, t0_dt, receipt), "National hourly analysis", done=True,
                           public_label=label, forecast_ready_utc=ready,
                           measured_cycle_s=receipt.get("total_wall_s"))
 

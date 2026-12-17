@@ -15,6 +15,7 @@ import netCDF4 as nc
 import numpy as np
 from scipy.spatial import cKDTree
 
+from ..det_scatter import GatherPlan, add_at_each
 from .mpas_4dvar_dyn_gpu import MpasGpuGeometry
 from .tempo_refl_gpu import tempo_refl_fwd_adj_s
 
@@ -151,17 +152,25 @@ class GpuObsInterp3D:
         return out
 
     def adj(self, adj_out: cp.ndarray, adj_field: cp.ndarray) -> None:
+        """adj_field (cells, nVert) += the transpose of fwd applied to adj_out.
+
+        Each model point sums the observations that read it in a fixed order (det_scatter), so the result is the
+        same word for word on every run (a float atomicAdd here made two identical 4D-Var runs differ).
+        """
         if self.nObs == 0:
             return
-        mod = _get_obs_mod()
-        kern = mod.get_function("obs_interp3d_adj_f32")
-        tpb = 256
-        kern(
-            ((self.nObs + tpb - 1) // tpb,), (tpb,),
-            (self.nObs, self.nVert, self.c0, self.c1, self.c2,
-             self.w0, self.w1, self.w2, self.k0, self.k1, self.wz0, self.wz1,
-             adj_out, adj_field),
-        )
+        plan = self.__dict__.get("_det_plan")
+        if plan is None:
+            nv = np.int64(self.nVert)
+            c0, c1, c2 = (c.astype(cp.int64) * nv for c in (self.c0, self.c1, self.c2))
+            k0, k1 = self.k0.astype(cp.int64), self.k1.astype(cp.int64)
+            tgt = cp.stack([c0 + k0, c0 + k1, c1 + k0, c1 + k1, c2 + k0, c2 + k1], axis=1)
+            plan = GatherPlan(tgt.ravel(), cp.repeat(cp.arange(self.nObs, dtype=cp.int64), 6))
+            w = cp.stack([self.w0 * self.wz0, self.w0 * self.wz1, self.w1 * self.wz0,
+                          self.w1 * self.wz1, self.w2 * self.wz0, self.w2 * self.wz1], axis=1)
+            plan.weight("w", w)
+            self.__dict__["_det_plan"] = plan
+        plan.gather(adj_field, cp.ascontiguousarray(adj_out, dtype=cp.float32), wa=plan.weight("w", None))
 
 
 def build_obs_interp3d(
@@ -928,8 +937,5 @@ def eval_asos_train_slot(
     lu, gu = huber_loss_and_grad(u_mod, asos.u_obs, cp.full_like(u_mod, np.float32(1.0 / sigma_uv)), wuv, 3.0)
     lv, gv = huber_loss_and_grad(v_mod, asos.v_obs, cp.full_like(v_mod, np.float32(1.0 / sigma_uv)), wuv, 3.0)
 
-    cp.add.at(adj_dth[:, 0], ci, gt * ex0)
-    cp.add.at(adj_dqv[:, 0], ci, gq)
-    cp.add.at(adj_u[:, 0], ci, gu)
-    cp.add.at(adj_v[:, 0], ci, gv)
+    add_at_each(ci, (adj_dth[:, 0], gt * ex0), (adj_dqv[:, 0], gq), (adj_u[:, 0], gu), (adj_v[:, 0], gv))
     return lt + lq + lu + lv

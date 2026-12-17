@@ -604,8 +604,8 @@ runtime-based choice.
 CUDA preparation receipts include the measured runtime and CuPy versions.
 
 For the CUDA path, prepare the environment with the CuPy wheel matching
-the box's CUDA major -- `cupy-cuda12x[ctk]>=14.0` on CUDA 12.x,
-`cupy-cuda13x[ctk]>=14.0` on a CUDA-13-only box -- omit
+the box's CUDA major -- `cupy-cuda12x[ctk]>=14.0,<14.3` on CUDA 12.x,
+`cupy-cuda13x[ctk]>=14.0,<14.3` on a CUDA-13-only box -- omit
 `--skip-gpu`, and verify the runtime receipt generated at install. The
 launcher repeats archive, wheel, bridge, dependency, and selected-backend
 checks rather than trusting an old receipt.

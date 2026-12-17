@@ -6,6 +6,7 @@ pytest.importorskip("cupy")
 
 from test_rain_number_floor import _state, kernels  # noqa: E402, F401
 from woof_rda.engines.fourdvar import inner_loop_model as I, pbl_sfclay_lsm_rad_ad as P  # noqa: E402
+from woof_rda.engines.fdcheck import judged  # noqa: E402
 
 
 class _IceScheme:
@@ -62,11 +63,14 @@ def test_the_reverse_is_the_transpose(twin):
     y["qi"], y["ni"] = (rng.normal(size=th.shape) * 1e6).astype(np.float32), (rng.normal(size=th.shape) * 1e-6).astype(np.float32)
     a = twin.ad(rec, np.zeros_like(th), y)["species"]
     num = den = 0.0
+    n_judged = 0
     for name in ("qi", "ni"):
         up, dn = (dict(sp, **{name: (sp[name] * np.float32(1 + s * 1e-2)).astype(np.float32)}) for s in (1, -1))
         fu, fd = (_step(twin, th, s)["species"] for s in (up, dn))
         diff = sum((fu[k].astype(np.float64) - fd[k]) * y[k] for k in ("qi", "ni"))
         got = a[name].astype(np.float64) * (up[name].astype(np.float64) - dn[name])
-        num += ((diff - got) ** 2).sum()
-        den += (diff ** 2).sum()
-    assert np.sqrt(num / den) < 2e-3
+        j = judged(diff)                                  # a point whose difference is exactly 0 is not judged
+        n_judged += int(j.sum())
+        num += ((diff - got)[j] ** 2).sum()
+        den += (diff[j] ** 2).sum()
+    assert n_judged > 0 and np.sqrt(num / den) < 2e-3

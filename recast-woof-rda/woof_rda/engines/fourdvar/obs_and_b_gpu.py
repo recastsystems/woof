@@ -43,6 +43,7 @@ from woof_rda.engines.fast.tempo_refl_gpu import (
     tempo_refl_fwd_adj_s,
 )
 
+from ..det_scatter import add_at_each, edges_to_cells
 from .compiled_hrrrv5_model import CP, CV, GAMMA, P0, PROG_KEYS, RCP, RD, RVORD, RegionalCompiledHrrrv5Model
 
 
@@ -344,13 +345,8 @@ def eval_prog_state_obs_and_cotangent(
         cot_ru[:, :nE] += adj_ue / rho_e
         # Exact rho contribution from u_e = rho_u / rho_e: d(u_e)/d(rho_e) = -u_e / rho_e
         adj_rho_e = -adj_ue * u_e_pad[:, :nE] / rho_e * (rho_e > np.float32(1.e-5))
-        # Scatter adj_rho_e to c0 and c1 via atomic-free cupyx.scatter_add
-        # (level-by-level or flattened scatter_add)
-        k_off = (cp.arange(nz, dtype=cp.int32)[:, None] * np.int32(nC))
-        flat_cot_rho = cot_rho[:, :nC].ravel()
-        cp.add.at(flat_cot_rho, (k_off + model.coe_c0_d[None, :]).ravel(), (adj_rho_e * model.w0_e_d[None, :]).ravel())
-        cp.add.at(flat_cot_rho, (k_off + model.coe_c1_d[None, :]).ravel(), (adj_rho_e * model.w1_e_d[None, :]).ravel())
-        cot_rho[:, :nC] = flat_cot_rho.reshape(nz, nC)
+        # adj_rho_e to its two cells, each cell summing its edges in a fixed order (det_scatter)
+        edges_to_cells(model, cp.ascontiguousarray(adj_rho_e), model.w0_e_d, model.w1_e_d, cot_rho[:, :nC], "w0w1")
 
         # Backprop through w_mid = 0.5*(w_if[:-1] + w_if[1:]), w_if = rho_w / rho_if
         aw_mid = cp.ascontiguousarray(aw_cnz.T)
@@ -377,9 +373,7 @@ def eval_prog_state_obs_and_cotangent(
         dlog = -g_rh * rh_mod
         dr, drt, dq = _thermo_reverse(rho_zz[obs], rt[obs], sc[0][obs], temp[obs], p[obs],
                                       exner[obs], dlog * st, dlog * sp, g_rh / qvs_o)
-        cp.add.at(cot_rho, obs, dr)
-        cp.add.at(cot_rt, obs, drt)
-        cp.add.at(cot_sc[0], obs, dq)
+        add_at_each(obs, (cot_rho, dr), (cot_rt, drt), (cot_sc[0], dq))
 
     # --- 4. Strictly 80% Training ASOS Surface Obs (20% Holdout never Touched) ---
     if asos_slot is not None and asos_slot.n_obs > 0 and w_asos > 0.0:
@@ -409,20 +403,16 @@ def eval_prog_state_obs_and_cotangent(
 
         dr, drt, dq = _thermo_reverse(rho_zz[0, ci], rt[0, ci], sc[0, 0, ci], t0,
                                       p[0, ci], exner[0, ci], gt, aq=gq)
-        cp.add.at(cot_rt[0, :nC], ci, drt)
-        cp.add.at(cot_rho[0, :nC], ci, dr)
-        cp.add.at(cot_sc[0, 0, :nC], ci, dq)
+        add_at_each(ci, (cot_rt[0, :nC], drt), (cot_rho[0, :nC], dr), (cot_sc[0, 0, :nC], dq))
 
         au_cell = cp.zeros((nz, nC), dtype=cp.float32)
         av_cell = cp.zeros((nz, nC), dtype=cp.float32)
-        cp.add.at(au_cell[0], ci, gu)
-        cp.add.at(av_cell[0], ci, gv)
+        add_at_each(ci, (au_cell[0], gu), (av_cell[0], gv))
         adj_ue_pad = model.edge_to_cell_uv_adj(au_cell, av_cell)
         adj_ue0 = adj_ue_pad[0, :nE]
         cot_ru[0, :nE] += adj_ue0 / rho_e0
         adj_re0 = -adj_ue0 * u_e_pad[0, :nE] / rho_e0 * (rho_e0 > np.float32(1.e-5))
-        cp.add.at(cot_rho[0, :nC], model.coe_c0_d, adj_re0 * model.w0_e_d)
-        cp.add.at(cot_rho[0, :nC], model.coe_c1_d, adj_re0 * model.w1_e_d)
+        edges_to_cells(model, cp.ascontiguousarray(adj_re0), model.w0_e_d, model.w1_e_d, cot_rho[0, :nC], "w0w1")
 
     return costs, {
         "rho": cot_rho,

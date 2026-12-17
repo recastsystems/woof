@@ -33,8 +33,8 @@ The one-hour cost differences reach a rounding floor. At steps 0.01,
 0.001, 0.0001, 0.00001 and 0.000001 the corrected relative errors in the
 cloud-gradient run were 0.000179, 0.001576, 0.145343, 0.344202 and 0.441331
 or less, respectively. The remainder fell from 868.625 to 14.0254 and then
-rose to 96.5053. A four-decade quadratic regime was absent. Parallel radar
-scatter can change the last bits of gradients across repeats.
+rose to 96.5053. A four-decade quadratic regime was absent. Before 1.2.7,
+parallel radar scatter changed the last bits of gradients across repeats.
 
 ### Checks of the column formulas on the CPU
 
@@ -77,10 +77,13 @@ five FP32 sensitivities stayed bitwise identical.
   levels, one 32 GB RTX 50-series card, `--max-vram-gib 28.2`): card peak
   29.2 GiB,
   host memory 98 GiB. Along the first gradient the adjoint and central
-  differences agree within 4.5e-3 over steps 0.1 to 3. The gradient is not
-  bit for bit repeatable: parts of the reverse add in the order the card's
-  threads arrive. In five runs of one case its norm spread 0.1 % while the
-  first cost was the same to the digit.
+  differences agree within 4.5e-3 over steps 0.1 to 3. Since 1.2.7 the
+  gradient is the same bits on every run on the same card, build and
+  input: every sum of the reverse runs in one fixed order
+  (`woof_rda/engines/det_scatter.py`; `tests/test_repeatable_gradient_gpu.py`).
+  Before, parts of the reverse added in the order the card's threads
+  arrived. In five runs of one case its norm spread 0.1 % while the first
+  cost was the same to the digit.
   The column test below omits dynamics and microphysics explicitly.
 * The regional `4dvar` reverse holds the transport limiter's bounds (each
   cell's least and greatest value over itself and its neighbours) along
@@ -143,8 +146,20 @@ five FP32 sensitivities stayed bitwise identical.
   layer's diffusion coefficients (its rule for windows over 30 minutes),
   0.87, 0.59 and 0.72 with the limiter's bounds held and 0.88, 0.59 and
   0.77 with them differentiated. Those ratios are the measured scope of
-  the global gradient on that case; the 15 km shape was not checked in
-  this release.
+  the global gradient on that case. On the 15 km globe (2,621,442 cells,
+  59 levels, the same analysis and observations) as eight ranks on eight
+  96 GB cards, on a 15-minute window of 10 steps of 90 s, centred
+  differences gave 0.99979, 0.99971 and 0.99984 of the adjoint's
+  prediction at steps 1e-3, 3e-4 and 1e-4 (1.2.7, at the default budget of
+  60 GiB a rank); from the 1.2.7 wheels the 60 km globe's 60-minute window
+  gave 0.870, 0.611 and 0.752.
+  Since 1.2.7 the global driver's gradient is the same bits on every run
+  on the same card, build and input: every sum of its reverse runs in one
+  fixed order (`woof_rda/engines/det_scatter.py`;
+  `tests/test_global_repeatable_gpu.py`). Its log and receipt carry each
+  gradient's digest (`g_sha`, `grad_sha`) and the exact cost (`J_exact`).
+  On the 60 km globe two runs gave the same 9 gradient digests and the same
+  analysis in all 156 variables; on the 120 km globe the same 9 and all 141.
 * Holding the transport limiter's weights fixed in the reverse
   (`freeze_fct_limiter_ad`) gives a wrong gradient: on the storm window
   above the first gradient was 2.6e21 against centred differences of 3 to
@@ -178,6 +193,8 @@ python tests/check_fast_window_gpu.py 300 mixed 18
 python tests/check_fast_window_gpu.py 300 qv 18
 WOOF_RDA_TEST_COLUMNS=94592 python tests/test_observation_derivatives_gpu.py
 WOOF_RDA_TEST_COLUMNS=94592 python tests/test_column_gradients_gpu.py
+python -m pytest tests/test_repeatable_gradient_gpu.py
+python -m pytest tests/test_global_repeatable.py tests/test_global_repeatable_gpu.py
 python tests/check_surface_padding_gpu.py
 python tests/check_boundary_adjoint.py
 python tests/check_shm_adjoint_gpu.py 2
@@ -204,6 +221,11 @@ unless requested.
 
 In the inner solver the experimental `check_direction` and `check_steps`
 sample the initial control gradient before clipping and preconditioning.
+A step whose two costs are equal is reported with `judged` false and no
+relative error: a centred difference of exactly 0 tests nothing. Every
+difference check in the package follows `woof_rda.engines.fdcheck`,
+which counts such points as not judged, reports how many it judged and
+passes only when it judged at least one and every judged point agrees.
 On 94,592 manufactured columns with 59 levels, 36 steps of 25 seconds,
 four observation times and 13 control blocks, the FP32 directional
 error at a step of 0.03 was 1.54e-5 with nine observation costs and
@@ -213,6 +235,46 @@ flagged that short run as degraded. These tests use the column physics
 part of the inner trajectory and omit dynamics and microphysics.
 The fast five-time test on the same horizontal and vertical shape
 gave 1.41e-4 at 0.01 and 0.437 at 1e-6 in a one-hour window.
+
+### One-pass stage-a reverse (experimental)
+
+`WOOF_RDA_TEMPO_STAGE_A_REVERSE=adjoint` changes the stage-a part of the
+microphysics reverse. The default runs one tangent pass per input field:
+three passes in a dry cell, five with rain and five more with ice. The
+switch replaces them with one reverse-mode pass per cell. That pass records
+each binary operation on two different nodes of the cell and sweeps the
+record back once from the 28 seeded outputs, in binary32.
+
+The pass is its own module, cut from the twin's source. Without the switch
+it is not built or run and the twin's source does not change. Any other
+value stops the construction. Two kinds of cell run the per-field passes:
+a cell with more than 512 record entries (reported), and a cell whose
+branch flags differ from the forward's.
+
+On the 129,042-cell, 59-level analysis on a 32 GB RTX 50-series card,
+5,703,943 cells ran microphysics:
+
+- **Time.** Stage a took 25.1 ms, against 61.6 ms for the per-field passes.
+  The microphysics reverse took 82.9 ms, against 121.5 ms. Forward and
+  reverse together took 100.5 ms, against 139.1 ms. Outputs repeated
+  bitwise.
+- **Adjoint against the per-field passes.** On seven random directions the
+  products differed by 1.5e-8 to 8.9e-5 relative. Per field, the norm of
+  the difference was 2.3e-8 to 1.0e-5 of the norm of the per-field result.
+- **Primal.** The one pass's primal differs at round-off from the
+  binary32 cell in about 2 percent of cells. The per-field passes share the
+  tangent's primal. `<yabar, TL dx>` from the twin's tangent differed from
+  `<xbar, dx>` by up to 8.9e-5 relative for the one pass, against 1.1e-7
+  for the per-field passes. In three cells the branch flags differed; those
+  cells ran the per-field passes.
+- **Centred differences.**
+  - Cell-by-cell centred differences in binary32 covered 25.1 million
+    (field, cell) entries.
+  - The one-pass reverse was off by more than 1 percent in 498 entries
+    where the per-field passes were within it. The per-field passes were off
+    in 1,500 entries where the one pass was within it.
+  - Whole-domain directional differences gave the same best relative error
+    for both reverses, to three digits.
 
 ### Observations at rank boundaries
 

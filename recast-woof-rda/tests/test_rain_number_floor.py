@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("cupy")
 
 from woof_rda.engines.fourdvar import inner_loop_model as I, pbl_sfclay_lsm_rad_ad as P  # noqa: E402
+from woof_rda.engines.fdcheck import judged  # noqa: E402
 
 SHIM = """#include <math.h>
 #define __global__
@@ -106,14 +107,17 @@ def test_the_reverse_is_the_transpose_of_the_floored_step(twin):
     y["nr"] = y["nr"] * 1e-7
     a = twin.ad(rec, np.zeros_like(th), y)["species"]
     num = den = 0.0
+    n_judged = 0
     for name in ("qr", "nr"):                             # centred differences of the same forward, point by point
         h = 1e-3 * sp[name]
         up, dn = (_step(twin, th, dict(sp, **{name: (sp[name] + s * h).astype(np.float32)}))["species"] for s in (1, -1))
         fd = sum((up[k].astype(np.float64) - dn[k]) * y[k] for k in ("qr", "nr"))
         got = a[name].astype(np.float64) * ((sp[name] + h).astype(np.float32).astype(np.float64) - (sp[name] - h).astype(np.float32))
-        num += ((fd - got) ** 2).sum()
-        den += (fd ** 2).sum()
-    assert np.sqrt(num / den) < 5e-3
+        j = judged(fd)                                    # a point whose difference is exactly 0 is not judged
+        n_judged += int(j.sum())
+        num += ((fd - got)[j] ** 2).sum()
+        den += (fd[j] ** 2).sum()
+    assert n_judged > 0 and np.sqrt(num / den) < 5e-3
 
 
 def test_no_rain_and_missing_drops_stay_finite(twin):

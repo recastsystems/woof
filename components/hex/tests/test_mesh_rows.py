@@ -315,3 +315,38 @@ def test_a_mesh_of_ones_own_is_described_from_its_files(pair, tmp_path) -> None:
     assert regional.boundary_zone_width == 7 and len(regional.bdy_mask_sha256) == 64
     back = mesh_rows.read_rows(mesh_rows.write_rows(tmp_path / "own.json", [regional]))
     assert back == [regional]
+
+
+def test_a_row_document_moved_with_its_folder_binds_its_own_files(pair, tmp_path_factory) -> None:
+    """THE BREAKAGE THIS PREVENTS: a work folder copied to another machine after its stages ran stopped its
+    forecast at bind (the row's recorded absolute grid path named nothing there). The row reads the same files in
+    the folder the document now sits in, and the bind still checks their bytes and SHA-256."""
+    import shutil
+
+    row = _parent(pair)
+    mesh_rows.write_rows(pair["dir"] / "mesh-rows.json", [row])
+    moved = tmp_path_factory.mktemp("box") / "mesh"
+    shutil.move(str(pair["dir"]), str(moved))
+    assert not Path(row.grid).exists()
+    read = mesh_rows.read_rows(moved / "mesh-rows.json")[0]
+    assert read.grid == str((moved / "p.grid.nc").resolve()) and read.static == str((moved / "p.static.nc").resolve())
+    patched = mesh_rows.apply_rows({}, Binding, moved / "mesh-rows.json")
+    assert patched[row.name].kwargs["grid_sha256"] == row.grid_sha256
+    with open(moved / "p.grid.nc", "ab") as handle:
+        handle.write(b"\0")
+    with pytest.raises(MeshRowRefusal):
+        mesh_rows.apply_rows({}, Binding, moved / "mesh-rows.json")
+
+
+def test_a_copied_row_document_binds_the_copy_and_an_unmoved_one_keeps_its_paths(pair, tmp_path_factory, capsys) -> None:
+    import shutil
+
+    row = _parent(pair)
+    mesh_rows.write_rows(pair["dir"] / "mesh-rows.json", [row])
+    assert mesh_rows.read_rows(pair["dir"] / "mesh-rows.json")[0].grid == row.grid
+    assert "read from" not in capsys.readouterr().out
+    copy = tmp_path_factory.mktemp("elsewhere") / "mesh"
+    shutil.copytree(pair["dir"], copy)
+    read = mesh_rows.read_rows(copy / "mesh-rows.json")[0]
+    assert read.grid == str((copy / "p.grid.nc").resolve()) and Path(row.grid).is_file()
+    assert "read from" in capsys.readouterr().out

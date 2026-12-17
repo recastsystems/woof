@@ -1325,12 +1325,13 @@ class SphericalSurface2DCoarseB:
         use_cp = _is_cupy_array(adj_nC)
         if use_cp:
             import cupy as cp
+            from ..det_scatter import add_at as det_add_at
             S = self._S if self._use_cupy else cp.asarray(self._S_np)
             idx = self._idx if self._use_cupy else cp.asarray(self._idx_np)
             w = self._w if self._use_cupy else cp.asarray(self._w_np)
             adj_s = cp.zeros((self.n_nodes,), dtype=cp.float32)
             for j in range(self.k_nn):
-                cp.add.at(adj_s, idx[:, j], adj_nC * w[:, j])
+                det_add_at(adj_s, idx[:, j], adj_nC * w[:, j])
             return (S.T @ adj_s).astype(cp.float32)
         a_np = np.asarray(adj_nC, dtype=np.float32)
         adj_s = np.zeros((self.n_nodes,), dtype=np.float32)
@@ -1477,13 +1478,14 @@ class SphericalSynopticCoarseB:
         use_cp = _is_cupy_array(adj_cnz)
         if use_cp:
             import cupy as cp
+            from ..det_scatter import add_at as det_add_at
             Sh = self._Sh if self._use_cupy else cp.asarray(self._Sh_np)
             Gz = self._Gz if self._use_cupy else cp.asarray(self._Gz_np)
             idx = self._idx if self._use_cupy else cp.asarray(self._idx_np)
             w = self._w if self._use_cupy else cp.asarray(self._w_np)
             adj_sm = cp.zeros((self.n_nodes, self.nz), dtype=cp.float32)
             for j in range(self.k_nn):
-                cp.add.at(adj_sm, idx[:, j], adj_cnz * w[:, j:j + 1])
+                det_add_at(adj_sm, idx[:, j], adj_cnz * w[:, j:j + 1])
             return ((Sh.T @ adj_sm) @ Gz).ravel().astype(cp.float32)
         a_np = np.asarray(adj_cnz, dtype=np.float32)
         adj_sm = np.zeros((self.n_nodes, self.nz), dtype=np.float32)

@@ -54,3 +54,66 @@ def test_as_few_windows_as_the_target_allows(monkeypatch):
     monkeypatch.delenv("WOOF_RDA_TAPE_WINDOWS_EVEN")
     assert len(_check(ops, 15)) == len(T._greedy_tape_windows(ops, 15))
     assert T.tape_window_bytes_max(ops, _check(ops, 15)) <= T.tape_window_bytes_max(ops, T._greedy_tape_windows(ops, 15))
+
+
+def test_every_recipe_names_the_words_its_outputs_hold():
+    """A launch kept as its recipe writes each output it gives back whole: the sizes it is checked against exist for
+    every output so given (an output without them is never recomputed, so the tape would keep its copy unnoticed)."""
+    D = pytest.importorskip("woof_rda.engines.fourdvar.tuned_dycore_ad")
+    E = D.PrunedSnapshotHbmAdjointEngine
+    sizes = D._IntArgs(list(range(2, 40)))
+    for kname, (outs, inout, scratch) in E.RECOMPUTE.items():
+        assert not set(outs) & set(inout) and not (set(outs) | set(inout)) & set(scratch), kname
+        if outs:
+            assert set(E.RECOMPUTE_WORDS[kname](sizes)) >= set(outs), kname
+
+
+def test_snapshot_cache_forgets_twins_with_the_words():
+    H = pytest.importorskip("woof_rda.engines.fourdvar.hbm_adjoint_engine")
+    c = H._SnapCache()
+    c[1] = "a"
+    c[2] = "b"
+    c.twin(1, 3)
+    assert 3 in c.twins.get(1, set()) and 1 in c.twins.get(3, set())
+    c.pop(1)
+    assert 1 not in c.twins and all(1 not in v for v in c.twins.values())
+    c.twin(2, 4)
+    c.clear()
+    assert not c and not c.twins
+
+
+def _tape_env_default(monkeypatch):
+    for name in ("WOOF_RDA_DYN_EXACT", "WOOF_RDA_TAPE_DEDUP", "WOOF_RDA_TAPE_RECOMPUTE",
+                 "WOOF_RDA_TAPE_RECOMPUTE_ACOUSTIC_RU_V841", "WOOF_RDA_TAPE_RECOMPUTE_ACOUSTIC_RS_TS_CHUNK_V841"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_the_tape_as_stored_copies_every_word(monkeypatch):
+    H = pytest.importorskip("woof_rda.engines.fourdvar.hbm_adjoint_engine")
+    _tape_env_default(monkeypatch)
+    assert H.tape_dedup_on() and H.tape_recompute_on()
+    with H.tape_as_stored():
+        assert not H.tape_dedup_on() and not H.tape_recompute_on()
+    assert H.tape_dedup_on() and H.tape_recompute_on()
+
+
+def test_the_fused_column_needs_the_tape_as_stored_to_fit_one_window():
+    one = [(0, T._ALL_OPS)]
+    assert not T.tape_fits_as_stored({"windows": one, "bytes": [1, 2], "target": 10, "stored": 20})
+    assert T.tape_fits_as_stored({"windows": one, "bytes": [1, 2], "target": 10, "stored": 10})
+    assert T.tape_fits_as_stored({"windows": one, "bytes": [1, 2], "target": 10})
+    assert not T.tape_fits_as_stored({"windows": [(0, 1), (1, T._ALL_OPS)], "bytes": [1, 2], "target": 10,
+                                      "stored": 3})
+
+
+def test_the_momentum_recipes_are_used_when_asked_for(monkeypatch):
+    D = pytest.importorskip("woof_rda.engines.fourdvar.tuned_dycore_ad")
+    E = D.PrunedSnapshotHbmAdjointEngine
+    _tape_env_default(monkeypatch)
+    assert E.RECOMPUTE_OPT_IN <= set(E.RECOMPUTE)
+    assert not E._recipe_switch(E, "acoustic_ru_v841")
+    assert E._recipe_switch(E, "acoustic_rs_ts_chunk_v841")
+    monkeypatch.setenv("WOOF_RDA_TAPE_RECOMPUTE_ACOUSTIC_RU_V841", "1")
+    assert E._recipe_switch(E, "acoustic_ru_v841")
+    monkeypatch.setenv("WOOF_RDA_TAPE_RECOMPUTE_ACOUSTIC_RS_TS_CHUNK_V841", "0")
+    assert not E._recipe_switch(E, "acoustic_rs_ts_chunk_v841")

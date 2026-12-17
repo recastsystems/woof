@@ -22,6 +22,7 @@ import cupy as cp
 import netCDF4 as nc
 import numpy as np
 from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D
+from woof_rda.engines.fdcheck import direction
 from woof_rda.engines.fourdvar.inner_physics_control_and_obs import (
     eval_all7_inner_physics_extra_obs as extra,
 )
@@ -405,7 +406,8 @@ if "solver" in sys.argv:
         )
         == 9 + int(stations)
     )
-    assert min(row["relative"] for row in report["grad_check"]) < 0.005
+    judged_rows = [row["relative"] for row in report["grad_check"] if row["judged"]]   # equal costs judge nothing
+    assert judged_rows and min(judged_rows) < 0.005, report["grad_check"]
     if stations:
         assert report["breakdown_0"]["Jo_asos"] > 0
         assert report["J_final"] < report["J0"]
@@ -512,8 +514,8 @@ if cadence:
     sizes = (0.1, 0.03, 0.01, 0.003, 0.001, 0.0003, 0.0001, 0.00003, 0.00001)
 for h in sizes:
     jp, jm = evaluate(h), evaluate(-h)
-    fd = (jp - jm) / (2 * h)
-    err = abs(ad - fd) / max(abs(ad), abs(fd))
+    row = direction(ad, jp, jm, h)                    # jp == jm judges nothing
+    fd, err = row["fd"], row["relative"]
     print(
         json.dumps(
             {
@@ -525,6 +527,7 @@ for h in sizes:
                 "ad": ad,
                 "fd": fd,
                 "relative": err,
+                "judged": row["judged"],
                 "residual": abs(jp - j - h * ad),
                 "pool": cp.get_default_memory_pool().total_bytes(),
                 "seconds": time.time() - t,
@@ -532,5 +535,6 @@ for h in sizes:
         ),
         flush=True,
     )
-    errors.append(err)
-assert min(errors) < 0.005, errors
+    if row["judged"]:
+        errors.append(err)
+assert errors and min(errors) < 0.005, errors

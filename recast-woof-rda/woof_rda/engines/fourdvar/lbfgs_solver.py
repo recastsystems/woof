@@ -27,6 +27,7 @@ from ..window_steps import validate_observation_steps
 from .inner_physics_control_and_obs import eval_all7_inner_physics_extra_obs
 from .obs_norm import resolve_obs_norm_scales
 from .step_limits import StepLayout, block_preconditioner, cap_step, clip_gradient
+from ..fdcheck import direction as fd_direction
 
 
 class _Parked:
@@ -100,7 +101,8 @@ def run_preconditioned_lbfgs_window(
 
     Experimental. Supply a nonzero control-space check_direction to measure
     the raw initial gradient against central differences of the same cost.
-    Each positive check step adds two forward trajectories. Observation
+    Each positive check step adds two forward trajectories. A step whose two
+    costs are equal is reported as not judged (relative None). Observation
     biases and the clear-air weight stay fixed at their initial values.
 
     Experimental. A positive w_asos enables direct level-zero station
@@ -286,12 +288,12 @@ def run_preconditioned_lbfgs_window(
         for h in check_steps:
             plus = _eval_forward(v + np.float32(h) * direction, store_for_ad=False)[0]
             minus = _eval_forward(v - np.float32(h) * direction, store_for_ad=False)[0]
-            fd = (plus - minus) / (2.0 * h)
-            scale = max(abs(dot), abs(fd))
+            # plus == minus judges nothing: "judged" is False and "relative" None for that step
+            row = fd_direction(dot, plus, minus, h)
             checks.append({
                 "step": float(h), "cost": J0, "plus": plus, "minus": minus,
-                "dot": dot, "fd": fd,
-                "relative": abs(dot - fd) / scale if scale else 0.0,
+                "dot": dot, "fd": row["fd"], "judged": row["judged"],
+                "relative": row["relative"],
                 "residual": abs(plus - J0 - h * dot),
             })
 

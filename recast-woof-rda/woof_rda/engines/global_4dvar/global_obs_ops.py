@@ -43,20 +43,36 @@ def _xp(arr: Any):
     return np
 
 
-def _scatter_add_1d(xp, dst, idx, vals):
+def _fixed_order_add(xp, dst_flat, flat_idx, vals, plans: Optional[Dict[Any, Any]] = None, key: Any = None) -> None:
+    """``dst_flat[flat_idx[i]] += vals[i]`` in one fixed order, so an adjoint gives the same bits on every run.
+
+    NumPy adds in index order (``np.add.at``). On the card each target sums its entries in ascending entry order, one
+    thread a target (``woof_rda.engines.det_scatter.GatherPlan``); float atomics (``cupyx.scatter_add``) summed in the
+    order the threads arrived, and two runs of the global driver then took different gradients. The plan depends only
+    on the index, so an operator keeps it in ``plans[key]`` and builds it once.
+    """
     if xp is np:
-        np.add.at(dst, idx, vals)
-    else:
-        import cupyx
-        cupyx.scatter_add(dst, idx, vals)
+        np.add.at(dst_flat, flat_idx, vals)
+        return
+    from woof_rda.engines.det_scatter import GatherPlan
+
+    plan = None if plans is None else plans.get(key)
+    if plan is None:
+        plan = GatherPlan(xp.asarray(flat_idx))
+        if plans is not None:
+            plans[key] = plan
+    v = xp.ascontiguousarray(vals, dtype=dst_flat.dtype).ravel()
+    if int(v.size) != plan.n_entries:
+        raise ValueError(f"fixed-order add: {v.size} values for a plan of {plan.n_entries} entries ({key})")
+    plan.gather(dst_flat, v)
 
 
-def _scatter_add_2d(xp, dst, idx0, idx1, vals):
-    if xp is np:
-        np.add.at(dst, (idx0, idx1), vals)
-    else:
-        import cupyx
-        cupyx.scatter_add(dst, (idx0, idx1), vals)
+def _plans(op: Any) -> Dict[Any, Any]:
+    """The fixed-order plans an operator keeps for its static stencils (built on the first adjoint on the card)."""
+    d = op.__dict__.get("_det_plans")
+    if d is None:
+        d = op.__dict__["_det_plans"] = {}
+    return d
 
 
 def build_horizontal_knn_weights(
@@ -168,14 +184,17 @@ def interp_2d_fwd(field_1d: Any, h_idx: Any, h_w: Any) -> Any:
     return xp.sum(field_1d[hi] * hw, axis=1)
 
 
-def interp_2d_adj(y_bar: Any, n_cells: int, h_idx: Any, h_w: Any) -> Any:
-    """Exact transpose adjoint of :func:`interp_2d_fwd`."""
+def interp_2d_adj(
+    y_bar: Any, n_cells: int, h_idx: Any, h_w: Any, *, plans: Optional[Dict[Any, Any]] = None, key: Any = None,
+) -> Any:
+    """Exact transpose adjoint of :func:`interp_2d_fwd`, summed in a fixed order (``plans``/``key``: where the
+    caller keeps the order for its static index; see :func:`_fixed_order_add`)."""
     xp = _xp(y_bar)
     hi = xp.asarray(h_idx)
     hw = xp.asarray(h_w, dtype=y_bar.dtype)
     out = xp.zeros((int(n_cells),), dtype=y_bar.dtype)
     contrib = y_bar[:, None] * hw
-    _scatter_add_1d(xp, out, hi.reshape(-1), contrib.reshape(-1))
+    _fixed_order_add(xp, out, hi.reshape(-1), contrib.reshape(-1), plans, ("2d", int(n_cells), key))
     return out
 
 
@@ -212,8 +231,12 @@ def interp_3d_adj(
     k_hi: Any,
     w_lo: Any,
     w_hi: Any,
+    *,
+    plans: Optional[Dict[Any, Any]] = None,
+    key: Any = None,
 ) -> Any:
-    """Exact transpose adjoint of :func:`interp_3d_fwd`."""
+    """Exact transpose adjoint of :func:`interp_3d_fwd`, summed in a fixed order (``plans``/``key`` as in
+    :func:`interp_2d_adj`)."""
     xp = _xp(y_bar)
     dtype = y_bar.dtype
     hi = xp.asarray(h_idx)
@@ -230,8 +253,15 @@ def interp_3d_adj(
     kl_rep = xp.broadcast_to(kl[:, None], (kl.shape[0], k)).reshape(-1)
     kh_rep = xp.broadcast_to(kh[:, None], (kh.shape[0], k)).reshape(-1)
     hi_flat = hi.reshape(-1)
-    _scatter_add_2d(xp, out, kl_rep, hi_flat, c_lo.reshape(-1))
-    _scatter_add_2d(xp, out, kh_rep, hi_flat, c_hi.reshape(-1))
+    if xp is np:
+        np.add.at(out, (kl_rep, hi_flat), c_lo.reshape(-1))
+        np.add.at(out, (kh_rep, hi_flat), c_hi.reshape(-1))
+        return out
+    # the lower then the upper level's entries, one plan for both (out is a fresh C-ordered (nz, nC) array)
+    n_c = int(shape_2d[1])
+    flat_idx = xp.concatenate([kl_rep.astype(xp.int64) * n_c + hi_flat, kh_rep.astype(xp.int64) * n_c + hi_flat])
+    vals = xp.concatenate([c_lo.reshape(-1), c_hi.reshape(-1)])
+    _fixed_order_add(xp, out.reshape(-1), flat_idx, vals, plans, ("3d", tuple(int(s) for s in shape_2d), key))
     return out
 
 
@@ -465,6 +495,8 @@ class _CompiledUpperOp:
                 self.k_hi[idx],
                 self.w_lo[idx],
                 self.w_hi[idx],
+                plans=_plans(self),
+                key=vn,
             )
         return out
 
@@ -626,14 +658,14 @@ class _CompiledSurfaceOp:
             idx_x = xp.asarray(idx)
             yb = y_bar[idx_x]
             if vn == "p_sfc":
-                out["p_sfc"] = interp_2d_adj(yb * xp.asarray(self.ps_factor[idx], dtype=dtype), nC, self.h_idx[idx], self.h_w[idx])
+                out["p_sfc"] = interp_2d_adj(yb * xp.asarray(self.ps_factor[idx], dtype=dtype), nC, self.h_idx[idx], self.h_w[idx], plans=_plans(self), key=vn)
             elif vn in ("u", "v"):
                 g2d = xp.zeros((nz, nC), dtype=dtype)
-                g2d[0] = interp_2d_adj(yb * xp.asarray(self.f_10m[idx], dtype=dtype), nC, self.h_idx[idx], self.h_w[idx])
+                g2d[0] = interp_2d_adj(yb * xp.asarray(self.f_10m[idx], dtype=dtype), nC, self.h_idx[idx], self.h_w[idx], plans=_plans(self), key=vn)
                 out[vn] = g2d
             else:
                 g2d = xp.zeros((nz, nC), dtype=dtype)
-                g2d[0] = interp_2d_adj(yb, nC, self.h_idx[idx], self.h_w[idx])
+                g2d[0] = interp_2d_adj(yb, nC, self.h_idx[idx], self.h_w[idx], plans=_plans(self), key=vn)
                 out[vn] = g2d
         return out
 
@@ -705,10 +737,11 @@ class _CompiledGpsroOp:
         return partials["dN_dp"] * dp_i + partials["dN_dT"] * dT_i + partials["dN_dqv"] * dq_i
 
     def adjoint(self, n_bar: Any, partials: Mapping[str, Any], shape_2d: Tuple[int, int]) -> Dict[str, Any]:
+        pl = _plans(self)   # one order for the three fields: they share the stencil
         return {
-            "p": interp_3d_adj(n_bar * partials["dN_dp"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi),
-            "T": interp_3d_adj(n_bar * partials["dN_dT"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi),
-            "qv": interp_3d_adj(n_bar * partials["dN_dqv"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi),
+            "p": interp_3d_adj(n_bar * partials["dN_dp"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro"),
+            "T": interp_3d_adj(n_bar * partials["dN_dT"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro"),
+            "qv": interp_3d_adj(n_bar * partials["dN_dqv"], shape_2d, self.h_idx, self.h_w, self.k_lo, self.k_hi, self.w_lo, self.w_hi, plans=pl, key="ro"),
         }
 
 

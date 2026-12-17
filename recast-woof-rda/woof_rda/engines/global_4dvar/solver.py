@@ -278,10 +278,11 @@ def run_global_4dvar_lbfgs(
                 alpha *= 0.5
                 continue
             if abs(alpha * slope) > 1e-30:
-                _fd_ratio = (trial["J"] - cur["J"]) / (alpha * slope)
+                _dj = trial["J"] - cur["J"]
+                _fd_ratio = f"{_dj / (alpha * slope):.4f}" if _dj != 0.0 else "not judged"   # an unchanged cost
                 print(
-                    f"[L-BFGS {tag}] iter={it} ls={_ls} alpha={alpha:.3f} dJ={trial['J']-cur['J']:.3e} "
-                    f"pred_dJ={alpha*slope:.3e} fd_over_ad={_fd_ratio:.4f}",
+                    f"[L-BFGS {tag}] iter={it} ls={_ls} alpha={alpha:.3f} dJ={_dj:.3e} "
+                    f"pred_dJ={alpha*slope:.3e} fd_over_ad={_fd_ratio}",
                     flush=True,
                 )
             if trial["J"] <= cur["J"] + armijo_c1 * alpha * slope or trial["J"] < cur["J"]:

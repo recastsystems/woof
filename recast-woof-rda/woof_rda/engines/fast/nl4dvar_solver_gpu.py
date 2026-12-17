@@ -17,6 +17,7 @@ import cupy as cp
 import netCDF4 as nc
 import numpy as np
 
+from ..fdcheck import direction as fd_direction
 from ..window_steps import validate_observation_steps
 from .checkpoints import reverse_states
 from .mpas_4dvar_dyn_gpu import (
@@ -510,10 +511,9 @@ def solve_nl4dvar_window(
         for h in check_steps:
             fp = eval_cost_and_grad(np.float32(h) * direction)[0]
             fm = eval_cost_and_grad(np.float32(-h) * direction)[0]
-            fd = (fp - fm) / (2 * h)
-            samples.append(dict(step=float(h), plus=fp, minus=fm, fd_dir=fd,
-                                remainder=abs(fp - f0 - h * ad),
-                                rel_err=abs(ad - fd) / max(1.e-30, abs(ad), abs(fd))))
+            row = fd_direction(ad, fp, fm, h)              # fp == fm judges nothing: rel_err None
+            samples.append(dict(step=float(h), plus=fp, minus=fm, fd_dir=row["fd"], judged=row["judged"],
+                                remainder=abs(fp - f0 - h * ad), rel_err=row["relative"]))
         grad_check = dict(cost=f0, ad_dir=ad, samples=samples)
     elif verify_grad:
         rng = np.random.default_rng(7)
@@ -525,10 +525,10 @@ def solve_nl4dvar_window(
         eps = 1.0e-2
         fp, _ = eval_cost_and_grad(v_t + np.float32(eps) * d_t)
         fm, _ = eval_cost_and_grad(v_t - np.float32(eps) * d_t)
-        fd_dir = (fp - fm) / (2.0 * eps)
+        row = fd_direction(ad_dir, fp, fm, eps)
         grad_check = {
-            "ad_dir": ad_dir, "fd_dir": fd_dir,
-            "rel_err": abs(ad_dir - fd_dir) / max(1e-12, abs(fd_dir)),
+            "ad_dir": ad_dir, "fd_dir": row["fd"], "judged": row["judged"],
+            "rel_err": None if not row["judged"] else abs(ad_dir - row["fd"]) / max(1e-12, abs(row["fd"])),
         }
 
     # --- 100% GPU-Resident L-BFGS Optimizer with Armijo Backtracking ---
@@ -986,8 +986,11 @@ def apply_meso_asos_dual_3dvar(
 
 def fp32_hex_env(gpu_id: int, mesh_rows_path: str) -> Dict[str, str]:
     """Strict sm_120 FP32 environment for WOOF-HEX-A --physics-suite hrrrv5."""
+    from woof_rda.devices import card_env
+
+    cards = card_env(gpu_id)
     env = dict(os.environ)
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    env.update(cards)
     env["WOOF_HEX_MESH_TABLE"] = str(mesh_rows_path)
     env["WOOF_HEX_MESH_ROWS"] = str(mesh_rows_path)
     env["GPUWM_FWD_SPEED"] = "1"

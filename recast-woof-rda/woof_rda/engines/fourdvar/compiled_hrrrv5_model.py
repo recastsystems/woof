@@ -66,6 +66,7 @@ from woof.hex.offcentering_v841 import build_v841_acoustic_offcentering
 from woof.hex.rust_geometry import derived_geometry
 from woof.hex.state import PrognosticState
 from woof.hex.transport import build_advection_coefficients
+from ..det_scatter import edge_on_cell_transpose, edges_to_cells
 from .global_vr_support import detect_mesh_topology
 from .hbm_adjoint_engine import HbmFirstCompiledAdjointEngine
 
@@ -696,32 +697,6 @@ class RegionalCompiledHrrrv5Model:
             v_cell[idx] = sv;
         }
 
-        extern "C" __global__ void edge_to_cell_uv_adj_f32(
-            const int nz, const int nCells, const int nEdgesPad, const int maxEdges,
-            const int* __restrict__ eoc, const float* __restrict__ we, const float* __restrict__ wn,
-            const float* __restrict__ adj_u_cell, const float* __restrict__ adj_v_cell,
-            float* __restrict__ adj_u_edge
-        ) {
-            int idx = blockDim.x * blockIdx.x + threadIdx.x;
-            int total = nz * nCells;
-            if (idx >= total) return;
-            int k = idx / nCells;
-            int c = idx - k * nCells;
-            float gu = adj_u_cell[idx];
-            float gv = adj_v_cell[idx];
-            if (gu == 0.0f && gv == 0.0f) return;
-            const int* e_row = eoc + c * maxEdges;
-            const float* we_row = we + c * maxEdges;
-            const float* wn_row = wn + c * maxEdges;
-            float* aue_k = adj_u_edge + k * nEdgesPad;
-            for (int j = 0; j < maxEdges; ++j) {
-                float contrib = we_row[j] * gu + wn_row[j] * gv;
-                if (contrib != 0.0f) {
-                    atomicAdd(&aue_k[e_row[j]], contrib);
-                }
-            }
-        }
-
         extern "C" __global__ void cell_uv_to_edge_f32(
             const int nz, const int nCells, const int nEdges, const int nEdgesPad,
             const int* __restrict__ c0, const int* __restrict__ c1,
@@ -741,29 +716,6 @@ class RegionalCompiledHrrrv5Model:
                       + ex1[e] * u_cell[i1] + ny1[e] * v_cell[i1];
             u_edge[k * nEdgesPad + e] = val;
         }
-
-        extern "C" __global__ void cell_uv_to_edge_adj_f32(
-            const int nz, const int nCells, const int nEdges, const int nEdgesPad,
-            const int* __restrict__ c0, const int* __restrict__ c1,
-            const float* __restrict__ ex0, const float* __restrict__ ny0,
-            const float* __restrict__ ex1, const float* __restrict__ ny1,
-            const float* __restrict__ adj_u_edge,
-            float* __restrict__ adj_u_cell, float* __restrict__ adj_v_cell
-        ) {
-            int idx = blockDim.x * blockIdx.x + threadIdx.x;
-            int total = nz * nEdges;
-            if (idx >= total) return;
-            int k = idx / nEdges;
-            int e = idx - k * nEdges;
-            float g = adj_u_edge[k * nEdgesPad + e];
-            if (g == 0.0f) return;
-            int i0 = k * nCells + c0[e];
-            int i1 = k * nCells + c1[e];
-            atomicAdd(&adj_u_cell[i0], ex0[e] * g);
-            atomicAdd(&adj_v_cell[i0], ny0[e] * g);
-            atomicAdd(&adj_u_cell[i1], ex1[e] * g);
-            atomicAdd(&adj_v_cell[i1], ny1[e] * g);
-        }
         """, options=("--std=c++17",))
 
     def edge_to_cell_uv(self, u_edge_pad: cp.ndarray) -> Tuple[cp.ndarray, cp.ndarray]:
@@ -780,14 +732,14 @@ class RegionalCompiledHrrrv5Model:
         return u_c, v_c
 
     def edge_to_cell_uv_adj(self, adj_u_cell: cp.ndarray, adj_v_cell: cp.ndarray) -> cp.ndarray:
-        """Exact adjoint of edge_to_cell_uv: (nz, nCells) -> (nz, nEdges+1)."""
+        """Exact adjoint of edge_to_cell_uv: (nz, nCells) -> (nz, nEdges+1).
+
+        Each edge sums the cells that read it in a fixed order (det_scatter; no float atomics: same bits every run).
+        """
         adj_ue = cp.zeros((self.nz, self.n_edges_pad), dtype=cp.float32)
-        tot = self.nz * self.n_cells
-        tpb = 256
-        self._wind_mod.get_function("edge_to_cell_uv_adj_f32")(
-            ((tot + tpb - 1) // tpb,), (tpb,),
-            (self.nz, self.n_cells, self.n_edges_pad, self.max_edges,
-             self.eoc_d, self.we_d, self.wn_d, adj_u_cell, adj_v_cell, adj_ue),
+        edge_on_cell_transpose(self).apply_uv(
+            self.we_d, self.wn_d, cp.ascontiguousarray(adj_u_cell, dtype=cp.float32),
+            cp.ascontiguousarray(adj_v_cell, dtype=cp.float32), adj_ue, self.nz,
         )
         return adj_ue
 
@@ -805,17 +757,15 @@ class RegionalCompiledHrrrv5Model:
         return ue
 
     def cell_uv_to_edge_adj(self, adj_u_edge_pad: cp.ndarray) -> Tuple[cp.ndarray, cp.ndarray]:
-        """Exact adjoint of cell_uv_to_edge."""
+        """Exact adjoint of cell_uv_to_edge.
+
+        Each cell sums its edges in a fixed order (det_scatter; no float atomics: same bits every run).
+        """
         au = cp.zeros((self.nz, self.n_cells), dtype=cp.float32)
         av = cp.zeros((self.nz, self.n_cells), dtype=cp.float32)
-        tot = self.nz * self.n_edges
-        tpb = 256
-        self._wind_mod.get_function("cell_uv_to_edge_adj_f32")(
-            ((tot + tpb - 1) // tpb,), (tpb,),
-            (self.nz, self.n_cells, self.n_edges, self.n_edges_pad,
-             self.coe_c0_d, self.coe_c1_d, self.proj_ex0_d, self.proj_ny0_d,
-             self.proj_ex1_d, self.proj_ny1_d, adj_u_edge_pad, au, av),
-        )
+        g = cp.ascontiguousarray(adj_u_edge_pad, dtype=cp.float32)
+        edges_to_cells(self, g, self.proj_ex0_d, self.proj_ex1_d, au, "proj_ex")
+        edges_to_cells(self, g, self.proj_ny0_d, self.proj_ny1_d, av, "proj_ny")
         return au, av
 
     def _pad_state_dict(self, host_state: Mapping[str, np.ndarray]) -> Dict[str, cp.ndarray]:

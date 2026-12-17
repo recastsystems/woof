@@ -489,5 +489,9 @@ def verify_tempo_grad_dot_test(n: int = 4096) -> dict:
     Zp, _, _, _ = tempo_refl_fwd_adj_s(sr + eps * dsr, ss + eps * dss, sg + eps * dsg, rho, temp, n0r, n0g, rhog, None, 1.0)
     Zm, _, _, _ = tempo_refl_fwd_adj_s(sr - eps * dsr, ss - eps * dss, sg - eps * dsg, rho, temp, n0r, n0g, rhog, None, 1.0)
     fd_dot = float(cp.sum(w * (Zp - Zm)).get()) / (2.0 * eps)
-    rel_err = abs(adj_dot - fd_dot) / max(1e-12, abs(fd_dot))
-    return {"adj_dot": adj_dot, "fd_dot": fd_dot, "rel_err": rel_err}
+    # points whose reflectivity did not change between the two steps test nothing; a sum of 0 judges nothing
+    unresolved = int(cp.count_nonzero(Zp == Zm))
+    judged = fd_dot != 0.0 and math.isfinite(fd_dot)
+    rel_err = abs(adj_dot - fd_dot) / max(1e-12, abs(fd_dot)) if judged else None
+    return {"adj_dot": adj_dot, "fd_dot": fd_dot, "rel_err": rel_err, "judged": judged,
+            "points": n, "points_unresolved": unresolved}

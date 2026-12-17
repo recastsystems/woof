@@ -26,7 +26,7 @@ requires-python = ">=3.11"
 # (tests/test_distribution.py holds the two together, and the pin below with them).
 dynamic = ["version"]
 dependencies = [
-    "recast-woof==1.2.6",
+    "recast-woof==1.2.7",
     "numpy>=2.0",
     "scipy>=1.11",
     "netCDF4>=1.6",
@@ -50,7 +50,7 @@ classifiers = [
 
 [project.optional-dependencies]
 # The same CuPy line as recast-woof's gpu-cu12 extra: one CuPy per environment.
-gpu = ["cupy-cuda12x[ctk]>=14.0"]
+gpu = ["cupy-cuda12x[ctk]>=14.0,<14.3"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]

@@ -25,7 +25,7 @@ def query_nvidia_gpus() -> List[Dict[str, Any]]:
         out = subprocess.check_output(
             [
                 "nvidia-smi",
-                "--query-gpu=index,name,memory.total,memory.free,compute_cap",
+                "--query-gpu=index,name,memory.total,memory.free,compute_cap,uuid",
                 "--format=csv,noheader,nounits",
             ],
             text=True,
@@ -45,6 +45,7 @@ def query_nvidia_gpus() -> List[Dict[str, Any]]:
                         "total_gib": round(float(parts[2]) / 1024.0, 2),
                         "free_gib": round(float(parts[3]) / 1024.0, 2),
                         "compute_cap": parts[4],
+                        "uuid": parts[5] if len(parts) > 5 else None,
                     }
                 )
             except ValueError:
@@ -104,7 +105,9 @@ def run_doctor(
     sku_assessment: Dict[str, Any] = {}
     if gpus:
         if gpu_id is not None:
-            target = next((g for g in gpus if g["index"] == gpu_id), None)
+            from .devices import find_card
+
+            target = find_card(gpus, gpu_id)
         else:
             target = gpus[0]
         if target is not None:

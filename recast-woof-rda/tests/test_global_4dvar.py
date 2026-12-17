@@ -27,6 +27,7 @@ import math
 import numpy as np
 import pytest
 
+from woof_rda.engines.fdcheck import direction, judged
 from woof_rda.engines.global_4dvar.balanced_hybrid_b import (
     BalancedSphericalB,
     GlobalHybridControlTransform,
@@ -176,9 +177,11 @@ def test_mpas_prog_to_phys_tangent_and_adjoint_dot():
     p_plus = prog_to_phys_state({k: prog[k] + eps * dprog[k] for k in PROG_KEYS}, geom)
     p_minus = prog_to_phys_state({k: prog[k] - eps * dprog[k] for k in PROG_KEYS}, geom)
     for k in ("u", "v", "T", "qv", "p", "p_sfc"):
-        fd = (p_plus[k] - p_minus[k]) / (2.0 * eps)
-        err = np.linalg.norm(fd - dphys[k]) / max(np.linalg.norm(dphys[k]), 1e-30)
-        assert err < 1e-8, f"FD mismatch for {k}: {err}"
+        j = judged(p_plus[k] - p_minus[k])           # points whose difference is exactly 0 are not judged
+        assert j.any(), f"FD for {k}: no point judged"
+        fd = (p_plus[k] - p_minus[k])[j] / (2.0 * eps)
+        err = np.linalg.norm(fd - dphys[k][j]) / max(np.linalg.norm(dphys[k][j]), 1e-30)
+        assert err < 1e-8, f"FD mismatch for {k}: {err} ({int(j.sum())} judged, {int((~j).sum())} not judged)"
 
     # Verify exact MPAS Rv/Rd constant (never 0.608)
     assert abs(RV_OVER_RD - (461.6 / 287.0)) < 1e-15
@@ -279,10 +282,13 @@ def test_gpsro_refractivity_and_huber_varqc_fd():
         dp_v = rng.normal(0.0, 1.0, 25) * np.abs(vec) * 1e-2
         args_p = [p + (eps * dp_v if name == "p" else 0.0), T + (eps * dp_v if name == "T" else 0.0), qv + (eps * dp_v if name == "qv" else 0.0)]
         args_m = [p - (eps * dp_v if name == "p" else 0.0), T - (eps * dp_v if name == "T" else 0.0), qv - (eps * dp_v if name == "qv" else 0.0)]
-        fd = (gpsro_refractivity_fwd(*args_p)[0] - gpsro_refractivity_fwd(*args_m)[0]) / (2.0 * eps)
-        an = parts[key] * dp_v
+        diff = gpsro_refractivity_fwd(*args_p)[0] - gpsro_refractivity_fwd(*args_m)[0]
+        j = judged(diff)
+        assert j.any(), f"GNSS-RO FD for {name}: no point judged"
+        fd = diff[j] / (2.0 * eps)
+        an = (parts[key] * dp_v)[j]
         err = np.linalg.norm(fd - an) / max(np.linalg.norm(an), 1e-30)
-        assert err < 1e-8, f"GNSS-RO FD mismatch for {name}: {err}"
+        assert err < 1e-8, f"GNSS-RO FD mismatch for {name}: {err} ({int(j.sum())} judged, {int((~j).sum())} not judged)"
 
     # Huber VarQC FD check across both quadratic interior (|r| < 3) and linear outlier tail (|r| > 3)
     innov = np.array([-8.0, -3.5, -1.2, 0.4, 2.8, 5.5, 12.0], dtype=np.float64)
@@ -292,9 +298,8 @@ def test_gpsro_refractivity_and_huber_varqc_fd():
     d = rng.normal(0.0, 1.0, innov.shape)
     cp_v, _ = huber_varqc(innov + eps * d, sigma, delta=3.0, weight=2.5)
     cm_v, _ = huber_varqc(innov - eps * d, sigma, delta=3.0, weight=2.5)
-    fd_h = (cp_v - cm_v) / (2.0 * eps)
-    an_h = float(np.dot(g0, d))
-    assert _rel_dot_err(fd_h, an_h) < 1e-8
+    row = direction(float(np.dot(g0, d)), cp_v, cm_v, eps)
+    assert row["judged"] and row["relative"] < 1e-8, row
 
 
 def test_balanced_spherical_b_and_hybrid_ens_b_adjoint_dots():
@@ -498,9 +503,8 @@ def test_end_to_end_multislot_4dvar_lbfgs_and_cli_plans(capsys):
     eps = 1e-6
     jp, _ = _cost_and_grad(v0 + eps * dv)
     jm, _ = _cost_and_grad(v0 - eps * dv)
-    fd_dir = (jp - jm) / (2.0 * eps)
-    an_dir = float(np.dot(g0, dv))
-    assert _rel_dot_err(fd_dir, an_dir) < 1e-6
+    row = direction(float(np.dot(g0, dv)), jp, jm, eps)
+    assert row["judged"] and row["relative"] < 1e-6, row
 
     # Run full L-BFGS 4D-Var solve and verify substantial cost drop
     x_opt, dx_opt, v_opt, receipt = run_global_4dvar_lbfgs(

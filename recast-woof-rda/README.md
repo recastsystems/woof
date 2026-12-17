@@ -12,7 +12,7 @@ See [Regional gradient checks and their limits](ADJOINT.md) for the measured sco
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.6"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.7"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -27,9 +27,10 @@ and fetched on first use where the release offers that (`woof fetch-bridges` sta
 |---|---|---|---|
 | `fast` | Incremental 4D-Var with a simplified inner model (semi-Lagrangian dynamics with acoustic filtering, a TEMPO reflectivity operator), Level II reflectivity and radial velocity, then a surface-station step | WOOF-HEX-A `hrrrv5`, +2 h, maps every 15 min | one card with 28.6 GiB free (32 GB class) |
 | `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB RTX 50-series card at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
-| `global_4dvar` | Multi-rank global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the driver module `native_15km_8gpu_4dvar`, two or more ranks on any global mesh; no `woof rda` run command) | | measured in 1.2.6: the 60 km globe as two ranks on one 96 GB card; the 15 km shape is sized for 8 cards of the 96 GB class |
+| `global_4dvar` | Multi-rank global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the driver module `native_15km_8gpu_4dvar`, two or more ranks on any global mesh; no `woof rda` run command) | | measured in 1.2.7: the 60 km globe as two ranks on one 96 GB card, the 15 km globe as eight ranks on eight 96 GB cards at the default budget of 60 GiB a rank |
 
-No analysis reads MRMS; every cycle receipt lists the files it opened.
+No analysis reads MRMS; every cycle receipt lists the files it opened. Card numbers (`--gpu`, `--gpus`) count
+the cards `CUDA_VISIBLE_DEVICES` leaves visible, as CUDA does.
 
 ## One cycle of the fast engine, end to end
 
@@ -68,6 +69,29 @@ with maps every 15 minutes to +3 h when `--bounds` gives the map window):
 A failure ends with one line on stderr, `REFUSED (rc=N): ...` for a refusal or `ERROR (rc=1): ...` otherwise,
 and `status.json` says `failed` with the reason.
 
+## One cycle of the 4dvar engine
+
+From a `woof hex regional` work folder (here started with `--source rrfs`) and a `build-obs` folder for the
+analysis time: a control forecast over the window on the same mesh, then the analysis, its forecast and maps on
+one 96 GB card. The control's paths are the mesh receipt's fields `mesh_rows_json`, `mesh_row`, `grid_nc`,
+`static_nc`, `init_nc` and `lbc_dir`.
+
+```bash
+woof rda mesh-receipt --work-dir work --out mesh_receipt.json
+GPUWM_HEX_MESH_ROWS=<mesh_rows_json> woof hex forecast --mesh <mesh_row> --grid <grid_nc> --static <static_nc> \
+  --init <init_nc> --lbc-dir <lbc_dir> --start-time 2026-12-10_03:00:00 --hours 1.5 --dt 18 \
+  --radiation-seconds 180 --history-every-minutes 15 --physics-suite hrrrv5 --numerics fast \
+  --no-products --no-store --out ctrl
+woof rda run --engine 4dvar --background rrfs --mesh-receipt mesh_receipt.json --obs-dir obs \
+  --ctrl-dir <the folder under ctrl holding history.*.nc> --start 2026-12-10T04:30:00Z \
+  --center=33.5,-83.5 --bounds=-89.615,-77.385,28.401,38.599 --gpu 0 --out-dir run
+```
+
+A work folder moved or copied after its stages ran gives its receipt and runs on its own files. The
+analysis reads the radar of the 15-minute window folder `build-obs` writes (`w15_HHMM_HHMMZ`) and the
+surface stations it keeps for training; `status.json` counts what the analysis read, and `cycle_receipt.json`
+names the files and gives the stations' fit to the background and to the analysis at the analysis time.
+
 ## Exit codes
 
 `run`, `doctor` and `verify-receipt` end a refusal with one line, `REFUSED (rc=N): ...`, and no traceback.
@@ -83,26 +107,35 @@ and `status.json` says `failed` with the reason.
 
 - The contiguous United States only (the radar network and the HRRR and RRFS starts).
 - `fast` starts from HRRR only; `--background rrfs` is refused for it.
-- From an install, `build-obs` gathers Level II radar and surface stations. The `4dvar` recipes can also
-  read dense surface, VAD, GOES water vapour and GLM files (`--aux-obs-dir`); no command here builds
-  those yet.
+- From an install, `build-obs` gathers Level II radar and surface stations, and both engines analyse both
+  from its folder. The `4dvar` recipes can also read dense surface, VAD, GOES water vapour and GLM files
+  (`--aux-obs-dir`); no command here builds those yet.
 - The `4dvar` engine has run from the published 1.2.4 wheel on 96 GB cards, on one card and with the analysis
-  split over eight. On smaller cards it stops at its memory check (exit 5).
+  split over eight, and from the 1.2.7 wheels on one card and split over one and two. Its gradient repeats
+  bit for bit from run to run, except with `WOOF_ZERO_ATOMIC_GATHER=0` (not the default). On smaller cards it
+  stops at its memory check (exit 5).
 - `build-obs` holds back a fixed 20% of the surface stations, chosen by a hash of the station id, to
   check the analysis against; the stations held back in this release differ from those of earlier
   unreleased runs.
 - Built-in recipes are SHA-256 locked (`woof_rda/configs/CONFIG_SHA256SUMS.json`); `--config PATH` takes
   a recipe of your own.
-- The global_4dvar driver ran from the 1.2.6 wheels on the 60 km globe (163,842 cells, 59 levels; the GFS
+- The global_4dvar driver ran from the 1.2.7 wheels on the 60 km globe (163,842 cells, 59 levels; the GFS
   analysis of 31 Mar 2023 12Z, GDAS observations of 12:00 to 13:00Z) as two ranks on one 96 GB card: a
-  60-minute window, nine iterations, the cost down 18 % in 246 s; ADJOINT.md gives its gradient check. Its
-  15 km shape on 8 cards is not measured in this release. Its plan command writes a plan and exits 3.
+  60-minute window, nine iterations, the cost down 18 % in 147 and 148 s of iterations; ADJOINT.md gives its
+  gradient check. The 15 km globe (2,621,442 cells, the same analysis and observations) ran from the 1.2.7
+  wheels as eight ranks on eight 96 GB cards at the default budget of 60 GiB a rank: a 15-minute window of 10
+  steps of 90 s, centred checks of 0.9998, 0.9997 and 0.9998 at steps 1e-3, 3e-4 and 1e-4, card peaks of 62 to
+  65 GiB and 676 GiB of host memory; nine iterations at that budget (before the repeat fix) lowered the cost 14.75 % in about 470 s.
+  Its gradient repeats bit for bit from run to run. A budget
+  (`--max-vram-gib`) of 64 GiB or more stops out of card memory at 15 km (the default is 60), and a rank
+  that stops with an error leaves the others waiting; fixes are planned for 1.2.8. Its plan command writes
+  a plan and exits 3.
 - No forecast skill is claimed for this release.
 
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.6"
+pip install "recast-woof-rda[gpu,dev]==1.2.7"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

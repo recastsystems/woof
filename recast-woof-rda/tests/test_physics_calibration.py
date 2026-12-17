@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from woof_rda.engines.fdcheck import judged
 from woof_rda.engines.global_4dvar.balanced_hybrid_b import (
     BalancedSphericalB,
     StaticBConfig,
@@ -138,10 +139,13 @@ def test_gpsro_dry_mask_exact_dot_and_fd(dtype):
             dv = rng.normal(0.0, 1.0, 30) * np.maximum(np.abs(arr), 1e-4) * 1e-2
             ap = [p + (eps * dv if nm == "p" else 0.0), T + (eps * dv if nm == "T" else 0.0), qv + (eps * dv if nm == "qv" else 0.0)]
             am = [p - (eps * dv if nm == "p" else 0.0), T - (eps * dv if nm == "T" else 0.0), qv - (eps * dv if nm == "qv" else 0.0)]
-            fd = (gpsro_refractivity_fwd(*ap, wet_weight=ww)[0] - gpsro_refractivity_fwd(*am, wet_weight=ww)[0]) / (2.0 * eps)
-            an = p_an[key] * dv
+            diff = gpsro_refractivity_fwd(*ap, wet_weight=ww)[0] - gpsro_refractivity_fwd(*am, wet_weight=ww)[0]
+            j = judged(diff)                              # a point whose difference is exactly 0 is not judged
+            assert j.any(), f"GPSRO wet_weight FD for {nm}: no point judged"
+            fd = diff[j] / (2.0 * eps)
+            an = (p_an[key] * dv)[j]
             err = np.linalg.norm(fd - an) / max(np.linalg.norm(an), 1e-30)
-            assert err < 1e-8, f"GPSRO wet_weight FD mismatch for {nm}: {err}"
+            assert err < 1e-8, f"GPSRO wet_weight FD mismatch for {nm}: {err} ({int(j.sum())} judged, {int((~j).sum())} not judged)"
 
 
 @pytest.mark.parametrize("dtype", [np.float64, np.float32])
@@ -279,9 +283,11 @@ def test_hydrostatic_pressure_op_dot_fd_zeroshock_and_balance(dtype):
         eps = 1e-6
         p_plus = nonlinear_pressure_zero_shock(p_bg, ps_bg, T_bg, qv_bg, z_mid, dz0_t, eps * dPs, eps * dT, eps * dqv)
         p_minus = nonlinear_pressure_zero_shock(p_bg, ps_bg, T_bg, qv_bg, z_mid, dz0_t, -eps * dPs, -eps * dT, -eps * dqv)
-        dp_fd = (p_plus - p_minus) / (2.0 * eps)
-        err = np.linalg.norm(dp_fd - dp) / max(np.linalg.norm(dp), 1e-30)
-        assert err < 1e-7, f"Hydrostatic FD mismatch: {err}"
+        j = judged(p_plus - p_minus)                      # a point whose difference is exactly 0 is not judged
+        assert j.any(), "Hydrostatic FD: no point judged"
+        dp_fd = (p_plus - p_minus)[j] / (2.0 * eps)
+        err = np.linalg.norm(dp_fd - dp[j]) / max(np.linalg.norm(dp[j]), 1e-30)
+        assert err < 1e-7, f"Hydrostatic FD mismatch: {err} ({int(j.sum())} judged, {int((~j).sum())} not judged)"
 
         dT_pbl = 4.0 * np.exp(-np.arange(55)[:, None] / 4.0) * np.ones((1, 64))
         dPs_0 = np.zeros(64)

@@ -402,7 +402,10 @@ def verify_pinned_hexcore(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 def query_gpu_free_vram_gib(gpu_ids: Sequence[int]) -> Dict[int, float]:
     """Return {gpu_id: free_vram_gib} via nvidia-smi."""
-    idx_arg = ",".join(str(g) for g in gpu_ids)
+    from woof_rda.devices import card_numbers_by_smi_index
+
+    by_smi = card_numbers_by_smi_index(gpu_ids)
+    idx_arg = ",".join(by_smi)
     try:
         out = subprocess.check_output(
             ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
@@ -414,7 +417,8 @@ def query_gpu_free_vram_gib(gpu_ids: Sequence[int]) -> Dict[int, float]:
     for line in out.strip().splitlines():
         parts = [p.strip() for p in line.split(",")]
         if len(parts) == 2:
-            free_map[int(parts[0])] = float(parts[1]) / 1024.0
+            if parts[0] in by_smi:
+                free_map[by_smi[parts[0]]] = float(parts[1]) / 1024.0
     for g in gpu_ids:
         if g not in free_map:
             raise InsufficientVramError(f"GPU VRAM CHECK FAILED: GPU {g} not reported by nvidia-smi")
@@ -633,8 +637,11 @@ class GpuVramMonitor:
 
 
 def fp32_env(gpu_id: int, mesh_rows: str, cfg: Dict[str, Any], omp_threads: int = 16) -> Dict[str, str]:
+    from woof_rda.devices import card_env
+
+    cards = card_env(gpu_id)
     env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
+    env.update(cards)
     env["OMP_NUM_THREADS"] = str(omp_threads)
     env["WOOF_HEX_MESH_ROWS"] = mesh_rows
     for k, v in cfg.get("engine", {}).get("sm120_sm103_fp32_env", {}).items():
@@ -1549,7 +1556,9 @@ def run_cycle(args: argparse.Namespace) -> int:
         shm_run.mkdir(parents=True, exist_ok=True)
 
         # Set CUDA_VISIBLE_DEVICES to da_gpu before importing cupy in this process.
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(da_gpu)
+        from woof_rda.devices import card_id
+
+        os.environ["CUDA_VISIBLE_DEVICES"] = card_id(da_gpu)
         import cupy as cp
         if args.max_vram_gib is not None:
             cap_bytes = int(args.max_vram_gib * (1024 ** 3))

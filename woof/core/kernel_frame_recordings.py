@@ -2801,6 +2801,10 @@ _NOAHMP_PRE_OPTION_FRAME_RECORDINGS: tuple[ComposedUnitFrameRecording, ...] = (
 #: changed ``nvidia-cuda-nvrtc`` version is a new compile platform and
 #: needs a new row from ``measure`` on each architecture listed.
 RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
+    # (1.2.7) Each requirement carries the extras' bound below CuPy 14.3: CuPy 14.3.0 (17 Dec 2026) removed
+    # compiler._get_cupy_cache_key, which recast-woof's kernel cache keys read. Every row below was resolved before
+    # 14.3 existed, on CuPy 14.2.0, so the bounded requirement resolves to the same compilers (re-resolved 17 Dec
+    # 2026: cupy-cuda12x 14.2.0 -> nvidia-cuda-nvrtc-cu12 12.9.86; cupy-cuda13x 14.2.0 -> nvidia-cuda-nvrtc 13.4.92).
     # 2026-09-28, pip 26.2.1 against PyPI (`python
     # tools/measure_noahmp_frames.py resolve`): cupy-cuda13x 14.2.0 ->
     # cuda-toolkit 13.4.2 (uploaded 2026-09-16) -> nvidia-cuda-nvrtc
@@ -2809,7 +2813,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # composed row), read the same day on an RTX 5090 and an RTX 5070 Ti.
     ResolvedToolchainPin(
         extra='gpu-cu13',
-        requirement='cupy-cuda13x[ctk]>=14.0',
+        requirement='cupy-cuda13x[ctk]>=14.0,<14.3',
         cuda_toolkit='13.4.2',
         nvrtc_distribution='nvidia-cuda-nvrtc',
         nvrtc_build='13.4.92',
@@ -2823,7 +2827,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # 2026-09-16 runs this compiler and is priced from the 13.4.59 rows.
     ResolvedToolchainPin(
         extra='gpu-cu13',
-        requirement='cupy-cuda13x[ctk]>=14.0',
+        requirement='cupy-cuda13x[ctk]>=14.0,<14.3',
         cuda_toolkit='13.4.1.0',
         nvrtc_distribution='nvidia-cuda-nvrtc',
         nvrtc_build='13.4.59',
@@ -2837,7 +2841,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # this compiler and is priced from the 13.3.33 rows.
     ResolvedToolchainPin(
         extra='gpu-cu13',
-        requirement='cupy-cuda13x[ctk]>=14.0',
+        requirement='cupy-cuda13x[ctk]>=14.0,<14.3',
         cuda_toolkit='13.3.1',
         nvrtc_distribution='nvidia-cuda-nvrtc',
         nvrtc_build='13.3.33',
@@ -2863,7 +2867,7 @@ RESOLVED_TOOLCHAIN_PINS: tuple[ResolvedToolchainPin, ...] = (
     # environment, then a row and this tuple, makes it exact.
     ResolvedToolchainPin(
         extra='gpu-cu12',
-        requirement='cupy-cuda12x[ctk]>=14.0',
+        requirement='cupy-cuda12x[ctk]>=14.0,<14.3',
         cuda_toolkit='12.9.2.0',
         nvrtc_distribution='nvidia-cuda-nvrtc-cu12',
         nvrtc_build='12.9.86',

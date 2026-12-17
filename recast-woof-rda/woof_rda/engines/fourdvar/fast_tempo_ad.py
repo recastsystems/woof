@@ -573,11 +573,486 @@ __device__ __forceinline__ DerivativePair operator*(float b, DerivativePair a) {
 """
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# Experimental, opt-in, off by default: the stage-a pointwise reverse as ONE reverse-mode pass per cell.
+#   WOOF_RDA_TEMPO_STAGE_A_REVERSE=adjoint
+# Today's stage-a reverse runs the cell's tangent once per active input field (3 or 5 passes over three lists). This
+# one records the cell once with a reverse-mode scalar and sweeps the record back: xbar += J^T yabar for all ten
+# inputs in one pass, written to the same fields of the same cells as the three lists (fields 0, 1, 4 of every cell
+# that ran the microphysics; 6 and 11 where it had rain; 5 and 7-10 where it had cloud, ice, snow or graupel).
+# With the switch unset the twin's source, its kernels and every output are exactly today's: the reverse is a
+# separate module, built only when the switch is on.
+# ---------------------------------------------------------------------------------------------------------------------
+STAGE_A_REVERSE_ENV = "WOOF_RDA_TEMPO_STAGE_A_REVERSE"
+
+
+def stage_a_reverse_mode() -> str:
+    """'adjoint' (one reverse-mode pass per cell, experimental) or 'tangent' (today's per-field passes, the default)."""
+    v = os.environ.get(STAGE_A_REVERSE_ENV, "").strip().lower()
+    if v in ("", "tangent", "0", "off", "per-field"):
+        return "tangent"
+    if v == "adjoint":
+        return "adjoint"
+    raise ValueError(f"{STAGE_A_REVERSE_ENV}={v!r}: expected 'adjoint' or unset")
+
+
+# A value is its primal v, one node i of the cell's graph (0: it does not depend on the inputs) and s = dv/d(node i),
+# in binary32 (ADR_PAIR=1 keeps s, the partials and the adjoints as hi/lo pairs, adp_rt::DerivativePair; on the
+# 129,042-cell analysis binary32 matched the per-field passes as closely, in about half the time). A unary function, a
+# product or quotient with a constant, or two values of the same node combined only change s, so the record holds one
+# entry per binary operation on two different nodes: both parents and both partials (each times its parent's s). The
+# ten inputs are nodes 1-10; entry k makes node 11 + k. A thread's record is a row of 16-byte entries in card memory
+# (one vector store each, with an L2 evict-last hint), swept back once from the 28 seeded outputs with the adjoints in local memory.
+# The primal arithmetic and every local partial are those of adp_rt::DF32 (the tangent's dual number), in binary32.
+_STAGE_A_ADJOINT_RT = r"""
+// =========================================================================
+// Stage-a reverse in one pass per cell (experimental, opt-in)
+// =========================================================================
+#ifndef ADR_CAP
+#define ADR_CAP 512
+#endif
+#ifndef ADR_BLOCK
+#define ADR_BLOCK 128
+#endif
+#ifndef ADR_MINB
+#define ADR_MINB 1
+#endif
+#ifndef ADR_PAIR
+#define ADR_PAIR 0
+#endif
+#define ADR_NIN 10
+#if ADR_PAIR
+#define ADR_ESZ 8                       // entry: parents | ga.hi ga.lo gb.hi | gb.lo - - -
+#else
+#define ADR_ESZ 4                       // entry: parents | ga | gb | -
+#endif
+#define ADR_REGION (ADR_ESZ * ADR_CAP)  // a thread's share of its block's record (the adjoints are in local memory)
+#define ADR_AT(t, k) ((size_t)(t) * ADR_CAP + (k))   // a thread's entries in a row (faster than interleaving threads)
+#ifndef ADR_EVL
+#define ADR_EVL 1                       // the record's stores ask L2 to keep them ahead of the streaming inputs
+#endif
+#ifndef ADR_DISCARD
+#define ADR_DISCARD 1                   // a swept record is dropped from L2 without a write-back to card memory
+#endif
+#define ADR_NODES (ADR_NIN + 1 + ADR_CAP)
+
+namespace adr_rt {
+#if ADR_PAIR
+typedef adp_rt::DerivativePair D;
+__device__ __forceinline__ float d_hi(const D& d) { return d.hi; }
+#else
+typedef float D;
+__device__ __forceinline__ float d_hi(float d) { return d; }
+#endif
+
+// A value, its derivative s with respect to one node i of the cell's record (i == 0: a constant).
+struct RV {
+  float v;
+  D s;
+  int i;
+  RV() = default;
+  __device__ __forceinline__ RV(float x) : v(x), s(0.0f), i(0) {}
+  __device__ __forceinline__ RV(int x) : v((float)x), s(0.0f), i(0) {}
+  __device__ __forceinline__ explicit operator int() const { return (int)v; }
+  __device__ __forceinline__ explicit operator bool() const { return v != 0.0f; }
+};
+
+__shared__ int adr_n[ADR_BLOCK];        // entries recorded by each thread of the block for its cell
+__shared__ float* adr_q0;               // the block's records
+
+// Selections in inline PTX: the compiler would turn selections of the derivative into branches, and a branch between
+// a product and the sum that uses it keeps the two from fusing into one FMA as they do in the float and tangent cells
+// (the saturation polynomials cancel to 1 part in 3e4, so a different contraction moves the ice supersaturation
+// across its nucleation threshold). With no branch here, the values flow through the same blocks as there.
+#ifndef ADR_ASM_SEL
+#define ADR_ASM_SEL 1
+#endif
+__device__ __forceinline__ float sel_f(int c, float x, float y) {
+#if ADR_ASM_SEL
+  float r;
+  asm("{\n\t.reg .pred p;\n\tsetp.ne.s32 p, %3, 0;\n\tselp.f32 %0, %1, %2, p;\n\t}" : "=f"(r) : "f"(x), "f"(y), "r"(c));
+  return r;
+#else
+  return c ? x : y;
+#endif
+}
+__device__ __forceinline__ int sel_i(int c, int x, int y) {
+#if ADR_ASM_SEL
+  int r;
+  asm("{\n\t.reg .pred p;\n\tsetp.ne.s32 p, %3, 0;\n\tselp.b32 %0, %1, %2, p;\n\t}" : "=r"(r) : "r"(x), "r"(y), "r"(c));
+  return r;
+#else
+  return c ? x : y;
+#endif
+}
+#if ADR_PAIR
+__device__ __forceinline__ D sel_d(int c, const D& x, const D& y) { return D(sel_f(c, x.hi, y.hi), sel_f(c, x.lo, y.lo)); }
+#else
+__device__ __forceinline__ D sel_d(int c, D x, D y) { return sel_f(c, x, y); }
+#endif
+
+__device__ __forceinline__ RV rv_mk(float v, D s, int i) { RV r; r.v = v; r.s = s; r.i = i; return r; }
+// A constant (i == 0) has s == 0, so its partial products are 0 (or NaN from an infinite partial, which then only
+// reaches node 0, whose adjoint is not read).
+__device__ __forceinline__ RV rv_un(float v, const RV& a, float p) {
+  RV r; r.v = v; r.i = a.i; r.s = a.s * p; return r;
+}
+
+// An operand contributes when its partial product is not zero. Two contributing operands on different nodes make an
+// entry (a predicated store; the cursor moves only then); otherwise the result keeps the one node, and ga + gb is its
+// derivative (the other product is zero, or both are on the same node).
+__device__ __forceinline__ RV rv_bin(float v, const RV& a, float pa, const RV& b, float pb) {
+  const D ga = a.s * pa, gb = b.s * pb;
+  const int ua = d_hi(ga) != 0.0f;
+  const int push = ua & (d_hi(gb) != 0.0f) & (a.i != b.i);
+  const int t = threadIdx.x;
+  const int k = adr_n[t];
+  adr_n[t] = k + push;
+  const unsigned keep = (unsigned)(push & (k < ADR_CAP));
+  const size_t ga_ = __cvta_generic_to_global(adr_q0 + ADR_ESZ * ADR_AT(t, min(k, ADR_CAP - 1)));
+  const float tag = __uint_as_float((unsigned)a.i | ((unsigned)b.i << 16));
+#if ADR_PAIR
+  asm volatile("{\n\t.reg .pred p;\n\tsetp.ne.u32 p, %0, 0;\n\t"
+               "@p st.global.v4.f32 [%1], {%2, %3, %4, %5};\n\t"
+               "@p st.global.v4.f32 [%1+16], {%6, %7, %7, %7};\n\t}"
+               :: "r"(keep), "l"(ga_), "f"(tag), "f"(ga.hi), "f"(ga.lo), "f"(gb.hi), "f"(gb.lo), "f"(0.0f));
+#elif ADR_EVL
+  asm volatile("{\n\t.reg .pred p;\n\t.reg .b64 pol;\n\tsetp.ne.u32 p, %0, 0;\n\t"
+               "createpolicy.fractional.L2::evict_last.b64 pol, 1.0;\n\t"
+               "@p st.global.L2::cache_hint.v4.f32 [%1], {%2, %3, %4, %5}, pol;\n\t}"
+               :: "r"(keep), "l"(ga_), "f"(tag), "f"(ga), "f"(gb), "f"(0.0f));
+#else
+  asm volatile("{\n\t.reg .pred p;\n\tsetp.ne.u32 p, %0, 0;\n\t"
+               "@p st.global.v4.f32 [%1], {%2, %3, %4, %5};\n\t}"
+               :: "r"(keep), "l"(ga_), "f"(tag), "f"(ga), "f"(gb), "f"(0.0f));
+#endif
+  RV r; r.v = v;
+  r.i = sel_i(push, ADR_NIN + 1 + k, sel_i(ua, a.i, b.i));
+  r.s = sel_d(push, D(1.0f), ga + gb);
+  return r;
+}
+
+__device__ __forceinline__ RV operator+(const RV& a, const RV& b) { return rv_bin(a.v + b.v, a, 1.0f, b, 1.0f); }
+__device__ __forceinline__ RV operator+(const RV& a, float b) { RV r = a; r.v += b; return r; }
+__device__ __forceinline__ RV operator+(float a, const RV& b) { RV r = b; r.v += a; return r; }
+__device__ __forceinline__ RV operator+(const RV& a, int b) { return a + (float)b; }
+__device__ __forceinline__ RV operator+(int a, const RV& b) { return (float)a + b; }
+
+__device__ __forceinline__ RV operator-(const RV& a, const RV& b) { return rv_bin(a.v - b.v, a, 1.0f, b, -1.0f); }
+__device__ __forceinline__ RV operator-(const RV& a, float b) { RV r = a; r.v -= b; return r; }
+__device__ __forceinline__ RV operator-(float a, const RV& b) { RV r; r.v = a - b.v; r.s = -b.s; r.i = b.i; return r; }
+__device__ __forceinline__ RV operator-(const RV& a, int b) { return a - (float)b; }
+__device__ __forceinline__ RV operator-(int a, const RV& b) { return (float)a - b; }
+__device__ __forceinline__ RV operator-(const RV& a) { RV r; r.v = -a.v; r.s = -a.s; r.i = a.i; return r; }
+__device__ __forceinline__ RV operator+(const RV& a) { return a; }
+
+__device__ __forceinline__ RV operator*(const RV& a, const RV& b) { return rv_bin(a.v * b.v, a, b.v, b, a.v); }
+__device__ __forceinline__ RV operator*(const RV& a, float b) { return rv_un(a.v * b, a, b); }
+__device__ __forceinline__ RV operator*(float a, const RV& b) { return b * a; }
+__device__ __forceinline__ RV operator*(const RV& a, int b) { return a * (float)b; }
+__device__ __forceinline__ RV operator*(int a, const RV& b) { return (float)a * b; }
+
+__device__ __forceinline__ RV operator/(const RV& a, const RV& b) {
+  const float inv = __frcp_rn(b.v);
+  const float q = a.v / b.v;
+  return rv_bin(q, a, inv, b, -q * inv);
+}
+__device__ __forceinline__ RV operator/(const RV& a, float b) {
+  const float inv = __frcp_rn(b);
+  return rv_un(a.v / b, a, inv);
+}
+__device__ __forceinline__ RV operator/(float a, const RV& b) {
+  const float inv = __frcp_rn(b.v);
+  const float q = (a == 1.0f) ? inv : (a / b.v);
+  return rv_un(q, b, -q * inv);
+}
+__device__ __forceinline__ RV operator/(const RV& a, int b) { return a / (float)b; }
+__device__ __forceinline__ RV operator/(int a, const RV& b) { return (float)a / b; }
+
+__device__ __forceinline__ RV& operator+=(RV& a, const RV& b) { a = a + b; return a; }
+__device__ __forceinline__ RV& operator-=(RV& a, const RV& b) { a = a - b; return a; }
+__device__ __forceinline__ RV& operator*=(RV& a, const RV& b) { a = a * b; return a; }
+__device__ __forceinline__ RV& operator/=(RV& a, const RV& b) { a = a / b; return a; }
+__device__ __forceinline__ RV& operator+=(RV& a, float b) { a.v += b; return a; }
+__device__ __forceinline__ RV& operator-=(RV& a, float b) { a.v -= b; return a; }
+__device__ __forceinline__ RV& operator*=(RV& a, float b) { a = a * b; return a; }
+__device__ __forceinline__ RV& operator/=(RV& a, float b) { a = a / b; return a; }
+
+#define ADR_CMP(OP) \
+__device__ __forceinline__ bool operator OP(const RV& a, const RV& b) { return a.v OP b.v; } \
+__device__ __forceinline__ bool operator OP(const RV& a, float b) { return a.v OP b; } \
+__device__ __forceinline__ bool operator OP(float a, const RV& b) { return a OP b.v; } \
+__device__ __forceinline__ bool operator OP(const RV& a, int b) { return a.v OP (float)b; } \
+__device__ __forceinline__ bool operator OP(int a, const RV& b) { return (float)a OP b.v; }
+ADR_CMP(<) ADR_CMP(>) ADR_CMP(<=) ADR_CMP(>=) ADR_CMP(==) ADR_CMP(!=)
+#undef ADR_CMP
+
+__device__ __forceinline__ RV tempo_exp(const RV& x) {
+  const float z = __expf(x.v);
+  return rv_un(z, x, z);
+}
+__device__ __forceinline__ RV tempo_log(const RV& x) {
+  const float z = __logf(x.v);
+  return rv_un(z, x, __frcp_rn(x.v));
+}
+__device__ __forceinline__ RV tempo_log10(const RV& x) {
+  const float z = __log10f(x.v);
+  return rv_un(z, x, 0.43429448190325182765f * __frcp_rn(x.v));
+}
+__device__ __forceinline__ RV tempo_pow(const RV& x, const RV& y) {
+  const float z = ::tempo_pow(x.v, y.v);
+  const float px = (y.v == 0.0f) ? 0.0f : (x.v != 0.0f ? (z != 0.0f ? y.v * (z / x.v) : y.v * ::tempo_pow(x.v, y.v - 1.0f)) : (y.v == 1.0f ? 1.0f : 0.0f));
+  const float py = (x.v > 0.0f) ? z * __logf(x.v) : 0.0f;
+  return rv_bin(z, x, px, y, py);
+}
+__device__ __forceinline__ RV tempo_pow(const RV& x, float y) {
+  const float z = ::tempo_pow(x.v, y);
+  const float px = (y == 0.0f) ? 0.0f : (x.v != 0.0f ? (z != 0.0f ? y * (z / x.v) : y * ::tempo_pow(x.v, y - 1.0f)) : (y == 1.0f ? 1.0f : 0.0f));
+  return rv_un(z, x, px);
+}
+__device__ __forceinline__ RV tempo_pow(float x, const RV& y) {
+  const float z = ::tempo_pow(x, y.v);
+  const float py = (x > 0.0f) ? z * __logf(x) : 0.0f;
+  return rv_un(z, y, py);
+}
+__device__ __forceinline__ RV sqrt(const RV& x) {
+  const float z = ::sqrtf(x.v);
+  return rv_un(z, x, (x.v > 0.0f) ? (0.5f * __frcp_rn(z)) : 0.0f);
+}
+__device__ __forceinline__ RV fabs(const RV& x) {
+  RV r; r.v = ::fabsf(x.v); r.i = x.i; r.s = sel_d(::signbit(x.v) ? 1 : 0, -x.s, x.s); return r;
+}
+__device__ __forceinline__ RV trunc(const RV& x) { return RV(::truncf(x.v)); }
+__device__ __forceinline__ RV copysign(const RV& a, const RV& b) {
+  RV r; r.v = ::copysignf(a.v, b.v); r.i = a.i; r.s = sel_d((::signbit(a.v) != ::signbit(b.v)) ? 1 : 0, -a.s, a.s); return r;
+}
+__device__ __forceinline__ RV cos(const RV& x) { return rv_un(::cosf(x.v), x, -::sinf(x.v)); }
+__device__ __forceinline__ RV sin(const RV& x) { return rv_un(::sinf(x.v), x, ::cosf(x.v)); }
+__device__ __forceinline__ RV tgamma(const RV& x) {
+  float xv = x.v, r = 0.0f;
+  while (xv < 6.0f && xv > 0.0f) { r -= 1.0f / xv; xv += 1.0f; }
+  const float f = 1.0f / (xv * xv);
+  const float dg = r + __logf(xv) - 0.5f / xv - f * (1.0f / 12.0f - f * (1.0f / 120.0f - __fdiv_rn(f, 252.0f)));
+  const float z = ::tgammaf(x.v);
+  return rv_un(z, x, z * dg);
+}
+__device__ __forceinline__ RV hypot(const RV& x, const RV& y) {
+  const float h = ::hypotf(x.v, y.v);
+  const float inv = h > 0.0f ? __frcp_rn(h) : 0.0f;
+  return rv_bin(h, x, x.v * inv, y, y.v * inv);
+}
+__device__ __forceinline__ RV atan2(const RV& y, const RV& x) {
+  const float den = x.v * x.v + y.v * y.v;
+  const float inv = den > 0.0f ? __frcp_rn(den) : 0.0f;
+  return rv_bin(::atan2f(y.v, x.v), y, x.v * inv, x, -y.v * inv);
+}
+
+} // namespace adr_rt
+"""
+
+# One thread walks the cells of a list with a stride (a persistent grid, so the record is held for the resident
+# threads only). A cell is recorded, its 28 outputs are seeded with yabar, the record is swept back, and the inputs'
+# adjoints are added to xbar for the fields the three per-field lists give that cell. A cell longer than the record
+# (ADR_CAP entries) writes nothing and is listed in past[1..]; the twin runs the per-field passes on those cells and
+# says so.
+_STAGE_A_ADJOINT_KERNEL = r"""
+DEFINE_STAGE_A_CELL(tempo_stage_a_adj, adr, adr_rt::RV, _VAL_DF)
+
+#if ADR_PAIR
+__device__ __forceinline__ adr_rt::D adr_mul(adr_rt::D a, adr_rt::D b) {
+  const float h = __fmul_rn(a.hi, b.hi);
+  const float l = __fadd_rn(__fmaf_rn(a.hi, b.hi, -h), __fadd_rn(__fmul_rn(a.hi, b.lo), __fmul_rn(a.lo, b.hi)));
+  return adp_rt::normalise_pair(h, l);
+}
+#endif
+
+extern "C" __global__ void __launch_bounds__(ADR_BLOCK, ADR_MINB) tempo_f32_stage_a_adjoint(
+    const float* __restrict__ blob, TempoCtx C, int nz, int ncol,
+    const int* __restrict__ cells, int n_cells,
+    const float* __restrict__ x_in,
+    const float* __restrict__ yabar_buf,
+    const unsigned short* __restrict__ flags_buf,
+    float* __restrict__ xbar_out,
+    float* __restrict__ tape,
+    int* __restrict__ past,
+    int* __restrict__ nodes_out) {
+  using adr_rt::RV;
+  using adr_rt::rv_mk;
+  const long long ntot = (long long)nz * ncol;
+  if (threadIdx.x == 0) adr_rt::adr_q0 = tape + (size_t)blockIdx.x * ADR_BLOCK * ADR_REGION;
+  __syncthreads();
+  const float* q0 = adr_rt::adr_q0;
+  TempoParams P{reinterpret_cast<const TempoBlob*>(blob)};
+  const adr_rt::D one(1.0f);
+#if ADR_PAIR
+  float4 av4[(2 * ADR_NODES + 3) / 4];
+  float2* av = reinterpret_cast<float2*>(av4);
+#define ADR_GET(m) adr_rt::D(av[(m)].x, av[(m)].y)
+#define ADR_ACC(m, c) do { const int m_ = (m); const adr_rt::D s_ = ADR_GET(m_) + (c); av[m_] = make_float2(s_.hi, s_.lo); } while (0)
+#define ADR_OUT(m) __fadd_rn(av[(m)].x, av[(m)].y)
+#else
+  float4 av4[(ADR_NODES + 3) / 4];
+  float* av = reinterpret_cast<float*>(av4);
+#define ADR_ACC(m, c) (av[(m)] += (c))
+#define ADR_OUT(m) av[(m)]
+#endif
+  for (int t = (int)(blockIdx.x * blockDim.x + threadIdx.x); t < n_cells; t += (int)(gridDim.x * blockDim.x)) {
+    const long long idx = cells[t];
+    float yb[YA_NVAR];
+    bool any_yb = false;
+    for (int m = 0; m < YA_NVAR; ++m) {
+      const float g = __ldcs(yabar_buf + (long long)m * ntot + idx);
+      yb[m] = g;
+      if (g != 0.0f) any_yb = true;
+    }
+    if (!any_yb) continue;
+    adr_rt::adr_n[threadIdx.x] = 0;
+    RV ya[YA_NVAR];
+    unsigned short fl_rv = 0;
+    tempo_stage_a_adj(P, C,
+        rv_mk(__ldcs(x_in + 0 * ntot + idx), one, 1), rv_mk(__ldcs(x_in + 1 * ntot + idx), one, 2),
+        rv_mk(__ldcs(x_in + 4 * ntot + idx), one, 3), rv_mk(__ldcs(x_in + 5 * ntot + idx), one, 4),
+        rv_mk(__ldcs(x_in + 6 * ntot + idx), one, 5), rv_mk(__ldcs(x_in + 7 * ntot + idx), one, 6),
+        rv_mk(__ldcs(x_in + 8 * ntot + idx), one, 7), rv_mk(__ldcs(x_in + 9 * ntot + idx), one, 8),
+        rv_mk(__ldcs(x_in + 10 * ntot + idx), one, 9), rv_mk(__ldcs(x_in + 11 * ntot + idx), one, 10),
+        ya, &fl_rv);
+    asm volatile("" ::: "memory");
+    const int n = adr_rt::adr_n[threadIdx.x];
+    if (nodes_out) nodes_out[idx] = n;
+    const unsigned short fl = flags_buf[idx];
+    // A record longer than the cap, or a cell whose recorded branches differ from the forward's (its primal is the
+    // binary32 cell's to round-off, which can cross a threshold): the per-field passes take the cell.
+    if (n > ADR_CAP || fl_rv != fl) {
+      const int slot = atomicAdd(past, 1);
+      if (n > ADR_CAP) atomicAdd(past + 1, 1);
+      past[2 + slot] = (int)idx;
+      continue;
+    }
+    // the adjoints, one per node, in this thread's local memory (written back in L1, not through to L2)
+    for (int m = 0; m < ((1 + ADR_PAIR) * (ADR_NIN + 1 + n) + 3) / 4; ++m) av4[m] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    for (int m = 0; m < YA_NVAR; ++m) {
+      if (ya[m].i && yb[m] != 0.0f) ADR_ACC(ya[m].i, ya[m].s * yb[m]);
+    }
+    for (int k = n - 1; k >= 0; --k) {
+      const float* e = q0 + ADR_ESZ * ADR_AT(threadIdx.x, k);
+#if ADR_PAIR
+      const adr_rt::D g = ADR_GET(ADR_NIN + 1 + k);
+      if (g.hi == 0.0f) continue;
+      const float4 A = *reinterpret_cast<const float4*>(e);
+      const float b_lo = e[4];
+      const unsigned tg = __float_as_uint(A.x);
+      ADR_ACC((int)(tg & 0xFFFFu), adr_mul(g, adr_rt::D(A.y, A.z)));
+      ADR_ACC((int)(tg >> 16), adr_mul(g, adr_rt::D(A.w, b_lo)));
+#else
+      const float g = av[ADR_NIN + 1 + k];
+      if (g == 0.0f) continue;
+      const float4 A = *reinterpret_cast<const float4*>(e);
+      const unsigned tg = __float_as_uint(A.x);
+      av[tg & 0xFFFFu] += g * A.y;
+      av[tg >> 16] += g * A.z;
+#endif
+    }
+#if ADR_DISCARD
+    {
+      const size_t e0 = __cvta_generic_to_global(q0 + ADR_ESZ * ADR_AT(threadIdx.x, 0));
+      for (int L = 0; L < (ADR_ESZ * 4 * n + 127) / 128; ++L)
+        asm volatile("discard.global.L2 [%0], 128;" :: "l"(e0 + 128 * (size_t)L) : "memory");
+    }
+#endif
+    xbar_out[0 * ntot + idx] += ADR_OUT(1);
+    xbar_out[1 * ntot + idx] += ADR_OUT(2);
+    xbar_out[4 * ntot + idx] += ADR_OUT(3);
+    if (fl & (FL_LQR0 | FL_LQRA)) {
+      xbar_out[6 * ntot + idx] += ADR_OUT(5);
+      xbar_out[11 * ntot + idx] += ADR_OUT(10);
+    }
+    if (fl & 0x3BDu) {
+      xbar_out[5 * ntot + idx] += ADR_OUT(4);
+      xbar_out[7 * ntot + idx] += ADR_OUT(6);
+      xbar_out[8 * ntot + idx] += ADR_OUT(7);
+      xbar_out[9 * ntot + idx] += ADR_OUT(8);
+      xbar_out[10 * ntot + idx] += ADR_OUT(9);
+    }
+  }
+}
+"""
+
+
+def stage_a_adjoint_source(source: str) -> str:
+    """The one-pass stage-a reverse as its own module, cut from the twin's (patched) source: the prefix with the
+    dual-number runtime, the stage-a namespace with the reverse-mode scalar in place of DF32<1>, the stage-a
+    definitions, and the kernel. Every anchor is checked; a drifted source stops here."""
+    def at(mark: str) -> int:
+        if source.count(mark) != 1:
+            raise RuntimeError(f"TEMPO source changed: {source.count(mark)} x {mark!r}, expected 1 (stage-a adjoint)")
+        return source.index(mark)
+
+    prefix = source[:at("// PACKED 1-WORD uint32 MiniTapeCtx")]
+    a, end = at("namespace adp1 {\n"), "} // namespace adp1\n"
+    ns = source[a:at(end) + len(end)]
+    if ns.count("using namespace adp_rt;") != 1 or "DF32<" in ns.replace("adp_rt::DF32<1>", ""):
+        raise RuntimeError("TEMPO source changed: the stage-a tangent namespace is not one DF32<1> namespace")
+    ns = (ns.replace("adp_rt::DF32<1>", "adr_rt::RV").replace("namespace adp1 {", "namespace adr {")
+            .replace("} // namespace adp1", "} // namespace adr").replace("using namespace adp_rt;", "using namespace adr_rt;"))
+    enums = source[at("enum : int {\n  YA_TEMP = 0"):at('extern "C" __global__ void tempo_f32_check_micro(')]
+    cell = source[at("#define _TEMPO_Z1_ITEM(name)"):at("DEFINE_STAGE_A_CELL(tempo_stage_a_f32, ")]
+    return "\n".join([prefix, _STAGE_A_ADJOINT_RT, ns, enums, cell, _STAGE_A_ADJOINT_KERNEL])
+
+
+def load_stage_a_adjoint(source: str, options: tuple, target: Optional[str]):
+    """The stage-a adjoint module, built by the twin's rule (load_twin_module): CuPy's build when ``target`` is None,
+    else NVRTC PTX for ``target`` loaded through the driver, or linked for the card by nvJitLink when the driver is
+    older than the NVRTC. Kept beside CuPy's kernel cache, named by the digest of the source, options and NVRTC."""
+    if target is None:
+        return cp.RawModule(code=source, options=options)
+    import hashlib
+    from pathlib import Path
+    from cupy.cuda import nvrtc
+    from woof.nvrtc_cache_key import compile_program
+    from woof.ad.gfs_v17.analytical.tempo325_ad_fast import _nvjitlink_cubin
+    ver = nvrtc.getVersion()
+    key = hashlib.sha256(repr((target, tuple(options), tuple(ver))).encode() + source.encode()).hexdigest()[:24]
+    cache = Path(os.environ.get("CUPY_CACHE_DIR") or os.path.expanduser("~/.cupy/kernel_cache"))
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / f"gpuwm-tempo-stage-a-adjoint-{key}.ptx"
+    if not path.is_file():
+        ptx = compile_program(source, list(options) + [f"-arch={target}"], name="tempo325_stage_a_adjoint.cu",
+                              target="ptx", nvrtc=nvrtc)
+        ptx = (ptx.decode() if isinstance(ptx, bytes) else ptx).rstrip(chr(0))
+        tmp = path.with_name(path.name + f".{os.getpid()}.part")
+        tmp.write_text(ptx)
+        tmp.replace(path)
+    module = cp.RawModule(path=str(path))
+    try:
+        module.get_function("tempo_f32_stage_a_adjoint")
+    except cp.cuda.driver.CUDADriverError as error:
+        if "UNSUPPORTED_PTX_VERSION" not in str(error):
+            raise
+        cc = cp.cuda.Device().compute_capability
+        cubin_path = path.with_name(path.stem + f"-sm{cc}.cubin")
+        if not cubin_path.is_file():
+            cubin = _nvjitlink_cubin(path.read_text(), cc, ver)
+            if cubin is None:
+                raise RuntimeError(
+                    f"{STAGE_A_REVERSE_ENV}=adjoint: this driver cannot read PTX of NVRTC {ver[0]}.{ver[1]} and no "
+                    f"nvJitLink {ver[0]}.{ver[1]} or newer is installed to link it (the woof [gpu-cu13] extra has "
+                    f"it); unset {STAGE_A_REVERSE_ENV} for the per-field passes") from error
+            tmp = cubin_path.with_name(cubin_path.name + f".{os.getpid()}.part")
+            tmp.write_bytes(cubin)
+            tmp.replace(cubin_path)
+        module = cp.RawModule(path=str(cubin_path))
+        module.get_function("tempo_f32_stage_a_adjoint")
+    return module
+
+
 class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
     """Zero-tape SL pure-FP32 TEMPO v3.2.5 twin (0 HBM mini-tape, 0 .f64 PTX, 0 free_all_blocks)."""
 
     def __init__(self, rt, nz_max: int, *, sedi_chunk: int = 163842, check_pins_flag: bool = True):
         from woof.core.tempo_fast import float_blob
+        # Experimental, opt-in (WOOF_RDA_TEMPO_STAGE_A_REVERSE=adjoint): the one-pass stage-a reverse, its own module.
+        self.stage_a_reverse = stage_a_reverse_mode()
+        self.stage_a_adjoint_past_cells = 0
         self.rt = rt
         self.nz_max = int(nz_max)
         self.regularized = False
@@ -637,6 +1112,81 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
         self._sl_ck_cap = (0, 0, 0)
         self._mt_tag = self._mt_p = self._mt_av = None
         self._mt_cap = (0, 0, 0, SL_SUB_BASE)
+        if self.stage_a_reverse == "adjoint":
+            self._init_stage_a_adjoint(opts)
+
+    #: Entries of the one-pass stage-a reverse's record per thread: binary operations on two different nodes of a
+    #: cell (411 at most on the 129,042-cell analysis). A cell with more, or whose branch flags differ from the
+    #: forward's, is left to the per-field passes and counted in stage_a_adjoint_past_cells; cells over the cap are
+    #: reported.
+    STAGE_A_ADJOINT_CAP = 512
+    #: 0: binary32 derivatives; 1: hi/lo pairs (adp_rt::DerivativePair), as the per-field tangent keeps them.
+    STAGE_A_ADJOINT_PAIR = 0
+    #: Blocks of 128 threads per SM. One: 23 ms for the 5.7 million cells of the 129,042-cell analysis on a 32 GB
+    #: RTX 50-series card, against 34 ms with two (the most that fit).
+    STAGE_A_ADJOINT_BLOCKS_PER_SM = 1
+
+    def _init_stage_a_adjoint(self, opts) -> None:
+        from cupy.cuda import driver as cu_driver
+        cap, pair = int(self.STAGE_A_ADJOINT_CAP), int(self.STAGE_A_ADJOINT_PAIR)
+        if not 0 < cap <= 65000:
+            raise ValueError(f"STAGE_A_ADJOINT_CAP {cap}: node numbers are 16 bits")
+        options = tuple(opts) + (f"-DADR_CAP={cap}", "-DADR_MINB=1", f"-DADR_PAIR={pair}", "-DADR_BLOCK=128")
+        self.stage_a_adjoint_source = stage_a_adjoint_source(self.source)
+        self._stage_a_module = load_stage_a_adjoint(self.stage_a_adjoint_source, options, self.compile_target)
+        self._k_a_adj = self._stage_a_module.get_function("tempo_f32_stage_a_adjoint")
+        per_sm = int(cu_driver.occupancyMaxActiveBlocksPerMultiprocessor(self._k_a_adj.kernel.ptr, 128, 0))
+        sms = int(cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)["multiProcessorCount"])
+        # a persistent grid: the record is held for the threads the card runs at once, not for every cell
+        if per_sm < 1:
+            raise RuntimeError(f"{STAGE_A_REVERSE_ENV}=adjoint: the kernel does not fit on this card; unset it")
+        self._a_adj_blocks = min(per_sm, int(self.STAGE_A_ADJOINT_BLOCKS_PER_SM)) * sms
+        self._a_adj_region = (8 if pair else 4) * cap
+        self._a_adj_over_reported = False
+
+    def _stage_a_adjoint(self, rec, c32, nz, n, yabar, xbar) -> None:
+        """xbar += J^T yabar of stage a, one reverse-mode pass per cell, on the fields of the three per-field lists."""
+        ntot = nz * n
+        fl_flat = rec["flags_buf"].ravel()
+        # Cells in order of their branch flags, so that a warp's cells take the same path through the cell (23 ms
+        # against 32 ms in cell order on the 129,042-cell analysis).
+        if bool(cp.all(rec["did_micro"] != 0)):
+            cells = cp.argsort(fl_flat[:ntot], kind="stable").astype(cp.int32)
+        else:
+            cells = cp.flatnonzero(cp.broadcast_to(rec["did_micro"][None, :] != 0, (nz, n)).ravel()).astype(cp.int32)
+            cells = cells[cp.argsort(fl_flat[cells], kind="stable")]
+        n_cells = int(cells.size)
+        if n_cells == 0:
+            return
+        # The record and the list of cells left over live for this pass only: held between passes they kept 157 MiB
+        # of the pool (128 SMs) from the rest of the step, for nothing.
+        tape = cp.empty(self._a_adj_blocks * 128 * self._a_adj_region, dtype=cp.float32)
+        left = cp.zeros(ntot + 2, dtype=cp.int32)
+        self._k_a_adj((self._a_adj_blocks,), (128,), (
+            self.blob_f32, c32, np.int32(nz), np.int32(n), cells, np.int32(n_cells), rec["x_in"], yabar,
+            rec["flags_buf"], xbar, tape, left, np.uint64(0)))
+        del tape
+        past, over = (int(v) for v in left[:2].get())
+        if not past:
+            return
+        # The cells the one pass left (longer than the record, or on other branches than the forward's): the
+        # per-field passes, on exactly those cells (no cell is dropped).
+        cells = cp.sort(left[2:2 + past])
+        del left
+        fl = fl_flat[cells]
+        m_r = (fl & np.uint16((1 << 1) | (1 << 6))) != 0
+        for kern, idxs in ((self._k_a_ad_p0d3, cells[~m_r]), (self._k_a_ad_p0d5, cells[m_r]),
+                           (self._k_a_ad_p1d5, cells[(fl & np.uint16(0x3BD)) != 0])):
+            n_act = int(idxs.size)
+            if n_act > 0:
+                kern(((n_act + 127) // 128,), (128,), (
+                    self.blob_f32, c32, np.int32(nz), np.int32(n),
+                    cp.ascontiguousarray(idxs), np.int32(n_act), rec["x_in"], yabar, xbar))
+        if over and not self._a_adj_over_reported:
+            print(f"[tempo stage-a adjoint] {over} of {ntot} cells need more than {self.STAGE_A_ADJOINT_CAP} record "
+                  f"entries; they ran the per-field passes (counted in stage_a_adjoint_past_cells)", flush=True)
+            self._a_adj_over_reported = True
+        self.stage_a_adjoint_past_cells += past
 
     #: Columns per launch of the Eulerian sedimentation reverse, one scratch record each (about 1 GiB at 59 levels).
     SEDI_CHUNK = 32768
@@ -838,6 +1388,10 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
                 self._sedi_launch(self._k_reul_ad, active_qr, head, (
                     rec["x_in"], rec["ya_buf"], rec["flags_buf"], ybbar, sfcbar_raw, yabar, xbar), scratch)
         del scratch
+
+        if self.stage_a_reverse == "adjoint":
+            self._stage_a_adjoint(rec, c32, nz, n, yabar, xbar)
+            return xbar
 
         fl_flat = rec["flags_buf"].ravel()
         did_all = bool(cp.all(rec["did_micro"] != 0))

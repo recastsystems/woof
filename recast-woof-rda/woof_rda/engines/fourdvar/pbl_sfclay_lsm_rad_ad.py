@@ -34,6 +34,8 @@ from typing import Any, Dict, Mapping, Optional, Tuple
 import cupy as cp
 import numpy as np
 
+from ..det_scatter import edge_cell_transpose
+
 # Exact MPAS-A constants (never 0.608 for theta_m)
 RD_F32 = np.float32(287.0)
 CP_F32 = np.float32(1004.5)
@@ -1400,9 +1402,12 @@ extern "C" __global__ void pbl_edge_mom_ad_f32(
     const int stride_c,
     const float* __restrict__ a_ue_out,
     float* __restrict__ a_ue_in,
-    float* __restrict__ a_km_cell,
-    float* __restrict__ a_cdrag_cell
+    float* __restrict__ a_km_edge,
+    float* __restrict__ a_cdrag_edge
 ) {
+    // Each edge writes the half it hands to each of its two cells into its own slot of a_km_edge / a_cdrag_edge
+    // (zeroed by the caller); the cells sum their edges in a fixed order afterwards (det_scatter), so the reverse
+    // gives the same bits on every run.
     const int e = blockIdx.x * blockDim.x + threadIdx.x;
     if (e >= nEdges) return;
     const int K = (nz < KPBL) ? nz : KPBL;
@@ -1456,8 +1461,7 @@ extern "C" __global__ void pbl_edge_mom_ad_f32(
     }
 
     const float a_cd_e = -(lam[0] * yu[0]) * (dt / dzk[0]);
-    atomicAdd(&a_cdrag_cell[c0], 0.5f * a_cd_e);
-    atomicAdd(&a_cdrag_cell[c1], 0.5f * a_cd_e);
+    a_cdrag_edge[e] = 0.5f * a_cd_e;
 
     for (int k = 0; k < K - 1; ++k) {
         const float dz_if = fmaxf(5.0f, zm[k + 1] - zm[k]);
@@ -1466,8 +1470,7 @@ extern "C" __global__ void pbl_edge_mom_ad_f32(
         const float fac_p = dt / (dzk[k + 1] * dz_if);
         const float a_km_e = fac_k * (-(lam[k] * yu[k]) + (lam[k] * yu[k + 1]))
                            + fac_p * (-(lam[k + 1] * yu[k + 1]) + (lam[k + 1] * yu[k]));
-        atomicAdd(&a_km_cell[k * stride_c + c0], 0.5f * a_km_e);
-        atomicAdd(&a_km_cell[k * stride_c + c1], 0.5f * a_km_e);
+        a_km_edge[k * stride_e + e] = 0.5f * a_km_e;
     }
 }
 """
@@ -2241,15 +2244,21 @@ class PblSfclayF32Adjoint:
         a_km = cp.zeros_like(km_cell)
         a_cd = cp.zeros_like(cdrag_cell)
         stride_e = int(ue_in.shape[1])
+        # per-edge halves, then each cell sums its edges in a fixed order (no float atomics: same bits every run)
+        a_km_e = cp.zeros((int(a_km.shape[0]), stride_e), dtype=cp.float32)
+        a_cd_e = cp.zeros((stride_e,), dtype=cp.float32)
         self._k_emom_ad(
             ((n_edges + 127) // 128,), (128,),
             (
                 np.int32(self.nz), np.int32(n_edges), np.float32(self.dt),
                 coe_c0, coe_c1, edge_keep, ue_in, km_cell, cdrag_cell, z_mid, dz_cell,
                 np.int32(stride_e), np.int32(self.n_cells_pad),
-                a_ue_out, a_ue_in, a_km, a_cd,
+                a_ue_out, a_ue_in, a_km_e, a_cd_e,
             ),
         )
+        t = edge_cell_transpose(self, coe_c0, coe_c1, int(n_edges))
+        t.apply(a_km, a_km_e, None, int(a_km.shape[0]))
+        t.apply(a_cd, a_cd_e, None, 1)
         return a_ue_in, a_km, a_cd
 
     def diagnose_2m10m(

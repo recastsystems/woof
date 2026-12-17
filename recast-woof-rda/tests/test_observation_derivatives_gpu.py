@@ -20,16 +20,23 @@ class ObservationGradients(unittest.TestCase):
         cls.n = int(os.environ.get("WOOF_RDA_TEST_COLUMNS", "4"))
         print(cp.cuda.runtime.getDeviceProperties(0)["name"], cp.__version__, cls.n, 59)
 
-    def check(self, name, cost, h, tol=.005):
+    def check(self, name, cost, h, tol=.005, flat=False):
         j, ad = cost(0.)
         jp = cost(h)[0]
         jm = cost(-h)[0]
-        fd = (jp - jm) / (2 * h)
-        err = abs(fd - ad) / max(abs(fd), abs(ad), 1.e-12)
-        print(json.dumps(dict(name=name, cost=j, ad=ad, fd=fd, plus=jp, minus=jm,
-                              step=h, relative=err, columns=self.n, tol=tol)), flush=True)
+        from woof_rda.engines.fdcheck import direction
+        row = direction(ad, jp, jm, h)                 # jp == jm judges nothing, so it cannot pass
+        print(json.dumps(dict(name=name, cost=j, ad=ad, fd=row["fd"], plus=jp, minus=jm, judged=row["judged"],
+                              flat=flat, step=h, relative=row["relative"], columns=self.n, tol=tol)), flush=True)
         self.assertGreater(j, 0.)
-        self.assertLess(err, tol)
+        if flat:
+            # below a floor the cost is constant by construction: it must not move and the adjoint must be exactly 0
+            # (a stated property, not a difference check)
+            self.assertEqual((jp, jm), (j, j))
+            self.assertEqual(ad, 0.)
+            return
+        self.assertTrue(row["judged"], "the centred difference is exactly 0: not judged")
+        self.assertLess(row["relative"], tol)
 
     def test_dim_level(self):
         # The clipped exponential is constant, but its weight still multiplies Z.
@@ -114,7 +121,7 @@ class ObservationGradients(unittest.TestCase):
         for g in grads:
             self.assertEqual(float(cp.max(abs(g))), 0.)
 
-    def probe(self, term, key, h, *, q=.0002, rt=264., qg=.0001, tol=.005):
+    def probe(self, term, key, h, *, q=.0002, rt=264., qg=.0001, tol=.005, flat=False):
         import cupy as cp
         from woof_rda.engines.fast.multi_radar_obs_gpu import GpuObsInterp3D
         from woof_rda.engines.fourdvar.obs_and_b_gpu import eval_prog_state_obs_and_cotangent
@@ -157,13 +164,13 @@ class ObservationGradients(unittest.TestCase):
             grad = g["scalars"][key] if isinstance(key, int) else g[key]
             return sum(costs.values()), float(grad.sum(dtype="d"))
 
-        self.check(f"{term}/{key}/q{q}/rt{rt}", evaluate, h, tol)
+        self.check(f"{term}/{key}/q{q}/rt{rt}", evaluate, h, tol, flat)
 
     def test_glm_density(self):
         self.probe("glm_slot", "rho", .004)
 
     def test_glm_graupel_floor(self):
-        self.probe("glm_slot", 5, .00001, qg=-.0001)
+        self.probe("glm_slot", 5, .00001, qg=-.0001, flat=True)
 
     def test_rh_density_ice(self):
         self.probe("rh_slot", "rho", .0005, q=.00008)
@@ -172,7 +179,7 @@ class ObservationGradients(unittest.TestCase):
         self.probe("rh_slot", "rho_theta", .125, rt=280., q=.0006)
 
     def test_rh_vapour_floor(self):
-        self.probe("rh_slot", 0, 1.e-5, q=-.001)
+        self.probe("rh_slot", 0, 1.e-5, q=-.001, flat=True)
 
     def test_abi_saturation(self):
         self.probe("abi_wv", "rho_theta", .125, q=.00008)

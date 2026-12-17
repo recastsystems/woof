@@ -30,6 +30,7 @@ import netCDF4 as nc
 import numpy as np
 
 
+from ..det_scatter import edge_on_cell_transpose
 from .compiled_hrrrv5_model import CP, CV, GAMMA, P0, PROG_KEYS, RCP, RD, RVORD, RV_OVER_RD_F32
 from .fast_compiled_hrrrv5_model import FastCompiledHrrrv5Model
 from .pbl_sfclay_lsm_rad_ad import (
@@ -585,12 +586,10 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         if k_len == self.nz:
             return self.edge_to_cell_uv_adj(adj_u_cell_k, adj_v_cell_k)
         adj_ue = cp.zeros((k_len, self.n_edges_pad), dtype=cp.float32)
-        tot = k_len * self.n_cells
-        tpb = 256
-        self._wind_mod.get_function("edge_to_cell_uv_adj_f32")(
-            ((tot + tpb - 1) // tpb,), (tpb,),
-            (k_len, self.n_cells, self.n_edges_pad, self.max_edges,
-             self.eoc_d, self.we_d, self.wn_d, adj_u_cell_k, adj_v_cell_k, adj_ue),
+        # each edge sums the cells that read it in a fixed order (det_scatter; same bits every run)
+        edge_on_cell_transpose(self).apply_uv(
+            self.we_d, self.wn_d, cp.ascontiguousarray(adj_u_cell_k, dtype=cp.float32),
+            cp.ascontiguousarray(adj_v_cell_k, dtype=cp.float32), adj_ue, k_len,
         )
         return adj_ue
 

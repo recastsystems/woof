@@ -357,6 +357,147 @@ class _HbmSnap:
 _ArenaSnap = _HbmSnap
 
 
+_AS_STORED = [0]
+
+
+class tape_as_stored:
+    """Inside it, a step is taped as stored, every word copied (tape_dedup_on and tape_recompute_on are False): a
+    measuring run inside it sizes the tape a step keeps without its words taped once and its outputs recomputed."""
+
+    def __enter__(self) -> "tape_as_stored":
+        _AS_STORED[0] += 1
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _AS_STORED[0] -= 1
+
+
+def tape_dedup_on() -> bool:
+    """Snapshots of words the tape already holds are taken once (exact: the tape keeps the same words). On unless
+    WOOF_RDA_TAPE_DEDUP or WOOF_RDA_DYN_EXACT is 0, or inside tape_as_stored. Read at each use."""
+    if _AS_STORED[0]:
+        return False
+    for name in ("WOOF_RDA_DYN_EXACT", "WOOF_RDA_TAPE_DEDUP"):
+        if str(os.environ.get(name, "1")).strip().lower() in ("0", "false", "no", "off", ""):
+            return False
+    return True
+
+
+def zero_snapshot(tok: _BufToken) -> _HbmSnap:
+    """The snapshot of a float32 buffer the step has just set to zero everywhere: no copy; the reverse gets zeros."""
+    return _HbmSnap(None, tok.shape, tok, True, mode="zero", orig_dtype=tok.dtype)
+
+
+def _slice_key(tok: _BufToken) -> tuple:
+    return (tok.elem_off, tok.shape, tok.strides, str(tok.dtype))
+
+
+def tape_recompute_on() -> bool:
+    """Outputs of the launches a step's reverse can run again are kept as their recipe, not copied (exact: the same
+    kernel on the same words gives the same words). On unless WOOF_RDA_TAPE_RECOMPUTE or WOOF_RDA_DYN_EXACT is 0."""
+    return tape_dedup_on() and str(os.environ.get("WOOF_RDA_TAPE_RECOMPUTE", "1")).strip().lower() not in (
+        "0", "false", "no", "off", "")
+
+
+class _Recompute:
+    """A forward launch the reverse runs again to have its outputs' words back: its kernel and launch shape, and its
+    arguments with each array argument a snapshot of the words it read (fresh: the outputs, made at the run, an output
+    written in place starting from a copy of its input words). Run once; its outputs are kept while a snapshot of
+    them is."""
+
+    __slots__ = ("fn", "grid", "block", "kwargs", "args", "fresh", "done")
+
+    def __init__(self, fn: Any, grid: Any, block: Any, kwargs: dict, args: list, fresh: dict) -> None:
+        self.fn, self.grid, self.block, self.kwargs, self.args, self.fresh = fn, grid, block, kwargs, args, fresh
+        self.done: dict | None = None
+
+    def outputs(self, eng: "HbmFirstCompiledAdjointEngine") -> dict:
+        if self.done is None:
+            call: list = []
+            for j, a in enumerate(self.args):
+                f = self.fresh.get(j)
+                if f is not None:
+                    shape, dtype, base = f
+                    call.append(cp.empty(shape, dtype=dtype) if base is None else eng.snapshot_words(base).copy())
+                else:
+                    call.append(eng.snapshot_words(a))
+            self.fn(self.grid, self.block, tuple(call), **self.kwargs)
+            self.done = {j: call[j] for j in self.fresh}
+            self.args = self.fresh = None     # the inputs' snapshots go with the last reference to them
+        return self.done
+
+
+class _RecomputedSnap:
+    """The snapshot of a buffer's words that a _Recompute gives back (argument j of its launch)."""
+
+    __slots__ = ("rc", "j", "token", "shape")
+    mode = "recompute"
+    flat_root = True
+
+    def __init__(self, rc: _Recompute, j: int, token: _BufToken) -> None:
+        self.rc, self.j, self.token, self.shape = rc, j, token, token.shape
+
+    def words(self, eng: "HbmFirstCompiledAdjointEngine") -> cp.ndarray:
+        root = self.rc.outputs(eng)[self.j]
+        t = self.token
+        if t.elem_off == 0 and t.size == root.size and tuple(t.shape) == tuple(root.shape):
+            return root
+        return cp.ndarray(t.shape, dtype=t.dtype, memptr=root.data + t.elem_off * root.itemsize, strides=t.strides)
+
+
+class _SnapCache(dict):
+    """The snapshot cache (buffer -> snapshot of its current words), and which buffers hold the same words as each
+    other: a copy and its source while neither has been written since (record_copy_edge). Every write of a buffer pops
+    it here, and so ends its pairings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.twins: dict[int, set[int]] = {}
+
+    def _untwin(self, bid: int) -> None:
+        for p in self.twins.pop(bid, ()):
+            ps = self.twins.get(p)
+            if ps is not None:
+                ps.discard(bid)
+                if not ps:
+                    del self.twins[p]
+
+    def pop(self, bid: Any, *default: Any) -> Any:
+        self._untwin(bid)
+        return super().pop(bid, *default)
+
+    def __delitem__(self, bid: Any) -> None:
+        self._untwin(bid)
+        super().__delitem__(bid)
+
+    def clear(self) -> None:
+        self.twins.clear()
+        super().clear()
+
+    def twin(self, a: int, b: int) -> None:
+        if a != b:
+            self.twins.setdefault(a, set()).add(b)
+            self.twins.setdefault(b, set()).add(a)
+
+
+class _SliceSnaps:
+    """Snapshots of several parts of one buffer at its current words (one per part), in place of the one part the
+    cache held. THE BREAKAGE THIS PREVENTS: the cache kept the first part of a buffer it was asked for; every other part
+    (one tracer of the scalars, say) was copied to the tape again each time an operation read it, though unchanged."""
+
+    __slots__ = ("by_key",)
+
+    def __init__(self, *snaps: _HbmSnap) -> None:
+        self.by_key = {_slice_key(sn.token): sn for sn in snaps}
+
+    def get(self, tok: _BufToken, mode: str) -> Any:
+        sn = self.by_key.get(_slice_key(tok))
+        if sn is None:
+            return None
+        m = getattr(sn, "mode", "f32")
+        return sn if (m == mode or (m == "f32" and mode in ("bf16", "u16_unit"))) else None
+
+
 class TapeWindowMismatch(RuntimeError):
     """A re-run of a step for one tape window did not repeat the run its windows were planned on (other operations, or
     other buffers in another order), so the cotangents handed between windows could reach the wrong buffers."""
@@ -435,6 +576,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self._unpack_bytes: int = int(eff_unpack_gib * (1024 ** 3))
         self._unpack_buf: cp.ndarray | None = None
         self._unpack_off: int = 0
+        self._host_val_by_bid = _SnapCache()
         self.hbm_snap_hits: int = 0
         self.hbm_snap_bytes_total: int = 0
         self.host_snap_spills: int = 0
@@ -745,6 +887,10 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         mode = getattr(snap, "mode", "f32")
         if mode == "f32":
             return snap.arr
+        if mode == "zero":
+            out = self._unpack_alloc(snap.shape, cp.float32)
+            out.fill(0)
+            return out
         n = 1
         for d in snap.shape:
             n *= int(d)
@@ -761,6 +907,22 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         else:
             raise ValueError(f"Unsupported arena snapshot mode={mode!r}")
         return out
+
+    def snapshot_words(self, sa: Any) -> Any:
+        """The words a tape entry holds, as an array of the reverse's own (never the unpack scratch, which the next
+        reverse kernel reuses): snapshots, recomputed outputs, host copies; anything else as it is."""
+        if isinstance(sa, _RecomputedSnap):
+            return sa.words(self)
+        if isinstance(sa, _HbmSnap):
+            mode = getattr(sa, "mode", "f32")
+            if mode == "f32":
+                return sa.arr
+            if mode == "zero":
+                return cp.zeros(sa.shape, dtype=cp.float32)
+            return self.unpack_arena_snapshot(sa).copy()
+        if isinstance(sa, np.ndarray) and sa.ndim > 0:
+            return self._from_host(sa)
+        return sa
 
     def _copy_to_hbm(self, arr: cp.ndarray) -> cp.ndarray | None:
         nb = int(arr.nbytes)
@@ -811,6 +973,21 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             return _TW_SKIPPED
         eff_mode = mode if (arr.dtype == cp.float32 and mode in ("bf16", "u16_unit", "sign2")) else "f32"
         cached = self._host_val_by_bid.get(tok.bid)
+        if isinstance(cached, _SliceSnaps):
+            hit = cached.get(tok, eff_mode)
+            if hit is not None:
+                return hit
+            cached = None
+        if isinstance(cached, _RecomputedSnap):
+            if tok == cached.token:
+                return cached
+            if tok.dtype == cached.token.dtype and tok.size:
+                return _RecomputedSnap(cached.rc, cached.j, tok)    # a part of the recomputed buffer
+            cached = None
+        if isinstance(cached, _HbmSnap) and getattr(cached, "mode", "f32") == "zero":
+            if tok.dtype == cached.token.dtype:
+                return cached if tok == cached.token else zero_snapshot(tok)
+            cached = None
         if isinstance(cached, _HbmSnap):
             c_mode = getattr(cached, "mode", "f32")
             mode_compat = (c_mode == eff_mode) or (c_mode == "f32" and eff_mode in ("bf16", "u16_unit"))
@@ -839,6 +1016,11 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         ):
             return cached
 
+        if eff_mode == "f32":
+            twin = self._twin_snapshot(arr, tok)
+            if twin is not None:
+                return twin
+
         src = arr if arr.flags.c_contiguous else cp.ascontiguousarray(arr)
         full_root = (tok.elem_off == 0 and tok.size == tok.root_size and arr.flags.c_contiguous)
 
@@ -846,8 +1028,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             copy = self._copy_to_hbm(src)
             if copy is not None:
                 val: Any = _HbmSnap(copy, tok.shape, tok, full_root, mode="f32", orig_dtype=tok.dtype)
-                if cached is None or full_root:
-                    self._host_val_by_bid[tok.bid] = val
+                self._remember_snapshot(tok, val, full_root, cached)
                 return val
         else:
             n = int(src.size)
@@ -923,6 +1104,74 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         if full_root and eff_mode == "f32":
             self._host_val_by_bid[tok.bid] = val
         return val
+
+    def _twin_snapshot(self, arr: cp.ndarray, tok: _BufToken) -> Any:
+        """A snapshot of these words the tape holds already under a buffer that holds the same words (a copy of this
+        one, or its source, neither written since), or None."""
+        twins = getattr(self._host_val_by_bid, "twins", None)
+        if not twins or tok.bid not in twins or not tape_dedup_on():
+            return None
+        for p in tuple(twins[tok.bid]):
+            pc = self._host_val_by_bid.get(p)
+            if isinstance(pc, _RecomputedSnap):
+                if pc.token.dtype == tok.dtype and tok.size:
+                    return _RecomputedSnap(pc.rc, pc.j, tok)
+            elif isinstance(pc, _SliceSnaps):
+                hit = pc.get(tok, "f32")          # twins have one layout: a part is the same part of the other
+                if hit is not None:
+                    return _HbmSnap(hit.arr, tok.shape, tok, False, mode="f32", orig_dtype=tok.dtype)
+            elif isinstance(pc, _HbmSnap) and pc.token.dtype == tok.dtype:
+                m = getattr(pc, "mode", "f32")
+                if m == "zero":
+                    return zero_snapshot(tok)
+                if m == "f32" and pc.flat_root and tok.size and arr.flags.c_contiguous:
+                    off = tok.elem_off * arr.itemsize
+                    if 0 <= off and off + arr.nbytes <= pc.arr.nbytes:
+                        view = cp.ndarray(tok.shape, dtype=tok.dtype, memptr=pc.arr.data + off, strides=tok.strides)
+                        return _HbmSnap(view, tok.shape, tok, False, mode="f32", orig_dtype=tok.dtype)
+        return None
+
+    def record_copy_edge(self, src: Any, dst: Any) -> None:
+        """The engine's copy edge; the copy then holds its source's words, so one snapshot of them serves both."""
+        super().record_copy_edge(src, dst)
+        if not (self.offload_intermediates and tape_dedup_on()):
+            return
+        cache = self._host_val_by_bid
+        if not isinstance(cache, _SnapCache):
+            return
+        prev = self._in_hook
+        self._in_hook = True
+        try:
+            st, dt_ = self._tok(src), self._tok(dst)
+        finally:
+            self._in_hook = prev
+        if not (
+            st.elem_off == 0 and dt_.elem_off == 0 and st.size == st.root_size and dt_.size == dt_.root_size
+            and st.shape == dt_.shape and st.strides == dt_.strides and st.dtype == dt_.dtype
+            and st.bid not in self._static_bids
+        ):
+            return
+        sv = cache.get(st.bid)
+        if isinstance(sv, _HbmSnap) and sv.flat_root and getattr(sv, "mode", "f32") in ("f32", "zero"):
+            cache[dt_.bid] = sv
+        else:
+            cache.twin(st.bid, dt_.bid)
+
+    def _remember_snapshot(self, tok: _BufToken, val: Any, full_root: bool, cached: Any) -> None:
+        """Keep a new f32 snapshot as the buffer's current words: the whole buffer replaces what was kept; a part is
+        kept beside the other parts already kept (_SliceSnaps)."""
+        cur = self._host_val_by_bid.get(tok.bid)
+        if full_root or cur is None:
+            self._host_val_by_bid[tok.bid] = val
+            return
+        if not tape_dedup_on():
+            if cached is None:
+                self._host_val_by_bid[tok.bid] = val
+            return
+        if isinstance(cur, _SliceSnaps):
+            cur.by_key[_slice_key(tok)] = val
+        elif isinstance(cur, _HbmSnap) and not cur.flat_root and getattr(cur, "mode", "f32") == "f32":
+            self._host_val_by_bid[tok.bid] = _SliceSnaps(cur, val)
 
     def _capture_host_snapshot(self, arr: cp.ndarray, tok: _BufToken) -> Any:
         return self.capture_arena_snapshot(arr, tok, mode="f32")

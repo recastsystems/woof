@@ -61,7 +61,7 @@ are several) and, by convention, lives beside the mesh it describes as
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 import hashlib
 import json
 import os
@@ -295,6 +295,39 @@ def write_rows(path: Path, rows: Sequence[MeshRow]) -> Path:
     return path
 
 
+_SAID_BESIDE: set[tuple[str, str, str]] = set()
+
+
+def _found_beside(recorded: str | None, rows_dir: Path, size: int | None, *, name: str, role: str) -> str | None:
+    """The file ``recorded`` names, read in the folder the row document now sits in; ``recorded`` as the fallback.
+
+    THE BREAKAGE THIS PREVENTS (the WOOF-RDA 1.2.7 release machine, 17 Dec 2026): a regional work folder copied to
+    another machine after its stages ran stopped its forecast at bind ("names a grid at <the old path> that is not a
+    file"), because rows record absolute paths. The longest tail of the recorded path that names a file of the
+    recorded size under the document's folder, or the folder above it (the work folder), is read instead, so a
+    moved or copied folder runs on its own files. A file kept outside that folder (a shared mesh cache) is read at
+    its recorded path. The bind still checks the bytes and SHA-256 of whichever file it reads (``_verify_bytes``)."""
+    if recorded is None:
+        return None
+    path = Path(recorded)
+    parts = path.parts[1:] if path.is_absolute() else path.parts
+    for start in range(len(parts)):
+        tail = Path(*parts[start:])
+        for base in (rows_dir.parent, rows_dir):
+            candidate = base / tail
+            if not candidate.is_file() or (size is not None and candidate.stat().st_size != int(size)):
+                continue
+            if path.is_file() and candidate.samefile(path):
+                return recorded
+            found = str(candidate.resolve())
+            if (name, role, found) not in _SAID_BESIDE:
+                _SAID_BESIDE.add((name, role, found))
+                print(f"woof hex: the mesh row {name!r} records its {role} at {recorded}; it is read from {found}, "
+                      "beside its row file (the folder moved after its stages ran)", flush=True)
+            return found
+    return recorded
+
+
 def read_rows(path: Path) -> list[MeshRow]:
     """The rows one document holds, refused by name when it is not one."""
 
@@ -317,7 +350,14 @@ def read_rows(path: Path) -> list[MeshRow]:
     rows = document.get("rows")
     if not isinstance(rows, list):
         raise MeshRowRefusal(f"{location} carries no 'rows' list")
-    return [MeshRow.from_dict(raw) for raw in rows]
+    here = location.resolve().parent
+    out: list[MeshRow] = []
+    for raw in rows:
+        row = MeshRow.from_dict(raw)
+        grid = _found_beside(row.grid, here, row.grid_bytes, name=row.name, role="grid")
+        static = _found_beside(row.static, here, row.static_bytes, name=row.name, role="static")
+        out.append(row if (grid, static) == (row.grid, row.static) else replace(row, grid=grid, static=static))
+    return out
 
 
 def append_row(path: Path, row: MeshRow) -> Path:

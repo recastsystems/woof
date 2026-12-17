@@ -14,6 +14,7 @@ import cupy as cp
 import numpy as np
 
 
+from ..det_scatter import GatherPlan, add_at_each
 from .all7_obs_operators_gpu import DenseSurfaceObs, eval_all7_extra_obs_and_cotangent
 from .inner_physics_model import InnerPhysicsCompiledHrrrv5Model
 from .global_vr_support import (
@@ -92,6 +93,12 @@ class Surface2DCoarseB:
         self.w01 = cp.asarray(wy0 * wx1)
         self.w10 = cp.asarray(wy1 * wx0)
         self.w11 = cp.asarray(wy1 * wx1)
+        # The transpose of the bilinear read: each coarse point sums its cells in a fixed order (det_scatter).
+        self._adj_plan = GatherPlan(
+            cp.stack([self.idx00, self.idx01, self.idx10, self.idx11], axis=1).ravel(),
+            cp.repeat(cp.arange(self.nC, dtype=cp.int64), 4),
+        )
+        self._adj_w = self._adj_plan.weight("bilinear", cp.stack([self.w00, self.w01, self.w10, self.w11], axis=1))
 
     def fwd(self, v_flat: cp.ndarray) -> cp.ndarray:
         if self._spherical_b is not None:
@@ -104,10 +111,7 @@ class Surface2DCoarseB:
         if self._spherical_b is not None:
             return self._spherical_b.adj(adj_nC)
         cf = cp.zeros((self.coarse_size,), dtype=cp.float32)
-        cp.add.at(cf, self.idx00, adj_nC * self.w00)
-        cp.add.at(cf, self.idx01, adj_nC * self.w01)
-        cp.add.at(cf, self.idx10, adj_nC * self.w10)
-        cp.add.at(cf, self.idx11, adj_nC * self.w11)
+        self._adj_plan.gather(cf, cp.ascontiguousarray(adj_nC, dtype=cp.float32), wa=self._adj_w)
         return (self.Gy.T @ cf.reshape(self.ny, self.nx) @ self.Gx).ravel()
 
 
@@ -266,10 +270,7 @@ def eval_mo_surface_obs_and_cotangent(
     a_q2m = cp.zeros((nC,), dtype=cp.float32)
     a_u10 = cp.zeros((nC,), dtype=cp.float32)
     a_v10 = cp.zeros((nC,), dtype=cp.float32)
-    cp.add.at(a_t2m, ci, gt)
-    cp.add.at(a_q2m, ci, gq)
-    cp.add.at(a_u10, ci, gu)
-    cp.add.at(a_v10, ci, gv)
+    add_at_each(ci, (a_t2m, gt), (a_q2m, gq), (a_u10, gu), (a_v10, gv))
 
     model.diagnose_surface_2m10m_adjoint(cache, a_t2m, a_q2m, a_u10, a_v10, cot_pad)
     return float(jt + jq + ju + jv)

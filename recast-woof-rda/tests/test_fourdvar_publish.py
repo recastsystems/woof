@@ -28,8 +28,10 @@ def test_counts_read_from_the_window_files(tmp_path):
     _obs(tmp_path, "surface_obs_20250315_1800Z.nc4", 3)
     _obs(tmp_path, "surface_obs_20250315_1800Z_holdout.nc4", 99)  # held-out stations: never counted
     _obs(tmp_path, "surface_obs_20250315_18Z.nc4", 3)             # the same reports under the hourly name
-    assert cli._fourdvar_obs_counts(tmp_path, t0) == {"radar_z": 7, "radar_vr": 5, "radar_wind_profile_obs": 0,
-                                                      "asos": 3}
+    # stations: the number the analysis read, from its receipt (since 1.2.7), not the rows of build-obs's file
+    assert cli._fourdvar_obs_counts(tmp_path, t0, {"surface_stations": {"stations_used": 3}}) == {
+        "radar_z": 7, "radar_vr": 5, "radar_wind_profile_obs": 0, "asos": 3}
+    assert cli._fourdvar_obs_counts(tmp_path, t0, {})["asos"] == 0
 
 
 def test_publish_writes_manifest_done_and_status_without_internal_words(tmp_path):

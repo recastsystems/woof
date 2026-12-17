@@ -43,7 +43,7 @@ def test_fast_dycore_b_and_balance_adjoints_on_real_mesh():
     r = verify_all_dyn_adjoints(geom)
     assert r["err_B_sym"] < 1e-5
     assert r["err_cont_adj"] < 1e-5
-    assert r["err_traj_3step"] < 1e-2
+    assert r["traj_judged"] and r["err_traj_3step"] < 1e-2
 
 
 def test_fast_tempo_reflectivity_adjoint_against_finite_difference():
@@ -51,4 +51,4 @@ def test_fast_tempo_reflectivity_adjoint_against_finite_difference():
     from woof_rda.engines.fast.tempo_refl_gpu import verify_tempo_grad_dot_test
 
     r = verify_tempo_grad_dot_test(65536)
-    assert r["rel_err"] < 1e-2
+    assert r["judged"] and r["rel_err"] < 1e-2, r

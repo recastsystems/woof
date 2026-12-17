@@ -45,6 +45,7 @@ from woof_rda.config import load_and_validate_config, sha256_file
 from woof_rda.engines.window_steps import regional_slot_steps
 from woof_rda import vram_need
 from woof_rda.doctor import query_nvidia_gpus
+from woof_rda.devices import card_id, find_card
 from woof_rda.errors import InsufficientVramError, MissingDataError, RefusedInputError
 
 RVORD = 461.6 / 287.0
@@ -66,7 +67,9 @@ def _early_parse_arg(flag: str) -> Optional[str]:
 if __name__ == "__main__" and _early_parse_arg("--phase") == "da":
     _gpu_s = _early_parse_arg("--gpu")
     if _gpu_s is not None:
-        os.environ["CUDA_VISIBLE_DEVICES"] = str(_gpu_s)
+        from woof_rda.devices import card_id as _card_id
+
+        os.environ["CUDA_VISIBLE_DEVICES"] = _card_id(int(_gpu_s))
     os.environ["WOOF_SATMEDMF_FAST_FLOAT"] = "1"
     os.environ["WOOF_SATMEDMF_SCALAR_PROMOTE"] = "1"
     os.environ["WOOF_SAS_FAST_FLOAT"] = "1"
@@ -99,7 +102,7 @@ class NvidiaSmiPeakMonitor:
     def _run(self) -> None:
         cmd = [
             "nvidia-smi",
-            f"--id={self.gpu_id}",
+            f"--id={card_id(self.gpu_id)}",
             "--query-gpu=memory.used",
             "--format=csv,noheader,nounits",
         ]
@@ -147,9 +150,12 @@ def apply_overrides(cfg: Dict[str, Any], overrides: Optional[Mapping[str, Any]])
 
 def fp32_forecast_env(gpu_id: int, mesh_rows_json: Optional[str | Path] = None) -> Dict[str, str]:
     """Build Blackwell/sm_120/sm_103 FP32-safe environment for standalone WOOF-HEX-A forecasts."""
+    from woof_rda.devices import card_env
+
+    cards = card_env(gpu_id)
     env = {
         **os.environ,
-        "CUDA_VISIBLE_DEVICES": str(int(gpu_id)),
+        **cards,
         "WOOF_SATMEDMF_FAST_FLOAT": "1",
         "WOOF_SATMEDMF_SCALAR_PROMOTE": "1",
         "WOOF_SAS_FAST_FLOAT": "1",
@@ -459,7 +465,7 @@ def check_fourdvar_vram_upfront(
     hw = cfg.get("hardware_gates") or {}
     n_cells, n_levels = vram_need.mesh_size(mesh_receipt_path)
     gpus = query_nvidia_gpus()
-    match = next((g for g in gpus if int(g["index"]) == int(gpu_id)), None)
+    match = find_card(gpus, gpu_id)
     if match is None:
         raise InsufficientVramError(f"INSUFFICIENT GPU VRAM: GPU {gpu_id} not detected via nvidia-smi")
     free_gib = float(match["free_gib"])
@@ -757,6 +763,105 @@ def _merge_point_files(paths: Sequence[Path], keys: Sequence[str]) -> Optional[D
     return merged
 
 
+def resolve_radar_window_dir(obs_dir: Path, t0_dt: dt.datetime, window_minutes: int = 15) -> Path:
+    """The folder a 4dvar cycle at T0 reads its radar from: --obs-dir itself when it holds radar_z.nc4, else the
+    window folder `woof rda build-obs` wrote under it (w{N}_{HHMM}_{HHMM}Z for the recipe's window, then w15_...).
+
+    THE BREAKAGE THIS PREVENTS: until 1.2.7 the analysis read radar only from --obs-dir itself, so given the folder
+    build-obs wrote (as the fast engine and the README take it) it read no radar, while status.json counted the
+    window folder's radar as used.
+    """
+    obs_dir = Path(obs_dir)
+    if (obs_dir / "radar_z.nc4").is_file():
+        return obs_dir
+    for n in dict.fromkeys((int(window_minutes), 15)):
+        w = obs_dir / f"w{n}_{t0_dt - dt.timedelta(minutes=n):%H%M}_{t0_dt:%H%M}Z"
+        if (w / "radar_z.nc4").is_file():
+            return w
+    return obs_dir
+
+
+def _buildobs_surface_points(station_dirs: Sequence[Path], t0_dt: dt.datetime) -> Tuple[Optional[Dict[str, np.ndarray]], Optional[Path]]:
+    """The training stations `woof rda build-obs` wrote for the cycle at T0 (surface_obs_*.nc4, never the held-out
+    file), as the dense-surface columns the analysis reads, and the file they came from.
+
+    THE BREAKAGE THIS PREVENTS: until 1.2.7 the 4dvar analysis read stations only from surface_dense_*.npz in
+    --aux-obs-dir, which no public command writes, so a public cycle (build-obs, then run) analysed radar alone
+    while its status counted the stations of the build-obs file as used.
+    """
+    from woof_rda.engines.fast.cycle_driver import resolve_surface_obs_path
+
+    seen = []
+    for d in station_dirs:
+        if d is None:
+            continue
+        d = Path(d)
+        if d in seen or not d.is_dir():
+            continue
+        seen.append(d)
+        try:
+            p = resolve_surface_obs_path(d, t0_dt, t0_dt - dt.timedelta(minutes=15))
+        except MissingDataError:
+            continue
+        with nc.Dataset(str(p), "r") as ds:
+            md = ds.groups["MetaData"]
+            ov = ds.groups["ObsValue"]
+            lat = np.asarray(md["latitude"][:], dtype=np.float64)
+            n = len(lat)
+
+            def _ov(name: str) -> np.ndarray:
+                if name not in ov.variables:
+                    return np.full(n, np.nan, dtype=np.float64)
+                return np.ma.filled(np.ma.asarray(ov[name][:], dtype=np.float64), np.nan)
+
+            sid = md["stationIdentification"][:] if "stationIdentification" in md.variables else np.arange(n)
+            pts = {
+                "split_withheld": np.zeros(n, dtype=np.int8),
+                "epoch": np.asarray(md["dateTime"][:], dtype=np.float64),
+                "lat": lat,
+                "lon": np.asarray(md["longitude"][:], dtype=np.float64),
+                "T2m_k": _ov("airTemperature"),
+                "qv2m": _ov("specificHumidity"),
+                "u10": _ov("windEastward"),
+                "v10": _ov("windNorthward"),
+                "station": np.asarray([str(x) for x in np.asarray(sid).tolist()], dtype=object),
+            }
+        return pts, p
+    return None, None
+
+
+def _station_omb_oma(sfc: Any, bg_nc: Path, an_nc: Path) -> Dict[str, Any]:
+    """Station minus background and station minus analysis at one slot's stations (T2m, q2m, u10, v10): count,
+    mean and root mean square over each variable's valid stations, read from the two files' surface fields."""
+    ci = np.asarray(sfc.cell_idx.get(), dtype=np.int64)
+    obs = {
+        "T2m": (sfc.t_obs.get(), sfc.valid_t.get(), "t2m"),
+        "q2m": (sfc.qv_obs.get(), sfc.valid_qv.get(), "q2"),
+        "u10": (sfc.u_obs.get(), sfc.valid_uv.get(), "u10"),
+        "v10": (sfc.v_obs.get(), sfc.valid_uv.get(), "v10"),
+    }
+    out: Dict[str, Any] = {}
+    with nc.Dataset(str(bg_nc), "r") as fb, nc.Dataset(str(an_nc), "r") as fa:
+        for k, (o, ok, var) in obs.items():
+            if var not in fb.variables or var not in fa.variables:
+                out[k] = None
+                continue
+            b = np.asarray(fb[var][0, :] if fb[var].ndim == 2 else fb[var][:], dtype=np.float64)[ci]
+            a = np.asarray(fa[var][0, :] if fa[var].ndim == 2 else fa[var][:], dtype=np.float64)[ci]
+            m = (np.asarray(ok) > 0) & np.isfinite(b) & np.isfinite(a)
+            o64 = np.asarray(o, dtype=np.float64)
+            if not np.any(m):
+                out[k] = {"n": 0}
+                continue
+            omb, oma = o64[m] - b[m], o64[m] - a[m]
+            out[k] = {
+                "n": int(m.sum()),
+                "omb_mean": float(omb.mean()), "omb_rms": float(np.sqrt(np.mean(omb * omb))),
+                "oma_mean": float(oma.mean()), "oma_rms": float(np.sqrt(np.mean(oma * oma))),
+            }
+    return out
+
+
 def _load_glm_grids(paths: Sequence[Path]) -> List[Dict[str, np.ndarray]]:
     """Every lightning file of a cycle, in either layout the fetchers write.
 
@@ -856,8 +961,12 @@ def _load_optional_aux_obs(
     o_cfg: Mapping[str, Any],
     w_vad_s1: float,
     w_vad_s2: float,
+    station_dirs: Sequence[Path] = (),
 ) -> Dict[str, Any]:
-    """Load optional VAD, dense surface (strictly split_withheld==0), and GOES GLM slots (zero MRMS/RAOB/ACARS)."""
+    """Load optional VAD, dense surface (strictly split_withheld==0), and GOES GLM slots (zero MRMS/RAOB/ACARS).
+
+    Surface stations come from surface_dense_*.npz in the aux folder; with none there, from the training file
+    `woof rda build-obs` wrote in the first of station_dirs that has one (the held-out file is never read)."""
     import cupy as cp
     from woof_rda.engines.fast.multi_radar_obs_gpu import build_obs_interp3d
     from woof_rda.engines.fourdvar.all7_obs_operators_gpu import (
@@ -907,7 +1016,13 @@ def _load_optional_aux_obs(
 
     # 2. Dense surface training stations (strictly split_withheld == 0)
     sfc_slots: List[Optional[DenseSurfaceObs]] = []
-    sfc_d = _merge_point_files(_find_all(aux_obs_root, SURFACE_DENSE_PATTERNS), SURFACE_DENSE_KEYS)
+    sfc_files = _find_all(aux_obs_root, SURFACE_DENSE_PATTERNS)
+    sfc_d = _merge_point_files(sfc_files, SURFACE_DENSE_KEYS)
+    sfc_source = [str(p) for p in sfc_files]
+    if sfc_d is None:
+        sfc_d, p_bo = _buildobs_surface_points(list(station_dirs), t0_dt)
+        sfc_source = [str(p_bo)] if p_bo is not None else []
+    sfc_used: set = set()
     half_sfc = float(o_cfg.get("dense_sfc_half_win_sec", 1200.0))
     bdy = geom.bdyWeight.get()
     for ep in slot_eps:
@@ -947,6 +1062,7 @@ def _load_optional_aux_obs(
                 n_train_stations=int(len(np.unique(sfc_d["station"][m][ok]))),
             )
         )
+        sfc_used.update(str(x) for x in np.asarray(sfc_d["station"][m][ok]).tolist())
 
     # 3. GOES GLM lightning slots
     glm_slots: List[Optional[GoesGlmSlotObs]] = []
@@ -967,7 +1083,15 @@ def _load_optional_aux_obs(
             ci, fv_ok = _max_per_cell(ci, fv_ok)
         glm_slots.append(GoesGlmSlotObs(cell_idx=cp.asarray(ci), fed=cp.asarray(fv_ok), n_obs=int(len(ci))))
 
-    return {"vad_s1": vad_s1, "vad_s2": vad_s2, "sfc_slots": sfc_slots, "glm_slots": glm_slots, "center_lat": center_lat}
+    sfc_info = {
+        "source_files": sfc_source,
+        "rows_in_files": int(len(sfc_d["lat"])) if sfc_d is not None else 0,
+        "stations_used": int(len(sfc_used)),
+        "stations_per_slot": [int(s.n_train_stations) if s is not None else 0 for s in sfc_slots],
+        "obs_per_slot": [int(s.n_obs) if s is not None else 0 for s in sfc_slots],
+    }
+    return {"vad_s1": vad_s1, "vad_s2": vad_s2, "sfc_slots": sfc_slots, "glm_slots": glm_slots, "center_lat": center_lat,
+            "sfc_info": sfc_info}
 
 
 def _load_goes_abi_closest(
@@ -1128,6 +1252,7 @@ def run_phase_da(
         o_cfg,
         float(s1_cfg["weights"]["w_vad"]),
         float(s2_cfg["weights"]["w_vad"]),
+        station_dirs=[d for d in (aux_obs_root, Path(obs_win_dir), Path(obs_win_dir).parent) if d is not None],
     )
     stage_times["obs_load_s"] = round(time.perf_counter() - t_obs0, 2)
 
@@ -1368,6 +1493,11 @@ def run_phase_da(
         update_surface_diags=update_surface_diags,
     )
     stage_times["write_analysis_s"] = round(time.perf_counter() - t_wr0, 2)
+    surface_stations = dict(aux["sfc_info"])
+    sfc_t0 = aux["sfc_slots"][-1] if aux["sfc_slots"] else None
+    surface_stations["t0_against_background_and_analysis"] = (
+        _station_omb_oma(sfc_t0, Path(h_end), out_an) if sfc_t0 is not None and sfc_t0.n_obs > 0 else None
+    )
 
     diff_phys = list(model.inner_window_differentiated_physics)
     omit_phys = list(model.inner_window_omitted_physics)
@@ -1412,6 +1542,7 @@ def run_phase_da(
         "stage2_summary": sum_s2,
         "incremental_writeback_stats": wb_stats,
         "mrms_files_opened": _mrms_tracker.mrms_files_analysis(),
+        "surface_stations": surface_stations,
         "out_an_nc": str(out_an),
         "lbc_dir": str(fc_lbc_dir),
     }
@@ -1460,6 +1591,7 @@ def run_full_cycle(
         raise MissingDataError(f"Observation window directory not found: {obs_win_dir}")
 
     m_cfg = cfg["model"]
+    obs_win_dir = resolve_radar_window_dir(obs_win_dir, t0_dt, int(m_cfg["window_minutes"]))
     routing = resolve_init_routing(
         background=background,
         mesh_receipt_path=mesh_receipt_path,
@@ -1679,6 +1811,8 @@ def _run_full_cycle_locked(
         "stage1_summary": da_rec["stage1_summary"],
         "stage2_summary": da_rec["stage2_summary"],
         "incremental_writeback_stats": da_rec["incremental_writeback_stats"],
+        "radar_window_dir": str(obs_win_dir),
+        "surface_stations": da_rec.get("surface_stations"),
         "out_an_nc": da_rec["out_an_nc"],
         "forecast_dir": str(fc_dir) if not skip_forecast else None,
     }

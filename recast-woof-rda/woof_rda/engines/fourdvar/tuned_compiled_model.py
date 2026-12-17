@@ -61,7 +61,7 @@ from .tuned_dycore_ad import LevelHoistedDycoreKernelSuite, PrunedSnapshotHbmAdj
 from .obs_and_b_gpu import eval_prog_state_obs_and_cotangent
 from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
 from .obs_norm import compute_obs_count_norm_factors
-from .hbm_adjoint_engine import TapeWindowMismatch, TapeWindowStop
+from .hbm_adjoint_engine import TapeWindowMismatch, TapeWindowStop, tape_as_stored, tape_dedup_on
 
 
 def _release_local_memory_on() -> bool:
@@ -167,6 +167,18 @@ def plan_tape_windows(op_bytes: List[int], target: int) -> List[Tuple[int, int]]
         else:
             lo_t = mid + 1
     return _greedy_tape_windows(op_bytes, hi_t)
+
+
+def tape_fits_as_stored(plan: Mapping[str, Any]) -> bool:
+    """Whether the step's tape as stored (every word copied: hbm_adjoint_engine.tape_as_stored) fits the plan's one
+    window. The acoustic column's fused reverse (WOOF_FUSED_ACOUSTIC_COL) runs only in a step taped whole, and its
+    gradient is not word for word that of the column's four reverse kernels (largest relative difference 2.4e-5 in a
+    step at 129,042 columns), so a step whose tape fits one window only with its words taped once and its outputs
+    recomputed reverses the column as it did when that tape was cut into windows: one kernel at a time."""
+    stored = plan.get("stored")
+    if stored is None:
+        stored = sum(plan.get("bytes") or ())
+    return len(plan.get("windows") or ()) == 1 and int(stored) <= int(plan.get("target", 0))
 
 
 def _tape_window_cap(eng: Any, cap: Optional[int]) -> None:
@@ -521,6 +533,7 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         if tw_plain is not None:
             eng.step_scratch_override_bytes = tw_plain.get("scratch")
             _tape_window_cap(eng, tw_plain.get("cap"))
+        eng.fuse_acoustic_col_ok = tw_plain is None or tape_fits_as_stored(tw_plain)
         self._mark_static(eng)
         in_arrs = _eng_mod.dycore_state_arrays(self.dycore, include_saved=False)
         in_handles = eng.protect_state(in_arrs)
@@ -556,6 +569,7 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 eng.add_grad(out_arrs[key], cp.asarray(xbar_after[key], dtype=cp.float32))
         eng.reverse_all()
         self._record_engine_stats(eng)
+        eng.fuse_acoustic_col_ok = True
         if tw_plain is not None:
             eng.step_scratch_override_bytes = None
             _tape_window_cap(eng, None)
@@ -729,11 +743,22 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             target = int(TAPE_WINDOW_FILL * room)
             plan = plans[key] = {"sig": sig0, "bytes": op_bytes0, "target": target, "measured": False, "scratch": None,
                                  "windows": plan_tape_windows(op_bytes0, target)}
+            stored = sum(op_bytes0)
+            if tape_dedup_on() and getattr(eng, "fused_acoustic_col", False):
+                # the tape as stored decides the acoustic column's reverse (tape_fits_as_stored), against this target
+                # or the one measured at the first step: measured once more
+                with tape_as_stored():
+                    eng, _, _, _, _ = self._tape_window_run(pre_snap, diabatic_host, release_lmem, 0, _ALL_OPS,
+                                                            measure=True)
+                stored = sum(eng.tape_window_bytes())
+                eng.tape_window_end()
+                eng.reset_step()
+            plan["stored"] = stored
             self.prof["ad_tape_window_step_gib"] = round(sum(op_bytes0) / 2**30, 3)
             self.prof["ad_tape_window_room_gib"] = round(room / 2**30, 3)
             print(f"[TunedCompiledHrrrv5Model] tape windows: step tape {sum(op_bytes0)/2**30:.2f} GiB (measured, not "
-                  f"placed), room {room/2**30:.2f} GiB, {len(plan['windows'])} windows over {len(op_bytes0)} operations",
-                  flush=True)
+                  f"placed), room {room/2**30:.2f} GiB, {len(plan['windows'])} windows over {len(op_bytes0)} operations"
+                  + (f"; as stored {stored/2**30:.2f} GiB" if stored != sum(op_bytes0) else ""), flush=True)
         windows = plan["windows"] if plan is not None else [(0, _ALL_OPS)]
         scratch = plan.get("scratch") if plan is not None else None
         cap = plan.get("cap") if plan is not None else None

@@ -3,7 +3,32 @@
 from __future__ import annotations
 import argparse, json, sys, time
 from pathlib import Path
+from typing import Optional
 import netCDF4 as nc
+
+
+def resolve_recorded(recorded: str, work_dir: Path, mesh_dir: Path, size: Optional[int] = None) -> Path:
+    """The file a hex stage recorded in mesh-rows.json, found under the work folder first.
+
+    The stages record absolute paths. A work folder moved or copied after its stages ran (to another machine or
+    another disk) still holds its files, at a new place: the recorded path then names nothing, or the old copy. The
+    longest tail of the recorded path that names a file under ``work_dir`` (or its ``mesh`` folder) is that file in
+    the folder given; a size recorded with the row (``grid_bytes``, ``static_bytes``) must match. A relative record is
+    read against the work folder and its mesh folder. The recorded path, as recorded, is the fallback (a file kept
+    outside the work folder, such as a shared mesh cache)."""
+    p = Path(recorded)
+    if p.is_absolute():
+        parts = p.parts[1:]
+        tails = [Path(*parts[i:]) for i in range(len(parts))]
+    else:
+        tails = [p]
+    for tail in tails:
+        for base in (work_dir, mesh_dir):
+            c = base / tail
+            if c.is_file() and (size is None or c.stat().st_size == int(size)):
+                return p if p.is_file() and c.samefile(p) else c
+    return p
+
 
 def main() -> int:
     from woof_rda.errors import RefusedInputError
@@ -40,8 +65,13 @@ def main() -> int:
     if not row.get("static") and not static_cands:
         print(f"ERROR: missing *-cull.static.nc in {mesh_dir}", file=sys.stderr)
         return 4
-    grid_nc = Path(row.get("grid") or grid_cands[0])
-    static_nc = Path(row.get("static") or static_cands[0])
+    grid_nc = (resolve_recorded(row["grid"], args.work_dir, mesh_dir, row.get("grid_bytes")) if row.get("grid")
+               else grid_cands[0])
+    static_nc = (resolve_recorded(row["static"], args.work_dir, mesh_dir, row.get("static_bytes")) if row.get("static")
+                 else static_cands[0])
+    for role, rec_p, got in (("grid_nc", row.get("grid"), grid_nc), ("static_nc", row.get("static"), static_nc)):
+        if rec_p and Path(rec_p) != got:
+            print(f"{role}: recorded {rec_p}, read from {got} (the work folder moved after its stages ran)")
     init_nc = args.work_dir / "init" / "init.nc"
     if args.lbc_dir is not None:
         lbc_dir = args.lbc_dir

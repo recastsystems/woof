@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import numpy as np
 from check_rank_observations import kernels
 from woof_rda.engines.fast.multi_radar_obs_gpu import eval_mrms_3d_grid_and_cloud_rh
+from woof_rda.engines.fdcheck import direction
 from woof_rda.engines.fourdvar.obs_and_b_gpu import eval_prog_state_obs_and_cotangent
 
 
@@ -88,10 +89,10 @@ def probe(launch, dtype, kind):
         samples = []
         for h in np.logspace(-1, -5, 5):
             up, down = cost(z + h)[0], cost(z - h)[0]
-            fd = (up - down) / (2 * h)
-            relative = abs(fd - ad) / max(abs(fd), abs(ad))
+            row = direction(ad, up, down, h)              # up == down judges nothing
             samples.append(
-                {"h": h, "plus": up, "minus": down, "fd": fd, "relative": relative}
+                {"h": h, "plus": up, "minus": down, "fd": row["fd"], "relative": row["relative"],
+                 "judged": row["judged"]}
             )
         print(
             json.dumps(
@@ -108,10 +109,10 @@ def probe(launch, dtype, kind):
             )
         )
         if offset:
-            assert samples[0]["relative"] < (1e-13 if dtype == "d" else 1e-5)
+            assert samples[0]["judged"] and samples[0]["relative"] < (1e-13 if dtype == "d" else 1e-5)
         else:
             # This is a counterexample. Revisit the bound if the objective changes.
-            assert jump > 0 and samples[-1]["relative"] > 0.99
+            assert jump > 0 and samples[-1]["judged"] and samples[-1]["relative"] > 0.99
 
 
 if __name__ == "__main__":
