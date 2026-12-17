@@ -357,8 +357,31 @@ class _HbmSnap:
 _ArenaSnap = _HbmSnap
 
 
+class TapeWindowMismatch(RuntimeError):
+    """A re-run of a step for one tape window did not repeat the run its windows were planned on (other operations, or
+    other buffers in another order), so the cotangents handed between windows could reach the wrong buffers."""
+
+
+#: What a snapshot outside the recorded window is: the operation that asked for it is not kept.
+_TW_SKIPPED = object()
+
+
+class TapeWindowStop(Exception):
+    """Raised at the last operation of a window when the step need not run further: the operations after the window
+    are not taped in this run, and the next run starts again from the step's saved start."""
+
+
 class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
     """Use logical-buffer gathers with one HBM-resident reverse tape per step."""
+
+    #: (lo, hi) while a step is run for one tape window: operations lo <= i < hi are recorded, the others only run.
+    _tw: tuple[int, int] | None = None
+    #: A measuring run (tape windows): every snapshot is sized as it would be taken, and nothing is kept.
+    _tw_measure: bool = False
+    #: Largest pool use seen while a window was recorded and reversed.
+    _tw_peak: int = 0
+    #: Card bytes kept free beside a snapshot for the step's later scratch; None: STEP_SCRATCH_GIB_PER_100K_CELLS.
+    step_scratch_override_bytes: int | None = None
 
     checkpoint_window = staticmethod(_CheckpointWindow)
 
@@ -437,6 +460,8 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         return getattr(self, "_outside_bytes", 0)
 
     def _step_scratch_bytes(self) -> int:
+        if self.step_scratch_override_bytes is not None:
+            return int(self.step_scratch_override_bytes)
         n = int(getattr(self, "_scratch_cells", 0) or 0)
         return int(self.STEP_SCRATCH_GIB_PER_100K_CELLS * (n / 1.0e5) * (1024 ** 3))
 
@@ -478,6 +503,122 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         free, _ = cp.cuda.runtime.memGetInfo()
         if int(free) < need + (512 << 20):
             cp.get_default_memory_pool().free_all_blocks()
+
+    # ---- Tape windows: one step's tape recorded and reversed in pieces ----------------------------------------------
+    # THE BREAKAGE THIS PREVENTS: one dynamics step's tape at 129,042 cells did not fit beside the model on a 32 GB card;
+    # what did not fit went to host memory and back, and the reverse sweep took 60 s against 6 s for the forward (32 GB
+    # card, 16 Dec 2026). With windows the step is run once per window, from the last window to the first. Each run records
+    # only its window's operations; the others run and are followed (which buffers they write) but keep nothing. After
+    # a window is reversed, the cotangents of the buffers the step had already seen when the window began are handed to
+    # the run of the window before it. A buffer is known across runs by the order in which the step first saw it, which
+    # a deterministic step repeats; every run checks that it did. Same operations reversed in the same order on the same
+    # values: the same arithmetic as one tape.
+
+    def tape_window_begin(self, lo: int, hi: int, *, stop_at_hi: bool = False, measure: bool = False) -> None:
+        """The next taped run of the step records operations lo <= i < hi only. With stop_at_hi the run stops with
+        TapeWindowStop once operation hi - 1 has been launched and recorded. With measure the run keeps nothing: each
+        snapshot is sized as the record would take it (the same reuse of earlier snapshots), so the step's tape is known
+        per operation before any of it is placed."""
+        self._tw = (int(lo), int(hi))
+        self._tw_stop = bool(stop_at_hi)
+        self._tw_measure = bool(measure)
+        self._tw_peak = int(cp.get_default_memory_pool().used_bytes())
+        self._tw_ops = 0
+        self._tw_sight: dict[int, tuple[int, int]] = {}     # bid -> (order first seen, operation index then)
+        self._tw_by_sight: dict[int, int] = {}              # order first seen -> bid
+        self._tw_names: list[str] = []
+        self._tw_marks: list[int] = []
+        self._tw_bytes: list[int] = []
+        self._tw_bytes_seen = int(self.hbm_snap_bytes_total) + int(self.host_snap_bytes_total)
+
+    def tape_window_end(self) -> None:
+        self._tw = None
+        self._tw_measure = False
+
+    def tape_window_peak(self) -> int:
+        """Largest pool use seen since tape_window_begin, recording and reversing."""
+        return int(self._tw_peak)
+
+    def tape_window_signature(self) -> tuple[tuple[str, ...], tuple[int, ...]]:
+        """The run's operations and, at each, how many buffers it had seen: what the next run must repeat."""
+        return tuple(self._tw_names), tuple(self._tw_marks)
+
+    def tape_window_bytes(self) -> list[int]:
+        """Snapshot bytes each operation of the run kept (0 outside the window)."""
+        return list(self._tw_bytes)
+
+    def _tok(self, arr: Any) -> _BufToken:
+        tok = super()._tok(arr)
+        # seen while the step is taped or set up (inputs), not inside a reverse operation
+        if self._tw is not None and (self.active or not self._in_hook) and not isinstance(arr, _BufToken):
+            if tok.bid not in self._tw_sight:
+                n = len(self._tw_sight)
+                self._tw_sight[tok.bid] = (n, self._tw_ops, tok.root_size)
+                self._tw_by_sight[n] = tok.bid
+        return tok
+
+    def record_custom_op(self, name: str, fn: Callable[[], None],
+                         snapshot_ids: tuple[int, ...] = (), auto_restore: bool = True) -> None:
+        tw = self._tw
+        if tw is None or not self.offload_intermediates:
+            return super().record_custom_op(name, fn, snapshot_ids, auto_restore)
+        i = self._tw_ops
+        self._tw_ops = i + 1
+        self._tw_names.append(name)
+        self._tw_marks.append(len(self._tw_sight))
+        seen = int(self.hbm_snap_bytes_total) + int(self.host_snap_bytes_total)
+        self._tw_bytes.append(seen - self._tw_bytes_seen)
+        self._tw_bytes_seen = seen
+        pool = cp.get_default_memory_pool()
+        u = int(pool.used_bytes())
+        if u > self._tw_peak:
+            self._tw_peak = u
+        if self._tw_measure:
+            return None
+        if tw[0] <= i < tw[1]:
+            def _sampled(fn=fn, pool=pool):
+                fn()
+                u = int(pool.used_bytes())
+                if u > self._tw_peak:
+                    self._tw_peak = u
+            super().record_custom_op(name, _sampled, snapshot_ids, auto_restore)
+            if i + 1 == tw[1] and self._tw_stop:
+                raise TapeWindowStop()
+            return None
+        return None   # outside the window: run and followed, nothing kept
+
+    def tape_window_take(self, lo: int) -> dict[int, cp.ndarray]:
+        """After reverse_all: the cotangents of the buffers the step had seen before operation lo, by the order it
+        first saw them; the engine keeps none of them. A cotangent on a buffer the run never saw stops the step."""
+        out: dict[int, cp.ndarray] = {}
+        for bid in list(self._grad_by_root):
+            if bid in self._static_bids:
+                continue
+            seen = self._tw_sight.get(bid)
+            if seen is None:
+                continue   # a buffer made inside a reverse operation: the forward of earlier windows never had it
+            if seen[1] < lo:
+                out[seen[0]] = self._grad_by_root.pop(bid)
+        return out
+
+    def tape_window_give(self, carried: dict[int, cp.ndarray]) -> None:
+        """Before reverse_all: the cotangents the later window handed on, onto this run's buffers."""
+        for n, g in carried.items():
+            bid = self._tw_by_sight.get(n)
+            if bid is None:
+                raise TapeWindowMismatch(f"this run saw fewer buffers than the run of the later window ({n})")
+            if bid in self._static_bids:
+                continue
+            if self._tw_sight[bid][2] != g.size:
+                raise TapeWindowMismatch(
+                    f"buffer seen {n}th has {self._tw_sight[bid][2]} elements here and {g.size} in the later run")
+            cur = self._grad_by_root.get(bid)
+            if cur is None:
+                self._grad_by_root[bid] = g
+            elif cur.size != g.size:
+                raise TapeWindowMismatch(f"buffer seen {n}th has {cur.size} elements here and {g.size} in the later run")
+            else:
+                cur += g
 
     def _snapshot_fits(self, nb: int) -> bool:
         """Whether a tape snapshot of nb bytes may stay on the card; otherwise it goes to pinned host memory.
@@ -623,6 +764,10 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
 
     def _copy_to_hbm(self, arr: cp.ndarray) -> cp.ndarray | None:
         nb = int(arr.nbytes)
+        if self._tw_measure:
+            # sized, not taken: the measuring run is never reversed, so the buffer itself stands in
+            self.hbm_snap_bytes_total += nb
+            return arr
         src = arr if arr.flags.c_contiguous else cp.ascontiguousarray(arr)
         dst = self._arena_alloc(tuple(src.shape), src.dtype)
         if dst is not None:
@@ -661,6 +806,9 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         """Capture a primal tensor snapshot into the bump-pointer HBM arena (modes: f32, bf16, u16_unit, sign2)."""
         if tok.bid in self._static_bids:
             return arr
+        tw = self._tw
+        if tw is not None and not (tw[0] <= self._tw_ops < tw[1]):
+            return _TW_SKIPPED
         eff_mode = mode if (arr.dtype == cp.float32 and mode in ("bf16", "u16_unit", "sign2")) else "f32"
         cached = self._host_val_by_bid.get(tok.bid)
         if isinstance(cached, _HbmSnap):
@@ -710,8 +858,8 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                 packed_shape = ((n + 3) // 4,)
                 packed_dtype = cp.uint8
             packed_nb = int(np.prod(packed_shape)) * int(cp.dtype(packed_dtype).itemsize)
-            dst = self._arena_alloc(packed_shape, packed_dtype)
-            from_arena = (dst is not None)
+            dst = src if self._tw_measure else self._arena_alloc(packed_shape, packed_dtype)
+            from_arena = (dst is not None) and not self._tw_measure
             if dst is None:
                 pool = cp.get_default_memory_pool()
                 if self._snapshot_fits(packed_nb):
@@ -723,7 +871,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                         pool.free_all_blocks()
                         dst = None
             if dst is not None:
-                if n > 0:
+                if n > 0 and not self._tw_measure:
                     if eff_mode == "bf16":
                         g, b = _arena_grid(n)
                         _arena_pack_fn("arena_f32_to_bf16")(g, b, (np.int64(n), src, dst))
@@ -812,6 +960,8 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         """Release a completed strict-HBM step, keeping registry, mesh CSR and pool."""
         if self.active or self.tl_active or self._offload_ops:
             raise RuntimeError("reset_step requires a completed step")
+        self._tw = None
+        self._tw_measure = False
         for finalizer in self._finalizers:
             finalizer.detach()
         self._finalizers.clear()
@@ -861,8 +1011,15 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         """
         if not getattr(self, "pointer_tables", False) or not hasattr(self, "_pointer_tables_of"):
             return {}
+        tw = self._tw
+        if tw is not None and not (tw[0] <= self._tw_ops < tw[1]):
+            return {}
         tables = self._pointer_tables_of(kname, kargs_list)
         if not tables:
+            return {}
+        if self._tw_measure:
+            for _ii, ptrs, shape in tables:
+                self.hbm_snap_bytes_total += 4 * len(ptrs) * int(np.prod(shape))
             return {}
         out: dict[int, tuple[Any, list[Any]]] = {}
         pool = cp.get_default_memory_pool()

@@ -42,6 +42,13 @@ def _gpu_used_gib() -> float:
     return float(tot_b - free_b) / (1024.0 ** 3)
 
 
+def _async_snapshots_on() -> bool:
+    """WOOF_RDA_ASYNC_SNAPSHOTS (default on): a forward trajectory's snapshots reach pinned host memory on their own
+    stream while the steps go on (_snap_async_into). 0, false, no or off copies them in line, as before."""
+    import os
+    return os.environ.get("WOOF_RDA_ASYNC_SNAPSHOTS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
 class FastCompiledHrrrv5Model(RegionalCompiledHrrrv5Model):
     """Drop-in fast + finely profiled RegionalCompiledHrrrv5Model."""
 
@@ -116,10 +123,54 @@ class FastCompiledHrrrv5Model(RegionalCompiledHrrrv5Model):
         self._pinned_valid_rate = [False] * n_steps
         self._pinned_n_steps = n_steps
 
-    def _snapshot_into(self, dst_dict: Dict[str, np.ndarray]) -> None:
+    def _snapshot_into(self, dst_dict: Dict[str, np.ndarray], slot: Optional[str] = None) -> None:
         st = self.dycore.atmosphere.state
+        if slot is not None and _async_snapshots_on():
+            self._snap_async_into(slot, {k: getattr(st, k) for k in PROG_KEYS}, dst_dict)
+            return
         for k in PROG_KEYS:
             getattr(st, k).get(out=dst_dict[k])
+
+    def _snap_async_into(self, slot: str, srcs: Dict[str, cp.ndarray], dst: Dict[str, np.ndarray]) -> None:
+        """Snapshot srcs into the pinned host arrays dst without holding up the step: a copy on the card (in stream
+        order, so it holds the bytes the in-line copy would), then the copy to the host on a stream of its own while the
+        step goes on. One staging set per slot; a slot's staging is written again only after its last copy to the host
+        is done. _snap_async_flush() waits for every copy: call it before anything reads dst."""
+        A = self.__dict__.get("_snap_async")
+        if A is None:
+            A = self._snap_async = {"stream": cp.cuda.Stream(non_blocking=True), "stage": {}, "done": {}}
+        main = cp.cuda.get_current_stream()
+        done = A["done"].get(slot)
+        if done is not None:
+            main.wait_event(done)
+        stage = A["stage"].setdefault(slot, {})
+        for k, a in srcs.items():
+            g = stage.get(k)
+            if g is None or g.shape != a.shape or g.dtype != a.dtype:
+                g = stage[k] = cp.empty_like(a)
+            g.data.copy_from_device_async(a.data, a.nbytes, stream=main)
+        ready = main.record()
+        cs = A["stream"]
+        cs.wait_event(ready)
+        for k in srcs:
+            stage[k].get(out=dst[k], stream=cs, blocking=False)
+        A["done"][slot] = cs.record()
+
+    def _snapshot_rate_into(self, rate: cp.ndarray, dst: np.ndarray) -> None:
+        """The lagged heating rate into its pinned host array, on the snapshot stream unless
+        WOOF_RDA_ASYNC_SNAPSHOTS=0 (then in line, as before)."""
+        if _async_snapshots_on():
+            self._snap_async_into("rate", {"rate": rate}, {"rate": dst})
+        else:
+            rate.get(out=dst)
+
+    def _snap_async_flush(self) -> None:
+        """Wait until every snapshot copy has reached host memory, and give the staging memory back."""
+        A = self.__dict__.get("_snap_async")
+        if A is not None:
+            A["stream"].synchronize()
+            A["stage"].clear()
+            A["done"].clear()
 
     def _mark_static(self, eng) -> None:
         super()._mark_static(eng)
@@ -208,10 +259,10 @@ class FastCompiledHrrrv5Model(RegionalCompiledHrrrv5Model):
             if store_for_adjoint:
                 ts = time.perf_counter()
                 if self.use_pinned_snaps:
-                    self._snapshot_into(self._pinned_pre[k])
+                    self._snapshot_into(self._pinned_pre[k], slot="pre")
                     pre_snaps.append(self._pinned_pre[k])
                     if diabatic is not None and self.use_lagged_heating:
-                        diabatic.get(out=self._pinned_rates[k])
+                        self._snapshot_rate_into(diabatic, self._pinned_rates[k])
                         lagged_rates.append(self._pinned_rates[k])
                     else:
                         lagged_rates.append(None)
@@ -228,7 +279,7 @@ class FastCompiledHrrrv5Model(RegionalCompiledHrrrv5Model):
                 if store_for_adjoint:
                     ts = time.perf_counter()
                     if self.use_pinned_snaps:
-                        self._snapshot_into(self._pinned_mid[k])
+                        self._snapshot_into(self._pinned_mid[k], slot="mid")
                         mid_snaps.append(self._pinned_mid[k])
                     else:
                         mid_snaps.append(self._snapshot_state_cpu())
@@ -249,6 +300,7 @@ class FastCompiledHrrrv5Model(RegionalCompiledHrrrv5Model):
                 on_step(k + 1, {k_p: getattr(self.dycore.atmosphere.state, k_p) for k_p in PROG_KEYS})
 
         # Single deferred check at end of trajectory!
+        self._snap_async_flush()
         if int(self._invalid_acc.get()[0]) != 0:
             raise FloatingPointError("TEMPO Phase-2 recovery produced invalid/NaN state")
 

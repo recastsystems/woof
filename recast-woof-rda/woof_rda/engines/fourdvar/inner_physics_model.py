@@ -244,7 +244,12 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
 
     def _record_inner_physics(self) -> None:
         """List the active reverse paths after installing the physics adapters."""
-        diff_list = ["MPAS-A v8.4.1 nonhydrostatic RK3"]
+        dycore = "MPAS-A v8.4.1 nonhydrostatic RK3"
+        if getattr(self, "freeze_fct_limiter_ad", False):
+            dycore += " (transport limiter weights held along the trajectory)"
+        elif getattr(self, "hold_fct_bounds_ad", False):
+            dycore += " (transport limiter bounds held along the trajectory)"
+        diff_list = [dycore]
         omitted_list: List[str] = []
         if self.use_tempo:
             label = ("Smooth " if self.smooth_switches else "") + "TEMPO v3.2.5 microphysics"
@@ -1291,10 +1296,10 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             if store_for_adjoint:
                 ts = time.perf_counter()
                 if self.use_pinned_snaps:
-                    self._snapshot_into(self._pinned_pre[k])
+                    self._snapshot_into(self._pinned_pre[k], slot="pre")
                     pre_snaps.append(self._pinned_pre[k])
                     if diabatic is not None and self.use_lagged_heating:
-                        diabatic.get(out=self._pinned_rates[k])
+                        self._snapshot_rate_into(diabatic, self._pinned_rates[k])
                         self._pinned_valid_rate[k] = True
                         lagged_rates.append(self._pinned_rates[k])
                     else:
@@ -1331,7 +1336,7 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                     if self.tempo_ad_mode != "passthrough":
                         ts = time.perf_counter()
                         if self.use_pinned_snaps:
-                            self._snapshot_into(self._pinned_mid[k])
+                            self._snapshot_into(self._pinned_mid[k], slot="mid")
                             mid_snaps.append(self._pinned_mid[k])
                         else:
                             mid_snaps.append(self._snapshot_state_cpu())
@@ -1376,6 +1381,7 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             if on_step is not None:
                 on_step(k + 1, self._current_full_state_view())
 
+        self._snap_async_flush()
         if self.use_tempo and int(self._invalid_acc.get()[0]) != 0:
             raise FloatingPointError("TEMPO Phase-2 recovery produced invalid/NaN state in trajectory")
 

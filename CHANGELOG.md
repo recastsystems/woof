@@ -1,5 +1,166 @@
 # Changelog
 
+## 1.2.6 (2026-12-17)
+
+WOOF 1.2.6 is a patch release on 1.2.5. `recast-woof` and `recast-woof-data`
+move to 1.2.6 with it and change in nothing but their version: the same
+engines (gpuwm 3.0.14, gpuwm-hex 0.7.6) and the same forecasts. WOOF-RDA
+analyses change: on storm windows the gradient its solvers follow is
+corrected at rain-shaft columns, and the global driver no longer stops when
+a trial step of its minimiser breaks the model.
+
+Scope of the figures below: single-precision (FP32) arithmetic on the card
+with fast numerics, the defaults. The release's own code was run on one
+96 GB card on three cases: the summer storm window of 1.2.5 (129,042
+cells), the 540 km Georgia case of 1.2.5 (148,296 cells) and the 60 km
+globe (163,842 cells). Figures that name a 32 GB RTX 50-series card were
+measured before the fix of the limiter's bounds below: on 1.2.5 where
+1.2.5 is named, otherwise on the 1.2.6 branch.
+A gradient check compares the adjoint with centred differences of the cost
+along one direction. The gradient is not bit for bit repeatable from run to
+run (parts of the reverse add in the order the card's threads finish), so
+identities are checked inside one run.
+
+Fixed (in the WOOF-RDA distribution, `recast-woof-rda`):
+
+- `4dvar` engine, storm windows: the gradient was wrong at a few
+  rain-shaft columns (the known limit of 1.2.5). The source was the
+  reverse of the transport limiter's bounds, each cell's least and
+  greatest value over itself and its neighbours, which gives a bound's
+  whole derivative to the one cell that holds it; the reverse of the
+  dynamics then grew it about 1.5 to 2 times a step. The reverse now holds
+  those bounds along the trajectory and still differentiates the limiter's
+  weights. On the 15-minute storm window of that limit (36 steps, one
+  96 GB card at `--max-vram-gib 27.8`, the dynamics tape in windows),
+  along each first gradient's own direction: surface stations alone, on
+  the commit of the fix, 118,911 against centred differences of 119,181
+  and 119,328 at steps 0.3 and 0.1 (relative 2.3e-3 and 3.5e-3), where
+  1.2.5 gave 181,345 against 78,600 to 81,500; the whole storm cost on
+  this release's code, 124,738 against 124,857, 124,163 and 123,564 at
+  steps 1, 0.3 and 0.1 (relative 9.5e-4 to 9.4e-3), where the bounds
+  differentiated (on the commit of the fix) give 186,243 against 84,562
+  to 86,456 at steps 3 to 0.1. At the point under heavy rain the
+  vapour gradient fell from 7.2e8 to 5.2e5. On this release's code the
+  analysis of that window lowered the storm cost by 61 % in ten sweeps
+  (384.9 s for the stage). Holding the bounds leaves out how they move
+  with the state; the checks above are its measured scope.
+  `WOOF_RDA_HOLD_FCT_BOUNDS=0`, or `hold_fct_bounds_ad: false` in a
+  recipe's model section, differentiates the bounds as before. The
+  receipt's list of differentiated physics says when they are held. The
+  split route (`run_distributed_phase_da`, the regional analysis split
+  into ranks that exchange halos) takes the same default: on the 540 km
+  Georgia case of 1.2.5 (148,296 cells), with two ranks sharing one 96 GB
+  card (`--max-vram-gib 44` each), this release's analysis took 18.5
+  minutes (card peak 56.0 GiB for both ranks, 145.6 GiB of host memory),
+  lowered the first stage's cost by 29.7 % in three sweeps and the storm
+  cost by 52.9 % in six (1.2.5 on two 32 GB RTX 50-series cards: 30.1 %
+  and 52.1 %), set the number at all 20,981 new graupel points (graupel
+  up to 2.54 g/kg, rain up to 6.50 g/kg) and kept temperature and
+  vertical-wind increments within the 5 K and 5 m/s limits.
+- Global driver (`woof_rda.engines.global_4dvar.native_15km_8gpu_4dvar`):
+  a trial step of the minimiser whose model state went non-finite ended
+  the run. On the 60 km globe the first trial step left the density
+  non-positive at the second model step, with the limiter's bounds held
+  and differentiated alike, and no analysis was written. Such a trial is
+  now a rejected step and the search goes on with a shorter one. The
+  driver's receipt and log name the mesh they ran on; they named the 15 km
+  mesh whatever the mesh.
+
+Measured for this release, the global driver: from the release's wheels on
+the 60 km globe (x1.163842: 163,842 cells, 59 levels), from the GFS
+analysis of 31 March 2023 12Z with the GDAS observations of 12:00 to 13:00Z
+(163,060 values from radiosondes, surface stations, satellite winds and
+aircraft; no radio occultation file), a 60-minute window of 10 steps of
+360 s, as two ranks on one 96 GB card (`--gpus 0,0 --max-vram-gib 44`).
+Nine iterations lowered the cost from 70,960 to 58,212 (-18.0 %; the
+observation term -22.8 %) in 246 s at a card peak of 50.4 GiB; temperature
+increments reached the driver's 5 K clip, wind increments 4.8 m/s and
+vapour increments 2.6 g/kg. Its gradient check (`--fd-steps`, new, off by
+default): on a 30-minute window of 5 steps, centred differences gave 0.79
+to 0.96 of the adjoint's prediction at steps 1e-3 to 1e-4 of the control's
+scale; on the 60-minute window, where the driver passes the microphysics
+seed through and holds the boundary layer's diffusion coefficients (its
+rule for windows over 30 minutes), 0.87, 0.59 and 0.72 at steps 1e-3, 3e-4
+and 1e-4 with the limiter's bounds held and 0.88, 0.59 and 0.77 with them
+differentiated. Those ratios are the measured scope of the global gradient
+on that case. The 15 km shape on eight cards is not measured in this
+release.
+
+Changed (all in the WOOF-RDA distribution, `recast-woof-rda`):
+
+- `4dvar` engine, one card: a dynamics step whose reverse tape does not
+  fit on the card beside the model is now taped and reversed in windows.
+  The step is run again from its saved start once per window; each run
+  records only its window and stops after it, and the cotangents of the
+  buffers alive at a window's start go to the window before it. The
+  gradient is word for word that of the whole tape taped kernel by kernel
+  (`WOOF_RDA_TAPE_WINDOWS_CHECK=N` compares the two on N steps, and
+  `WOOF_RDA_TAPE_WINDOWS_CHECK_REF=M` compares against the same step in M
+  windows instead; on this release's code, 3 of 3 identical on the storm
+  window). The number of windows is planned from the step's tape and the
+  memory beside it, both measured on the first step, and bounded by the
+  card's budget rather than by the snapshot pool's cap below it. The
+  windows are of even size, so each keeps room to spare.
+  `WOOF_RDA_TAPE_WINDOWS_EVEN=0` packs them from the end of the step
+  instead: less of the step is run again (the record pass 261 to 247 ms a
+  step on a 32 GB RTX 50-series card), but the last window keeps no room,
+  and on the storm window on the 96 GB card it sent 132 snapshots to host
+  memory, grew to 4 windows a step and took 430.1 s for the stage. On the
+  storm window (one 96 GB card at `--max-vram-gib 27.8`, this release's
+  code, even windows, 2 a step) a sweep's reverse after the first took
+  28.7 to 29.0 s and the storm stage 384.9 s with no snapshot in host
+  memory; with `WOOF_RDA_TAPE_WINDOWS=0`, 46.4 to 47.8 s a sweep, 113,129
+  snapshots in host memory and 586.9 s for the stage. On one storm-stage
+  analysis on a 32 GB RTX 50-series card (`--max-vram-gib 27.8`, 10
+  iterations) the tape's trips
+  to host memory fell from 110,976 to 1,670 and the stage from 644 s to
+  467 s; on a second start of the same window no snapshot went to host
+  memory in any sweep (2 windows over a 26.2 GiB tape), the stage took
+  433 s and the cycle with its 3 h forecast 757.4 s, the cost falling by
+  44.3 % over the 10 iterations. A step whose tape fits (a 96 GB card at
+  its full budget, or a smaller mesh) is taped whole as before. Runs split
+  over cards, which exchange halos, are taped whole.
+  `WOOF_RDA_TAPE_WINDOWS=0` turns it off.
+- `4dvar` engine: the reverse of the acoustic column sweep writes the
+  gradient of the vertical momentum as each level is final, and the
+  divergence damping's pass-through takes its cotangent as the gradient
+  instead of adding it to a zeroed buffer. The words are the same (checked
+  against the old path inside one run); over 4 steps at 129,042 cells x 59
+  levels on a 32 GB RTX 50-series card the two operations took 55.5 and
+  48.9 ms instead of 58.6 and 55.8 ms.
+- `4dvar` engine: a forward trajectory's snapshots reach pinned host
+  memory on a stream of their own while the steps go on. The bytes are
+  those of the in-line copy (equal in 4 of 4 forwards of 36 steps at
+  129,042 cells, 32 GB RTX 50-series card), and that forward took 6.22 s
+  instead of 6.73 s. With the change below as well, on a second start of
+  the storm window, the stage's forwards took 6.0-6.3 s instead of
+  6.4-6.9 s and the stage 429.9 s instead of 433.1 s.
+  `WOOF_RDA_ASYNC_SNAPSHOTS=0` copies in line as before.
+- `4dvar` engine: the microphysics reverse's sedimentation kernels are
+  built for four blocks a multiprocessor, and its two five-field column
+  lists run in the order of their cells' branch flags. The outputs are
+  the same bits; at 129,042 cells x 59 levels on a 32 GB RTX 50-series
+  card the reverse took 111.7 ms a step instead of 119.4 ms.
+  `WOOF_RDA_TEMPO_SEDI_MIN_BLOCKS=0` and `WOOF_RDA_TEMPO_STAGE_A_SORT=0`
+  turn them off; both switches take 0, false, no or off, as the other
+  `WOOF_RDA_` switches do. The first run after the upgrade builds the
+  microphysics kernels anew (76 s more on that card); later runs read them
+  from the kernel cache.
+
+Experimental, off by default (each changes the gradient):
+
+- `WOOF_RDA_DYN_COEF_AD=1`: the reverse of the acoustic coefficients in two
+  passes (the column factorisation one thread a column, then one thread a
+  level and column). Over 4 steps at 129,042 cells on a 32 GB RTX
+  50-series card that operation took 12.2 ms instead of 56.9 ms; some
+  products contract into other sums, and a step's gradient differs from
+  the default by at most 2.4e-8 relative.
+- `WOOF_RDA_TAPE_BF16=1`: the dynamics tape kept in bfloat16. On that case
+  the step's tape fell from 25.0 to 12.4 GiB and fitted one window, and the
+  dynamics reverse took 556 ms a step instead of 598; the gradient moved
+  from the exact one by 3 to 10 % (relative L2 by field: density 0.028,
+  vertical momentum 0.10, scalars 0.081).
+
 ## 1.2.5 (2026-12-16)
 
 WOOF 1.2.5 is a patch release on 1.2.4. `recast-woof` and `recast-woof-data`

@@ -2594,6 +2594,340 @@ extern "C" __global__ void uf_acoustic_column_sweep_ad(
 }
 
 // ============================================================================
+// 20C/D. EXPERIMENTAL (WOOF_RDA_DYN_COEF_AD=1, off by default). acoustic_coefficients_v841 reverse in two passes:
+//        the formulas of fast_acoustic_coefficients_ad (woof/hex mpas_dycore_fast_gather_2_ad.cu) in the same order,
+//        but some products contract into other sums than there, so the words differ at single-precision rounding;
+//        without its per-thread columns (twenty-odd arrays of 64 words a thread, held in local memory, which
+//        made it 3.3 ms a launch at 129,042 columns). Pass 1, a thread a column: the rows a, b, c, their factors
+//        alpha, gamma, and the reverse of the factorisation, leaving ga, gb, gc (levels 1..nlev-1) for pass 2.
+//        Pass 2, a thread a (level, column): the cotangents of cofwz, coftz, cofwt it needs, and the gradients of
+//        cqw, exner, theta, rtheta_p, qtot at its level. A row the original kept in an array and then added to is
+//        rounded on its own here (__fmul_rn), so each sum rounds as it did there; a first write stores 0 + value,
+//        which is what adding to a zeroed buffer gives.
+// ============================================================================
+struct AcfCol {
+    const float* zz; const float* cqw; const float* ex; const float* th; const float* rb; const float* rtb;
+    const float* exb; const float* rtp; const float* qt; const float* rdzw; const float* fzm; const float* fzp;
+    const float* rdzu; const float* etp; const float* ewp; const float* cofrz;
+    const float* s_ga; const float* s_gb; const float* s_gc;
+    const float* gy_cofwz; const float* gy_coftz; const float* gy_cofwt;
+    int nlev; int ncells; int cell; float grav; float rcv; float cs2;
+};
+
+// the value a gradient is added to: the buffer's word, or 0 on a first write (the word is read either way, so the
+// sum stays in one block and contracts as the original's += did)
+__device__ __forceinline__ float acf_base(float word, int accum) { return accum ? word : 0.0f; }
+__device__ __forceinline__ float acf_cofwt(const AcfCol& p, int k) {
+    const int i = c2(k, p.cell, p.ncells);
+    return (0.5f * p.rcv * p.zz[i] * p.grav * p.rb[i] / (1.0f + p.qt[i])) * p.ex[i] / ((p.rtb[i] + p.rtp[i]) * p.exb[i]);
+}
+__device__ __forceinline__ float acf_izz(const AcfCol& p, int k) {
+    return p.fzm[k] * p.zz[c2(k, p.cell, p.ncells)] + p.fzp[k] * p.zz[c2(k - 1, p.cell, p.ncells)];
+}
+__device__ __forceinline__ float acf_cofwr(const AcfCol& p, int k) {
+    if (k < 1) return 0.0f;
+    const float izz = acf_izz(p, k);
+    return 0.5f * p.grav * izz;
+}
+__device__ __forceinline__ float acf_cofwz(const AcfCol& p, int k) {
+    if (k < 1) return 0.0f;
+    const float izz = acf_izz(p, k);
+    return p.cs2 * izz * p.rdzu[k] * p.cqw[c2(k, p.cell, p.ncells)]
+         * (p.fzm[k] * p.ex[c2(k, p.cell, p.ncells)] + p.fzp[k] * p.ex[c2(k - 1, p.cell, p.ncells)]);
+}
+__device__ __forceinline__ float acf_coftz(const AcfCol& p, int k) {
+    if (k < 1 || k > p.nlev - 1) return 0.0f;
+    return p.fzm[k] * p.th[c2(k, p.cell, p.ncells)] + p.fzp[k] * p.th[c2(k - 1, p.cell, p.ncells)];
+}
+// pass-2 helpers: the scaled factor cotangents of row k (1 <= k <= nlev-1)
+__device__ __forceinline__ float acf_gcv(const AcfCol& p, int k) {
+    return p.s_gc[c2(k, p.cell, p.ncells)] * p.etp[k] * p.ewp[k + 1];
+}
+__device__ __forceinline__ float acf_gbv(const AcfCol& p, int k) {
+    return p.s_gb[c2(k, p.cell, p.ncells)] * p.ewp[k];
+}
+__device__ __forceinline__ float acf_gav(const AcfCol& p, int k) {
+    return p.s_ga[c2(k, p.cell, p.ncells)] * p.etp[k - 1] * p.ewp[k - 1];
+}
+// final cotangent of cofwz at level j (1 <= j <= nlev-1)
+__device__ float acf_gcofwz(const AcfCol& p, int j) {
+    const int i = c2(j, p.cell, p.ncells);
+    float g = p.gy_cofwz ? p.gy_cofwz[i] : 0.0f;
+    const float zz_j = p.zz[i];
+    const float zz_jm = p.zz[c2(j - 1, p.cell, p.ncells)];
+    float gcv = acf_gcv(p, j);
+    g -= gcv * acf_coftz(p, j + 1) * p.rdzw[j] * zz_j;
+    float gbv = acf_gbv(p, j);
+    float um = p.etp[j] * p.rdzw[j] * zz_j;
+    float lm = p.etp[j - 1] * p.rdzw[j - 1] * zz_jm;
+    g += gbv * acf_coftz(p, j) * (um + lm);
+    float gav = acf_gav(p, j);
+    g -= gav * acf_coftz(p, j - 1) * p.rdzw[j - 1] * zz_jm;
+    return g;
+}
+// final cotangent of coftz at level j (1 <= j <= nlev-1): rows j-1, j, j+1 in the order the original loop adds them
+__device__ float acf_gcoftz(const AcfCol& p, int j) {
+    float g = p.gy_coftz ? p.gy_coftz[c2(j, p.cell, p.ncells)] : 0.0f;
+    if (j - 1 >= 1) {
+        const int k = j - 1;
+        float gcv = acf_gcv(p, k);
+        g += gcv * (acf_cofwt(p, k) - acf_cofwz(p, k) * p.zz[c2(k, p.cell, p.ncells)]) * p.rdzw[k];
+    }
+    {
+        const int k = j;
+        float gbv = acf_gbv(p, k);
+        const float zz_k = p.zz[c2(k, p.cell, p.ncells)];
+        const float zz_km = p.zz[c2(k - 1, p.cell, p.ncells)];
+        float um = p.etp[k] * p.rdzw[k] * zz_k;
+        float lm = p.etp[k - 1] * p.rdzw[k - 1] * zz_km;
+        float uh = p.etp[k] * acf_cofwt(p, k) * p.rdzw[k];
+        float lh = p.etp[k - 1] * acf_cofwt(p, k - 1) * p.rdzw[k - 1];
+        g += gbv * (acf_cofwz(p, k) * (um + lm) - (uh - lh));
+    }
+    if (j + 1 <= p.nlev - 1) {
+        const int k = j + 1;
+        float gav = acf_gav(p, k);
+        g -= gav * (acf_cofwz(p, k) * p.zz[c2(k - 1, p.cell, p.ncells)] + acf_cofwt(p, k - 1)) * p.rdzw[k - 1];
+    }
+    return g;
+}
+// final cotangent of cofwt at level j (0 <= j <= nlev-1)
+__device__ float acf_gcofwt(const AcfCol& p, int j) {
+    float g = p.gy_cofwt ? p.gy_cofwt[c2(j, p.cell, p.ncells)] : 0.0f;
+    if (j >= 1) {
+        float gcv = acf_gcv(p, j);
+        g += gcv * acf_coftz(p, j + 1) * p.rdzw[j];
+        float gbv = acf_gbv(p, j);
+        g -= gbv * acf_coftz(p, j) * p.etp[j] * p.rdzw[j];
+    }
+    if (j + 1 <= p.nlev - 1) {
+        const int k = j + 1;
+        float gbv = acf_gbv(p, k);
+        g += gbv * acf_coftz(p, k) * p.etp[k - 1] * p.rdzw[k - 1];
+        float gav = acf_gav(p, k);
+        g -= gav * acf_coftz(p, k - 1) * p.rdzw[k - 1];
+    }
+    return g;
+}
+
+extern "C" __global__ void uf_acoustic_coefficients_col_ad(
+    int nlev, int ncells, float dts_f, float grav_f, float rgas_f, float cp_f,
+    const float* zz, const float* cqw, const float* exner, const float* theta,
+    const float* rho_base, const float* rtheta_base, const float* exner_base,
+    const float* rtheta_p, const float* qtot,
+    const float* rdzw, const float* fzm, const float* fzp,
+    const float* rdzu, const float* etp, const float* ewp, const float* cofrz,
+    const float* gy_a, const float* gy_b, const float* gy_c,
+    const float* gy_alpha, const float* gy_gamma,
+    float* s_ga, float* s_gb, float* s_gc)
+{
+    const int cell = blockIdx.x * blockDim.x + threadIdx.x;
+    if (cell >= ncells || nlev > 64) return;
+    AcfCol p;
+    p.zz = zz; p.cqw = cqw; p.ex = exner; p.th = theta; p.rb = rho_base; p.rtb = rtheta_base; p.exb = exner_base;
+    p.rtp = rtheta_p; p.qt = qtot; p.rdzw = rdzw; p.fzm = fzm; p.fzp = fzp; p.rdzu = rdzu; p.etp = etp; p.ewp = ewp;
+    p.cofrz = cofrz; p.s_ga = nullptr; p.s_gb = nullptr; p.s_gc = nullptr;
+    p.gy_cofwz = nullptr; p.gy_coftz = nullptr; p.gy_cofwt = nullptr;
+    p.nlev = nlev; p.ncells = ncells; p.cell = cell;
+    const float grav = grav_f;
+    const float rcv  = rgas_f / (cp_f - rgas_f);
+    const float cs2  = cp_f * rcv;
+    const float dts2 = dts_f * dts_f;
+    p.grav = grav; p.rcv = rcv; p.cs2 = cs2;
+
+    float l_al[64], l_gm[64], l_a[64], l_c[64];
+    l_al[0] = 0.0f; l_gm[0] = 0.0f; l_a[0] = 0.0f; l_c[0] = 0.0f;
+    for (int k = 1; k < nlev; ++k) {
+        const float cofwr_k = acf_cofwr(p, k);
+        const float cofwz_k = acf_cofwz(p, k);
+        const float coftz_km = acf_coftz(p, k - 1);
+        const float coftz_k = acf_coftz(p, k);
+        const float cofwt_km = acf_cofwt(p, k - 1);
+        const float cofwt_k = acf_cofwt(p, k);
+        const float zz_k = zz[c2(k, cell, ncells)];
+        const float zz_km = zz[c2(k - 1, cell, ncells)];
+        float av = -cofwz_k * coftz_km * rdzw[k - 1] * zz_km
+                  + cofwr_k * cofrz[k - 1]
+                  - cofwt_km * coftz_km * rdzw[k - 1];
+        const float a_k = av * etp[k - 1] * ewp[k - 1];
+
+        float um = etp[k] * rdzw[k] * zz_k;
+        float lm = etp[k - 1] * rdzw[k - 1] * zz_km;
+        float uh = etp[k] * cofwt_k * rdzw[k];
+        float lh = etp[k - 1] * cofwt_km * rdzw[k - 1];
+        float bv = cofwz_k * coftz_k * (um + lm)
+                  - coftz_k * (uh - lh)
+                  + cofwr_k * (etp[k] * cofrz[k] - etp[k - 1] * cofrz[k - 1]);
+        const float b_k = __fmul_rn(bv, ewp[k]);
+
+        float c_k = 0.0f;
+        if (k < nlev - 1) {
+            const float coftz_kp = acf_coftz(p, k + 1);
+            float cv = -cofwz_k * coftz_kp * rdzw[k] * zz_k
+                      - cofwr_k * cofrz[k]
+                      + cofwt_k * coftz_kp * rdzw[k];
+            c_k = __fmul_rn(__fmul_rn(cv, etp[k]), ewp[k + 1]);
+        }
+        float den = 1.0f + dts2 * (b_k - a_k * l_gm[k - 1]);
+        l_al[k] = 1.0f / den;
+        l_gm[k] = dts2 * c_k * l_al[k];
+        l_a[k] = a_k;
+        l_c[k] = c_k;
+    }
+
+    float ggm_k = gy_gamma ? gy_gamma[c2(nlev - 1, cell, ncells)] : 0.0f;
+    for (int k = nlev - 1; k >= 1; --k) {
+        const int i = c2(k, cell, ncells);
+        float gc_k = gy_c ? gy_c[i] : 0.0f;
+        gc_k += ggm_k * dts2 * l_al[k];
+        float gal_k = gy_alpha ? gy_alpha[i] : 0.0f;
+        gal_k += ggm_k * dts2 * l_c[k];
+        float gden = -gal_k * l_al[k] * l_al[k];
+        float gb_k = gy_b ? gy_b[i] : 0.0f;
+        gb_k += gden * dts2;
+        float ga_k = gy_a ? gy_a[i] : 0.0f;
+        ga_k -= gden * dts2 * l_gm[k - 1];
+        float ggm_km = gy_gamma ? gy_gamma[c2(k - 1, cell, ncells)] : 0.0f;
+        ggm_km -= gden * dts2 * l_a[k];
+        ggm_k = ggm_km;
+        s_ga[i] = ga_k;
+        s_gb[i] = gb_k;
+        s_gc[i] = (k == nlev - 1) ? 0.0f : gc_k;
+    }
+}
+
+extern "C" __global__ void uf_acoustic_coefficients_lev_ad(
+    int nlev, int ncells, float grav_f, float rgas_f, float cp_f, int accum_mask,
+    const float* zz, const float* cqw, const float* exner, const float* theta,
+    const float* rho_base, const float* rtheta_base, const float* exner_base,
+    const float* rtheta_p, const float* qtot,
+    const float* rdzw, const float* fzm, const float* fzp,
+    const float* rdzu, const float* etp, const float* ewp, const float* cofrz,
+    const float* gy_cofwz, const float* gy_coftz, const float* gy_cofwt,
+    const float* s_ga, const float* s_gb, const float* s_gc,
+    float* g_cqw, float* g_exner, float* g_theta, float* g_rtheta_p, float* g_qtot)
+{
+    const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= nlev * ncells || nlev > 64) return;
+    const int cell = idx % ncells;
+    const int j = idx / ncells;
+    AcfCol p;
+    p.zz = zz; p.cqw = cqw; p.ex = exner; p.th = theta; p.rb = rho_base; p.rtb = rtheta_base; p.exb = exner_base;
+    p.rtp = rtheta_p; p.qt = qtot; p.rdzw = rdzw; p.fzm = fzm; p.fzp = fzp; p.rdzu = rdzu; p.etp = etp; p.ewp = ewp;
+    p.cofrz = cofrz; p.s_ga = s_ga; p.s_gb = s_gb; p.s_gc = s_gc;
+    p.gy_cofwz = gy_cofwz; p.gy_coftz = gy_coftz; p.gy_cofwt = gy_cofwt;
+    p.nlev = nlev; p.ncells = ncells; p.cell = cell;
+    const float grav = grav_f;
+    const float rcv  = rgas_f / (cp_f - rgas_f);
+    const float cs2  = cp_f * rcv;
+    p.grav = grav; p.rcv = rcv; p.cs2 = cs2;
+    const int i = c2(j, cell, ncells);
+
+    float gth = 0.0f;
+    if (j >= 1) gth += acf_gcoftz(p, j) * fzm[j];
+    if (j + 1 <= nlev - 1) gth += acf_gcoftz(p, j + 1) * fzp[j + 1];
+
+    float gex = 0.0f;
+    if (j >= 1) {
+        float izz = acf_izz(p, j);
+        float base = cs2 * izz * rdzu[j];
+        float ex_int = fzm[j] * exner[i] + fzp[j] * exner[c2(j - 1, cell, ncells)];
+        const float gcz = acf_gcofwz(p, j);
+        const float d0 = acf_base(g_cqw[i], accum_mask & 1);
+        g_cqw[i] = d0 + gcz * base * ex_int;
+        float g_ei = gcz * base * cqw[i];
+        gex += g_ei * fzm[j];
+    } else if (!(accum_mask & 1)) {
+        g_cqw[i] = 0.0f;
+    }
+    if (j + 1 <= nlev - 1) {
+        const int k = j + 1;
+        float izz = acf_izz(p, k);
+        float base = cs2 * izz * rdzu[k];
+        const float gcz = acf_gcofwz(p, k);
+        float g_ei = gcz * base * cqw[c2(k, cell, ncells)];
+        gex += g_ei * fzp[k];
+    }
+
+    const float g = acf_gcofwt(p, j);
+    float d_qt = 1.0f + qtot[i];
+    float d_rt = rtheta_base[i] + rtheta_p[i];
+    float c_ex = (0.5f * rcv * zz[i] * grav * rho_base[i]) / (d_qt * d_rt * exner_base[i]);
+    gex += g * c_ex;
+    const float cofwt_j = acf_cofwt(p, j);
+    const float d_ex = acf_base(g_exner[i], accum_mask & 2);
+    g_exner[i] = d_ex + gex;
+    const float d_th = acf_base(g_theta[i], accum_mask & 4);
+    g_theta[i] = d_th + gth;
+    const float d_q = acf_base(g_qtot[i], accum_mask & 16);
+    g_qtot[i] = d_q - g * cofwt_j / d_qt;
+    const float d_r = acf_base(g_rtheta_p[i], accum_mask & 8);
+    g_rtheta_p[i] = d_r - g * cofwt_j / d_rt;
+}
+
+// 20B'. The same column reverse, word for word, with the gradient of rw_p written as each level is final (one pass
+//       over the column fewer) and, on a first write, stored as 0 + value without the zeroed buffer read first.
+//       t is rounded on its own (__fmul_rn), as the original's stored gy[k] was, before it is added.
+extern "C" __global__ void uf_acoustic_column_sweep2_ad(
+    int nlev, int ncells, float dts,
+    const float* __restrict__ a_tri, const float* __restrict__ alpha_tri,
+    const float* __restrict__ gamma_tri, const float* __restrict__ rw_p_in,
+    const float* __restrict__ gy_rw_p,
+    float* __restrict__ g_a_tri, float* __restrict__ g_alpha_tri,
+    float* __restrict__ g_gamma_tri, float* __restrict__ g_rw_p, int acc_rw)
+{
+    int cell = blockIdx.x * blockDim.x + threadIdx.x;
+    if (cell >= ncells) return;
+    float dts2 = dts * dts;
+    float y[65], z[65], gy[65];
+    for (int k = 0; k <= nlev; ++k) {
+        int i = c2(k, cell, ncells);
+        y[k]  = rw_p_in[i];
+        gy[k] = gy_rw_p[i];
+    }
+    for (int k = 1; k < nlev; ++k) {
+        int i = c2(k, cell, ncells);
+        y[k] = (y[k] - (dts2 * a_tri[i]) * y[k - 1]) * alpha_tri[i];
+    }
+    z[nlev] = y[nlev];
+    for (int k = nlev - 1; k >= 0; --k) {
+        int i = c2(k, cell, ncells);
+        z[k] = y[k] - gamma_tri[i] * z[k + 1];
+    }
+    for (int k = 0; k <= nlev - 1; ++k) {
+        int i = c2(k, cell, ncells);
+        float gk = gy[k];
+        if (g_gamma_tri) g_gamma_tri[i] -= gk * z[k + 1];
+        gy[k + 1] -= gamma_tri[i] * gk;
+    }
+    {
+        int i = c2(nlev, cell, ncells);
+        float d = acf_base(g_rw_p[i], acc_rw);
+        g_rw_p[i] = d + gy[nlev];
+    }
+    for (int k = nlev - 1; k >= 1; --k) {
+        int i = c2(k, cell, ncells);
+        float gk = gy[k];
+        float y_in_k = rw_p_in[i];
+        float y_prev = y[k - 1];
+        float a_k    = a_tri[i];
+        float al_k   = alpha_tri[i];
+        if (g_alpha_tri) g_alpha_tri[i] += gk * (y_in_k - dts2 * a_k * y_prev);
+        float t = __fmul_rn(gk, al_k);
+        if (g_a_tri) g_a_tri[i] -= t * dts2 * y_prev;
+        gy[k - 1] -= t * dts2 * a_k;
+        gy[k] = t;
+        float d = acf_base(g_rw_p[i], acc_rw);
+        g_rw_p[i] = d + t;
+    }
+    {
+        int i = c2(0, cell, ncells);
+        float d = acf_base(g_rw_p[i], acc_rw);
+        g_rw_p[i] = d + gy[0];
+    }
+}
+
+// ============================================================================
 // 21. 128-Thread Warp-Shuffle + Shared-Memory Block Reduction Helper (0 double, 0 atomic)
 //     Used ONLY by tiny CSR overflow tails for high-degree partitioned halo/clamp
 //     nodes (e.g. cell 0 receiving 11,705 outer-halo clamped edges -> 140 KB CSR

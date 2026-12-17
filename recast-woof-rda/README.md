@@ -12,7 +12,7 @@ See [Regional gradient checks and their limits](ADJOINT.md) for the measured sco
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.5"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.6"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -26,8 +26,8 @@ and fetched on first use where the release offers that (`woof fetch-bridges` sta
 | Engine | Analysis | Forecast | Card |
 |---|---|---|---|
 | `fast` | Incremental 4D-Var with a simplified inner model (semi-Lagrangian dynamics with acoustic filtering, a TEMPO reflectivity operator), Level II reflectivity and radial velocity, then a surface-station step | WOOF-HEX-A `hrrrv5`, +2 h, maps every 15 min | one card with 28.6 GiB free (32 GB class) |
-| `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB RTX 5090 at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
-| `global_4dvar` | Multi-card global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the 15 km 8-card driver module; no `woof rda` run command) | | 8 cards of the 96 GB class |
+| `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB RTX 50-series card at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
+| `global_4dvar` | Multi-rank global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the driver module `native_15km_8gpu_4dvar`, two or more ranks on any global mesh; no `woof rda` run command) | | measured in 1.2.6: the 60 km globe as two ranks on one 96 GB card; the 15 km shape is sized for 8 cards of the 96 GB class |
 
 No analysis reads MRMS; every cycle receipt lists the files it opened.
 
@@ -93,14 +93,16 @@ and `status.json` says `failed` with the reason.
   unreleased runs.
 - Built-in recipes are SHA-256 locked (`woof_rda/configs/CONFIG_SHA256SUMS.json`); `--config PATH` takes
   a recipe of your own.
-- The global_4dvar 15 km 8-card driver ran on the builder's 8 Dec build on 8x 96 GB cards; it has not yet
-  been rerun from the recast-woof-rda wheel. Its plan command writes a plan and exits 3.
+- The global_4dvar driver ran from the 1.2.6 wheels on the 60 km globe (163,842 cells, 59 levels; the GFS
+  analysis of 31 Mar 2023 12Z, GDAS observations of 12:00 to 13:00Z) as two ranks on one 96 GB card: a
+  60-minute window, nine iterations, the cost down 18 % in 246 s; ADJOINT.md gives its gradient check. Its
+  15 km shape on 8 cards is not measured in this release. Its plan command writes a plan and exits 3.
 - No forecast skill is claimed for this release.
 
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.5"
+pip install "recast-woof-rda[gpu,dev]==1.2.6"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

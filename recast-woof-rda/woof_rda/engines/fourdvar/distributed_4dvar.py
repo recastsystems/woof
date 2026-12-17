@@ -4469,6 +4469,7 @@ def _phase_da_worker_main(
             n_acoustic_sub_steps=n_sub,
             use_tempo=bool(m_cfg["use_tempo"]),
             use_lagged_heating=bool(m_cfg["use_lagged_heating"]),
+            hold_fct_bounds_ad=m_cfg.get("hold_fct_bounds_ad"),
             enable_pbl=bool(m_cfg["enable_pbl"]),
             enable_lsm=bool(m_cfg["enable_lsm"]),
             enable_rad=bool(m_cfg["enable_rad"]),

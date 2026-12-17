@@ -82,27 +82,29 @@ five FP32 sensitivities stayed bitwise identical.
   threads arrive. In five runs of one case its norm spread 0.1 % while the
   first cost was the same to the digit.
   The column test below omits dynamics and microphysics explicitly.
-* On storm windows the surface-station part of the regional `4dvar`
-  gradient can be wrong at a few rain-shaft columns. Measured on one
-  15-minute window of a summer storm (129,042 cells, one 32 GB RTX
-  50-series card): along
-  the first gradient of the surface-station term alone the adjoint gave
-  181,345 and centred differences 78,600 to 81,500 at steps 3 to 0.1
-  (relative 0.55 to 0.57); for the whole cost, 186,239 against 84,402 and
-  78,626 at steps 0.1 and 0.01. About 0.1 % of the entries of each field
-  carry 84 to 99.7 % of its squared norm; with them left out the two agree
-  within 0.3 to 5 %.
-  At one point under heavy rain the vapour gradient reached 7.2e8, against
-  6.3e5 for the 99.99th percentile elsewhere. Replayed step by step, the
-  reverse of the dynamics grows it about 1.5 to 2 times a step over the
-  36 steps; the microphysics, boundary-layer and lagged-heating reverses
-  are not its source, and the plain reverse kernels give the same value as
-  the tuned ones. The analysis of that window still lowered the storm
-  cost by 60 % in ten sweeps. On a 540 km case over Georgia (148,296
-  cells, radar terms only) the check agrees within 7.4e-4. The spike
-  guard does not act on it (the receipt's `gradient_spikes_limited` stays
-  empty): the points are too many and set the high percentiles of their
-  field themselves. 1.2.4 has the same dynamics reverse.
+* The regional `4dvar` reverse holds the transport limiter's bounds (each
+  cell's least and greatest value over itself and its neighbours) along
+  the trajectory and differentiates its weights; it leaves out how the
+  bounds move with the state. Before 1.2.6 it differentiated them, and on
+  one 15-minute window of a summer storm (129,042 cells, one 32 GB RTX
+  50-series card) the surface-station gradient was wrong at a few
+  rain-shaft columns: along its own direction the adjoint gave 181,345 and
+  centred differences 78,600 to 81,500 at steps 3 to 0.1, and one point
+  under heavy rain carried a vapour gradient of 7.2e8, against 6.3e5 for
+  the 99.99th percentile elsewhere, grown about 1.5 to 2 times a step by
+  the reverse of the dynamics. Holding the limiter one kernel at a time
+  located it: held in the bounds kernel alone, that point's vapour
+  gradient is 5.2e5, and no other kernel held alone removes it. With the
+  bounds held, on the same window (one 96 GB card at `--max-vram-gib
+  27.8`, the dynamics tape in windows): surface stations alone, 118,911
+  against 119,181 and 119,328 at steps 0.3 and 0.1 (relative 2.3e-3 and
+  3.5e-3); the whole storm cost, 124,738 against 124,892, 123,816 and
+  123,607 at steps 1, 0.3 and 0.1 (relative 1.2e-3 to 9.1e-3). The
+  analysis of that window lowered the storm cost by 60 % in ten sweeps. On
+  a 540 km case over Georgia (148,296 cells, radar terms only) the check
+  agreed within 7.4e-4 with the bounds differentiated; it was not rerun
+  with them held. `WOOF_RDA_HOLD_FCT_BOUNDS=0`, or the recipe's
+  `hold_fct_bounds_ad: false`, differentiates them.
 * The inner model uses a smooth microphysics twin and simplified boundary
   layer, land and radiation. The outer-model discrepancy has no measured
   bound. Freezing mixing coefficients removes feedback through mixing.
@@ -127,14 +129,29 @@ five FP32 sensitivities stayed bitwise identical.
   indices and the initial clear-air weight adjustment are held fixed.
 * The solver applies gradient clipping, preconditioning and control
   bounds after computing the raw gradient. Those steps modify the search
-  direction. They do not certify the cost derivative. The global solver
-  and the distributed minimisation path have no end-to-end bound here.
+  direction. They do not certify the cost derivative. The distributed
+  minimisation path of the regional route has no end-to-end bound here.
+* The global driver checks its first gradient against one-sided
+  differences at step 2e-4 of the control's scale before it minimises,
+  and against centred differences at the steps given to `--fd-steps`
+  (new in 1.2.6). On the 60 km globe (163,842 cells, 59 levels) from the
+  GFS analysis of 31 March 2023 12Z with GDAS observations, as two ranks
+  on one 96 GB card: on a 30-minute window of 5 steps of 360 s, centred
+  differences gave 0.96, 0.79 and 0.92 of the adjoint's prediction at
+  steps 1e-3, 3e-4 and 1e-4; on a 60-minute window of 10 steps, where the
+  driver passes the microphysics seed through and holds the boundary
+  layer's diffusion coefficients (its rule for windows over 30 minutes),
+  0.87, 0.59 and 0.72 with the limiter's bounds held and 0.88, 0.59 and
+  0.77 with them differentiated. Those ratios are the measured scope of
+  the global gradient on that case; the 15 km shape was not checked in
+  this release.
 * Holding the transport limiter's weights fixed in the reverse
   (`freeze_fct_limiter_ad`) gives a wrong gradient: on the storm window
   above the first gradient was 2.6e21 against centred differences of 3 to
   90, with the tuned reverse kernels on and off alike. It is off by
   default on every route; before 1.2.5 the global driver turned it on for
   windows over 30 minutes. `--freeze-fct-limiter-ad` is experimental.
+  Holding only the bounds (above) is the default.
 
 With atmospheric lateral boundary forcing off, the clamp is the identity
 even on the extra cell and edge. Its reverse used to erase those seeds.
@@ -426,7 +443,7 @@ this from the package root on a GPU.
 WOOF_GFS_V17_ANALYTICAL_AD=1 WOOF_HEX_NUMERICS=fast python tests/check_tempo_ice_gpu.py
 ```
 
-On an RTX 5090 with 94,592 constructed 59-layer columns, one 25 s
+On a 32 GB RTX 50-series card with 94,592 constructed 59-layer columns, one 25 s
 call gave the following relative errors. The column norm compares the
 two projections before summing across columns. The mixed probe can
 hide large errors in a single field.

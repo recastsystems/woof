@@ -1105,6 +1105,53 @@ def _active_rms(vec: np.ndarray) -> float:
     return float(np.sqrt(np.mean(vec * vec))) if vec.size > 0 else 0.0
 
 
+def _forward_or_none(eval_forward: Any, v_try: np.ndarray, *, store_for_ad: bool, rank: int, label: str) -> Optional[Dict[str, Any]]:
+    """One line-search trial; a trial whose model state goes non-finite is a rejected step (None).
+
+    THE BREAKAGE THIS PREVENTS: on the 60 km globe (x1.163842, dt 360 s, a 60-minute window) the first trial step,
+    0.05 rms in control units, left the density non-positive at step 2; the FloatingPointError ended both ranks and
+    the run before any analysis was written. The state check is all-reduced, so every rank raises on the same trial
+    and every rank rejects it; the next trial sets the whole state again from its control vector.
+    """
+    try:
+        return eval_forward(v_try, store_for_ad=store_for_ad)
+    except FloatingPointError as exc:
+        if rank == 0:
+            print(f"[GDA-15KM L-BFGS] {label}: the trial state went non-finite ({exc}); step rejected", flush=True)
+        return None
+
+
+def centred_fd_checks(eval_forward: Any, g: np.ndarray, j0: float, steps_rms: Sequence[float]) -> List[Dict[str, Any]]:
+    """Centred differences of J along the first gradient's normalised steepest-descent direction from v = 0.
+
+    For each step s (rms in control units): (J(+e d) - J(-e d)) / 2 against the adjoint's prediction e g.d, with
+    e = s sqrt(n). The one-sided check before the minimiser keeps the second-order term; this one cancels it.
+    """
+    gn = float(np.linalg.norm(g))
+    out: List[Dict[str, Any]] = []
+    if gn <= 0.0:
+        return out
+    d_unit = -g / gn
+    for s_rms in steps_rms:
+        eps = float(s_rms) * math.sqrt(float(d_unit.size))
+        pred = float(np.dot(g, eps * d_unit))
+        rec: Dict[str, Any] = {"step_rms": float(s_rms), "eps": eps, "pred_dJ_ad": pred}
+        try:
+            jp = float(eval_forward(eps * d_unit, store_for_ad=False)["J"])
+            jm = float(eval_forward(-eps * d_unit, store_for_ad=False)["J"])
+        except FloatingPointError as exc:
+            rec.update({"J_plus": None, "J_minus": None, "dJ_centred": None, "fd_over_ad": None, "error": str(exc)})
+            out.append(rec)
+            continue
+        dj = 0.5 * (jp - jm)
+        rec.update({
+            "J_plus": jp, "J_minus": jm, "dJ_centred": dj, "dJ_one_sided": jp - float(j0),
+            "fd_over_ad": (dj / pred) if abs(pred) > 1e-30 else None,
+        })
+        out.append(rec)
+    return out
+
+
 # ---------------------------------------------------------------------------
 # 6. Dedicated Per-GPU Worker Process
 # ---------------------------------------------------------------------------
@@ -1180,6 +1227,7 @@ def _worker_main(
             freeze_pbl_diff_coeff_ad=bool(cfg.get("freeze_pbl_diff_coeff_ad", False)),
             tempo_ad_mode=str(cfg.get("tempo_ad_mode", "full")),
             freeze_fct_limiter_ad=bool(cfg.get("freeze_fct_limiter_ad", False)),
+            hold_fct_bounds_ad=cfg.get("hold_fct_bounds_ad"),
             smooth_switches=True,
             smooth_tempo_q_scale=5.0e-6,
             t0_utc_epoch=t0_epoch,
@@ -1649,6 +1697,22 @@ def _worker_main(
                     f"({fd_receipt['wall_s']:.2f}s)",
                     flush=True,
                 )
+        if cfg.get("fd_steps"):
+            t_fc0 = time.perf_counter()
+            fd_receipt["centred"] = centred_fd_checks(_eval_forward, g, j_init, cfg["fd_steps"])
+            fd_receipt["centred_wall_s"] = round(time.perf_counter() - t_fc0, 2)
+            if rank == 0:
+                for rec in fd_receipt["centred"]:
+                    if rec.get("fd_over_ad") is None:
+                        print(f"[GDA-15KM FD-CENTRED] step_rms={rec['step_rms']:.2e} no result ({rec.get('error')})", flush=True)
+                        continue
+                    print(
+                        f"[GDA-15KM FD-CENTRED] step_rms={rec['step_rms']:.2e} J+={rec['J_plus']:,.4f} "
+                        f"J-={rec['J_minus']:,.4f} dJ_centred={rec['dJ_centred']:,.4f} "
+                        f"dJ_one_sided={rec['dJ_one_sided']:,.4f} pred_dJ_ad={rec['pred_dJ_ad']:,.4f} "
+                        f"fd_over_ad={rec['fd_over_ad']:.5f}",
+                        flush=True,
+                    )
 
         # 8b. Build SPD block-diagonal preconditioner p_diag so all 10 control blocks
         #     (syn & meso x {psi, chi, T_u, qv_u, Ps_u}) descend cleanly together!
@@ -1751,7 +1815,13 @@ def _worker_main(
             last_fd_ratio = float("nan")
             for ls in range(6):
                 v_try = np.clip(v + alpha * d, -box_clip, box_clip)
-                trial = _eval_forward(v_try, store_for_ad=need_ad_after)
+                trial = _forward_or_none(
+                    _eval_forward, v_try, store_for_ad=need_ad_after, rank=rank,
+                    label=f"iter={it} ls={ls} alpha={alpha:.4f}",
+                )
+                if trial is None:
+                    alpha *= 0.35
+                    continue
                 est_fwd_s = float(trial["fwd_s"])
                 pred_dj_ls = alpha * slope
                 dj_ls = trial["J"] - cur["J"]
@@ -1789,7 +1859,12 @@ def _worker_main(
                     d_sd = d_sd * (init_step_scale / rms_sd)
                 for a_sd in (1.0, 0.25, 0.0625):
                     v_try = np.clip(v + a_sd * d_sd, -box_clip, box_clip)
-                    trial = _eval_forward(v_try, store_for_ad=need_ad_after)
+                    trial = _forward_or_none(
+                        _eval_forward, v_try, store_for_ad=need_ad_after, rank=rank,
+                        label=f"iter={it} steepest descent alpha={a_sd:.4f}",
+                    )
+                    if trial is None:
+                        continue
                     if trial["J"] < cur["J"]:
                         best_trial = (v_try, trial, a_sd)
                         accepted = True
@@ -1932,6 +2007,7 @@ def _worker_main(
                     "freeze_pbl_diff_coeff_ad": bool(model.freeze_pbl_diff_coeff_ad),
                     "tempo_ad_mode": str(model.tempo_ad_mode),
                     "freeze_fct_limiter_ad": bool(model.freeze_fct_limiter_ad),
+                    "hold_fct_bounds_ad": bool(model.hold_fct_bounds_ad),
                 },
                 "worker_wall_s": round(time.perf_counter() - t_wall0, 2),
                 "model_build_s": round(t_model_s, 2),
@@ -2235,6 +2311,7 @@ def main() -> int:
     ap.add_argument("--meso-L-km", type=float, default=150.0)
     ap.add_argument("--max-vram-gib", type=float, default=92.0)
     ap.add_argument("--no-fd-check", action="store_true")
+    ap.add_argument("--fd-steps", default="", help="Also check the first gradient by centred differences at these steps (rms in control units, comma-separated, e.g. 1e-3,3e-4,1e-4); two forwards a step; off by default")
     ap.add_argument("--freeze-pbl-diff-coeff-ad", action="store_true", help="Freeze d(Km,Kh,cdrag,chv)/d(Ri,S2) in PBL AD (Mahfouf 1999 / ECMWF IFS; auto-ON for window > 30m)")
     ap.add_argument("--no-freeze-pbl-diff-coeff-ad", action="store_true", help="Force-disable frozen-K PBL AD even for windows > 30m")
     ap.add_argument("--tempo-ad-mode", type=str, default="auto", choices=["auto", "full", "damped", "passthrough"], help="Phase-2 TEMPO AD mode (auto: full for <=30m, passthrough for >30m)")
@@ -2296,7 +2373,7 @@ def main() -> int:
     part_info_path = work_dir / "part_info.pkl"
     part_info_path.write_bytes(pickle.dumps(part_info, protocol=pickle.HIGHEST_PROTOCOL))
     print(
-        f"[GDA-15KM] Partitioned x1.2621442 ({part_info['n_global_cells']:,} cells, {part_info['n_global_edges']:,} edges) "
+        f"[GDA-15KM] Partitioned x1.{part_info['n_global_cells']} ({part_info['n_global_cells']:,} cells, {part_info['n_global_edges']:,} edges) "
         f"into {n_ranks} ranks in {part_wall:.1f}s",
         flush=True,
     )
@@ -2360,6 +2437,7 @@ def main() -> int:
         "meso_L_km": float(args.meso_L_km),
         "max_vram_gib": float(args.max_vram_gib),
         "run_fd_check": not bool(args.no_fd_check),
+        "fd_steps": [float(x) for x in str(args.fd_steps).split(",") if x.strip()],
         "freeze_pbl_diff_coeff_ad": (
             False if bool(args.no_freeze_pbl_diff_coeff_ad)
             else (True if bool(args.freeze_pbl_diff_coeff_ad) else (window_minutes > 30.0))
@@ -2414,7 +2492,8 @@ def main() -> int:
     receipt = {
         "schema": "woof_rda.engines.global_4dvar.native_15km_8gpu_4dvar/r2",
         "start_time_iso": args.start_time_iso,
-        "mesh": "hex-x1.2621442-native (15 km, 2,621,442 cells, 0 LBCs)",
+        # THE BREAKAGE THIS PREVENTS: run on the 60 km globe, the receipt said 15 km and 2,621,442 cells.
+        "mesh": f"hex-x1.{part_info['n_global_cells']}-native ({part_info['n_global_cells']:,} cells, 0 LBCs)",
         "gpus": gpu_ids,
         "window_minutes": float(window_minutes),
         "fgat_window_minutes": float(obs_win_minutes),

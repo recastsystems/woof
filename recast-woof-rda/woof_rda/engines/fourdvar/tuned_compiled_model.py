@@ -61,11 +61,118 @@ from .tuned_dycore_ad import LevelHoistedDycoreKernelSuite, PrunedSnapshotHbmAdj
 from .obs_and_b_gpu import eval_prog_state_obs_and_cotangent
 from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
 from .obs_norm import compute_obs_count_norm_factors
+from .hbm_adjoint_engine import TapeWindowMismatch, TapeWindowStop
 
 
 def _release_local_memory_on() -> bool:
     """WOOF_RDA_RELEASE_LOCAL_MEMORY=0 keeps the driver's local-memory reservation through the dynamics reverse."""
     return os.environ.get("WOOF_RDA_RELEASE_LOCAL_MEMORY", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _hold_fct_bounds_on() -> bool:
+    """The reverse holds the transport limiter's bounds (each cell's least and greatest neighbouring value) along
+    the trajectory (tuned_dycore_ad.fct_held_kernels). On by default; WOOF_RDA_HOLD_FCT_BOUNDS=0, or the recipe's
+    hold_fct_bounds_ad: false, differentiates them as before 1.2.6."""
+    return os.environ.get("WOOF_RDA_HOLD_FCT_BOUNDS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _tape_windows_on() -> bool:
+    """A dynamics step whose tape does not fit beside the model is recorded and reversed in windows, the step run
+    once per window; the gradient is the whole tape's word for word. On by default; WOOF_RDA_TAPE_WINDOWS=0 tapes
+    every step whole."""
+    return os.environ.get("WOOF_RDA_TAPE_WINDOWS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+#: Part of the card room measured before a step's tape that one window's tape is planned to take.
+TAPE_WINDOW_FILL = float(os.environ.get("WOOF_RDA_TAPE_WINDOW_FILL", "0.8") or 0.8)
+#: Card room kept free beside a window's tape once the pool use beside the tape has been measured.
+TAPE_WINDOW_MARGIN_GIB = float(os.environ.get("WOOF_RDA_TAPE_WINDOW_MARGIN_GIB", "0.75") or 0.75)
+#: Most windows one step is cut into.
+TAPE_WINDOWS_MAX = 8
+_ALL_OPS = 1 << 62
+
+
+def _greedy_tape_windows(op_bytes: List[int], target: int) -> List[Tuple[int, int]]:
+    out: List[Tuple[int, int]] = []
+    lo, acc = 0, 0
+    for i, b in enumerate(op_bytes):
+        if acc + b > target and i > lo:
+            out.append((lo, i))
+            lo, acc = i, 0
+        acc += b
+    out.append((lo, _ALL_OPS))
+    return out
+
+
+def tape_window_bytes_max(op_bytes: List[int], windows: List[Tuple[int, int]]) -> int:
+    """Snapshot bytes of the largest window."""
+    return max(sum(op_bytes[a:min(b, len(op_bytes))]) for a, b in windows)
+
+
+def _tape_windows_even() -> bool:
+    """Windows of even size (the default); WOOF_RDA_TAPE_WINDOWS_EVEN=0 packs them from the end of the step instead.
+
+    THE BREAKAGE THIS PREVENTS: packed from the end, the last window fills the planned room to the byte and keeps no
+    room to spare. On the storm window (129,042 cells, one 96 GB card at --max-vram-gib 27.8) snapshots then went to
+    host memory at step 0 and the plan grew from 2 windows to 4, and a sweep's reverse took 33.6 s instead of 28.7 s
+    with even windows. Which operations a window holds does not change the reverse arithmetic.
+    """
+    return os.environ.get("WOOF_RDA_TAPE_WINDOWS_EVEN", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _late_tape_windows(op_bytes: List[int], target: int) -> List[Tuple[int, int]]:
+    """Windows packed from the end of the step: each takes as many operations as fit in target (an operation above it
+    alone), the last window first."""
+    n = len(op_bytes)
+    starts: List[int] = []
+    hi, acc = n, 0
+    for i in range(n - 1, -1, -1):
+        b = op_bytes[i]
+        if acc + b > target and i < hi - 1:
+            starts.append(i + 1)
+            hi, acc = i + 1, 0
+        acc += b
+    starts.append(0)
+    starts.reverse()
+    out = [(s, starts[j + 1]) for j, s in enumerate(starts[:-1])]
+    out.append((starts[-1], _ALL_OPS))
+    return out
+
+
+def plan_tape_windows(op_bytes: List[int], target: int) -> List[Tuple[int, int]]:
+    """Consecutive windows of operations whose snapshot bytes stay within target (an operation above it alone), at
+    most TAPE_WINDOWS_MAX of them, as few as that allows.
+
+    The windows are of sizes as even as the operations allow (the largest as small as the count allows), so every
+    window keeps room to spare. WOOF_RDA_TAPE_WINDOWS_EVEN=0 packs them from the end of the step instead (the last
+    window as full as target allows, then the one before it): the step is run once per window and the run of every
+    window but the last stops where its window ends, so late-packed windows rerun the fewest operations, but the
+    last one keeps no room to spare. Which operations a window holds does not change the arithmetic of the reverse."""
+    total = sum(op_bytes)
+    if total <= max(target, 0):
+        return [(0, _ALL_OPS)]
+    target = max(int(target), -(-total // TAPE_WINDOWS_MAX))
+    while len(_greedy_tape_windows(op_bytes, target)) > TAPE_WINDOWS_MAX:
+        target = int(target * 1.1) + 1
+    if not _tape_windows_even():
+        late = _late_tape_windows(op_bytes, target)
+        if len(late) <= TAPE_WINDOWS_MAX:
+            return late
+    n = len(_greedy_tape_windows(op_bytes, target))
+    lo_t, hi_t = max(max(op_bytes), -(-total // n)), target
+    while lo_t < hi_t:   # the smallest largest-window for n windows (greedy packing is optimal for a given cap)
+        mid = (lo_t + hi_t) // 2
+        if len(_greedy_tape_windows(op_bytes, mid)) <= n:
+            hi_t = mid
+        else:
+            lo_t = mid + 1
+    return _greedy_tape_windows(op_bytes, hi_t)
+
+
+def _tape_window_cap(eng: Any, cap: Optional[int]) -> None:
+    """Set the engine's pool cap for snapshots to cap for one windowed step, or back to its own value (None)."""
+    own = eng.__dict__.setdefault("_hbm_snap_cap_own", int(eng.hbm_snap_cap_bytes))
+    eng.hbm_snap_cap_bytes = int(cap) if cap is not None else own
 
 
 class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
@@ -80,6 +187,7 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         use_tuned_dycore: bool = True,
         hbm_cache_frac: float = 0.90,
         freeze_fct_limiter_ad: bool = False,
+        hold_fct_bounds_ad: Optional[bool] = None,
         tape_arena_gib: Optional[float] = None,
         mixed_precision_tape: bool = False,
         strict_hbm: bool = False,
@@ -95,6 +203,7 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         self.use_tuned_dycore = bool(use_tuned_dycore)
         self.hbm_cache_frac = float(hbm_cache_frac)
         self.freeze_fct_limiter_ad = bool(freeze_fct_limiter_ad)
+        self.hold_fct_bounds_ad = _hold_fct_bounds_on() if hold_fct_bounds_ad is None else bool(hold_fct_bounds_ad)
         self.tape_arena_gib: Optional[float] = float(tape_arena_gib) if tape_arena_gib is not None else None
         self.mixed_precision_tape = bool(mixed_precision_tape)
         self.strict_hbm = bool(strict_hbm)
@@ -200,6 +309,7 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 enforce_fp32_on_low_fp64=True,
                 tuned_suite=self._tuned_suite,
                 freeze_fct_limiter_ad=self.freeze_fct_limiter_ad,
+                hold_fct_bounds_ad=self.hold_fct_bounds_ad,
             )
         else:
             self._ad_engine.reset_step()
@@ -387,6 +497,16 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         *,
         step_idx: int = 0,
     ) -> Tuple[Dict[str, cp.ndarray], Optional[cp.ndarray]]:
+        if self.use_tuned_dycore and _tape_windows_on():
+            if getattr(self, "halo_exchanger", None) is None:
+                got = self._dynamics_ad_step_windowed(pre_snap, diabatic_host, xbar_after, step_idx=step_idx)
+                if got is not None:
+                    return got
+            elif not getattr(self, "_tape_windows_said", False):
+                # split over cards, every rank would have to run the same windows; not done here
+                self._tape_windows_said = True
+                print("[TunedCompiledHrrrv5Model] tape windows are for one card; this run exchanges halos, taped whole",
+                      flush=True)
         tr = time.perf_counter()
         self._restore_state_gpu(pre_snap, rebuild_saved=False)
         self.prof["ad_restore_s"] += time.perf_counter() - tr
@@ -397,6 +517,10 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         if release_lmem:
             # the microphysics reverse's local memory, given back while this step's tape is on the card
             eng.release_local_memory()
+        tw_plain = self.__dict__.pop("_tw_plain", None)   # a one-window plan: its measured room for scratch
+        if tw_plain is not None:
+            eng.step_scratch_override_bytes = tw_plain.get("scratch")
+            _tape_window_cap(eng, tw_plain.get("cap"))
         self._mark_static(eng)
         in_arrs = _eng_mod.dycore_state_arrays(self.dycore, include_saved=False)
         in_handles = eng.protect_state(in_arrs)
@@ -432,6 +556,14 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 eng.add_grad(out_arrs[key], cp.asarray(xbar_after[key], dtype=cp.float32))
         eng.reverse_all()
         self._record_engine_stats(eng)
+        if tw_plain is not None:
+            eng.step_scratch_override_bytes = None
+            _tape_window_cap(eng, None)
+            if eng.host_snap_spills and len(tw_plain["bytes"]) > 1:
+                tw_plain["target"] = int(0.85 * sum(tw_plain["bytes"]))
+                tw_plain["windows"] = plan_tape_windows(tw_plain["bytes"], tw_plain["target"])
+                print(f"[TunedCompiledHrrrv5Model] tape windows: {eng.host_snap_spills} snapshots went to host memory "
+                      f"at step {step_idx} with the tape whole; now {len(tw_plain['windows'])} windows", flush=True)
 
         xbar_prev = {
             key: (
@@ -449,6 +581,251 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         eng.reset_step()
         if release_lmem:
             eng.make_room_for_local_memory()
+        self.prof["ad_dycore_s"] += time.perf_counter() - td
+        return xbar_prev, a_rate
+
+    def _dynamics_ad_step_windowed(
+        self,
+        pre_snap: Mapping[str, np.ndarray],
+        diabatic_host: Optional[np.ndarray],
+        xbar_after: Mapping[str, cp.ndarray],
+        *,
+        step_idx: int = 0,
+    ) -> Tuple[Dict[str, cp.ndarray], Optional[cp.ndarray]]:
+        """The dynamics reverse of one step with its tape in windows (hbm_adjoint_engine, tape windows).
+
+        The first step of each kind (with or without the lagged heating) is taped whole, as without windows, and its
+        snapshot bytes per operation and the card room before it plan the windows of the steps after it. A step whose
+        windows still sent snapshots to host memory plans smaller ones for the next. A run that does not repeat the
+        planned one (TapeWindowMismatch) is taped whole again and re-planned. Returns None when the plan is one window
+        (the tape fits): the caller then tapes the step whole as it does without windows."""
+        use_diab = diabatic_host is not None and self.use_lagged_heating
+        plans = self.__dict__.setdefault("_tape_window_plans", {})
+        key = bool(use_diab)
+        n_check = int(os.environ.get("WOOF_RDA_TAPE_WINDOWS_CHECK", "0") or 0)
+        if int(getattr(self._get_engine(), "_arena_bytes", 0) or 0) > 0:
+            # THE BREAKAGE THIS PREVENTS: with a tape arena (a budget of 64 GiB or more, or WOOF_TAPE_ARENA_GIB) the
+            # pool's room counts the arena as used, so a step the arena holds whole would be cut into windows and run
+            # once per window. Those cards tape the step whole, as without windows.
+            return None
+        if key in plans and len(plans[key]["windows"]) == 1:
+            self._tw_plain = plans[key]
+            return None   # the step's tape fits: taped whole, as without windows
+        try:
+            if n_check > 0 and key in plans and len(plans[key]["windows"]) > 1 \
+                    and self.__dict__.get("_tape_window_checked", 0) < n_check:
+                return self._tape_window_check(pre_snap, diabatic_host, xbar_after, step_idx, plans, key)
+            return self._dynamics_ad_windows(pre_snap, diabatic_host, xbar_after, step_idx, plans, key)
+        except TapeWindowMismatch as e:
+            self._ad_engine._tw = None
+            self._ad_engine._tw_measure = False
+            self._ad_engine._offload_ops.clear()
+            self._ad_engine.active = False
+            plans.pop(key, None)
+            self.prof["ad_tape_window_replans"] = self.prof.get("ad_tape_window_replans", 0.0) + 1
+            print(f"[TunedCompiledHrrrv5Model] tape windows re-planned at step {step_idx}: {e}", flush=True)
+            return self._dynamics_ad_windows(pre_snap, diabatic_host, xbar_after, step_idx, plans, key)
+
+    def _tape_window_check(self, pre_snap, diabatic_host, xbar_after, step_idx, plans, key):
+        """WOOF_RDA_TAPE_WINDOWS_CHECK=N: for N windowed steps, the step is also reversed with its tape whole (twice
+        on the first), and the gradients are compared word for word. Prints one line a step."""
+        ref_n = int(os.environ.get("WOOF_RDA_TAPE_WINDOWS_CHECK_REF", "0") or 0)
+        ref_name = "the whole tape"
+
+        def whole():
+            nonlocal ref_name
+            if ref_n > 0:
+                # against the same step in ref_n windows: a reference that stays on the card (a whole tape that does
+                # not fit goes to host memory); windows were checked against the whole tape before
+                pl = dict(plans[key])
+                pl["measured"] = True
+                total = sum(pl["bytes"])
+                pl["windows"] = plan_tape_windows(pl["bytes"], -(-total // ref_n) + max(pl["bytes"]))
+                ref_name = f"{len(pl['windows'])} windows"
+                xp, ar = self._dynamics_ad_windows(pre_snap, diabatic_host, xbar_after, step_idx, {key: pl}, key)
+            else:
+                xp, ar = self._dynamics_ad_windows(pre_snap, diabatic_host, xbar_after, step_idx, {}, key, whole=True)
+            return {k: v.copy() for k, v in xp.items()}, (None if ar is None else ar.copy())
+
+        def diff(a, b):
+            worst, same = 0.0, True
+            for k in a[0]:
+                d = float(cp.max(cp.abs(a[0][k] - b[0][k])))
+                if d != 0.0 or not bool(cp.array_equal(a[0][k], b[0][k])):
+                    same = False
+                worst = max(worst, d / max(float(cp.max(cp.abs(a[0][k]))), 1e-30))
+            if a[1] is not None:
+                same = same and bool(cp.array_equal(a[1], b[1]))
+            return same, worst
+
+        n = self.__dict__.get("_tape_window_checked", 0)
+        ref = whole()
+        if n == 0:
+            same, worst = diff(ref, whole())
+            print(f"[tape-window-check] step {step_idx}: {ref_name} twice: identical={same} max rel diff {worst:.3e}",
+                  flush=True)
+        win = self._dynamics_ad_windows(pre_snap, diabatic_host, xbar_after, step_idx, plans, key)
+        same, worst = diff(ref, ({k: v for k, v in win[0].items()}, win[1]))
+        print(f"[tape-window-check] step {step_idx}: {len(plans[key]['windows'])} windows against {ref_name}: "
+              f"identical={same} max rel diff {worst:.3e}", flush=True)
+        self._tape_window_checked = n + 1
+        return win
+
+    def _tape_window_run(self, pre_snap, diabatic_host, release_lmem, lo, hi, *, stop_at_hi=False, measure=False,
+                         scratch=None, cap=None):
+        """The step from its saved start, taped with window (lo, hi). Returns the engine, the step's inputs and their
+        handles, and the pool use before the run."""
+        tr = time.perf_counter()
+        self._restore_state_gpu(pre_snap, rebuild_saved=False)
+        self.prof["ad_restore_s"] += time.perf_counter() - tr
+        eng = self._get_engine()
+        if release_lmem and hasattr(eng, "release_local_memory"):
+            eng.release_local_memory()
+        eng.step_scratch_override_bytes = scratch
+        _tape_window_cap(eng, cap)
+        used0 = int(cp.get_default_memory_pool().used_bytes())
+        eng.tape_window_begin(lo, hi, stop_at_hi=stop_at_hi, measure=measure)
+        self._mark_static(eng)
+        in_arrs = _eng_mod.dycore_state_arrays(self.dycore, include_saved=False)
+        in_handles = eng.protect_state(in_arrs)
+        diabatic_d = cp.asarray(diabatic_host, dtype=cp.float32) if (diabatic_host is not None and self.use_lagged_heating) else None
+        if diabatic_d is not None and str(getattr(self, "tempo_ad_mode", "full")) == "passthrough":
+            eng.mark_static(diabatic_d)
+            diab_handle = None
+        else:
+            diab_handle = eng.protect_state({"diab": diabatic_d})["diab"] if diabatic_d is not None else None
+        try:
+            with _eng_mod.observing(self.dycore, self.obs_cache, eng):
+                eng.active = True
+                self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
+                self._step_dynamics_only(diabatic_d)
+        except TapeWindowStop:
+            # the window is taped; the rest of the step is not needed in this run
+            self.dycore._pending_v841_physics_candidate = None
+        finally:
+            eng.active = False
+        return eng, in_arrs, in_handles, diab_handle, used0
+
+    def _dynamics_ad_windows(self, pre_snap, diabatic_host, xbar_after, step_idx, plans, key, whole=False):
+        """One dynamics reverse step in the windows of plans[key] (whole: one window, no plan).
+
+        Without a plan, a measuring run first sizes the step's tape per operation (nothing is placed, so nothing goes
+        to host memory) and the windows are planned from it and the card room before the step. The first step in
+        those windows measures the largest pool use beside its tape, recording and reversing; the windows are planned
+        again from that measure, with the room the engine keeps for later scratch set to TAPE_WINDOW_MARGIN."""
+        plan = None if whole else plans.get(key)
+        td = time.perf_counter()
+        release_lmem = _release_local_memory_on()
+        if plan is None and not whole:
+            eng, _, _, _, used0 = self._tape_window_run(pre_snap, diabatic_host, release_lmem, 0, _ALL_OPS, measure=True)
+            sig0 = eng.tape_window_signature()
+            op_bytes0 = eng.tape_window_bytes()
+            room = min(
+                int(eng.max_vram_bytes) - int(eng._outside_pool_bytes()) - int(eng._step_scratch_bytes()) - used0,
+                int(eng.hbm_snap_cap_bytes) - used0,
+            )
+            eng.tape_window_end()
+            eng.reset_step()
+            target = int(TAPE_WINDOW_FILL * room)
+            plan = plans[key] = {"sig": sig0, "bytes": op_bytes0, "target": target, "measured": False, "scratch": None,
+                                 "windows": plan_tape_windows(op_bytes0, target)}
+            self.prof["ad_tape_window_step_gib"] = round(sum(op_bytes0) / 2**30, 3)
+            self.prof["ad_tape_window_room_gib"] = round(room / 2**30, 3)
+            print(f"[TunedCompiledHrrrv5Model] tape windows: step tape {sum(op_bytes0)/2**30:.2f} GiB (measured, not "
+                  f"placed), room {room/2**30:.2f} GiB, {len(plan['windows'])} windows over {len(op_bytes0)} operations",
+                  flush=True)
+        windows = plan["windows"] if plan is not None else [(0, _ALL_OPS)]
+        scratch = plan.get("scratch") if plan is not None else None
+        cap = plan.get("cap") if plan is not None else None
+        carried: Optional[Dict[int, cp.ndarray]] = None
+        xbar_prev: Dict[str, cp.ndarray] = {}
+        a_rate = None
+        spills = 0
+        beside = 0
+        peak = 0
+        real: Optional[List[int]] = list(plan["bytes"]) if plan is not None else None
+        try:
+            for wi in range(len(windows) - 1, -1, -1):
+                lo, hi = windows[wi]
+                last = wi == len(windows) - 1
+                eng, in_arrs, in_handles, diab_handle, _ = self._tape_window_run(
+                    pre_snap, diabatic_host, release_lmem, lo, hi, stop_at_hi=not last, scratch=scratch, cap=cap)
+                got = eng.tape_window_signature()
+                want = plan["sig"] if plan is not None else None
+                if want is not None and not last:
+                    want = (want[0][:hi], want[1][:hi])
+                if want is not None and got != want:
+                    raise TapeWindowMismatch(
+                        f"window {wi}: {len(got[0])} operations, {got[1][-1] if got[1] else 0} buffers; "
+                        f"planned {len(want[0])}, {want[1][-1] if want[1] else 0}"
+                    )
+                if last:
+                    out_arrs = _eng_mod.dycore_state_arrays(self.dycore, include_saved=True)
+                    for k in PROG_KEYS:
+                        if k in out_arrs:
+                            eng.add_grad(out_arrs[k], cp.asarray(xbar_after[k], dtype=cp.float32))
+                if carried:
+                    eng.tape_window_give(carried)
+                    carried = None
+                eng.reverse_all()
+                self._record_engine_stats(eng)
+                spills += int(eng.host_snap_spills)
+                wb = eng.tape_window_bytes()
+                kept = sum(wb[lo:min(hi, len(wb))])
+                pk = eng.tape_window_peak()
+                peak = max(peak, pk)
+                beside = max(beside, pk - kept)
+                if real is not None and len(wb) >= min(hi, len(real)):
+                    real[lo:min(hi, len(real))] = wb[lo:min(hi, len(real))]
+                if wi > 0:
+                    carried = eng.tape_window_take(lo)
+                else:
+                    xbar_prev = {
+                        k: (
+                            eng.grad_view(in_handles[k], create=False).astype(cp.float32, copy=False).copy()
+                            if eng.grad_view(in_handles[k], create=False) is not None
+                            else cp.zeros(in_arrs[k].shape, dtype=cp.float32)
+                        )
+                        for k in PROG_KEYS
+                    }
+                    if diab_handle is not None:
+                        g = eng.grad_view(diab_handle, create=False)
+                        if g is not None:
+                            a_rate = g.astype(cp.float32, copy=False).copy()
+                eng.tape_window_end()
+                eng.reset_step()
+        finally:
+            if self._ad_engine is not None:
+                self._ad_engine.step_scratch_override_bytes = None
+                _tape_window_cap(self._ad_engine, None)
+        if release_lmem and hasattr(eng, "make_room_for_local_memory"):
+            eng.make_room_for_local_memory()
+        if plan is not None:
+            outside = int(eng._outside_pool_bytes())
+            over = peak + outside > int(eng.max_vram_bytes) if int(eng.max_vram_bytes) > 0 else False
+            if (spills > 0 or over) and len(plan["windows"]) < TAPE_WINDOWS_MAX:
+                plan["target"] = int(0.85 * tape_window_bytes_max(plan["bytes"], plan["windows"]))
+                plan["windows"] = plan_tape_windows(plan["bytes"], plan["target"])
+                plan["measured"] = True
+                why = f"{spills} snapshots went to host memory" if spills else "the card went over its budget"
+                print(f"[TunedCompiledHrrrv5Model] tape windows: {why} at step {step_idx}; now {len(plan['windows'])} "
+                      f"windows", flush=True)
+            elif not plan["measured"] and real is not None:
+                margin = int(TAPE_WINDOW_MARGIN_GIB * 2**30)
+                # with the pool use beside the tape measured, the budget itself bounds the card (used + snapshot +
+                # outside + margin, _snapshot_fits); the pool cap below it (hbm_cache_frac) is lifted to the budget
+                room = int(eng.max_vram_bytes) - outside - beside - margin
+                plan["bytes"] = real
+                plan["target"] = room
+                plan["scratch"] = margin
+                plan["cap"] = int(eng.max_vram_bytes)
+                plan["windows"] = plan_tape_windows(real, room)
+                plan["measured"] = True
+                self.prof["ad_tape_window_beside_gib"] = round(beside / 2**30, 3)
+                print(f"[TunedCompiledHrrrv5Model] tape windows: step tape {sum(real)/2**30:.2f} GiB, pool beside it at "
+                      f"most {beside/2**30:.2f} GiB (measured at step {step_idx}), room {room/2**30:.2f} GiB, "
+                      f"{len(plan['windows'])} windows", flush=True)
+        self.prof["ad_tape_window_passes"] = self.prof.get("ad_tape_window_passes", 0.0) + len(windows)
         self.prof["ad_dycore_s"] += time.perf_counter() - td
         return xbar_prev, a_rate
 

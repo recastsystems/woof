@@ -377,6 +377,30 @@ extern "C" __global__ void tempo_f32_sedi_scratch_bytes(int* out) {
 """
 
 
+def _env_int(name: str, default: int) -> int:
+    """An integer switch; empty means the default, and false, no or off mean 0, as the other WOOF_RDA switches."""
+    v = os.environ.get(name, "").strip().lower()
+    if not v:
+        return int(default)
+    if v in ("false", "no", "off"):
+        return 0
+    return int(v)
+
+
+def _sedi_min_blocks(src: str) -> str:
+    """The Eulerian sedimentation reverses are built for WOOF_RDA_TEMPO_SEDI_MIN_BLOCKS (default 4) blocks of 128 on a
+    multiprocessor, by __launch_bounds__. That sets the register budget only: the arithmetic is the same source and the
+    output the same bits (129,042 cells x 59 levels: the reverse's hashes equal; ice 25.7 to 21.3 ms, the whole TEMPO
+    reverse 119.1 to 114.7 ms, 32 GB RTX 50-series card). 0 builds them as before."""
+    k = _env_int("WOOF_RDA_TEMPO_SEDI_MIN_BLOCKS", 4)
+    if k <= 0:
+        return src
+    old = "__launch_bounds__(128) tempo_f32_sedi_"
+    if src.count(old) != 5:
+        raise RuntimeError(f"TEMPO sedimentation source changed: {src.count(old)} kernels at 128 threads, expected 5")
+    return src.replace(old, f"__launch_bounds__(128, {k}) tempo_f32_sedi_")
+
+
 def _sedi_scratch_in_card_memory(src: str) -> str:
     """Move the Eulerian sedimentation reverse's level arrays and checkpoint rows off the per-thread stack."""
     def sub(text, old, new, count=1):
@@ -568,7 +592,7 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
             self.blob_f32 = cp.asarray(float_blob(b_host, rt.layout))
 
         raw_src, self.manifest = generate_fast_f32_source(check=check_pins_flag)
-        self.source = _sedi_scratch_in_card_memory(_patch_tempo_source_zero_tape(raw_src))
+        self.source = _sedi_min_blocks(_sedi_scratch_in_card_memory(_patch_tempo_source_zero_tape(raw_src)))
         opts = (
             "-std=c++17",
             f"-DTEMPO_NZ_MAX={self.nz_max}",
@@ -828,6 +852,12 @@ class ZeroTapeTempoTwin(Tempo325AnalyticalF32Twin):
             idx_p0d3 = cp.flatnonzero(did_flat & (~m_r)).astype(cp.int32)
             idx_p0d5 = cp.flatnonzero(did_flat & m_r).astype(cp.int32)
             idx_p1d5 = cp.flatnonzero(did_flat & ((fl_flat & np.uint16(0x3BD)) != 0)).astype(cp.int32)
+        if _env_int("WOOF_RDA_TEMPO_STAGE_A_SORT", 1):
+            # The five-field lists in the order of their cells' branch flags (stable), so a warp's cells take the same
+            # branches. A cell's reverse writes only its own entries, so the order cannot change a bit (hashes equal;
+            # the two lists 32.2 to 29.6 ms, 32 GB RTX 50-series card). The three-field list was slower sorted.
+            idx_p0d5 = idx_p0d5[cp.argsort(fl_flat[idx_p0d5], kind="stable")]
+            idx_p1d5 = idx_p1d5[cp.argsort(fl_flat[idx_p1d5], kind="stable")]
 
         for kern, idxs in (
             (self._k_a_ad_p0d3, idx_p0d3),
