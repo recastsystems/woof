@@ -90,6 +90,15 @@ def _g1d(n: int, b: int = 256) -> Tuple[Tuple[int], Tuple[int]]:
     return (((int(n) + b - 1) // b,), (b,))
 
 
+def _c_strides(shape: Tuple[int, ...], itemsize: int) -> Tuple[int, ...]:
+    """The strides of a C-ordered array of this shape (bytes)."""
+    st, acc = [], int(itemsize)
+    for d in reversed(tuple(shape)):
+        st.append(acc)
+        acc *= max(int(d), 1)
+    return tuple(reversed(st))
+
+
 class _FastGradCtx(fast_gather._DirectGradCtx):
     """_DirectGradCtx with first-write overwrite (`cp.empty` + `accum=0`) support for zero-atomic gather."""
 
@@ -166,6 +175,7 @@ class LevelHoistedDycoreKernelSuite:
             "acoustic_post_w":        self.mod.get_function("uf_acoustic_column_post_w_ad"),
             "acoustic_sweep":         self.mod.get_function("uf_acoustic_column_sweep_ad"),
             "acoustic_sweep2":        self.mod.get_function("uf_acoustic_column_sweep2_ad"),
+            "acoustic_col_chain":     self.mod.get_function("uf_acoustic_column_chain_ad"),
             "acoustic_coef_col":      self.mod.get_function("uf_acoustic_coefficients_col_ad"),
             "acoustic_coef_lev":      self.mod.get_function("uf_acoustic_coefficients_lev_ad"),
             # RK3 momentum / theta / w / pv / terrain
@@ -228,6 +238,11 @@ class LevelHoistedDycoreKernelSuite:
         self.mesh_args: dict[str, set[int]] = {}
         self.arena = WorkspaceArena()
         self.overwrite_grad_hits = 0
+        #: set by the engine before each dispatch: acoustic_ru's edge pass is to write ru_p's gradient with 0 added
+        #: (the next reverse operation, the divergence damping, adds 0 to it and reads it only where not 0)
+        self.ru_p_grad_p0_ok = False
+        #: set by the dispatch: it did
+        self.ru_p_grad_p0 = False
 
     def _get_soa_t(self, arr: cp.ndarray) -> cp.ndarray:
         return self.soa_cache.get_soa_t(arr)
@@ -246,6 +261,7 @@ class LevelHoistedDycoreKernelSuite:
         freeze_fct_limiter_ad: bool = False,
         fast_empty_fn: Optional[Callable[[Any], Optional[Tuple[cp.ndarray, bool]]]] = None,
     ) -> bool:
+        p0_ok, self.ru_p_grad_p0_ok, self.ru_p_grad_p0 = self.ru_p_grad_p0_ok, False, False
         if grad_dtype != cp.float32:
             return False
 
@@ -511,8 +527,22 @@ class LevelHoistedDycoreKernelSuite:
             g_cqu,  acc_cqu  = dg.buf_mode(kargs[12])
             g_tru,  acc_tru  = dg.buf_mode(kargs[14])
             g_rup,  acc_rup  = dg.buf_mode(kargs[17])
-            g_ravg, acc_ravg = dg.buf_mode(kargs[18])
-            mask_e = acc_cqu | (acc_tru << 1) | (acc_rup << 2) | (acc_ravg << 3)
+            # ru_avg's gradient, new: the edge pass would write it as a copy of its cotangent (gy_ravg, -0 kept);
+            # that cotangent, this operation's own buffer, becomes it instead (WOOF_RDA_DYN_RU_RAVG_ADOPT)
+            take = getattr(getattr(add_grad_fn, "__self__", None), "take_over_grad", None)
+            if (
+                fast_empty_fn is not None
+                and take is not None
+                and isinstance(gy_ravg, cp.ndarray)
+                and gy_ravg is cots.get(18)
+                and _exact_on("WOOF_RDA_DYN_RU_RAVG_ADOPT")
+                and take(kargs[18], gy_ravg)
+            ):
+                g_ravg, acc_ravg = np.uint64(0), 0
+            else:
+                g_ravg, acc_ravg = dg.buf_mode(kargs[18])
+            p0 = bool(p0_ok and isinstance(g_rup, cp.ndarray))
+            mask_e = acc_cqu | (acc_tru << 1) | (acc_rup << 2) | (acc_ravg << 3) | (int(p0) << 4)
             nchunks = (nlev + 7) // 8
             ge, be = _g1d(nchunks * nedges)
             self.fns["acoustic_ru_edge"](ge, be, (
@@ -525,13 +555,20 @@ class LevelHoistedDycoreKernelSuite:
             g_rpp,  acc_rp = dg.buf_mode(kargs[15])
             g_rtpp, acc_rt = dg.buf_mode(kargs[16])
             mask_c = acc_ex | (acc_rp << 1) | (acc_rt << 2)
+            # The cell pass reads gy_rup + gy_ravg at each edge of a cell, and uses it only where it is not 0: the
+            # words the edge pass has just written whole as ru_p's new gradient (acc_rup 0). It reads that one field
+            # in place of the two (each word + 0: the same where not 0) (WOOF_RDA_DYN_RU_CELL_EFF)
+            if acc_rup == 0 and isinstance(g_rup, cp.ndarray) and _exact_on("WOOF_RDA_DYN_RU_CELL_EFF"):
+                c_rup, c_ravg = g_rup, np.uint64(0)
+            else:
+                c_rup, c_ravg = gy_rup, gy_ravg
             gc, bc = _g1d(nchunks * ncells)
             self.fns["acoustic_ru_cell"](gc, bc, (
                 np.int32(nlev), np.int32(nedges), np.int32(ncells), np.int32(mask_c),
                 dts, grav, rgas, cp_v,
                 coe_cnt, coe_edge_t, coe_other_t, coe_sidc_t,
                 kargs[10], kargs[11], kargs[12], kargs[13], kargs[16],
-                gy_rup, gy_ravg, g_ex, g_rpp, g_rtpp,
+                c_rup, c_ravg, g_ex, g_rpp, g_rtpp,
             ))
             if coe_ovf is not None:
                 ovf_n, o_ids, o_ptr, o_edge, (o_oth, o_sidc) = coe_ovf
@@ -540,8 +577,9 @@ class LevelHoistedDycoreKernelSuite:
                     dts, grav, rgas, cp_v,
                     o_ids, o_ptr, o_edge, o_oth, o_sidc,
                     kargs[10], kargs[11], kargs[12], kargs[13], kargs[16],
-                    gy_rup, gy_ravg, g_ex, g_rpp, g_rtpp,
+                    c_rup, c_ravg, g_ex, g_rpp, g_rtpp,
                 ))
+            self.ru_p_grad_p0 = p0
             return _finish()
 
         # 2. divergence_damping_f32 (12x-24x/step!)
@@ -1237,13 +1275,29 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
         )
         self.tuned_hits = 0
         self.fused_acoustic_col_hits = 0
+        self.chain_acoustic_col_hits = 0
         self._ac_col_seq: list[dict[str, Any]] = []
         self._ac_col_op_len: int = -1
+        self._rev_idx = -1                 # the running reverse operation's place on the tape
+        self._p0_mark: Optional[Tuple[int, int, int]] = None
+
+    def reverse_all(self) -> None:
+        self._p0_mark = None
+        super().reverse_all()
+
+    def _mark_p0(self, tok: Any) -> None:
+        """acoustic_ru's reverse wrote ru_p's gradient, a whole buffer of its own, with 0 added (DAMP_P0): no word
+        there is -0. Good for the next reverse operation only (adopt_grad)."""
+        self._p0_mark = None
+        g = self._grad_by_root.get(tok.bid) if tok is not None else None
+        if g is not None and tok.elem_off == 0 and tok.size == tok.root_size == int(g.size):
+            self._p0_mark = (self._rev_idx, int(g.data.ptr), int(g.size))
 
     def reset_step(self) -> None:
         super().reset_step()
         self.tuned_hits = 0
         self.fused_acoustic_col_hits = 0
+        self.chain_acoustic_col_hits = 0
         self._ac_col_seq.clear()
         self._ac_col_op_len = -1
 
@@ -1262,10 +1316,73 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                 and tuple(cot.shape) == tuple(tok.shape)
                 and tuple(cot.strides) == tuple((st // tok.dtype.itemsize) * self._grad_itemsize for st in tok.strides)
             ):
-                cot += cot.dtype.type(0)
+                # 0 + x is x but for -0. The momentum update's reverse just before (the operation after this one on
+                # the tape) wrote this very buffer whole with 0 added (_mark_p0): adding it again changes no word.
+                # WOOF_RDA_DYN_DAMP_P0=0: added.
+                m, self._p0_mark = self._p0_mark, None
+                if not (
+                    m is not None
+                    and m[0] == self._rev_idx + 1
+                    and m[1] == int(cot.data.ptr)
+                    and m[2] == int(cot.size)
+                    and _exact_on("WOOF_RDA_DYN_DAMP_P0")
+                ):
+                    cot += cot.dtype.type(0)
                 self._grad_by_root[tok.bid] = cot.reshape(-1)
                 return
+        self._p0_mark = None
         self.add_grad(arr, cot)
+
+    def take_over_grad(self, arr: Any, cot: Any) -> bool:
+        """A cotangent this reverse operation took (its own buffer) becomes arr's new gradient as it is, -0 kept: for
+        a kernel that would write that gradient as a copy of it (acoustic_ru's edge pass with ru_avg's gradient new:
+        g_ruavg = gy_ruavg). Only where the copy would go to a new gradient of its own (_fast_grad_empty: arr has no
+        gradient now and covers its whole buffer, C-ordered, the cotangent in that layout). True: taken over, the
+        kernel is to write nothing there. THE BREAKAGE THIS PREVENTS: a pass over the field writing a copy of a buffer
+        that is dropped once written. WOOF_RDA_DYN_RU_RAVG_ADOPT=0 (read by the caller): the copy."""
+        if not (self.offload_intermediates and isinstance(cot, cp.ndarray) and cot.dtype == self._grad_dtype
+                and cot.flags.c_contiguous and isinstance(arr, (_BufToken, cp.ndarray))):
+            return False
+        tok = self._tok(arr)
+        if (
+            tok.bid in self._grad_by_root
+            or tok.dtype not in (cp.float32, cp.float64)
+            or tok.elem_off != 0
+            or not (tok.size == tok.root_size == int(cot.size))
+            or tuple(cot.shape) != tuple(tok.shape)
+            or tuple(cot.strides) != tuple((st // tok.dtype.itemsize) * self._grad_itemsize for st in tok.strides)
+        ):
+            return False
+        self._grad_by_root[tok.bid] = cot.reshape(-1)
+        return True
+
+    def add_grad(self, arr: Any, delta: cp.ndarray) -> None:
+        """add_grad, with a gradient that is new and covers its whole buffer written in one pass: 0 + delta, the words
+        the zero fill and the add in place give (0 + x is x but for -0, which becomes 0, in both), without the fill and
+        its read. THE BREAKAGE THIS PREVENTS: each new gradient that an in-place update's reverse hands on (add_pair,
+        acoustic_prepare, the split fluxes) was a zeroed buffer read again to add to: two passes over the field where
+        one does. WOOF_RDA_DYN_GRAD_ONE_PASS=0: the fill and the add."""
+        if (
+            self.offload_intermediates
+            and isinstance(delta, cp.ndarray)
+            and isinstance(arr, (_BufToken, cp.ndarray))
+            and _exact_on("WOOF_RDA_DYN_GRAD_ONE_PASS")
+        ):
+            tok = self._tok(arr)
+            if (
+                tok.bid not in self._grad_by_root
+                and tok.dtype in (cp.float32, cp.float64)
+                and tok.elem_off == 0
+                and tok.size == tok.root_size
+                and int(delta.size) == int(tok.size)
+                and _c_strides(tok.shape, int(tok.dtype.itemsize)) == tuple(int(s) for s in tok.strides)
+            ):
+                gd = np.dtype(self._grad_dtype)
+                g_flat = cp.empty(tok.root_size, dtype=gd)
+                cp.add(gd.type(0), delta.astype(gd, copy=False).reshape(tok.shape), out=g_flat.reshape(tok.shape))
+                self._grad_by_root[tok.bid] = g_flat
+                return
+        super().add_grad(arr, delta)
 
     def _capture_host_snapshot(self, arr: Any, tok: _BufToken) -> Any:
         """EXPERIMENTAL, off by default, not exact: WOOF_RDA_TAPE_BF16=1 keeps the tape's float32 fields as bfloat16
@@ -1405,8 +1522,10 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
     #: recovered momentum reads the last ru_p), so the reverse runs all of that step's momentum updates and dampings
     #: again at once and keeps them. At 129,042 columns, --max-vram-gib 27.8: with them the tape is 8.78 GiB, the pool
     #: beside it 9.88 GiB and the dynamics reverse 557 ms a step; without them 11.60 GiB, 7.48 GiB and 535 ms, still
-    #: one window.
-    RECOMPUTE_OPT_IN = frozenset({"acoustic_ru_v841", "divergence_damping_f32"})
+    #: one window. The column's rw_p after the explicit right-hand side (acoustic_column_pre_v841) is copied too: its
+    #: recipe reran the forward launch for each substep's sweep reverse, 0.3 ms of each 2.0 ms column reverse; copied,
+    #: the tape is 12.03 GiB (0.43 GiB more) and the dynamics 7.8 ms a step less (bench, 4 steps).
+    RECOMPUTE_OPT_IN = frozenset({"acoustic_ru_v841", "divergence_damping_f32", "acoustic_column_pre_v841"})
 
     def _recipe_switch(self, kname: str) -> bool:
         return tape_recompute_on() and _env_flag("WOOF_RDA_TAPE_RECOMPUTE_" + kname.upper(),
@@ -1529,6 +1648,116 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
             else:
                 rev_args.append(sa)
         return rev_args
+
+    #: the gradients uf_acoustic_column_chain_ad writes: (op, argument, accumulate bit, rows it writes whole: "lev"
+    #: nlev, "ifc" nlev + 1). rs and ts are post_rt's and pre's both (the peephole checks they are the same buffers).
+    CHAIN_GRADS = (
+        ("pre", 5, 0, "lev"), ("pre", 6, 1, "lev"), ("rt", 6, 2, "ifc"),
+        ("pw", 4, 3, "lev"), ("pw", 8, 4, "ifc"), ("pw", 9, 5, "ifc"), ("pw", 10, 6, "ifc"),
+        ("sw", 3, 7, "ifc"), ("sw", 4, 8, "ifc"), ("sw", 5, 9, "ifc"),
+        ("pre", 4, 10, "ifc"), ("pre", 7, 11, "ifc"), ("pre", 8, 12, "ifc"), ("pre", 9, 13, "lev"),
+        ("pre", 13, 14, "ifc"), ("pre", 14, 15, "lev"), ("pre", 15, 16, "lev"), ("pre", 16, 17, "ifc"),
+    )
+
+    def _chain_col_ok(self, rec_pre, rec_sw, rec_pw, toks_rt) -> bool:
+        """The column's four launches can be reversed as one (uf_acoustic_column_chain_ad): every gradient it writes is
+        a buffer of its own. THE BREAKAGE THIS PREVENTS: two of them on one buffer would be added to in another order
+        than the four kernels add (the one kernel holds each column's words of a buffer in one thread, in its order)."""
+        by_op = {"pre": rec_pre["toks"], "sw": rec_sw["toks"], "pw": rec_pw["toks"], "rt": toks_rt}
+        bids = []
+        for op, ai, _bit, _rows in self.CHAIN_GRADS:
+            tk = by_op[op].get(ai)
+            if tk is None:
+                return False
+            bids.append(tk.bid)
+        return len(set(bids)) == len(bids)
+
+    def _make_chain_acoustic_col_rev(
+        self,
+        rec_pre: dict[str, Any],
+        rec_sw: dict[str, Any],
+        rec_pw: dict[str, Any],
+        rec_rt: dict[str, Any],
+    ) -> Callable[[], None]:
+        """One reverse closure for acoustic_column_{post_rt -> post_w -> sweep -> pre}: uf_acoustic_column_chain_ad, the
+        four reverse kernels' arithmetic in one launch, word for word (WOOF_RDA_DYN_COL_CHAIN=0: the four launches).
+        It takes the cotangents the four would take (post_rt's rho_pp and rtheta_pp, then post_w's rw_p, which holds
+        what post_rt adds to it, and ww_avg); what one kernel would hand the next through a fresh gradient buffer stays
+        in the kernel; the gradients are resolved as the four resolve them, a fresh one written whole."""
+        def _rev_chain() -> None:
+            rt_toks = rec_rt["toks"]
+            pw_toks = rec_pw["toks"]
+            sw_toks = rec_sw["toks"]
+            pre_toks = rec_pre["toks"]
+            gy_rpp = self.take_and_zero_grad(rt_toks[10]) if 10 in rt_toks else None
+            gy_rtpp = self.take_and_zero_grad(rt_toks[11]) if 11 in rt_toks else None
+            gy_rwp = self.take_and_zero_grad(pw_toks[12]) if 12 in pw_toks else None
+            gy_ww = self.take_and_zero_grad(pw_toks[13]) if 13 in pw_toks else None
+            if gy_rpp is None and gy_rtpp is None and gy_rwp is None and gy_ww is None:
+                for rec in (rec_pre, rec_sw, rec_pw, rec_rt):
+                    rec["saved"].clear()
+                return
+            t_k0 = time.perf_counter() if self.profile_kernels else 0.0
+            try:
+                args = {
+                    "pre": self._resolve_saved_list(rec_pre["saved"], pre_toks),
+                    "sw": self._resolve_saved_list(rec_sw["saved"], sw_toks),
+                    "pw": self._resolve_saved_list(rec_pw["saved"], pw_toks),
+                    "rt": self._resolve_saved_list(rec_rt["saved"], rt_toks),
+                }
+                a_pre, a_sw, a_pw, a_rt = args["pre"], args["sw"], args["pw"], args["rt"]
+                nlev, ncells = int(a_pre[0]), int(a_pre[1])
+                dts = np.float32(a_pre[2])
+                # post_rt runs where one of its cotangents is there (its reverse is skipped without either)
+                rt_on = gy_rpp is not None or gy_rtpp is not None
+
+                def _c(arr):
+                    if arr is None:
+                        return np.uint64(0)
+                    if arr.dtype == cp.float32 and arr.flags.c_contiguous:
+                        return arr
+                    return cp.ascontiguousarray(arr, dtype=cp.float32)
+
+                c_rpp, c_rtpp, c_rwp, c_ww = _c(gy_rpp), _c(gy_rtpp), _c(gy_rwp), _c(gy_ww)
+                dg = _FastGradCtx(self.grad_view, self.add_grad, cp.float32, fast_empty_fn=self._fast_grad_empty)
+                dg.reserve_reads(*(a for a in (c_rpp, c_rtpp, c_rwp, c_ww) if isinstance(a, cp.ndarray)))
+                rows = {"lev": nlev, "ifc": nlev + 1}
+                acc = 0
+                grads = []
+                for op, ai, bit, rk in self.CHAIN_GRADS:
+                    if op == "rt" and not rt_on:
+                        grads.append(np.uint64(0))
+                        continue
+                    arr = args[op][ai]
+                    whole = tuple(getattr(arr, "shape", ())) == (rows[rk], ncells)
+                    g, a = dg.buf_mode(arr, allow_overwrite=whole)
+                    acc |= int(a) << bit
+                    grads.append(g)
+                gc, bc = _g1d(ncells)
+                self.tuned_suite.fns["acoustic_col_chain"](gc, bc, (
+                    np.int32(nlev), np.int32(ncells), dts, np.int32(acc), np.int32(1 if rt_on else 0),
+                    a_rt[3], a_rt[6], a_rt[7], a_rt[8], a_rt[9], c_rpp, c_rtpp,
+                    a_pw[3], a_pw[4], a_pw[5], a_pw[6], a_pw[7], a_pw[8], a_pw[11], c_rwp, c_ww,
+                    a_sw[3], a_sw[4], a_sw[5], a_sw[6],
+                    a_pre[3], a_pre[5], a_pre[6], a_pre[7], a_pre[8], a_pre[9], a_pre[10], a_pre[11], a_pre[12],
+                    a_pre[14], a_pre[15],
+                    *grads,
+                ))
+                dg.flush()
+                self.tuned_suite.overwrite_grad_hits += dg.overwrite_hits
+                self.fast_gather_hits += 4
+                self.tuned_hits += 2
+                self.chain_acoustic_col_hits += 1
+                if self.profile_kernels:
+                    cp.cuda.Stream.null.synchronize()
+                    self.kernel_bwd_ms["uf::acoustic_column_chain_4x"] += (time.perf_counter() - t_k0) * 1000.0
+                    self.kernel_bwd_calls["uf::acoustic_column_chain_4x"] += 1
+            finally:
+                self._temp_arr_to_tok.clear()
+                for rec in (rec_pre, rec_sw, rec_pw, rec_rt):
+                    rec["saved"].clear()
+
+        return _rev_chain
 
     def _make_fused_acoustic_col_rev(
         self,
@@ -1742,17 +1971,23 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
 
             gdtype = getattr(self, "_grad_dtype", cp.float32)
 
-            # Peephole check for 4-kernel acoustic column fusion: [pre, sweep, post_w, post_rt]
-            can_fuse_col = (
-                self.fused_acoustic_col
-                and self._tw is None          # a windowed run keeps its operations one for one
-                and getattr(self, "fuse_acoustic_col_ok", True)   # tuned_compiled_model.tape_fits_as_stored
+            # Peephole check for 4-kernel acoustic column fusion: [pre, sweep, post_w, post_rt]. The fused kernel
+            # (WOOF_FUSED_ACOUSTIC_COL, not word for word) where it ran before; else the exact one-launch reverse
+            # (WOOF_RDA_DYN_COL_CHAIN=0: the four launches).
+            can_group_col = (
+                self._tw is None          # a windowed run keeps its operations one for one
                 and self.use_fast_gather
                 and gdtype == cp.float32
                 and not ptr_rows_off
                 and not out_rows_off
             )
-            if can_fuse_col and kname == "acoustic_column_post_rt_v841" and len(self._ac_col_seq) == 3:
+            can_fuse_col = (
+                can_group_col
+                and self.fused_acoustic_col
+                and getattr(self, "fuse_acoustic_col_ok", True)   # tuned_compiled_model.tape_fits_as_stored
+            )
+            can_chain_col = can_group_col and not can_fuse_col and _exact_on("WOOF_RDA_DYN_COL_CHAIN")
+            if (can_fuse_col or can_chain_col) and kname == "acoustic_column_post_rt_v841" and len(self._ac_col_seq) == 3:
                 if self._ac_col_op_len == len(self._offload_ops) and len(self._offload_ops) >= 3:
                     rec_pre, rec_sw, rec_pw = self._ac_col_seq
                     pre_t, sw_t, pw_t = rec_pre["toks"], rec_sw["toks"], rec_pw["toks"]
@@ -1765,6 +2000,7 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                         and 5 in toks and toks[5].bid == pre_t[6].bid
                         and 10 in toks and toks[10].bid == pre_t[14].bid
                         and 11 in toks and toks[11].bid == pre_t[15].bid
+                        and (can_fuse_col or self._chain_col_ok(rec_pre, rec_sw, rec_pw, toks))
                     ):
                         rec_rt = {
                             "nlev": int(kargs_list[0]),
@@ -1779,13 +2015,36 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                         self._offload_ops.pop()
                         self._ac_col_seq.clear()
                         self._ac_col_op_len = -1
-                        fused_fn = self._make_fused_acoustic_col_rev(rec_pre, rec_sw, rec_pw, rec_rt)
-                        self.record_custom_op("cuda::acoustic_column_fused_4x", fused_fn, snapshot_ids=(), auto_restore=False)
+                        if can_fuse_col:
+                            fused_fn = self._make_fused_acoustic_col_rev(rec_pre, rec_sw, rec_pw, rec_rt)
+                            self.record_custom_op("cuda::acoustic_column_fused_4x", fused_fn, snapshot_ids=(), auto_restore=False)
+                        else:
+                            chain_fn = self._make_chain_acoustic_col_rev(rec_pre, rec_sw, rec_pw, rec_rt)
+                            self.record_custom_op("cuda::acoustic_column_chain_4x", chain_fn, snapshot_ids=(), auto_restore=False)
                         return res
                 self._ac_col_seq.clear()
                 self._ac_col_op_len = -1
 
+            # The divergence damping recorded just before a momentum update at small step > 1, on the same ru_p:
+            # its reverse runs next after this one's, takes the gradient of ru_p this one writes and adds 0 to it,
+            # and reads it only where it is not 0 (uf_divergence_damping_gather_cell_ad, _coe_ovf_ad: gy == 0
+            # skipped). This one's reverse writes it with 0 added; the damping then leaves the add out
+            # (WOOF_RDA_DYN_DAMP_P0).
+            damp_next = None
+            if (
+                kname == "acoustic_ru_v841"
+                and self.offload_intermediates
+                and self._offload_ops
+                and int(kargs_list[3]) > 1
+                and 17 in toks
+                and toks[17].elem_off == 0
+                and toks[17].size == toks[17].root_size
+                and getattr(self._offload_ops[-1], "woof_damp_rup_bid", None) == toks[17].bid
+            ):
+                damp_next = self._offload_ops[-1]
+
             def _rev_offload():
+                self._rev_idx = len(self._offload_ops)     # this operation's place on the tape (reverse_all pops)
                 cots: dict[int, cp.ndarray] = {}
                 for oi in out_idxs:
                     if oi in toks:
@@ -1881,6 +2140,12 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                     # compare the content of each copy: two thirds of the deterministic sweep.
                     tables = self.tuned_suite.soa_cache
                     tables.table_args.clear()
+                    self.tuned_suite.ru_p_grad_p0_ok = bool(
+                        damp_next is not None
+                        and self._offload_ops
+                        and self._offload_ops[-1] is damp_next
+                        and _exact_on("WOOF_RDA_DYN_DAMP_P0")
+                    )
                     tuned = self.use_fast_gather and self.tuned_suite.dispatch(
                         kname,
                         rev_args,
@@ -1897,6 +2162,8 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                             at for at, a in enumerate(rev_args) if id(a) in tables.table_args
                         )
                     if tuned:
+                        if self.tuned_suite.ru_p_grad_p0:
+                            self._mark_p0(toks.get(17))
                         self.fast_gather_hits += 1
                         self.tuned_hits += 1
                         if self.profile_kernels:
@@ -1938,10 +2205,19 @@ class PrunedSnapshotHbmAdjointEngine(HbmFirstCompiledAdjointEngine):
                     fwd_out_snaps_off.clear()
                     ptr_rows_off.clear()
 
+            n_ops = len(self._offload_ops)
             self.record_custom_op(f"cuda::{kname}", _rev_offload, snapshot_ids=(), auto_restore=False)
+            # (a tape window records only its own operations: tagged only when this one went on the tape)
+            if (
+                kname == "divergence_damping_f32"
+                and self.offload_intermediates
+                and 10 in toks
+                and len(self._offload_ops) == n_ops + 1
+            ):
+                self._offload_ops[-1].woof_damp_rup_bid = toks[10].bid
 
             # Advance peephole acoustic column state machine after pushing _rev_offload
-            if can_fuse_col:
+            if can_fuse_col or can_chain_col:
                 if kname == "acoustic_column_pre_v841" and int(kargs_list[0]) <= 64 and 13 in toks and 16 in toks:
                     self._ac_col_seq = [{
                         "nlev": int(kargs_list[0]),

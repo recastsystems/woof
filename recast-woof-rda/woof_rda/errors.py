@@ -25,5 +25,11 @@ class InsufficientVramError(RuntimeError):
     exit_code = EXIT_INSUFFICIENT_VRAM
 
 
+class InsufficientHostMemoryError(MemoryError):
+    """The adjoint tape would use more host memory than the machine (or its memory cgroup) has left (rc=5)."""
+
+    exit_code = EXIT_INSUFFICIENT_VRAM
+
+
 class CycleTerminated(RuntimeError):
     """Raised on SIGTERM/SIGHUP/SIGINT so a stopped cycle cleans up children, scratch, and locks."""

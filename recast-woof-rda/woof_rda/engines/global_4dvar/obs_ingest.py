@@ -3,7 +3,9 @@
 Standalone, lean, 100% free-data global observation ingester for WOOF-RDA global_4dvar.
 
 Decodes native NCEP DX-table BUFR feeds (GFS/GDAS prepbufr.nr, RAP prepbufr.nr,
-and GFS/GDAS gpsro.tm00.bufr_d.nr) plus optional NDBC marine text feeds using
+GFS/GDAS gpsro.tm00.bufr_d.nr, and the GDAS aircraft dumps gdas.aircar / gdas.aircft
+of NCAR ds351.0: the non-restricted prepbufr.nr holds no AIRCAR, MDCRS ACARS, message)
+plus optional NDBC marine text feeds using
 ecCodes (for embedded DX table metadata) and an inline compiled C bitstream
 decoder (zero external DA frameworks).
 
@@ -25,6 +27,7 @@ import ctypes
 import hashlib
 import json
 import math
+import re
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -75,7 +78,11 @@ enum {
     TAG_YEAR, TAG_MNTH, TAG_DAYS, TAG_HOUR, TAG_MINU, TAG_SECO,
     TAG_CLATH, TAG_CLONH, TAG_HEIT, TAG_ARFR, TAG_GPHTST, TAG_PRES,
     TAG_FOST, TAG_PTID, TAG_QFRO, TAG_PCCF,
-    TAG_SEQ_ROSEQ1, TAG_SEQ_ROSEQ3, TAG_SEQ_ROSEQ4
+    TAG_SEQ_ROSEQ1, TAG_SEQ_ROSEQ3, TAG_SEQ_ROSEQ4,
+    // NCEP aircraft dump tags (NC004xxx: AIREP, PIREP, AMDAR, MDCRS ACARS, ...)
+    TAG_PRLC, TAG_FLVL, TAG_PSAL, TAG_HMSL, TAG_FLVLST, TAG_TMDB, TAG_QMAT,
+    TAG_WDIR, TAG_WSPD, TAG_QMWN, TAG_CLAT, TAG_CLON, TAG_ACRN, TAG_IALT,
+    TAG_DDO, TAG_FFO
 };
 
 typedef struct {
@@ -216,6 +223,7 @@ typedef struct {
     double lvl_tob_sens, lvl_tqm_sens;
     double lvl_zob, lvl_zqm;
     double lvl_uob, lvl_vob, lvl_wqm;
+    double lvl_ddo, lvl_ffo;   // the wind as reported (direction, speed), for the WMO calm rule
     PrepVec *out;
 } PrepCtx;
 
@@ -227,6 +235,7 @@ static void reset_level(PrepCtx *c) {
     c->lvl_tob_sens = c->lvl_tqm_sens = MISSING_DBL;
     c->lvl_zob = c->lvl_zqm = MISSING_DBL;
     c->lvl_uob = c->lvl_vob = c->lvl_wqm = MISSING_DBL;
+    c->lvl_ddo = c->lvl_ffo = MISSING_DBL;
     c->cur_prss = c->cur_pmo = MISSING_DBL;
     c->pev_idx = c->qev_idx = c->tev_idx = c->zev_idx = c->wev_idx = 0;
 }
@@ -283,7 +292,10 @@ static void emit_prep_level(PrepCtx *c) {
     // Wind (m/s)
     double u = NAN, v = NAN;
     if (c->lvl_uob < MISSING_DBL * 0.5 && c->lvl_vob < MISSING_DBL * 0.5 &&
-        (c->lvl_wqm >= MISSING_DBL * 0.5 || c->lvl_wqm <= 3.0)) {
+        (c->lvl_wqm >= MISSING_DBL * 0.5 || c->lvl_wqm <= 3.0)
+        // WMO code table 0 11 001: direction 0 is calm; a reported direction of 0 with a speed is no wind
+        && !(c->fam == 1 && c->lvl_ddo < MISSING_DBL * 0.5 && c->lvl_ddo == 0.0
+             && c->lvl_ffo < MISSING_DBL * 0.5 && c->lvl_ffo > 0.0)) {
         if (fabs(c->lvl_uob) <= 160.0 && fabs(c->lvl_vob) <= 160.0) {
             u = c->lvl_uob;
             v = c->lvl_vob;
@@ -374,6 +386,8 @@ static void exec_prep(const Node *nodes, int node_idx, BitReader *br, PrepCtx *c
             case TAG_UOB: if (c->in_wev) c->cur_uob = val; break;
             case TAG_VOB: if (c->in_wev) c->cur_vob = val; break;
             case TAG_WQM: if (c->in_wev) c->cur_wqm = val; break;
+            case TAG_DDO: if (c->lvl_ddo >= MISSING_DBL * 0.5) c->lvl_ddo = val; break;
+            case TAG_FFO: if (c->lvl_ffo >= MISSING_DBL * 0.5) c->lvl_ffo = val; break;
             default: break;
         }
         return;
@@ -848,6 +862,233 @@ int decode_gpsro_file(
     return 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------
+// NCEP aircraft dump BUFR (gdas.aircar / gdas.aircft, NC004xxx): one flight level a report, raw values with the
+// dump's own quality marks (no prepBUFR events). The non-restricted prepBUFR (.nr) carries no AIRCAR (MDCRS
+// ACARS) message at all; these dumps do (NCAR ds351.0).
+// ---------------------------------------------------------------------------------------------------------------
+typedef struct {
+    int add_w, add_s, op207;
+    int yr, mo, dy, hr, mn;
+    double sec;
+    double lat, lon, prlc, alt, tmdb, qmat, wdir, wspd, qmwn;
+    char acid[16], acrn[16];
+} AcCtx;
+
+static void exec_ac(const Node *nodes, int node_idx, BitReader *br, AcCtx *c) {
+    const Node *nd = &nodes[node_idx];
+    if (nd->kind == 2) {
+        if (nd->op_x == 1) c->add_w = (nd->op_y == 0) ? 0 : (nd->op_y - 128);
+        else if (nd->op_x == 2) c->add_s = (nd->op_y == 0) ? 0 : (nd->op_y - 128);
+        else if (nd->op_x == 7) c->op207 = nd->op_y;
+        return;
+    }
+    if (nd->kind == 0) {
+        if (nd->is_char) {
+            char tmp[32];
+            read_str(br, nd->bw / 8, tmp, sizeof(tmp));
+            if (nd->tag == TAG_ACID && c->acid[0] == '\0') { strncpy(c->acid, tmp, 15); c->acid[15] = '\0'; }
+            else if (nd->tag == TAG_ACRN && c->acrn[0] == '\0') { strncpy(c->acrn, tmp, 15); c->acrn[15] = '\0'; }
+            return;
+        }
+        int w = nd->bw;
+        int sc = nd->scale;
+        int64_t rf = nd->ref;
+        if (!nd->is_code_flag) {
+            w += c->add_w + (c->op207 > 0 ? ((10 * c->op207 + 2) / 3) : 0);
+            sc += c->add_s + c->op207;
+            if (c->op207 > 0) rf *= ipow10(c->op207);
+        }
+        uint64_t raw = read_bits(br, w);
+        int is_miss = (w > 1 && w < 64 && raw == ((1ULL << w) - 1ULL));
+        if (is_miss) return;
+        double val = (double)((int64_t)raw + rf) * scale_pow10(sc);
+        // the first value of each element is the report's (later ones belong to nested sequences)
+        switch (nd->tag) {
+            case TAG_YEAR: if (c->yr < 0) c->yr = (int)llround(val); break;
+            case TAG_MNTH: if (c->mo < 0) c->mo = (int)llround(val); break;
+            case TAG_DAYS: if (c->dy < 0) c->dy = (int)llround(val); break;
+            case TAG_HOUR: if (c->hr < 0) c->hr = (int)llround(val); break;
+            case TAG_MINU: if (c->mn < 0) c->mn = (int)llround(val); break;
+            case TAG_SECO: if (c->sec >= MISSING_DBL * 0.5) c->sec = val; break;
+            case TAG_CLAT: case TAG_CLATH: if (c->lat >= MISSING_DBL * 0.5) c->lat = val; break;
+            case TAG_CLON: case TAG_CLONH: if (c->lon >= MISSING_DBL * 0.5) c->lon = val; break;
+            case TAG_PRLC: if (c->prlc >= MISSING_DBL * 0.5) c->prlc = val; break;
+            case TAG_FLVL: case TAG_PSAL: case TAG_HMSL: case TAG_FLVLST: case TAG_IALT:
+                if (c->alt >= MISSING_DBL * 0.5) c->alt = val; break;
+            case TAG_TMDB: if (c->tmdb >= MISSING_DBL * 0.5) c->tmdb = val; break;
+            case TAG_QMAT: if (c->qmat >= MISSING_DBL * 0.5) c->qmat = val; break;
+            case TAG_WDIR: if (c->wdir >= MISSING_DBL * 0.5) c->wdir = val; break;
+            case TAG_WSPD: if (c->wspd >= MISSING_DBL * 0.5) c->wspd = val; break;
+            case TAG_QMWN: if (c->qmwn >= MISSING_DBL * 0.5) c->qmwn = val; break;
+            default: break;
+        }
+        return;
+    }
+    if (nd->kind == 1) {
+        int i = 0;
+        while (i < nd->n_children) {
+            int ch = nd->children[i];
+            if (nodes[ch].kind == 3) {
+                uint64_t rep = read_bits(br, nodes[ch].drp_bits);
+                if (i + 1 < nd->n_children) {
+                    int target = nd->children[i + 1];
+                    for (uint64_t r = 0; r < rep; r++) exec_ac(nodes, target, br, c);
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            } else {
+                exec_ac(nodes, ch, br, c);
+                i += 1;
+            }
+        }
+    }
+}
+
+// Pressure (Pa) at a pressure altitude (m), ICAO standard atmosphere: flight levels (FLVL, PSAL, FLVLST, the AMDAR
+// HMSL) and the MDCRS ACARS indicated altitude (IALT) are pressure altitudes; a reported pressure (PRLC) is used first.
+double std_atm_pressure(double h) {
+    if (h <= 11000.0) return 101325.0 * pow(1.0 - 2.25577e-5 * h, 5.25588);
+    if (h <= 20000.0) return 22632.06 * exp(-1.576885e-4 * (h - 11000.0));
+    return 5474.889 * pow(1.0 + 4.61574e-6 * (h - 20000.0), -34.16319);
+}
+
+// Quality marks of the dump (code tables 033193/033195): 0-3 kept, the same rule as the prepBUFR marks above;
+// a missing mark is kept.
+#define AC_QM_MAX 3.0
+
+int decode_aircraft_dump_file(
+    const char *path,
+    const Node *nodes,
+    int n_nodes,
+    const int *wanted_fxy,
+    int n_wanted,
+    double tmin,
+    double tmax,
+    PrepRec **out_recs,
+    size_t *out_count,
+    int *out_subsets,      // per wanted type: reports in the file
+    int *out_in_window,    // per wanted type: reports inside [tmin, tmax] with a position
+    int *out_kept,         // per wanted type: reports kept (pressure and a usable temperature or wind)
+    int *out_drop,         // [0] no pressure, [1] neither temperature nor wind usable
+    int *out_qm_hist,      // in-window reports by quality mark: [0..15] temperature, [16..31] wind; 15 = missing
+    int *out_align_mismatches
+) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return -1;
+    fseek(fp, 0, SEEK_END);
+    size_t fsz = (size_t)ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    uint8_t *buf = (uint8_t *)malloc(fsz);
+    if (!buf) { fclose(fp); return -2; }
+    if (fread(buf, 1, fsz, fp) != fsz) { free(buf); fclose(fp); return -3; }
+    fclose(fp);
+
+    PrepVec vec = {NULL, 0, 0};
+    int align_bad = 0;
+    size_t pos = 0;
+    while (pos + 8 <= fsz) {
+        if (memcmp(buf + pos, "BUFR", 4) != 0) { pos++; continue; }
+        size_t mlen = ((size_t)buf[pos+4] << 16) | ((size_t)buf[pos+5] << 8) | buf[pos+6];
+        if (mlen < 24 || pos + mlen > fsz) break;
+        int cat, nsub, a_fxy;
+        double cyc_epoch;
+        const uint8_t *s4;
+        size_t s4_len;
+        if (parse_msg_header(buf + pos, mlen, &cat, &nsub, &a_fxy, &cyc_epoch, &s4, &s4_len) == 0
+                && cat != 11 && nsub > 0) {
+            int ti = -1;
+            for (int k = 0; k < n_wanted; k++) if (wanted_fxy[k] == a_fxy) { ti = k; break; }
+            int root_idx = -1;
+            if (ti >= 0) {
+                for (int ni = 0; ni < n_nodes; ni++) {
+                    if (nodes[ni].kind == 1 && nodes[ni].fxy == a_fxy) { root_idx = ni; break; }
+                }
+            }
+            if (root_idx >= 0) {
+                BitReader br = {s4, s4_len, 0};
+                for (int s = 0; s < nsub; s++) {
+                    size_t sub_start_bit = br.bitpos;
+                    uint64_t bytcnt = read_bits(&br, 16);
+                    size_t next_sub_bit = sub_start_bit + (size_t)bytcnt * 8;
+                    if (next_sub_bit > s4_len * 8 || bytcnt < 2) break;
+                    AcCtx c;
+                    memset(&c, 0, sizeof(c));
+                    c.yr = c.mo = c.dy = c.hr = c.mn = -1;
+                    c.sec = c.lat = c.lon = c.prlc = c.alt = c.tmdb = c.qmat = MISSING_DBL;
+                    c.wdir = c.wspd = c.qmwn = MISSING_DBL;
+                    exec_ac(nodes, root_idx, &br, &c);
+                    if (br.bitpos > next_sub_bit + 16) align_bad++;
+                    br.bitpos = next_sub_bit;
+                    out_subsets[ti]++;
+
+                    if (c.yr < 1900 || c.mo < 1 || c.mo > 12 || c.dy < 1 || c.dy > 31 || c.hr < 0 || c.mn < 0) continue;
+                    double sec = (c.sec < MISSING_DBL * 0.5) ? c.sec : 0.0;
+                    double ep = utc_to_epoch(c.yr, c.mo, c.dy, c.hr, c.mn, sec);
+                    if (ep < tmin || ep > tmax) continue;
+                    if (c.lat >= MISSING_DBL * 0.5 || c.lon >= MISSING_DBL * 0.5 || c.lat < -90.0 || c.lat > 90.0) continue;
+                    out_in_window[ti]++;
+                    out_qm_hist[(c.qmat >= MISSING_DBL * 0.5) ? 15 : (c.qmat < 0 ? 14 : (c.qmat > 14 ? 14 : (int)c.qmat))]++;
+                    out_qm_hist[16 + ((c.qmwn >= MISSING_DBL * 0.5) ? 15 : (c.qmwn < 0 ? 14 : (c.qmwn > 14 ? 14 : (int)c.qmwn)))]++;
+
+                    double p_pa = NAN;
+                    if (c.prlc < MISSING_DBL * 0.5 && c.prlc >= 10000.0 && c.prlc <= 105000.0) p_pa = c.prlc;
+                    else if (c.alt < MISSING_DBL * 0.5 && c.alt >= -500.0 && c.alt <= 20000.0) p_pa = std_atm_pressure(c.alt);
+                    if (!isfinite(p_pa) || p_pa < 10000.0 || p_pa > 105000.0) { out_drop[0]++; continue; }
+
+                    double T_k = NAN;
+                    if (c.tmdb < MISSING_DBL * 0.5 && (c.qmat >= MISSING_DBL * 0.5 || c.qmat <= AC_QM_MAX)
+                            && c.tmdb >= 170.0 && c.tmdb <= 340.0) T_k = c.tmdb;
+                    double u = NAN, v = NAN;
+                    if (c.wdir < MISSING_DBL * 0.5 && c.wspd < MISSING_DBL * 0.5
+                            && (c.qmwn >= MISSING_DBL * 0.5 || c.qmwn <= AC_QM_MAX)
+                            && c.wdir >= 0.0 && c.wdir <= 360.0 && c.wspd >= 0.0 && c.wspd <= 160.0
+                            && !(c.wdir == 0.0 && c.wspd > 0.0)) {   // WMO 0 11 001: direction 0 is calm
+                        double rad = c.wdir * M_PI / 180.0;
+                        u = -c.wspd * sin(rad);
+                        v = -c.wspd * cos(rad);
+                    }
+                    if (!isfinite(T_k) && !isfinite(u)) { out_drop[1]++; continue; }
+
+                    double lon = c.lon;
+                    while (lon > 180.0) lon -= 360.0;
+                    while (lon < -180.0) lon += 360.0;
+                    PrepRec rec;
+                    memset(&rec, 0, sizeof(rec));
+                    rec.fam = 1;
+                    rec.lat = c.lat;
+                    rec.lon = lon;
+                    rec.p_pa = p_pa;
+                    rec.z_m = NAN;
+                    rec.elev_m = NAN;
+                    rec.T_k = T_k;
+                    rec.qv = NAN;
+                    rec.u = u;
+                    rec.v = v;
+                    rec.epoch = ep;
+                    const char *st = c.acrn[0] ? c.acrn : c.acid;
+                    if (st[0] == '\0') {
+                        snprintf(rec.station, sizeof(rec.station), "S1_%04d",
+                                 (int)(fabs(c.lat * 10.0) * 100.0 + fabs(lon * 10.0)) % 9999);
+                    } else {
+                        strncpy(rec.station, st, sizeof(rec.station) - 1);
+                        rec.station[sizeof(rec.station) - 1] = '\0';
+                    }
+                    prep_push(&vec, &rec);
+                    out_kept[ti]++;
+                }
+            }
+        }
+        pos += mlen;
+    }
+    free(buf);
+    *out_recs = vec.data;
+    *out_count = vec.len;
+    *out_align_mismatches = align_bad;
+    return 0;
+}
+
 void free_buf(void *p) { free(p); }
 """
 
@@ -861,6 +1102,9 @@ TAG = {
     "CLATH": 36, "CLONH": 37, "HEIT": 38, "ARFR": 39, "GPHTST": 40, "PRES": 41,
     "FOST": 42, "PTID": 43, "QFRO": 44, "PCCF": 45,
     "SEQ_ROSEQ1": 46, "SEQ_ROSEQ3": 47, "SEQ_ROSEQ4": 48,
+    "PRLC": 49, "FLVL": 50, "PSAL": 51, "HMSL": 52, "FLVLST": 53, "TMDB": 54, "QMAT": 55,
+    "WDIR": 56, "WSPD": 57, "QMWN": 58, "CLAT": 59, "CLON": 60, "ACRN": 61, "IALT": 62,
+    "DDO": 63, "FFO": 64,
 }
 
 
@@ -937,6 +1181,16 @@ def _compile_helper() -> ctypes.CDLL:
         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
     ]
     lib.decode_gpsro_file.restype = ctypes.c_int
+    lib.decode_aircraft_dump_file.argtypes = [
+        ctypes.c_char_p, ctypes.POINTER(CNode), ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int), ctypes.c_int, ctypes.c_double, ctypes.c_double,
+        ctypes.POINTER(ctypes.POINTER(CPrepRec)), ctypes.POINTER(ctypes.c_size_t),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
+    ]
+    lib.decode_aircraft_dump_file.restype = ctypes.c_int
+    lib.std_atm_pressure.argtypes = [ctypes.c_double]
+    lib.std_atm_pressure.restype = ctypes.c_double
     lib.free_buf.argtypes = [ctypes.c_void_p]
     lib.free_buf.restype = None
     return lib
@@ -1317,6 +1571,156 @@ def decode_gpsro(lib: ctypes.CDLL, path: Path, tmin: float, tmax: float) -> tupl
     return out, {"profiles_kept": profs_kept.value, "align_mismatches": align_bad.value, "records": n}
 
 
+#: NCEP aircraft dump message types (NC004xxx) and what they hold. A dump file's own Table A decides which are read:
+#: every NC004 type it defines.
+AIRCRAFT_DUMP_TYPES = {
+    "NC004001": "AIREP", "NC004002": "PIREP", "NC004003": "AMDAR (alphanumeric)", "NC004004": "MDCRS ACARS",
+    "NC004006": "AMDAR (BUFR)", "NC004009": "Canadian AMDAR", "NC004010": "TAMDAR", "NC004011": "Korean AMDAR",
+    "NC004103": "AMDAR (BUFR)",
+}
+
+
+#: NCAR GDEX ds351.0 (CC BY 4.0): the citation its data carry wherever they are used.
+DS351_CITATION = ("NCEP ADP Global Upper Air Observational Weather Data, October 1999 - continuing (NCAR GDEX "
+                  "d351000), https://doi.org/10.5065/39C5-Z211, CC BY 4.0")
+DS351_NAME = re.compile(r"gdas\.air(car|cft)\.t\d\dz\.\d{8}\.bufr")
+
+
+def aircraft_dump_files(raw_dir: Path) -> list[Path]:
+    """NCEP aircraft dumps in the raw folder (``gdas.aircar.tHHz.YYYYMMDD.bufr``, ``gdas.aircft...``, or the
+    operational ``gdas.tHHz.aircar.tm00.bufr_d``): the non-restricted prepBUFR (``prepbufr*.nr``) carries no AIRCAR
+    (MDCRS ACARS) message, and NCAR ds351.0 (``gdasupaobs.YYYYMMDD.tar.gz``) carries both dumps."""
+    found = {p for pat in ("*aircar*", "*aircft*") for p in raw_dir.glob(pat) if p.is_file()}
+    return sorted(p for p in found if "prepbufr" not in p.name and not p.name.endswith((".gz", ".tar", ".json")))
+
+
+def decode_aircraft_dump(lib: ctypes.CDLL, path: Path, tmin: float, tmax: float) -> tuple[dict[str, np.ndarray], dict]:
+    """One NCEP aircraft dump file: one record a report inside [tmin, tmax] with a pressure (reported, or from its
+    pressure altitude by the ICAO standard atmosphere) and a temperature or a wind whose quality mark is 0-3."""
+    tab_a, tab_b, tab_d = extract_dx_tables(path)
+    nodes, _ = build_c_nodes(tab_b, tab_d)
+    types = sorted((mnem, int(fxy)) for fxy, (mnem, _) in tab_d.items() if mnem.startswith("NC004"))
+    nw = len(types)
+    c_wfxy = (ctypes.c_int * max(nw, 1))(*[f for _, f in types])
+    per_sub = (ctypes.c_int * max(nw, 1))()
+    per_win = (ctypes.c_int * max(nw, 1))()
+    per_kept = (ctypes.c_int * max(nw, 1))()
+    drop = (ctypes.c_int * 2)()
+    qm_hist = (ctypes.c_int * 32)()
+    out_ptr = ctypes.POINTER(CPrepRec)()
+    out_cnt = ctypes.c_size_t(0)
+    align_bad = ctypes.c_int(0)
+    rc = lib.decode_aircraft_dump_file(
+        str(path).encode("utf-8"), nodes, len(nodes), c_wfxy, nw, tmin, tmax,
+        ctypes.byref(out_ptr), ctypes.byref(out_cnt), per_sub, per_win, per_kept, drop, qm_hist,
+        ctypes.byref(align_bad),
+    )
+    if rc != 0:
+        raise RuntimeError(f"decode_aircraft_dump_file({path}) failed with rc={rc}")
+    n = out_cnt.value
+    dtype = np.dtype([
+        ("fam", "<i4"), ("_pad", "<i4"),
+        ("lat", "<f8"), ("lon", "<f8"), ("p_pa", "<f8"), ("z_m", "<f8"),
+        ("elev_m", "<f8"), ("T_k", "<f8"), ("qv", "<f8"), ("u", "<f8"),
+        ("v", "<f8"), ("epoch", "<f8"), ("station", "S16"),
+    ])
+    if n > 0:
+        raw_arr = np.ctypeslib.as_array(
+            ctypes.cast(out_ptr, ctypes.POINTER(ctypes.c_uint8)), shape=(n * dtype.itemsize,)
+        ).view(dtype).copy()
+        lib.free_buf(out_ptr)
+    else:
+        raw_arr = np.zeros(0, dtype=dtype)
+    out = {
+        "lat": raw_arr["lat"].astype(np.float32), "lon": raw_arr["lon"].astype(np.float32),
+        "p_pa": raw_arr["p_pa"].astype(np.float32), "z_m": raw_arr["z_m"].astype(np.float32),
+        "elev_m": raw_arr["elev_m"].astype(np.float32), "T_k": raw_arr["T_k"].astype(np.float32),
+        "qv": raw_arr["qv"].astype(np.float32), "u": raw_arr["u"].astype(np.float32),
+        "v": raw_arr["v"].astype(np.float32), "epoch": raw_arr["epoch"].astype(np.float64),
+        "station": np.array([b.split(b"\x00", 1)[0].decode("ascii", "replace").strip() for b in raw_arr["station"]],
+                            dtype="<U16"),
+    }
+    qm = lambda base: {("missing" if i == 15 else ("other" if i == 14 else str(i))): int(qm_hist[base + i])
+                       for i in range(16) if qm_hist[base + i]}
+    stats = {
+        "types": {m: {"kind": AIRCRAFT_DUMP_TYPES.get(m, "aircraft"), "reports": int(per_sub[i]),
+                      "in_window": int(per_win[i]), "kept": int(per_kept[i])} for i, (m, _) in enumerate(types)},
+        "dropped_no_pressure": int(drop[0]), "dropped_no_usable_temperature_or_wind": int(drop[1]),
+        "temperature_quality_marks": qm(0), "wind_quality_marks": qm(16),
+        "align_mismatches": align_bad.value, "records": n,
+    }
+    return out, stats
+
+
+#: Two aircraft records closer than all of these are one report carried twice (the prepBUFR AIRCFT and the aircft
+#: dump's AMDAR, the same AMDAR in its alphanumeric and BUFR forms, or a dump repeating a report): their times,
+#: positions (rounded to whole minutes of arc in the alphanumeric form), pressures and temperatures differ by
+#: rounding only.
+AIRCRAFT_TWIN_SECONDS = 60.0
+AIRCRAFT_TWIN_DEGREES = 0.02
+AIRCRAFT_TWIN_PA = 300.0
+AIRCRAFT_TWIN_K = 0.5
+
+
+#: Two winds of one report differ by rounding only (the dump's speeds in whole knots, prepBUFR's u and v to 0.1 m/s).
+AIRCRAFT_TWIN_MS = 2.0
+
+
+def dedup_aircraft(d: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], int]:
+    """One record a report when several sources carry it; the record that comes first is kept (prepBUFR first,
+    which carries its quality-control events, then the dumps in file order), and takes the temperature or the wind
+    it lacks from its twin: prepBUFR carries one report as a temperature record and a wind record."""
+    n = len(d["lat"])
+    if n == 0:
+        return d, 0
+    d = {k: v.copy() for k, v in d.items()}
+    ep = d["epoch"].astype(np.float64)
+    lat = d["lat"].astype(np.float64)
+    lon = d["lon"].astype(np.float64)
+    p = d["p_pa"].astype(np.float64)
+    tk = d["T_k"].astype(np.float64)
+    has_uv = "u" in d and "v" in d
+    uu = d["u"].astype(np.float64) if has_uv else np.full(n, np.nan)
+    vv = d["v"].astype(np.float64) if has_uv else np.full(n, np.nan)
+    cell = AIRCRAFT_TWIN_DEGREES
+    kt = np.floor(ep / AIRCRAFT_TWIN_SECONDS).astype(np.int64)
+    ky = np.floor(lat / cell).astype(np.int64)
+    kx = np.floor(lon / cell).astype(np.int64)
+    grid: dict[tuple[int, int, int], list[int]] = {}
+    keep = np.ones(n, dtype=bool)
+    for i in range(n):
+        twin = False
+        for a in (kt[i] - 1, kt[i], kt[i] + 1):
+            for b in (ky[i] - 1, ky[i], ky[i] + 1):
+                for c in (kx[i] - 1, kx[i], kx[i] + 1):
+                    for j in grid.get((a, b, c), ()):
+                        if (abs(ep[i] - ep[j]) <= AIRCRAFT_TWIN_SECONDS and abs(lat[i] - lat[j]) <= cell
+                                and abs(lon[i] - lon[j]) <= cell and abs(p[i] - p[j]) <= AIRCRAFT_TWIN_PA
+                                and not (np.isfinite(tk[i]) and np.isfinite(tk[j])
+                                         and abs(tk[i] - tk[j]) > AIRCRAFT_TWIN_K)
+                                and not (np.isfinite(uu[i]) and np.isfinite(uu[j])
+                                         and math.hypot(uu[i] - uu[j], vv[i] - vv[j]) > AIRCRAFT_TWIN_MS)):
+                            twin = True
+                            if np.isfinite(tk[i]) and not np.isfinite(tk[j]):
+                                tk[j] = tk[i]
+                                d["T_k"][j] = d["T_k"][i]
+                            if has_uv and np.isfinite(uu[i]) and not np.isfinite(uu[j]):
+                                uu[j], vv[j] = uu[i], vv[i]
+                                d["u"][j], d["v"][j] = d["u"][i], d["v"][i]
+                            break
+                    if twin:
+                        break
+                if twin:
+                    break
+            if twin:
+                break
+        if twin:
+            keep[i] = False
+        else:
+            grid.setdefault((kt[i], ky[i], kx[i]), []).append(i)
+    return {k: v[keep] for k, v in d.items()}, int(n - int(keep.sum()))
+
+
 def concat_dicts(dicts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     keys = list(dicts[0].keys())
     return {k: np.concatenate([d[k] for d in dicts]) for k in keys}
@@ -1344,6 +1748,14 @@ def ingest_global_obs(
         for fid in (0, 1, 2, 3):
             prep_by_fam[fid].append(by_fam[fid])
 
+    # Aircraft from the NCEP dumps beside the prepBUFR (NCAR ds351.0): the non-restricted prepBUFR has no AIRCAR.
+    for fn in aircraft_dump_files(raw_dir):
+        d_ac, st = decode_aircraft_dump(lib, fn, tmin, tmax)
+        source_stats[fn.name] = {**st, "bytes": fn.stat().st_size}
+        if DS351_NAME.fullmatch(fn.name):
+            source_stats[fn.name]["citation"] = DS351_CITATION
+        prep_by_fam[1].append(d_ac)
+
     ndbc_path = raw_dir / "ndbc_latest.txt"
     if ndbc_path.is_file():
         ndbc_recs = parse_ndbc_latest(ndbc_path, tmin, tmax)
@@ -1364,7 +1776,8 @@ def ingest_global_obs(
             })
 
     raob_raw = concat_dicts(prep_by_fam[0])
-    acft_raw = concat_dicts(prep_by_fam[1])
+    acft_raw, acft_dups = dedup_aircraft(concat_dicts(prep_by_fam[1]))
+    source_stats["aircraft_duplicates_removed"] = acft_dups
     sfc_raw = concat_dicts(prep_by_fam[2])
     satwnd_raw = concat_dicts(prep_by_fam[3])
 

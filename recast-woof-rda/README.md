@@ -12,7 +12,7 @@ See [Regional gradient checks and their limits](ADJOINT.md) for the measured sco
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.7"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.8"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -126,16 +126,38 @@ names the files and gives the stations' fit to the background and to the analysi
   wheels as eight ranks on eight 96 GB cards at the default budget of 60 GiB a rank: a 15-minute window of 10
   steps of 90 s, centred checks of 0.9998, 0.9997 and 0.9998 at steps 1e-3, 3e-4 and 1e-4, card peaks of 62 to
   65 GiB and 676 GiB of host memory; nine iterations at that budget (before the repeat fix) lowered the cost 14.75 % in about 470 s.
-  Its gradient repeats bit for bit from run to run. A budget
-  (`--max-vram-gib`) of 64 GiB or more stops out of card memory at 15 km (the default is 60), and a rank
-  that stops with an error leaves the others waiting; fixes are planned for 1.2.8. Its plan command writes
-  a plan and exits 3.
+  Its gradient repeats bit for bit from run to run. In 1.2.7 a budget (`--max-vram-gib`) of 64 GiB or more
+  stopped out of card memory at 15 km, and a rank that stopped with an error left the others waiting. In 1.2.8
+  one failed rank stops every rank (`RankFailure` names it), and the default budget is each rank's share of its
+  card less 1 GiB, at most 60; 64 GiB or more (the tape arena) still runs out of card memory at 15 km with one rank
+  on each 96 GB card. Its plan command writes a plan and exits 3.
+- The global driver ran from the 1.2.8 wheels on the 60 km globe as two ranks on one 96 GB card, with the 1.2.8
+  observations (the GDAS aircraft dumps in: 49,704 aircraft values against 522), at the default budget (46.5 GiB a
+  rank): nine iterations lowered the cost from 71,891.7 to 59,003.8 (-17.93 %) in 552 and 542 s, the same analysis
+  in both runs; with the 1.2.7 observations, 44 GiB and the wind check off it gave 1.2.7's analysis word for word.
+  The 15 km globe at the default (60 GiB) with the same observations ran nine iterations, -14.32 %, card peaks 63.4
+  to 64.7 GiB, 701.3 GiB of host memory (CHANGELOG 1.2.8).
+- The tape that leaves the card goes to pinned host memory; both engines stop by name
+  (`InsufficientHostMemoryError`) before the host, or the process's memory cgroup, would have less than 4 GiB
+  left. `WOOF_RDA_TAPE_SPILL_DIR=DIR`, or the global driver's `--tape-spill-dir DIR`, puts it in files under DIR
+  instead: the same gradient, slower (one adjoint of the 120 km globe at a 2.5 GiB budget: 46 s from disk, 8 s
+  from host memory). The 60 km globe's two ranks on one 32 GB card at 13 GiB a rank took about 75 GiB of host
+  memory without it.
+- The global ingest (`python -m woof_rda.engines.global_4dvar.obs_ingest --raw-dir DIR`) reads the GDAS prepBUFR
+  and, for aircraft, the GDAS aircraft dumps in DIR: the public non-restricted prepBUFR (NCAR ds337.0) carries no
+  ACARS; NCAR ds351.0 (`gdasupaobs.YYYYMMDD.tar.gz`, its `gdas.aircar` and `gdas.aircft` files) does. Its data
+  are CC BY 4.0: cite https://doi.org/10.5065/39C5-Z211 where they are used (the manifest names it per file).
+- The global driver leaves out of its cost an upper-air wind more than 25 m/s from the background
+  (`--upper-wind-gross-ms`, 0 turns it off).
+- `woof rda sharp-acars` (opt-in) writes aircraft ascent and descent soundings from the OU SHARP archive into an
+  aux folder for the 4dvar engine; the site states no terms, so it is for research and verification on cases older
+  than 48 hours, and it refuses newer windows.
 - No forecast skill is claimed for this release.
 
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.7"
+pip install "recast-woof-rda[gpu,dev]==1.2.8"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

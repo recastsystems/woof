@@ -402,23 +402,21 @@ def verify_pinned_hexcore(cfg: Dict[str, Any]) -> Dict[str, Any]:
 
 def query_gpu_free_vram_gib(gpu_ids: Sequence[int]) -> Dict[int, float]:
     """Return {gpu_id: free_vram_gib} via nvidia-smi."""
-    from woof_rda.devices import card_numbers_by_smi_index
+    from woof_rda.devices import card_numbers_by_smi_index, smi_values_by_card
 
     by_smi = card_numbers_by_smi_index(gpu_ids)
     idx_arg = ",".join(by_smi)
     try:
         out = subprocess.check_output(
-            ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,memory.free", "--format=csv,noheader,nounits"],
+            ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,uuid,memory.free", "--format=csv,noheader,nounits"],
             text=True, stderr=subprocess.STDOUT, timeout=10.0,
         )
     except Exception as exc:
         raise InsufficientVramError(f"GPU VRAM CHECK FAILED: unable to query nvidia-smi for GPUs {list(gpu_ids)} ({exc})") from exc
     free_map: Dict[int, float] = {}
-    for line in out.strip().splitlines():
-        parts = [p.strip() for p in line.split(",")]
-        if len(parts) == 2:
-            if parts[0] in by_smi:
-                free_map[by_smi[parts[0]]] = float(parts[1]) / 1024.0
+    for gid, mib in smi_values_by_card(out.strip(), by_smi):
+        if gid >= 0:
+            free_map[gid] = mib / 1024.0
     for g in gpu_ids:
         if g not in free_map:
             raise InsufficientVramError(f"GPU VRAM CHECK FAILED: GPU {g} not reported by nvidia-smi")
@@ -612,19 +610,21 @@ class GpuVramMonitor:
         self._thread.start()
 
     def _run(self) -> None:
-        idx_arg = ",".join(str(g) for g in self.gpu_ids)
+        from woof_rda.devices import card_numbers_by_smi_index, smi_values_by_card
+
+        # the caller's card numbers, as nvidia-smi knows the cards (index or UUID): card N is not the box's card N
+        # when CUDA_VISIBLE_DEVICES is set
+        by_smi = card_numbers_by_smi_index(self.gpu_ids)
+        idx_arg = ",".join(by_smi)
         while not self._stop.is_set():
             try:
                 out = subprocess.check_output(
-                    ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,memory.used", "--format=csv,noheader,nounits"],
+                    ["nvidia-smi", "-i", idx_arg, "--query-gpu=index,uuid,memory.used", "--format=csv,noheader,nounits"],
                     text=True, stderr=subprocess.DEVNULL, timeout=5.0,
                 )
-                for line in out.strip().splitlines():
-                    parts = [p.strip() for p in line.split(",")]
-                    if len(parts) == 2:
-                        gi, mb = int(parts[0]), float(parts[1])
-                        if gi in self.peak_mib and mb > self.peak_mib[gi]:
-                            self.peak_mib[gi] = mb
+                for gi, mb in smi_values_by_card(out.strip(), by_smi):
+                    if gi in self.peak_mib and mb > self.peak_mib[gi]:
+                        self.peak_mib[gi] = mb
             except Exception:
                 pass
             self._stop.wait(self.interval_s)

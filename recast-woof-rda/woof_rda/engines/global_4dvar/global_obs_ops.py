@@ -17,6 +17,8 @@ remaining C^1 smooth and strictly convex.
 """
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass, field
 from typing import Any, Dict, Mapping, Optional, Sequence, Tuple
 
@@ -423,6 +425,37 @@ class GlobalObsSlot:
     gpsro: Optional[GpsroObsSet] = None
 
 
+#: Background gross check of upper-air winds (raob, aircraft, satellite winds): a wind whose vector differs from
+#: the background's by more than this is left out of the cost, both components. THE BREAKAGE THIS PREVENTS: reports
+#: whose direction is mirrored (180 - d; airline AIREPs south of the equator, 2025-01-06) or otherwise wrong by
+#: 50-110 m/s enter the cost with NCEP's prepBUFR mark "good"; Huber VarQC bounds their pull but not to zero.
+UPPER_WIND_GROSS_MS = 25.0
+
+
+def _upper_wind_gross_mask(var_name, lat, lon, p, obs_val, hx_bg, gross_ms: float) -> np.ndarray:
+    """1 where kept, 0 where the wind (u and v of one report together) is a gross error against the background."""
+    n = obs_val.size
+    mask = np.ones(n, dtype=np.float64)
+    if gross_ms <= 0.0 or n == 0:
+        return mask
+    d = np.asarray(obs_val, dtype=np.float64) - np.asarray(hx_bg, dtype=np.float64)
+    key = lambda i: (round(float(lat[i]), 5), round(float(lon[i]), 5), round(float(p[i]), 1))
+    v_at = {key(i): i for i in np.nonzero(var_name == "v")[0]}
+    seen_v = set()
+    for i in np.nonzero(var_name == "u")[0]:
+        j = v_at.get(key(i))
+        if j is not None:
+            seen_v.add(j)
+            if math.hypot(d[i], d[j]) > gross_ms:
+                mask[i] = mask[j] = 0.0
+        elif abs(d[i]) > gross_ms:
+            mask[i] = 0.0
+    for j in np.nonzero(var_name == "v")[0]:
+        if j not in seen_v and abs(d[j]) > gross_ms:
+            mask[j] = 0.0
+    return mask
+
+
 class _CompiledUpperOp:
     """Precomputed 3D horizontal+log-p weights for RAOB / Aircraft / SATWND."""
 
@@ -439,6 +472,8 @@ class _CompiledUpperOp:
         sigma: np.ndarray,
         weight: float,
         k_nn: int = 3,
+        phys_bg: Optional[Mapping[str, Any]] = None,
+        gross_wind_ms: float = 0.0,
     ):
         self.family = family
         self.var_name = np.asarray(var_name)
@@ -463,6 +498,22 @@ class _CompiledUpperOp:
             idx = np.nonzero(self.var_name == vn)[0]
             if idx.size > 0:
                 self.var_slices[vn] = idx
+        # Background gross check of the winds (computed once against the background, as the surface check is)
+        self.qc_mask = np.ones(self.n_obs, dtype=np.float64)
+        if (self.n_obs > 0 and gross_wind_ms > 0.0 and phys_bg is not None and "u" in phys_bg and "v" in phys_bg
+                and ("u" in self.var_slices or "v" in self.var_slices)):
+            hx_bg = np.zeros(self.n_obs, dtype=np.float64)
+            for vn in ("u", "v"):
+                if vn in self.var_slices:
+                    idx = self.var_slices[vn]
+                    hx_bg[idx] = interp_3d_fwd(
+                        np.asarray(phys_bg[vn], dtype=np.float64), self.h_idx[idx], self.h_w[idx],
+                        self.k_lo[idx], self.k_hi[idx], self.w_lo[idx], self.w_hi[idx],
+                    )
+            self.qc_mask = _upper_wind_gross_mask(
+                self.var_name, np.asarray(lat_deg), np.asarray(lon_deg), np.asarray(p_pa), self.obs_val, hx_bg,
+                float(gross_wind_ms),
+            )
 
     def forward(self, phys: Mapping[str, Any]) -> Any:
         xp = _xp(phys["T"])
@@ -756,6 +807,7 @@ class GlobalObsOperator:
         *,
         huber_delta: float = 3.0,
         k_nn: int = 3,
+        gross_wind_ms: float = UPPER_WIND_GROSS_MS,
     ):
         self.step = int(slot.step)
         self.huber_delta = float(huber_delta)
@@ -772,11 +824,13 @@ class GlobalObsOperator:
             self.ops["global_raob"] = _CompiledUpperOp(
                 "global_raob", mesh_xyz, p_bg, slot.raob.lat_deg, slot.raob.lon_deg,
                 slot.raob.p_pa, slot.raob.var_name, slot.raob.obs_val, slot.raob.sigma, slot.raob.weight, k_nn=k_nn,
+                phys_bg=phys_bg, gross_wind_ms=gross_wind_ms,
             )
         if slot.aircraft is not None and slot.aircraft.obs_val.size > 0:
             self.ops["global_aircraft"] = _CompiledUpperOp(
                 "global_aircraft", mesh_xyz, p_bg, slot.aircraft.lat_deg, slot.aircraft.lon_deg,
                 slot.aircraft.p_pa, slot.aircraft.var_name, slot.aircraft.obs_val, slot.aircraft.sigma, slot.aircraft.weight, k_nn=k_nn,
+                phys_bg=phys_bg, gross_wind_ms=gross_wind_ms,
             )
         if slot.sfc is not None and slot.sfc.obs_val.size > 0:
             u0_bg = np.asarray(phys_bg["u"][0], dtype=np.float64) if "u" in phys_bg else None
@@ -798,6 +852,7 @@ class GlobalObsOperator:
             self.ops["global_satwnd"] = _CompiledUpperOp(
                 "global_satwnd", mesh_xyz, p_bg, slot.satwnd.lat_deg, slot.satwnd.lon_deg,
                 slot.satwnd.p_pa, slot.satwnd.var_name, slot.satwnd.obs_val, slot.satwnd.sigma, slot.satwnd.weight, k_nn=k_nn,
+                phys_bg=phys_bg, gross_wind_ms=gross_wind_ms,
             )
         if slot.gpsro is not None and slot.gpsro.obs_N.size > 0:
             self.ops["global_gpsro"] = _CompiledGpsroOp(
@@ -846,9 +901,9 @@ class GlobalObsOperator:
                 hx = op.forward(phys)
                 y_obs = xp.asarray(op.obs_val, dtype=dtype)
                 sig = xp.asarray(op.sigma, dtype=dtype)
-                mask = xp.ones((op.n_obs,), dtype=dtype)
+                mask = xp.asarray(op.qc_mask, dtype=dtype)
                 innov = hx - y_obs
-                c, d_hx = huber_varqc(innov, sig, delta=self.huber_delta, weight=op.weight)
+                c, d_hx = huber_varqc(innov, sig, delta=self.huber_delta, weight=op.weight, valid_mask=mask)
                 adj_parts = op.adjoint(d_hx, shape_2d)
 
             jo_total += c

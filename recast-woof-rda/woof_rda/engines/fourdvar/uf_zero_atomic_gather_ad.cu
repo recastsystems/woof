@@ -23,6 +23,13 @@ __device__ __forceinline__ void store_grad(float* __restrict__ dst, int idx, flo
     else       dst[idx]  = val;
 }
 
+// store_grad's word with 0 added: -0 made 0, every other word as store_grad writes it (0 + x, what an add to a zeroed
+// buffer gives)
+__device__ __forceinline__ void store_grad_p0(float* __restrict__ dst, int idx, float val, int accum) {
+    float v = accum ? dst[idx] + val : val;
+    dst[idx] = v + 0.0f;
+}
+
 // ============================================================================
 // 1A. acoustic_ru_v841 (12x/step at n_sub=2, 21x/step at n_sub=4) — EDGE PASS
 //     Replaces LPT=1 fast_acoustic_ru_fused_ad_scatter (6 atomicAdd sites!)
@@ -53,6 +60,7 @@ extern "C" __global__ void uf_acoustic_ru_gather_edge_ad(
     int acc_tru  = (accum_mask >> 1) & 1;
     int acc_rup  = (accum_mask >> 2) & 1;
     int acc_ravg = (accum_mask >> 3) & 1;
+    int p0_rup   = (accum_mask >> 4) & 1;   // ru_p's gradient with 0 added (WOOF_RDA_DYN_DAMP_P0)
 
     if (small_step == 1) {
         #pragma unroll
@@ -86,7 +94,10 @@ extern "C" __global__ void uf_acoustic_ru_gather_edge_ad(
             float gy_a = gy_ruavg ? gy_ruavg[idx] : 0.0f;
             float gy_eff = gy_p + gy_a;
             if (g_ruavg) store_grad(g_ruavg, idx, gy_a, acc_ravg);
-            if (g_rup)   store_grad(g_rup,   idx, gy_eff, acc_rup);
+            if (g_rup) {
+                if (p0_rup) store_grad_p0(g_rup, idx, gy_eff, acc_rup);
+                else        store_grad(g_rup,    idx, gy_eff, acc_rup);
+            }
             store_grad(g_tend_ru, idx, dts * gy_eff, acc_tru);
             if (g_cqu) {
                 float gc = 0.0f;
@@ -2926,6 +2937,311 @@ extern "C" __global__ void uf_acoustic_column_sweep2_ad(
         g_rw_p[i] = d + gy[0];
     }
 }
+
+// ============================================================================
+// 20.1 The acoustic column's reverse in one launch (0 atomic, 0 double): post_rt -> post_w -> sweep -> pre
+//      One thread a column runs, level by level, the arithmetic of the four reverse kernels the substep's column takes
+//      one after the other (fast_acoustic_column_post_rt_ad and fast_acoustic_column_pre_ad, gradients in float;
+//      uf_acoustic_column_post_w_ad; uf_acoustic_column_sweep2_ad): each expression written as there, each gradient
+//      word added to in the same order. The cotangents one kernel hands the next through a fresh gradient buffer stay
+//      in the thread (0 + the word, as the fresh buffer gave). A gradient whose accumulate bit in acc is 0 is a fresh
+//      buffer the kernel writes whole (the words the four kernels leave at 0 are written 0); with the bit 1 it is read
+//      and added to, and words they leave alone are left alone. flags: 1 post_rt ran (its cotangents were there).
+//      Same words as the four launches (THE BREAKAGE THIS PREVENTS: a fused reverse that reassociates or skips an
+//      add of 0 gives a gradient that differs in the last bits from the unfused one; the old fused kernel above did).
+// ============================================================================
+#define CHAIN_BASE(g, i, bit) (((acc >> (bit)) & 1) ? (g)[i] : 0.0f)
+#define CHAIN_ZERO(g, i, bit) do { if (!((acc >> (bit)) & 1)) (g)[i] = 0.0f; } while (0)
+// the gradients are buffers of their own (_chain_col_ok), the inputs only read
+#define CR __restrict__
+// four levels a pass of the level loops: more loads in flight (1.42 against 1.46 ms at 129,042 columns, same words)
+#define CHAIN_PRAGMA(x) _Pragma(#x)
+#define CHAIN_UNROLL4 CHAIN_PRAGMA(unroll 4)
+// accumulate bits
+#define CB_RS 0
+#define CB_TS 1
+#define CB_COFTZ 2
+#define CB_RHOZZ 3
+#define CB_W 4
+#define CB_RW 5
+#define CB_RWS 6
+#define CB_A 7
+#define CB_AL 8
+#define CB_GM 9
+#define CB_TRW 10
+#define CB_CWR 11
+#define CB_CWZ 12
+#define CB_CWT 13
+#define CB_RWP 14
+#define CB_RPP 15
+#define CB_RTPP 16
+#define CB_WW 17
+
+extern "C" __global__ void uf_acoustic_column_chain_ad(
+    int nlev, int ncells, float dts, int acc, int flags,
+    // post_rt (nlev, ncells, dts, rdzw, rs, ts, coftz, cofrz, ewp, rw_p, rho_pp, rtheta_pp)
+    const float* CR rdzw, const float* CR coftz, const float* CR cofrz, const float* CR ewp_rt, const float* CR rw_p_rt,
+    const float* CR gy_rho_pp, const float* CR gy_rtheta_pp,
+    // post_w (nlev, ncells, dts, zz, rho_zz, fzm, fzp, dss, w, rw, rw_save, ewp, rw_p, ww_avg)
+    const float* CR zz_pw, const float* CR rho_zz, const float* CR fzm, const float* CR fzp, const float* CR dss, const float* CR w,
+    const float* CR ewp_pw, const float* CR gy_rw_p, const float* CR gy_ww_avg,
+    // sweep (nlev, ncells, dts, a_tri, alpha_tri, gamma_tri, rw_p)
+    const float* CR a_tri, const float* CR alpha_tri, const float* CR gamma_tri, const float* CR rw_p_in,
+    // pre (nlev, ncells, dts, zz, tend_rw, rs, ts, cofwr, cofwz, cofwt, etp, etm, ewm, rw_p, rho_pp, rtheta_pp, ww_avg)
+    const float* CR zz, const float* CR rs, const float* CR ts, const float* CR cofwr, const float* CR cofwz, const float* CR cofwt,
+    const float* CR etp, const float* CR etm, const float* CR ewm, const float* CR rho_pp, const float* CR rtheta_pp,
+    // gradients
+    float* CR g_rs, float* CR g_ts, float* CR g_coftz,
+    float* CR g_rho_zz, float* CR g_w, float* CR g_rw, float* CR g_rw_save,
+    float* CR g_a_tri, float* CR g_alpha_tri, float* CR g_gamma_tri,
+    float* CR g_tend_rw, float* CR g_cofwr, float* CR g_cofwz, float* CR g_cofwt,
+    float* CR g_rw_p, float* CR g_rho_pp, float* CR g_rtheta_pp, float* CR g_ww_avg)
+{
+    const int cell = blockIdx.x * blockDim.x + threadIdx.x;
+    if (cell >= ncells) return;
+    const int rt_on = flags & 1;
+    float y[65], z[65], gy[65];
+
+    // ---- 1. post_rt and post_w, interface k = 0..nlev; post_w's level k - 1 once interface k is known ----
+    float gr_m = 0.0f, gt_m = 0.0f;     // post_rt's cotangents at level k - 1
+    float v1_m = 0.0f, q_m = 0.0f;      // post_w's cotangents at interface k - 1
+    CHAIN_UNROLL4
+    for (int k = 0; k <= nlev; ++k) {
+        const int idx = c2(k, cell, ncells);
+        float v1 = gy_rw_p ? gy_rw_p[idx] : 0.0f;
+        float gr_k = 0.0f, gt_k = 0.0f;
+        if (rt_on) {
+            // fast_acoustic_column_post_rt_ad
+            if (k < nlev) {
+                gr_k = gy_rho_pp ? gy_rho_pp[idx] : 0.0f;
+                gt_k = gy_rtheta_pp ? gy_rtheta_pp[idx] : 0.0f;
+            }
+            float grw = 0.0f;
+            float gct = 0.0f;
+            float ewp_k = ewp_rt[k];
+            float ct_k  = coftz[idx];
+            float rw_k  = rw_p_rt[idx];
+            if (k < nlev) {
+                float gr = gr_k;
+                float gt = gt_k;
+                grw += gr * (dts * cofrz[k] * ewp_k)
+                     + gt * (dts * rdzw[k] * ewp_k * ct_k);
+                gct += gt * (dts * rdzw[k] * ewp_k * rw_k);
+            }
+            if (k > 0) {
+                float gr = gr_m;
+                float gt = gt_m;
+                grw -= gr * (dts * cofrz[k - 1] * ewp_k)
+                     + gt * (dts * rdzw[k - 1] * ewp_k * ct_k);
+                gct -= gt * (dts * rdzw[k - 1] * ewp_k * rw_k);
+            }
+            v1 = v1 + grw;
+            g_coftz[idx] = CHAIN_BASE(g_coftz, idx, CB_COFTZ) + gct;
+        }
+        // uf_acoustic_column_post_w_ad at interface k: v2 is its g_rw_p word (the sweep's cotangent)
+        const float q = gy_ww_avg ? gy_ww_avg[idx] : 0.0f;
+        float v2;
+        if (k == 0 || k == nlev) {
+            v2 = gy_rw_p || rt_on ? 0.0f + v1 : 0.0f;
+            CHAIN_ZERO(g_rw_save, idx, CB_RWS);
+            CHAIN_ZERO(g_rw, idx, CB_RW);
+            CHAIN_ZERO(g_w, idx, CB_W);
+        } else {
+            float gy_rw = v1;
+            float gy_ww = q;
+            float gy_eff = gy_rw + ewp_pw[k] * gy_ww;
+            float dss_i = dss[idx];
+            if (dss_i == 0.0f) {
+                v2 = 0.0f + gy_eff;
+                CHAIN_ZERO(g_rw_save, idx, CB_RWS);
+                CHAIN_ZERO(g_rw, idx, CB_RW);
+                CHAIN_ZERO(g_w, idx, CB_W);
+            } else {
+                int im = c2(k - 1, cell, ncells);
+                float zz_int  = fzm[k] * zz_pw[idx]  + fzp[k] * zz_pw[im];
+                float rho_int = fzm[k] * rho_zz[idx] + fzp[k] * rho_zz[im];
+                float inv_den = 1.0f / (1.0f + dts * dss_i);
+                v2 = 0.0f + gy_eff * inv_den;
+                // the separate kernel contracts both adds of g_dsav (gy_eff * (inv_den - 1)) into the word added to
+                const float dm1 = inv_den - 1.0f;
+                g_rw_save[idx] = __fmaf_rn(gy_eff, dm1, CHAIN_BASE(g_rw_save, idx, CB_RWS));
+                g_rw[idx]      = __fmaf_rn(-gy_eff, dm1, CHAIN_BASE(g_rw, idx, CB_RW));
+                g_w[idx]       = CHAIN_BASE(g_w, idx, CB_W) - gy_eff * inv_den * dts * dss_i * zz_int * rho_int;
+            }
+        }
+        gy[k] = v2;
+        // post_w's level kl = k - 1 (interfaces kl and kl + 1 = k)
+        if (k >= 1) {
+            const int kl = k - 1;
+            const int il = c2(kl, cell, ncells);
+            float grho_acc = 0.0f;
+            if (kl >= 1) {
+                float dss_i = dss[il];
+                if (dss_i != 0.0f) {
+                    int im = c2(kl - 1, cell, ncells);
+                    float zz_int  = fzm[kl] * zz_pw[il] + fzp[kl] * zz_pw[im];
+                    float inv_den = 1.0f / (1.0f + dts * dss_i);
+                    float gy_eff  = v1_m + ewp_pw[kl] * q_m;
+                    float coef    = -gy_eff * inv_den * dts * dss_i * w[il];
+                    grho_acc += coef * zz_int * fzm[kl];
+                }
+            }
+            if (kl + 1 < nlev) {
+                int ip = idx;
+                float dss_p = dss[ip];
+                if (dss_p != 0.0f) {
+                    float zz_int  = fzm[kl + 1] * zz_pw[ip] + fzp[kl + 1] * zz_pw[il];
+                    float inv_den = 1.0f / (1.0f + dts * dss_p);
+                    float gy_eff  = v1 + ewp_pw[kl + 1] * q;
+                    float coef    = -gy_eff * inv_den * dts * dss_p * w[ip];
+                    grho_acc += coef * zz_int * fzp[kl + 1];
+                }
+            }
+            if (grho_acc != 0.0f) g_rho_zz[il] = CHAIN_BASE(g_rho_zz, il, CB_RHOZZ) + grho_acc;
+            else CHAIN_ZERO(g_rho_zz, il, CB_RHOZZ);
+        }
+        gr_m = gr_k; gt_m = gt_k; v1_m = v1; q_m = q;
+    }
+
+    // ---- 2. uf_acoustic_column_sweep2_ad: the Thomas solve again, then its reverse down to the last loop ----
+    {
+        const float dts2 = dts * dts;
+        // sweep2's load loop and elimination in one pass (the same words: y[k] is rw_p_in's word when eliminated)
+        y[0] = rw_p_in[c2(0, cell, ncells)];
+        for (int k = 1; k < nlev; ++k) {
+            int i = c2(k, cell, ncells);
+            y[k] = (rw_p_in[i] - (dts2 * a_tri[i]) * y[k - 1]) * alpha_tri[i];
+        }
+        y[nlev] = rw_p_in[c2(nlev, cell, ncells)];
+        z[nlev] = y[nlev];
+        for (int k = nlev - 1; k >= 0; --k) {
+            int i = c2(k, cell, ncells);
+            z[k] = y[k] - gamma_tri[i] * z[k + 1];
+        }
+        for (int k = 0; k <= nlev - 1; ++k) {
+            int i = c2(k, cell, ncells);
+            float gk = gy[k];
+            g_gamma_tri[i] = CHAIN_BASE(g_gamma_tri, i, CB_GM) - gk * z[k + 1];
+            gy[k + 1] -= gamma_tri[i] * gk;
+        }
+        {
+            int i = c2(nlev, cell, ncells);
+            CHAIN_ZERO(g_gamma_tri, i, CB_GM);
+            CHAIN_ZERO(g_alpha_tri, i, CB_AL);
+            CHAIN_ZERO(g_a_tri, i, CB_A);
+        }
+    }
+
+    // ---- 3. the sweep's last loop and fast_acoustic_column_pre_ad, k = nlev..0 ----
+    {
+        const float dts2 = dts * dts;
+        float v3_p = 0.0f;                  // the sweep's rw_p word (pre's cotangent) at interface k + 1
+        CHAIN_UNROLL4
+        for (int k = nlev; k >= 0; --k) {
+            const int idx = c2(k, cell, ncells);
+            float v3;
+            if (k == nlev) {
+                v3 = 0.0f + gy[nlev];
+            } else if (k >= 1) {
+                int i = idx;
+                float gk = gy[k];
+                float y_in_k = rw_p_in[i];
+                float y_prev = y[k - 1];
+                float a_k    = a_tri[i];
+                float al_k   = alpha_tri[i];
+                g_alpha_tri[i] = CHAIN_BASE(g_alpha_tri, i, CB_AL) + gk * (y_in_k - dts2 * a_k * y_prev);
+                float t = __fmul_rn(gk, al_k);
+                g_a_tri[i] = CHAIN_BASE(g_a_tri, i, CB_A) - t * dts2 * y_prev;
+                gy[k - 1] -= t * dts2 * a_k;
+                gy[k] = t;
+                v3 = 0.0f + t;
+            } else {
+                CHAIN_ZERO(g_alpha_tri, idx, CB_AL);
+                CHAIN_ZERO(g_a_tri, idx, CB_A);
+                v3 = 0.0f + gy[0];
+            }
+            // pre's ww_avg cotangent: post_w's g_ww_avg word (0 + gy_ww_avg, or the fresh 0)
+            const float qk = gy_ww_avg ? gy_ww_avg[idx] : 0.0f;
+            const float ww_k = gy_ww_avg ? 0.0f + qk : 0.0f;
+            // fast_acoustic_column_pre_ad at interface k
+            if (k == 0 || k == nlev) {
+                g_rw_p[idx]   = CHAIN_BASE(g_rw_p, idx, CB_RWP) + v3;
+                g_ww_avg[idx] = CHAIN_BASE(g_ww_avg, idx, CB_WW) + ww_k;
+                CHAIN_ZERO(g_tend_rw, idx, CB_TRW);
+                CHAIN_ZERO(g_cofwz, idx, CB_CWZ);
+                CHAIN_ZERO(g_cofwr, idx, CB_CWR);
+            } else {
+                int im = c2(k - 1, cell, ncells);
+                float gy_rw = v3;
+                float gy_ww = ww_k;
+                g_ww_avg[idx]  = CHAIN_BASE(g_ww_avg, idx, CB_WW) + gy_ww;
+                g_rw_p[idx]    = CHAIN_BASE(g_rw_p, idx, CB_RWP) + (gy_rw + ewm[k] * gy_ww);
+                float g_in     = dts * gy_rw;
+                g_tend_rw[idx] = CHAIN_BASE(g_tend_rw, idx, CB_TRW) + g_in;
+
+                float th_imp  = etp[k] * zz[idx] * ts[idx]
+                               - etp[k - 1] * zz[im] * ts[im];
+                float th_exp  = etm[k] * zz[idx] * rtheta_pp[idx]
+                               - etm[k - 1] * zz[im] * rtheta_pp[im];
+                float dn_imp  = etp[k] * rs[idx] + etp[k - 1] * rs[im];
+                float dn_exp  = etm[k] * rho_pp[idx] + etm[k - 1] * rho_pp[im];
+
+                g_cofwz[idx] = CHAIN_BASE(g_cofwz, idx, CB_CWZ) - g_in * (th_imp + th_exp);
+                g_cofwr[idx] = CHAIN_BASE(g_cofwr, idx, CB_CWR) - g_in * (dn_imp + dn_exp);
+            }
+            // fast_acoustic_column_pre_ad at level k (interfaces k and k + 1)
+            if (k < nlev) {
+                float grs = 0.0f, gts = 0.0f, grpp = 0.0f, grtpp = 0.0f, gcwt = 0.0f;
+                float zz_k = zz[idx];
+                float etp_k = etp[k];
+                float etm_k = etm[k];
+                float heat_k = etp_k * ts[idx] + etm_k * rtheta_pp[idx];
+
+                if (k >= 1) {
+                    float g_in = dts * v3;
+                    float cwz = cofwz[idx];
+                    float cwr = cofwr[idx];
+                    float cwt = cofwt[idx];
+                    gts   += g_in * (-cwz * etp_k * zz_k + cwt * etp_k);
+                    grtpp += g_in * (-cwz * etm_k * zz_k + cwt * etm_k);
+                    grs   += g_in * (-cwr * etp_k);
+                    grpp  += g_in * (-cwr * etm_k);
+                    gcwt  += g_in * heat_k;
+                }
+                if (k + 1 <= nlev - 1) {
+                    int ip = c2(k + 1, cell, ncells);
+                    float g_in = dts * v3_p;
+                    float cwz = cofwz[ip];
+                    float cwr = cofwr[ip];
+                    float cwt = cofwt[idx];
+                    gts   += g_in * (+cwz * etp_k * zz_k + cwt * etp_k);
+                    grtpp += g_in * (+cwz * etm_k * zz_k + cwt * etm_k);
+                    grs   += g_in * (-cwr * etp_k);
+                    grpp  += g_in * (-cwr * etm_k);
+                    gcwt  += g_in * heat_k;
+                }
+                // post_rt's add (g_rs += gy_rho_pp), then pre's
+                float rs_w = CHAIN_BASE(g_rs, idx, CB_RS);
+                float ts_w = CHAIN_BASE(g_ts, idx, CB_TS);
+                if (rt_on) {
+                    rs_w = rs_w + (gy_rho_pp ? gy_rho_pp[idx] : 0.0f);
+                    ts_w = ts_w + (gy_rtheta_pp ? gy_rtheta_pp[idx] : 0.0f);
+                }
+                g_rs[idx]        = rs_w + grs;
+                g_ts[idx]        = ts_w + gts;
+                g_rho_pp[idx]    = CHAIN_BASE(g_rho_pp, idx, CB_RPP) + grpp;
+                g_rtheta_pp[idx] = CHAIN_BASE(g_rtheta_pp, idx, CB_RTPP) + grtpp;
+                g_cofwt[idx]     = CHAIN_BASE(g_cofwt, idx, CB_CWT) + gcwt;
+            }
+            v3_p = v3;
+        }
+    }
+}
+#undef CHAIN_BASE
+#undef CHAIN_ZERO
+#undef CR
+#undef CHAIN_PRAGMA
+#undef CHAIN_UNROLL4
 
 // ============================================================================
 // 21. 128-Thread Warp-Shuffle + Shared-Memory Block Reduction Helper (0 double, 0 atomic)

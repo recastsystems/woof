@@ -57,3 +57,23 @@ def find_card(smi_gpus: Sequence[Mapping[str, Any]], gpu: int) -> Optional[Mappi
     """The nvidia-smi entry (index or uuid) of card number `gpu`, or None."""
     tok = card_id(gpu)
     return next((g for g in smi_gpus if str(g.get("index")) == tok or g.get("uuid") == tok), None)
+
+
+def smi_values_by_card(out: str, by_smi: Mapping[str, int]) -> List[tuple]:
+    """(card number, value) from `nvidia-smi --query-gpu=index,uuid,<value>` lines. A card is known by its index or
+    by its UUID, as the caller named it in CUDA_VISIBLE_DEVICES.
+
+    THE BREAKAGE THIS PREVENTS: matched by index alone, a card the caller named by its UUID (as some card schedulers
+    do) never matched: the global driver's receipt said 0 GiB for a card holding 24,994 MiB (18 Dec 2026), and the
+    fast engine's memory check would have said the card was not there."""
+    got: List[tuple] = []
+    for line in out.splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) < 3:
+            continue
+        gid = by_smi.get(parts[0], by_smi.get(parts[1], -1))
+        try:
+            got.append((gid, float(parts[2])))
+        except ValueError:
+            continue
+    return got

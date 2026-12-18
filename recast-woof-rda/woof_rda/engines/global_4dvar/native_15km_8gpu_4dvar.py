@@ -70,6 +70,7 @@ from woof_rda.engines.global_4dvar.global_obs_ops import (
     GpsroObsSet,
     SatWindObsSet,
     SurfaceObsSet,
+    UPPER_WIND_GROSS_MS,
     UpperAirObsSet,
 )
 from woof_rda.engines.global_4dvar.physics_calibration import (
@@ -1209,7 +1210,9 @@ def _worker_main(
     work_dir: str,
 ) -> None:
     from woof_rda.devices import card_id
+    from woof_rda.ranks import die_with_parent, report_rank_failure
 
+    die_with_parent()
     os.environ["CUDA_VISIBLE_DEVICES"] = card_id(gpu_id)
     os.environ["WOOF_SATMEDMF_FAST_FLOAT"] = "1"
     os.environ["WOOF_SATMEDMF_SCALAR_PROMOTE"] = "1"
@@ -1225,6 +1228,7 @@ def _worker_main(
     from woof_rda.engines.fourdvar.inner_loop_model import InnerLoopModel
 
     comm = ShmComm(comm_spec, rank, register_cuda_pinned=True)
+    failed = False
     try:
         t_wall0 = time.perf_counter()
         part_info = pickle.loads(Path(part_info_path).read_bytes())
@@ -1256,6 +1260,14 @@ def _worker_main(
         fct_parts = (8 + n_sp_per_pass - 1) // n_sp_per_pass
         halo_exch = ShmHaloExchanger(rank, layouts, tables, field_indices, comm, fct_scale_parts=fct_parts)
 
+        # the card budget of this rank: as given, or its share of the card (the ranks on one card share it), at most
+        # 60 GiB (vram_need.GLOBAL_DEFAULT_BUDGET_CAP_GIB)
+        from woof_rda.vram_need import GLOBAL_DEFAULT_BUDGET_CAP_GIB, global_default_budget_gib
+
+        card_ranks = int((cfg.get("card_ranks") or [1] * (rank + 1))[rank])
+        card_total_gib = float(cp.cuda.runtime.memGetInfo()[1]) / float(1024 ** 3)
+        budget_gib = (float(cfg["max_vram_gib"]) if cfg.get("max_vram_gib") is not None
+                      else global_default_budget_gib(card_total_gib, card_ranks))
         model = InnerLoopModel(
             grid_nc,
             init_nc,
@@ -1276,7 +1288,7 @@ def _worker_main(
             smooth_switches=True,
             smooth_tempo_q_scale=5.0e-6,
             t0_utc_epoch=t0_epoch,
-            max_vram_gib=float(cfg["max_vram_gib"]),
+            max_vram_gib=budget_gib,
             hbm_cache_frac=float(cfg.get("hbm_cache_frac", 0.90)),
             bdy_target_ncs=None,
             config_apply_lbcs=False,
@@ -1285,9 +1297,20 @@ def _worker_main(
             partition_layout=layout,
             halo_exchanger=halo_exch,
         )
+        model.card_ranks = card_ranks   # the adjoint engine keeps room on the card for the others' own need
+        if cfg.get("tape_spill_dir"):
+            # the tape that leaves the card goes to files on disk, a folder per rank, in place of pinned host memory
+            model.tape_offload_dir = str(Path(cfg["tape_spill_dir"]) / f"rank{rank}")
+        if getattr(model, "_ad_engine", None) is not None:
+            model._ad_engine.card_ranks = card_ranks
         t_model_s = time.perf_counter() - t_b0
         comm.barrier()
         if rank == 0:
+            print(f"[GDA-15KM] card budget {budget_gib:.1f} GiB a rank ("
+                  + ("--max-vram-gib" if cfg.get("max_vram_gib") is not None
+                     else f"default: a {card_total_gib:.1f} GiB card shared by {card_ranks} rank(s), less 1 GiB, "
+                          f"at most {GLOBAL_DEFAULT_BUDGET_CAP_GIB:.0f}")
+                  + ")", flush=True)
             win_min = n_steps * dt_s / 60.0
             seg_msg = f"segmented={segment_steps} ({(n_steps + segment_steps - 1)//segment_steps} segs)" if use_segmented else "unsegmented"
             print(
@@ -1376,6 +1399,7 @@ def _worker_main(
                     slot_obj,
                     huber_delta=float(cfg["huber_delta"]),
                     k_nn=3,
+                    gross_wind_ms=float(cfg.get("upper_wind_gross_ms", UPPER_WIND_GROSS_MS)),
                 )
                 obs_ops_by_step.setdefault(int(s), []).append(op)
             else:
@@ -1387,6 +1411,7 @@ def _worker_main(
                     slot_obj,
                     huber_delta=float(cfg["huber_delta"]),
                     k_nn=3,
+                    gross_wind_ms=float(cfg.get("upper_wind_gross_ms", UPPER_WIND_GROSS_MS)),
                 )
                 # 2. Build inner operator on inner window endpoint (step = n_steps)
                 op_inner = GlobalObsOperator(
@@ -1395,6 +1420,7 @@ def _worker_main(
                     slot_obj,
                     huber_delta=float(cfg["huber_delta"]),
                     k_nn=3,
+                    gross_wind_ms=float(cfg.get("upper_wind_gross_ms", UPPER_WIND_GROSS_MS)),
                 )
                 p_true_cpu = bg_phys_slots_cpu[s]
                 p_in_cpu = bg_phys_slots_cpu[n_steps]
@@ -1410,6 +1436,7 @@ def _worker_main(
                     else:
                         hx_true = sub_true.forward(p_true_cpu)
                         hx_in = sub_in.forward(p_in_cpu)
+                        sub_in.qc_mask = sub_true.qc_mask.copy()   # the wind gross check at the true time
                     # Exact incremental FGAT pseudo-obs: y_fgat = H(x_bg(n_steps)) + (y_obs - H(x_bg(t_true)))
                     # Guarantees innov(v=0) == H(x_bg(t_true)) - y_obs IDENTICALLY!
                     d_3h = np.asarray(sub_true.obs_val, dtype=np.float64) - np.asarray(hx_true, dtype=np.float64)
@@ -2050,6 +2077,8 @@ def _worker_main(
                 "fd_check": fd_receipt,
                 "history": history,
                 "stopped_by_wall_guard": bool(stopped_by_wall_guard),
+                "max_vram_gib_rank0": round(float(budget_gib), 2),
+                "tape_arena_rank0": getattr(getattr(model, "_ad_engine", None), "arena_plan", None),
                 "profile": {k: (round(v_, 3) if isinstance(v_, float) else v_) for k, v_ in prof.items()},
                 "model_profile_s": {k: round(float(v_), 3) for k, v_ in model.prof.items()},
                 "dycore_metrics": {
@@ -2080,11 +2109,15 @@ def _worker_main(
         cp.get_default_memory_pool().free_all_blocks()
         gc.collect()
     except Exception:
+        failed = True
         tb = traceback.format_exc()
         print(f"[GDA-15KM RANK {rank} ERROR]\n{tb}", file=sys.stderr, flush=True)
+        # the driver reads this and stops every rank (woof_rda.ranks); the flag stops peers in a host-side barrier
+        report_rank_failure(str(Path(work_dir) / "rank-failures"), rank)
+        comm.signal_abort()
         raise
     finally:
-        comm.close()
+        comm.close(drain=not failed)
 
 
 # ---------------------------------------------------------------------------
@@ -2333,6 +2366,26 @@ def frozen_limiter_ad(window_minutes: float, force_on: bool, force_off: bool) ->
     return bool(force_on) and not bool(force_off)
 
 
+def observation_slots(n_steps: int, fgat_n_steps: int, dt_s: float, true_obs_time: bool, given: str = "") -> List[int]:
+    """The steps observations are assigned to, sorted, each once.
+
+    THE BREAKAGE THIS PREVENTS: with --n-steps 1 the default slots were [0, 1 // 2, 1] = [0, 0, 1]; slot 0 got two
+    observation operators, so every observation of it was counted twice and the cost was doubled (the bench's
+    starts, 2025-02-15, 18 Dec 2026)."""
+    if given.strip():
+        steps = [int(x) for x in given.split(",") if x.strip() != ""]
+    elif true_obs_time or fgat_n_steps > n_steps:
+        # True 15-minute physical slots spanning [0, max(n_steps, fgat_n_steps)] (e.g. 0,10,20,...,120 for 3h @ dt=90s)
+        tot_s = max(n_steps, fgat_n_steps)
+        slot_stride = max(1, int(round(900.0 / float(dt_s))))
+        steps = list(range(0, tot_s + 1, slot_stride))
+        if steps[-1] != tot_s:
+            steps.append(tot_s)
+    else:
+        steps = [0, n_steps // 2, n_steps]
+    return sorted(set(int(s) for s in steps))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="8-GPU Native 15 km Global 4D-Var Driver")
     ap.add_argument("--grid-nc", default="<grid_nc>")
@@ -2363,15 +2416,23 @@ def main() -> int:
     ap.add_argument("--no-upper-obs-recal", action="store_true", help="Disable calibrated 3.5x GPSRO/aircraft sigma inflation")
     ap.add_argument("--jb-weight", type=float, default=1.0)
     ap.add_argument("--huber-delta", type=float, default=3.0)
+    ap.add_argument("--upper-wind-gross-ms", type=float, default=UPPER_WIND_GROSS_MS,
+                    help="Leave out of the cost an upper-air wind (raob, aircraft, satellite) whose vector differs from "
+                         "the background's by more than this many m/s (default 25; 0 turns the check off)")
     ap.add_argument("--syn-nodes", type=int, default=2562)
     ap.add_argument("--syn-L-km", type=float, default=500.0)
     ap.add_argument("--meso-nodes", type=int, default=6400)
     ap.add_argument("--meso-L-km", type=float, default=150.0)
-    # 60, below the tape arena's threshold of 64 GiB: a run over halos tapes whole, and at 64 or more the arena
-    # leaves no room for the step scratch and the TEMPO reverse's kernel stack, so the 15 km globe on 8 x 96 GB
-    # cards ran out of card memory at the first adjoint at 92 (the old default) and at 84; at 60 it runs.
-    ap.add_argument("--max-vram-gib", type=float, default=60.0,
-                    help="Card memory budget of each rank in GiB (default 60); the tape goes to host memory past it")
+    # None: each rank's share of its card less 1 GiB, at most 60 (woof_rda.vram_need.global_default_budget_gib), below
+    # the tape arena's threshold of 64 GiB: at 64 or more the 15 km globe on 8 x 96 GB cards runs out of card memory in
+    # the TEMPO reverse of the first adjoint (1.2.7 box at 92 and 84; 1.2.8 box at the card share, 94).
+    ap.add_argument("--max-vram-gib", type=float, default=None,
+                    help="Card memory budget of each rank in GiB (default: the rank's share of its card less 1 GiB, at "
+                         "most 60); "
+                         "the tape goes to host memory past it")
+    ap.add_argument("--tape-spill-dir", type=Path, default=None,
+                    help="Folder on disk for the adjoint tape that leaves the card (each rank its own subfolder, removed "
+                         "at the end); default: pinned host memory, and the run stops by name before the host runs out")
     ap.add_argument("--no-fd-check", action="store_true")
     ap.add_argument("--fd-steps", default="", help="Also check the first gradient by centred differences at these steps (rms in control units, comma-separated, e.g. 1e-3,3e-4,1e-4); two forwards a step; off by default")
     ap.add_argument("--freeze-pbl-diff-coeff-ad", action="store_true", help="Freeze d(Km,Kh,cdrag,chv)/d(Ri,S2) in PBL AD (Mahfouf 1999 / ECMWF IFS; auto-ON for window > 30m)")
@@ -2383,9 +2444,11 @@ def main() -> int:
 
     from woof_rda.engines.fourdvar.distributed_4dvar import (
         NvidiaSmiMultiMonitor,
+        abort_shm_comm_dir,
         init_shm_comm_dir,
         partition_mpas_mesh_for_da,
     )
+    from woof_rda.ranks import run_ranks
 
     t_all0 = time.perf_counter()
     gpu_ids = [int(x) for x in args.gpus.split(",") if x.strip() != ""]
@@ -2396,17 +2459,7 @@ def main() -> int:
     window_minutes = round(n_steps * float(args.dt_s) / 60.0, 2)
     fgat_n_steps = int(round(float(args.fgat_window_minutes) * 60.0 / float(args.dt_s))) if float(args.fgat_window_minutes) > 0.0 else 0
     obs_win_minutes = round(max(n_steps, fgat_n_steps) * float(args.dt_s) / 60.0, 2)
-    if args.obs_steps.strip():
-        obs_steps = [int(x) for x in args.obs_steps.split(",") if x.strip() != ""]
-    elif args.true_obs_time or fgat_n_steps > n_steps:
-        # True 15-minute physical slots spanning [0, max(n_steps, fgat_n_steps)] (e.g. 0,10,20,...,120 for 3h @ dt=90s)
-        tot_s = max(n_steps, fgat_n_steps)
-        slot_stride = max(1, int(round(900.0 / float(args.dt_s))))
-        obs_steps = list(range(0, tot_s + 1, slot_stride))
-        if obs_steps[-1] != tot_s:
-            obs_steps.append(tot_s)
-    else:
-        obs_steps = [0, n_steps // 2, n_steps]
+    obs_steps = observation_slots(n_steps, fgat_n_steps, float(args.dt_s), bool(args.true_obs_time), args.obs_steps)
 
     grid_nc = Path(args.grid_nc)
     init_nc = Path(args.init_nc)
@@ -2493,11 +2546,14 @@ def main() -> int:
         "upper_T_taper_scale": float(args.upper_T_taper_scale),
         "jb_weight": float(args.jb_weight),
         "huber_delta": float(args.huber_delta),
+        "upper_wind_gross_ms": float(args.upper_wind_gross_ms),
         "syn_nodes": int(args.syn_nodes),
         "syn_L_km": float(args.syn_L_km),
         "meso_nodes": int(args.meso_nodes),
         "meso_L_km": float(args.meso_L_km),
-        "max_vram_gib": float(args.max_vram_gib),
+        "max_vram_gib": None if args.max_vram_gib is None else float(args.max_vram_gib),
+        "tape_spill_dir": None if args.tape_spill_dir is None else str(args.tape_spill_dir),
+        "card_ranks": [gpu_ids.count(g) for g in gpu_ids],
         "run_fd_check": not bool(args.no_fd_check),
         "fd_steps": [float(x) for x in str(args.fd_steps).split(",") if x.strip()],
         "freeze_pbl_diff_coeff_ad": (
@@ -2524,22 +2580,18 @@ def main() -> int:
         )
         for r in range(n_ranks)
     ]
-    for p in procs:
-        p.start()
-
-    bad = []
     try:
-        for r, p in enumerate(procs):
-            p.join()
-            if p.exitcode != 0:
-                bad.append((r, p.exitcode))
+        # every rank is waited on at once; one that fails stops the others, and the driver raises RankFailure naming
+        # it (woof_rda.ranks)
+        run_ranks(procs, report_dir=str(work_dir / "rank-failures"), abort=lambda: abort_shm_comm_dir(shm_dir),
+                  label="WOOF-RDA global 4D-Var")
     finally:
         vram_info = mon.stop()
         if shm_dir.exists():
             shutil.rmtree(shm_dir, ignore_errors=True)
-
-    if bad:
-        raise RuntimeError(f"8-GPU worker(s) failed: {bad}")
+        if args.tape_spill_dir is not None:   # the ranks' tape files: this run's scratch
+            for r in range(n_ranks):
+                shutil.rmtree(Path(args.tape_spill_dir) / f"rank{r}", ignore_errors=True)
 
     # 4. Assemble global 15 km increments, audit seams, write zero-shock analysis NetCDF
     write_info = assemble_and_write_zero_shock_analysis(
@@ -2569,6 +2621,8 @@ def main() -> int:
         "obs_steps": obs_steps,
         "dT_clip_K": float(args.dT_clip),
         "upper_T_taper_scale": float(args.upper_T_taper_scale),
+        "upper_wind_gross_ms": float(args.upper_wind_gross_ms),
+        "tape_spill_dir": None if args.tape_spill_dir is None else str(args.tape_spill_dir),
         "max_wall_s": float(args.max_wall_s),
         "partition_wall_s": round(part_wall, 2),
         "obs_partition": obs_summary,

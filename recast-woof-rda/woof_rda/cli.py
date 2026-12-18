@@ -401,6 +401,12 @@ def _cmd_mesh_receipt(argv: Sequence[str]) -> int:
         sys.argv = old_argv
 
 
+def _cmd_sharp_acars(argv: Sequence[str]) -> int:
+    from .obs import sharp_acars
+
+    return int(sharp_acars.main(list(argv)))
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -413,7 +419,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "  doctor          Check recipe SHA-256 locks, dependencies and free GPU memory\n"
                 "  verify-receipt  Check a cycle_receipt.json (no MRMS opened, subprocess isolation, hashes)\n"
                 "  build-obs       Fetch Level-II radar and ASOS surface observations for one analysis window (no MRMS)\n"
-                "  mesh-receipt    Write mesh_receipt.json from a WOOF-HEX-A regional work directory"
+                "  mesh-receipt    Write mesh_receipt.json from a WOOF-HEX-A regional work directory\n"
+                "  sharp-acars     Aircraft ascent/descent soundings from the OU SHARP archive into an aux folder (opt-in;\n"
+                "                  research and verification, cases older than 48 hours; the site states no terms)"
             )
             return EXIT_OK
         if args_list[0] in ("-V", "--version"):
@@ -432,7 +440,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _cmd_build_obs(rest)
         if sub == "mesh-receipt":
             return _cmd_mesh_receipt(rest)
-        raise RefusedInputError(f"UNKNOWN COMMAND '{sub}': expected one of run, doctor, verify-receipt, build-obs, mesh-receipt")
+        if sub == "sharp-acars":
+            return _cmd_sharp_acars(rest)
+        raise RefusedInputError(
+            f"UNKNOWN COMMAND '{sub}': expected one of run, doctor, verify-receipt, build-obs, mesh-receipt, sharp-acars")
     except (RefusedInputError, MissingDataError, InsufficientVramError) as exc:
         print(f"REFUSED (rc={exc.exit_code}): {exc}", file=sys.stderr, flush=True)
         return int(exc.exit_code)

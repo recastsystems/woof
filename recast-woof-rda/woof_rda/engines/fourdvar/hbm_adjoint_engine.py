@@ -25,6 +25,7 @@ import cupy as cp
 import numpy as np
 
 from woof.hex.ad.compiled.kernels import mpas_v841_fast_gather as fast_gather
+from woof_rda.hostmem import HOST_CHECK_EVERY_BYTES, host_bytes_left, host_room_problem
 try:
     from woof.hex.ad.compiled.engine import LINEAR_NO_PRIMAL_KERNELS
 except ImportError:
@@ -498,6 +499,113 @@ class _SliceSnaps:
         return sn if (m == mode or (m == "f32" and mode in ("bf16", "u16_unit"))) else None
 
 
+#: Card memory left free beside the tape arena past the step scratch and the unpack scratch: the driver's rounding of
+#: its local-memory reservation (2 MiB pages), cuBLAS and cuFFT work space, allocator slack.
+ARENA_MARGIN_BYTES = 1 << 30
+#: A tape arena smaller than this is not made; the tape then goes to the pool and host memory, as below the threshold.
+ARENA_MIN_BYTES = 1 << 30
+
+
+def local_memory_bytes(frame_bytes: int, sms: int, threads_per_sm: int) -> int:
+    """Card memory the driver reserves for a per-thread stack of frame_bytes: one frame for each thread the card can
+    hold at once. Measured on an RTX 5070 Ti (70 SMs x 1,536 threads, 17 Dec 2026): a stack limit of 32,768 bytes took
+    3,412,066,304 bytes more than the default 1,024, and the first launch of TEMPO's rain-sedimentation reverse (a
+    19,952-byte frame) 2,036,334,592 more; (frame - 1,024) x threads is within 0.1 % of both."""
+    return max(0, int(frame_bytes)) * int(sms) * int(threads_per_sm)
+
+
+def budget_on_card(budget: int, card_total: int) -> int:
+    """The card budget the engine holds to: the one given, or the card when the budget is larger (0: none given).
+
+    THE BREAKAGE THIS PREVENTS: a budget above the card (--max-vram-gib 64 for two ranks of the 120 km globe on one
+    16 GB card, home check of 17 Dec 2026) let the tape fill the card, since every snapshot was within the budget; the
+    TEMPO reverse then could not take its kernel stack and ran out of memory at its launch."""
+    b, c = int(budget), int(card_total)
+    return c if (b > c > 0) else b
+
+
+def plan_tape_arena(*, asked: int, budget: int, card_total: int, card_free: int, pool_cached: int,
+                    step_scratch: int, unpack: int, stack_still_needed: int = 0, card_ranks: int = 1,
+                    other_rank_need: int = 0, margin: int = ARENA_MARGIN_BYTES,
+                    min_bytes: int = ARENA_MIN_BYTES) -> int:
+    """Bytes of the tape arena: what was asked for, cut to what both the budget and the card leave free.
+
+    Counted as taken: everything on the card now (the pool in use; outside the pool the CUDA context, compiled modules
+    and the per-thread stack already reserved for the reverse's largest kernel), the step's scratch above the tape, the
+    unpack scratch, the part of that stack the driver has not reserved yet (stack_still_needed), and a margin. With
+    card_ranks > 1 (ranks of the run sharing the card) the card also keeps other_rank_need for each other rank, which
+    may not have taken its own yet. 0 when less than min_bytes would be left: no arena.
+
+    THE BREAKAGE THIS PREVENTS: the arena took min(52, 0.65 x budget) GiB plus an unpack scratch of up to 4 GiB
+    whatever was on the card already, so nothing was left for the step scratch or for the stack of TEMPO's reverse. On
+    the 15 km globe (8 x 96 GB cards, 334,665 cells a rank) at --max-vram-gib 92 every rank, and at 84 three, ran out
+    of card memory launching the rain-sedimentation reverse in the first adjoint, about 4 GiB short (17 Dec 2026).
+    """
+    in_use = int(card_total) - int(card_free) - int(pool_cached)
+    cap = int(card_total) if int(budget) <= 0 else min(int(budget), int(card_total))
+    keep = int(step_scratch) + int(unpack) + int(stack_still_needed) + int(margin)
+    by_budget = cap - in_use - keep
+    by_card = int(card_free) + int(pool_cached) - keep - max(0, int(card_ranks) - 1) * int(other_rank_need)
+    n = min(int(asked), by_budget, by_card)
+    return n if n >= int(min_bytes) else 0
+
+
+#: Kernels held under names ending so are tangent-linear ones, which a reverse never launches (TEMPO's stage-b tangent
+#: has the largest frame of the twin, 34,688 bytes against 19,952 for the rain-sedimentation reverse; counted, the stack
+#: kept for the reverse on a 96 GB card would be 9.3 GiB where it takes 5.4).
+TANGENT_KERNEL_SUFFIX = "_tl"
+
+
+def keeps_kernel_stack(card_ranks: int, arena_planned: bool) -> bool:
+    """Whether the kernel stack reserved for the reverse stays reserved through the dynamics tape: for ranks sharing a
+    card (given back, the other rank's tape could take its room) and wherever a tape arena is made, which is sized
+    beside that stack.
+
+    THE BREAKAGE THIS PREVENTS: a rank alone on its 96 GB card (the 15 km globe, eight ranks) sized its 52 GiB arena
+    with the 5 GiB stack kept ("stack still to take 0.0"), gave the stack back during the dynamics tape, and could not
+    take it again at the TEMPO reverse's launch: every rank out of card memory in the first adjoint (1.2.8 release box,
+    18 Dec 2026, as on the 1.2.7 box)."""
+    return int(card_ranks or 1) > 1 or bool(arena_planned)
+
+
+def largest_local_frame(*roots: Any, depth: int = 4) -> int:
+    """The largest per-thread local frame (bytes) among the compiled CuPy kernels that roots hold, directly or through
+    woof's own objects and the dicts, lists and tuples they hold, depth levels down; tangent-linear kernels (held under
+    names ending TANGENT_KERNEL_SUFFIX) left out."""
+    best = 0
+    seen: set[int] = set()
+    todo = [(r, 0) for r in roots if r is not None]
+
+    def _ours(v: Any) -> bool:
+        return isinstance(v, (cp.RawKernel, dict, list, tuple)) or type(v).__module__.split(".")[0] in ("woof", "woof_rda")
+
+    while todo:
+        obj, d = todo.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, cp.RawKernel):
+            try:
+                best = max(best, int(obj.local_size_bytes))
+            except Exception:
+                pass
+            continue
+        if d >= depth:
+            continue
+        if isinstance(obj, dict):
+            kids = list(obj.items())
+        elif isinstance(obj, (list, tuple)):
+            kids = [("", v) for v in obj]
+        elif type(obj).__module__.split(".")[0] in ("woof", "woof_rda") and hasattr(obj, "__dict__"):
+            kids = list(vars(obj).items())
+        else:
+            continue
+        todo.extend((v, d + 1) for k, v in kids
+                    if _ours(v) and not (isinstance(k, str) and k.endswith(TANGENT_KERNEL_SUFFIX)
+                                         and isinstance(v, cp.RawKernel)))
+    return best
+
+
 class TapeWindowMismatch(RuntimeError):
     """A re-run of a step for one tape window did not repeat the run its windows were planned on (other operations, or
     other buffers in another order), so the cotangents handed between windows could reach the wrong buffers."""
@@ -523,6 +631,11 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
     _tw_peak: int = 0
     #: Card bytes kept free beside a snapshot for the step's later scratch; None: STEP_SCRATCH_GIB_PER_100K_CELLS.
     step_scratch_override_bytes: int | None = None
+    #: Largest per-thread stack (bytes) of the kernels the reverse launches, set by the model (largest_local_frame).
+    #: The driver reserves it before the tape arena is sized, so the arena leaves it room.
+    local_frame_bytes: int = 0
+    #: Ranks of the run on this card (two ranks on one card: 2): the arena keeps room for the others' own need.
+    card_ranks: int = 1
 
     checkpoint_window = staticmethod(_CheckpointWindow)
 
@@ -547,6 +660,7 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self.mixed_precision_tape = bool(mixed_precision_tape)
         if not hasattr(self, "max_vram_bytes"):
             self.max_vram_bytes = kwargs.get("max_vram_bytes", 12 * 1024**3)
+        self.max_vram_bytes = budget_on_card(int(self.max_vram_bytes), int(cp.cuda.runtime.memGetInfo()[1]))
         self._budget_check_counter = 0
         edges = kwargs.get("n_edges_on_cell")
         self._scratch_cells = int(edges.shape[0]) if edges is not None else 0   # sizes one step's scratch
@@ -610,6 +724,11 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
     #: Per-thread stack the driver is set back to before a step's tape is recorded (CUDA's own default).
     LOCAL_MEMORY_STACK_BYTES = 1024
 
+    def keeps_local_memory(self) -> bool:
+        """keeps_kernel_stack for this engine: ranks on its card, and whether it has made or will make a tape arena."""
+        planned = self._arena_buf is not None or (int(self._arena_bytes) > 0 and not self._arena_alloc_failed)
+        return keeps_kernel_stack(int(self.card_ranks or 1), planned)
+
     def release_local_memory(self) -> int:
         """Give back the local memory the driver keeps for the largest per-thread stack any kernel has asked for, and
         let the tape budget use the room. Returns the bytes given back.
@@ -636,10 +755,24 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self._outside_tick = 1
         return given
 
+    def _card_threads(self) -> tuple[int, int]:
+        got = getattr(self, "_sms_tpsm", None)
+        if got is None:
+            props = cp.cuda.runtime.getDeviceProperties(cp.cuda.Device().id)
+            got = self._sms_tpsm = (int(props["multiProcessorCount"]), int(props["maxThreadsPerMultiProcessor"]))
+        return got
+
     def make_room_for_local_memory(self) -> None:
         """Before a kernel that asks the driver for the local memory released above: return the pool's cached blocks
-        when the card could not hold that reservation beside them."""
+        when the card could not hold that reservation beside them. With the reverse's largest frame known
+        (local_frame_bytes) the reservation still to come is reckoned from it and the stack limit in force, so this
+        holds on the first adjoint too, before any release has measured it."""
         need = int(getattr(self, "_local_memory_bytes", 0))
+        frame = int(getattr(self, "local_frame_bytes", 0) or 0)
+        if frame > 0:
+            rt = cp.cuda.runtime
+            cur = int(rt.deviceGetLimit(getattr(rt, "cudaLimitStackSize", 0)))
+            need = local_memory_bytes(max(0, frame - cur), *self._card_threads())
         if need <= 0:
             return
         free, _ = cp.cuda.runtime.memGetInfo()
@@ -774,7 +907,9 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             return False
         if self.max_vram_bytes <= 0:
             return True
-        return used + self._outside_pool_bytes() + self._step_scratch_bytes() <= self.max_vram_bytes
+        # ranks sharing the card each keep their step's scratch free (their tapes fill one card's memory)
+        scratch = self._step_scratch_bytes() * max(1, int(self.card_ranks or 1))
+        return used + self._outside_pool_bytes() + scratch <= self.max_vram_bytes
 
     def _over_budget(self) -> bool:
         """The card is over the budget and the pool holds at least 512 MiB of freed blocks to give back."""
@@ -799,10 +934,32 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         The copy is complete once reverse_all has waited for the stream, and nothing reads a snapshot before that. With
         an offload folder the snapshot is written to a file at once, so that route still waits here.
         """
+        if self._offload_dir is None:
+            self._check_host_room(int(src.nbytes))
         mem = cp.cuda.alloc_pinned_memory(int(src.nbytes))
         host = np.frombuffer(mem, dtype=src.dtype, count=int(src.size)).reshape(src.shape)
         src.get(out=host, blocking=self._offload_dir is not None)
         return host
+
+    def _check_host_room(self, nb: int) -> None:
+        """Stop by name before the tape takes the host's last memory.
+
+        THE BREAKAGE THIS PREVENTS: the multi-rank global driver keeps whatever of the tape leaves the card in pinned
+        host memory. On a 62 GB host the 60 km fit at its start needed 77,298 MiB of host memory beside 24,994 MiB on
+        the card (two ranks on one 32 GB card, 2025-02-15 00Z), more than that host has, and nothing stopped it by name
+        before the host ran out. Checked
+        once per GiB spilled: memory the machine (and the process's memory cgroup) has left, less a floor kept free.
+        """
+        self._host_since_check = int(getattr(self, "_host_since_check", 1 << 62)) + int(nb)
+        if self._host_since_check < HOST_CHECK_EVERY_BYTES:
+            return
+        self._host_since_check = 0
+        left = host_bytes_left()
+        problem = host_room_problem(left, int(nb), int(self.host_snap_bytes_total))
+        if problem:
+            from woof_rda.errors import InsufficientHostMemoryError
+
+            raise InsufficientHostMemoryError(problem)
 
     def _from_host(self, host: np.ndarray) -> cp.ndarray:
         """A host snapshot back on the card, copied straight from its pinned memory in the stream's order.
@@ -823,10 +980,8 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             return True
         if self._arena_bytes <= 0 or self._arena_alloc_failed:
             return False
-        # Step down gracefully if free VRAM is slightly below target (unless strict_hbm=True)
-        target = int(self._arena_bytes)
-        min_ok = min(target, 8 * 1024**3)
-        while target >= min_ok:
+        target = self.size_tape_arena(int(self._arena_bytes))
+        while target >= ARENA_MIN_BYTES:
             try:
                 self._arena_buf = cp.empty((target,), dtype=cp.uint8)
                 self._arena_bytes = target
@@ -835,10 +990,62 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
                 cp.get_default_memory_pool().free_all_blocks()
                 if self.strict_hbm:
                     raise
-                target -= 4 * 1024**3
+                target -= ARENA_MIN_BYTES
         self._arena_alloc_failed = True
         self._arena_bytes = 0
+        self._unpack_bytes = 0
         return False
+
+    def reserve_local_memory(self) -> int:
+        """Have the driver reserve now the per-thread stack of the reverse's largest kernel (local_frame_bytes), which
+        it would otherwise take at that kernel's first launch. Returns the stack limit in force afterwards (lower than
+        local_frame_bytes when the card could not hold it)."""
+        rt = cp.cuda.runtime
+        lim = getattr(rt, "cudaLimitStackSize", 0)
+        cur = int(rt.deviceGetLimit(lim))
+        want = int(self.local_frame_bytes or 0)
+        if want <= cur:
+            return cur
+        for _ in range(2):
+            try:
+                rt.deviceSetLimit(lim, want)
+                return int(rt.deviceGetLimit(lim))
+            except rt.CUDARuntimeError:
+                cp.get_default_memory_pool().free_all_blocks()
+        return cur
+
+    def size_tape_arena(self, asked: int) -> int:
+        """Bytes of the tape arena to make now (plan_tape_arena), after the reverse's kernel stack is reserved. Prints
+        one line with the figures."""
+        rt = cp.cuda.runtime
+        sms, tpsm = self._card_threads()
+        limit = self.reserve_local_memory()
+        frame = int(self.local_frame_bytes or 0)
+        still = local_memory_bytes(max(0, frame - limit), sms, tpsm)
+        stack = max(local_memory_bytes(max(frame, limit), sms, tpsm), int(getattr(self, "_local_memory_bytes", 0)))
+        pool = cp.get_default_memory_pool()
+        free, total = (int(x) for x in rt.memGetInfo())
+        used, cached = int(pool.used_bytes()), int(pool.total_bytes()) - int(pool.used_bytes())
+        scratch = int(self._step_scratch_bytes())
+        unpack = int(self._unpack_bytes)
+        ranks = max(1, int(self.card_ranks or 1))
+        n = plan_tape_arena(asked=asked, budget=int(self.max_vram_bytes), card_total=total, card_free=free,
+                            pool_cached=cached, step_scratch=scratch, unpack=unpack, stack_still_needed=still,
+                            card_ranks=ranks, other_rank_need=scratch + unpack + stack + ARENA_MARGIN_BYTES)
+        g = float(1 << 30)
+        outside = total - free - used - cached
+        print(f"[HbmAdjointEngine] tape arena {n / g:.1f} GiB (asked {asked / g:.1f}): card {total / g:.1f} GiB, "
+              f"budget {self.max_vram_bytes / g:.1f}, in use {(used + outside) / g:.1f} (pool {used / g:.1f}, outside "
+              f"the pool {outside / g:.1f} with a {max(frame, limit):,}-byte stack of {stack / g:.1f}), kept free: "
+              f"step scratch {scratch / g:.1f}, unpack {unpack / g:.1f}, stack still to take {still / g:.1f}, margin "
+              f"{ARENA_MARGIN_BYTES / g:.1f}" + (f", {ranks - 1} other rank(s) on the card" if ranks > 1 else ""),
+              flush=True)
+        self.arena_plan = {"asked_bytes": int(asked), "arena_bytes": int(n), "card_total_bytes": total,
+                           "budget_bytes": int(self.max_vram_bytes), "pool_used_bytes": used,
+                           "outside_pool_bytes": outside, "stack_frame_bytes": max(frame, limit),
+                           "stack_bytes": stack, "step_scratch_bytes": scratch, "unpack_bytes": unpack,
+                           "card_ranks": ranks}
+        return n
 
     def _arena_alloc(self, shape: tuple[int, ...], dtype: Any) -> cp.ndarray | None:
         """Bump-allocate a 256-byte-aligned contiguous view from the preallocated HBM tape arena."""
@@ -1090,13 +1297,16 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         nb = int(src.nbytes)
         snap = self._to_host(src)
         spill = getattr(super(), "_spill_numpy", None)
-        if spill is not None:
-            val = spill(snap)
-        elif self._offload_dir is not None and snap.nbytes >= 4 * 1024**2:
+        if self._offload_dir is not None and snap.nbytes >= 4 * 1024**2:
+            # a folder on disk: the snapshot is written there and read back through a read-only memory map, an array
+            # every reverse path reads as it reads a host snapshot. THE BREAKAGE THIS PREVENTS: a _DiskSnap record
+            # reached the tuned reverse's saved outputs, which call .astype on them (60 km, --tape-spill-dir, 18 Dec)
             self._spill_seq += 1
             path = Path(self._offload_dir) / f"s{self._spill_seq:06d}.bin"
             np.ascontiguousarray(snap).tofile(path)
-            val = _DiskSnap(path=str(path), shape=tuple(snap.shape), dtype=snap.dtype)
+            val = np.memmap(path, dtype=snap.dtype, mode="r", shape=tuple(snap.shape))
+        elif spill is not None:
+            val = spill(snap)
         else:
             val = snap
         self.host_snap_spills += 1
@@ -1209,6 +1419,14 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         """Release a completed strict-HBM step, keeping registry, mesh CSR and pool."""
         if self.active or self.tl_active or self._offload_ops:
             raise RuntimeError("reset_step requires a completed step")
+        # the step's tape files on disk (an offload folder) are read; a step's tape is never read again
+        if self._offload_dir is not None:
+            for ent in os.scandir(self._offload_dir):
+                if ent.name.startswith("s") and ent.name.endswith(".bin"):
+                    try:
+                        os.remove(ent.path)
+                    except OSError:
+                        pass
         self._tw = None
         self._tw_measure = False
         for finalizer in self._finalizers:

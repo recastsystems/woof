@@ -44,7 +44,7 @@ import cupy as cp
 import numpy as np
 
 
-from woof.hex.cuda_driver import CudaDryDycoreDriver, TransferStats
+from woof.hex.cuda_driver import CudaDryDycoreDriver, TransferStats, _resolve_cuda_receipt_provenance
 from woof.hex.cuda_physics_v841 import (
     CudaHeldMpasPhysicsTendenciesV841,
     CudaPhaseOneExecutionProvenanceV841,
@@ -61,7 +61,13 @@ from .tuned_dycore_ad import LevelHoistedDycoreKernelSuite, PrunedSnapshotHbmAdj
 from .obs_and_b_gpu import eval_prog_state_obs_and_cotangent
 from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
 from .obs_norm import compute_obs_count_norm_factors
-from .hbm_adjoint_engine import TapeWindowMismatch, TapeWindowStop, tape_as_stored, tape_dedup_on
+from .hbm_adjoint_engine import (
+    TapeWindowMismatch,
+    TapeWindowStop,
+    largest_local_frame,
+    tape_as_stored,
+    tape_dedup_on,
+)
 
 
 def _release_local_memory_on() -> bool:
@@ -69,11 +75,39 @@ def _release_local_memory_on() -> bool:
     return os.environ.get("WOOF_RDA_RELEASE_LOCAL_MEMORY", "1").strip().lower() not in ("0", "false", "no", "off")
 
 
+def _keeps_stack(eng: Any) -> bool:
+    """The engine keeps the reverse's kernel stack through the dynamics tape (HbmAdjointEngine.keeps_local_memory)."""
+    keep = getattr(eng, "keeps_local_memory", None)
+    return bool(keep()) if callable(keep) else int(getattr(eng, "card_ranks", 1) or 1) > 1
+
+
 def _hold_fct_bounds_on() -> bool:
     """The reverse holds the transport limiter's bounds (each cell's least and greatest neighbouring value) along
     the trajectory (tuned_dycore_ad.fct_held_kernels). On by default; WOOF_RDA_HOLD_FCT_BOUNDS=0, or the recipe's
     hold_fct_bounds_ad: false, differentiates them as before 1.2.6."""
     return os.environ.get("WOOF_RDA_HOLD_FCT_BOUNDS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _fast_ad_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _fast_ad_substeps() -> Optional[int]:
+    """EXPERIMENTAL, off by default, not exact: WOOF_RDA_AD_ACOUSTIC_SUBSTEPS=N records (and so differentiates) each
+    dynamics step with N acoustic substeps per RK stage instead of the forecast's own count. The forward model, the
+    cost and the trajectory are unchanged; each reversed step still starts from the trajectory's own state, but the
+    gradient is the one of a step with fewer, longer acoustic substeps (N=2 at dt 25 s: 4.17 s substeps, 12 acoustic
+    passes a step instead of 21). Unset, or the forecast's own count: the exact adjoint. Storm-window bench (129,042
+    columns, 4 steps, one 32 GB card): N=2 takes the adjoint from 2.836 to 2.543 s (dynamics reverse and record 2046
+    -> 1743 ms); relative L2 gradient difference rho 0.019, rho_u 0.029, rho_w 0.12, rho_theta 0.37, scalars 0.006,
+    tskin and tsoil 0.70."""
+    raw = os.environ.get("WOOF_RDA_AD_ACOUSTIC_SUBSTEPS", "").strip()
+    if not raw:
+        return None
+    n = int(raw)
+    if n < 1:
+        raise ValueError(f"WOOF_RDA_AD_ACOUSTIC_SUBSTEPS={raw}: a positive number of acoustic substeps is needed")
+    return n
 
 
 def _tape_windows_on() -> bool:
@@ -214,7 +248,11 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         self.use_zero_tape_tempo = bool(use_zero_tape_tempo)
         self.use_tuned_dycore = bool(use_tuned_dycore)
         self.hbm_cache_frac = float(hbm_cache_frac)
-        self.freeze_fct_limiter_ad = bool(freeze_fct_limiter_ad)
+        # EXPERIMENTAL, off by default, not exact: WOOF_RDA_AD_FREEZE_FCT=1 holds the whole transport limiter
+        # (its scale factors, not only its bounds) along the trajectory in the reverse. With the bounds already held
+        # (the default since 1.2.6) it saves little: storm-window bench, 4 steps, adjoint 2.836 -> 2.810 s, gradient
+        # moved 0.16-0.44 relative by field.
+        self.freeze_fct_limiter_ad = bool(freeze_fct_limiter_ad) or _fast_ad_flag("WOOF_RDA_AD_FREEZE_FCT")
         self.hold_fct_bounds_ad = _hold_fct_bounds_on() if hold_fct_bounds_ad is None else bool(hold_fct_bounds_ad)
         self.tape_arena_gib: Optional[float] = float(tape_arena_gib) if tape_arena_gib is not None else None
         self.mixed_precision_tape = bool(mixed_precision_tape)
@@ -242,6 +280,10 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             self.dycore.atmosphere.saved = self.dycore._rebuild_saved_diagnostics()
         self.n_acoustic_sub_steps = int(self.cfg.config_number_of_sub_steps)
         self.dynamics_split_steps = int(getattr(self.cfg, "config_dynamics_split_steps", new_split))
+        _n_ad = _fast_ad_substeps()
+        self.ad_acoustic_sub_steps: Optional[int] = (
+            _n_ad if (_n_ad is not None and _n_ad != self.n_acoustic_sub_steps) else None
+        )
 
         # Replace TEMPO Phase-2 with Zero-Tape Pure-FP32 ZeroTapeTempoPhase2!
         if self.use_tempo and self.use_zero_tape_tempo and self.phase2 is not None:
@@ -292,6 +334,17 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
             f"tuned_dycore={self.use_tuned_dycore} | twin={self.metrics['tempo_twin_class']}",
             flush=True,
         )
+        _fast = []
+        if self.ad_acoustic_sub_steps is not None:
+            _fast.append(f"adjoint with {self.ad_acoustic_sub_steps} acoustic substeps "
+                         f"(forecast {self.n_acoustic_sub_steps}; WOOF_RDA_AD_ACOUSTIC_SUBSTEPS)")
+        if self.freeze_fct_limiter_ad:
+            _fast.append("transport limiter held in the reverse (WOOF_RDA_AD_FREEZE_FCT)")
+        if os.environ.get("WOOF_RDA_TAPE_BF16", "").strip().lower() in ("1", "true", "yes", "on"):
+            _fast.append("bfloat16 tape (WOOF_RDA_TAPE_BF16)")
+        if _fast:
+            self.metrics["fast_adjoint"] = list(_fast)
+            print("[TunedCompiledHrrrv5Model] EXPERIMENTAL fast adjoint, not exact: " + "; ".join(_fast), flush=True)
 
     def _get_engine(self) -> PrunedSnapshotHbmAdjointEngine:
         if not self.use_tuned_dycore:
@@ -310,6 +363,11 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 edges_on_vertex=m.edges_on_vertex,
                 vertex_degree=int(m.edges_on_vertex.shape[1]),
                 offload_intermediates=True,
+                # a folder on disk for the snapshots that leave the card (global driver --tape-spill-dir, or for
+                # either engine WOOF_RDA_TAPE_SPILL_DIR; the engine makes a private folder under it and removes it on
+                # close); none: pinned host memory
+                offload_dir=(getattr(self, "tape_offload_dir", None)
+                             or os.environ.get("WOOF_RDA_TAPE_SPILL_DIR", "").strip() or None),
                 strict_hbm=bool(getattr(self, "strict_hbm", False)),
                 hbm_cache_frac=float(getattr(self, "hbm_cache_frac", 0.90)),
                 tape_arena_gib=getattr(self, "tape_arena_gib", None),
@@ -323,6 +381,14 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 freeze_fct_limiter_ad=self.freeze_fct_limiter_ad,
                 hold_fct_bounds_ad=self.hold_fct_bounds_ad,
             )
+            # what the tape arena must leave room for: the reverse's largest kernel stack (TEMPO's stage-b and
+            # sedimentation kernels hold their columns in per-thread arrays) and the other ranks on this card
+            self._ad_engine.local_frame_bytes = largest_local_frame(
+                getattr(self, "phase2", None), getattr(self, "_raw_phase2", None), getattr(self, "rad_mod", None),
+                getattr(self, "pbl_mod", None), getattr(self, "_pbl_mod_k", None), getattr(self, "lsm_mod", None))
+            self._ad_engine.card_ranks = max(1, int(getattr(self, "card_ranks", 1) or 1))
+            # the stack is taken now, before the first adjoint fills the card, not at the TEMPO reverse's launch
+            self._ad_engine.reserve_local_memory()
         else:
             self._ad_engine.reset_step()
         return self._ad_engine
@@ -434,6 +500,11 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         a_q_out["qv"] = a_q_out["qv"] + cp.where(mask, a_thm_after * th_new * rvord, np.float32(0.0))
 
         _tmode = getattr(self, "tempo_ad_mode", "full")
+        if _release_local_memory_on() and hasattr(eng, "make_room_for_local_memory"):
+            # THE BREAKAGE THIS PREVENTS: the driver grows its per-thread stack for the TEMPO reverse at the kernel's
+            # launch, from the card's free memory only (CuPy's cached blocks are not given back for it); on the 15 km
+            # globe the launch ran out of memory in the first adjoint, where nothing had made room yet (17 Dec 2026)
+            eng.make_room_for_local_memory()
         if _tmode == "damped":
             # Layer-2 trajectory-frozen paired linear damping (pure FP32, strictly self-adjoint):
             # W(x_traj) = 1 / (1 + r^2), L = (1 - W) I + W J_tempo, L^T y = (1 - W) y + J_tempo^T (W y).
@@ -509,6 +580,52 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         *,
         step_idx: int = 0,
     ) -> Tuple[Dict[str, cp.ndarray], Optional[cp.ndarray]]:
+        n_ad = getattr(self, "ad_acoustic_sub_steps", None)
+        if n_ad is None:
+            return self._dynamics_ad_step_as_run(pre_snap, diabatic_host, xbar_after, step_idx=step_idx)
+        # EXPERIMENTAL (WOOF_RDA_AD_ACOUSTIC_SUBSTEPS): the step is recorded, and so reversed, with n_ad acoustic
+        # substeps. The driver reads its schedule from its config at each step and checks that config against the one
+        # it admitted; the record's config is admitted the way the driver admits its own (the config's checks, then
+        # its payload and hash), and the forecast's comes back after the step.
+        drv = self.dycore
+        adm = self._ad_admission(drv, int(n_ad))
+        fields = ("config", "configuration", "configuration_sha256", "evidence", "authority_ruler",
+                  "authority_ruler_sha256")
+        saved = tuple(getattr(drv, f) for f in fields)
+        for f, v in zip(fields, adm[3:]):
+            setattr(drv, f, v)
+        try:
+            return self._dynamics_ad_step_as_run(pre_snap, diabatic_host, xbar_after, step_idx=step_idx)
+        finally:
+            for f, v in zip(fields, saved):
+                setattr(drv, f, v)
+
+    def _ad_admission(self, drv: Any, n_ad: int) -> Tuple[Any, ...]:
+        """(driver, forecast config, n_ad, record config, configuration, sha256, evidence, ruler, ruler sha256)."""
+        got = self.__dict__.get("_ad_admission_cache")
+        if got is not None and got[0] is drv and got[1] is drv.config and got[2] == n_ad:
+            return got
+        if getattr(drv, "authority_ruler", None) is not None:
+            raise RuntimeError(
+                "WOOF_RDA_AD_ACOUSTIC_SUBSTEPS: this driver runs under a linked authority ruler, whose configuration "
+                "is admitted against its first state and cannot be admitted again for the adjoint record"
+            )
+        cfg = _dc_replace(drv.config, config_number_of_sub_steps=int(n_ad))
+        les = getattr(drv, "les_dissipation", None)
+        cfg.validate(**({"les_dissipation": les} if les is not None else {}))
+        type(drv)._validate_config(cfg)
+        got = (drv, drv.config, int(n_ad), cfg) + tuple(_resolve_cuda_receipt_provenance(cfg, None, None))
+        self._ad_admission_cache = got
+        return got
+
+    def _dynamics_ad_step_as_run(
+        self,
+        pre_snap: Mapping[str, np.ndarray],
+        diabatic_host: Optional[np.ndarray],
+        xbar_after: Mapping[str, cp.ndarray],
+        *,
+        step_idx: int = 0,
+    ) -> Tuple[Dict[str, cp.ndarray], Optional[cp.ndarray]]:
         if self.use_tuned_dycore and _tape_windows_on():
             if getattr(self, "halo_exchanger", None) is None:
                 got = self._dynamics_ad_step_windowed(pre_snap, diabatic_host, xbar_after, step_idx=step_idx)
@@ -525,7 +642,9 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
 
         td = time.perf_counter()
         eng = self._get_engine()
-        release_lmem = _release_local_memory_on() and hasattr(eng, "release_local_memory")
+        # ranks sharing a card, and an engine with a tape arena (sized beside the stack), keep their kernel stack:
+        # given back during the dynamics tape, the tape could take its room before the next TEMPO reverse grows it again
+        release_lmem = _release_local_memory_on() and hasattr(eng, "release_local_memory") and not _keeps_stack(eng)
         if release_lmem:
             # the microphysics reverse's local memory, given back while this step's tape is on the card
             eng.release_local_memory()
@@ -693,7 +812,7 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         self._restore_state_gpu(pre_snap, rebuild_saved=False)
         self.prof["ad_restore_s"] += time.perf_counter() - tr
         eng = self._get_engine()
-        if release_lmem and hasattr(eng, "release_local_memory"):
+        if release_lmem and hasattr(eng, "release_local_memory") and not _keeps_stack(eng):
             eng.release_local_memory()
         eng.step_scratch_override_bytes = scratch
         _tape_window_cap(eng, cap)

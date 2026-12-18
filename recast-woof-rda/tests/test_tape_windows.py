@@ -117,3 +117,29 @@ def test_the_momentum_recipes_are_used_when_asked_for(monkeypatch):
     assert E._recipe_switch(E, "acoustic_ru_v841")
     monkeypatch.setenv("WOOF_RDA_TAPE_RECOMPUTE_ACOUSTIC_RS_TS_CHUNK_V841", "0")
     assert not E._recipe_switch(E, "acoustic_rs_ts_chunk_v841")
+
+
+def test_the_column_rw_p_recipe_is_used_when_asked_for(monkeypatch):
+    D = pytest.importorskip("woof_rda.engines.fourdvar.tuned_dycore_ad")
+    E = D.PrunedSnapshotHbmAdjointEngine
+    _tape_env_default(monkeypatch)
+    assert not E._recipe_switch(E, "acoustic_column_pre_v841")
+    monkeypatch.setenv("WOOF_RDA_TAPE_RECOMPUTE_ACOUSTIC_COLUMN_PRE_V841", "1")
+    assert E._recipe_switch(E, "acoustic_column_pre_v841")
+
+
+def test_the_column_reverse_is_one_launch_only_on_buffers_of_their_own():
+    import types
+    D = pytest.importorskip("woof_rda.engines.fourdvar.tuned_dycore_ad")
+    E = D.PrunedSnapshotHbmAdjointEngine
+    tok = lambda b: types.SimpleNamespace(bid=b)
+    n = iter(range(1000))
+    recs = {op: {"toks": {}} for op in ("pre", "sw", "pw", "rt")}
+    for op, ai, _bit, _rows in E.CHAIN_GRADS:
+        recs[op]["toks"][ai] = tok(next(n))
+    assert E._chain_col_ok(E, recs["pre"], recs["sw"], recs["pw"], recs["rt"]["toks"])
+    recs["pw"]["toks"][9] = tok(recs["pw"]["toks"][10].bid)        # rw and rw_save one buffer
+    assert not E._chain_col_ok(E, recs["pre"], recs["sw"], recs["pw"], recs["rt"]["toks"])
+    recs["pw"]["toks"][9] = tok(next(n))
+    del recs["sw"]["toks"][4]                                          # a gradient without its buffer
+    assert not E._chain_col_ok(E, recs["pre"], recs["sw"], recs["pw"], recs["rt"]["toks"])

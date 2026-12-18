@@ -429,6 +429,23 @@ def init_shm_comm_dir(
     }
 
 
+def abort_shm_comm_dir(shm_dir: Path | str) -> None:
+    """Raise the abort flag of the ShmComm in shm_dir from outside its ranks (the driver, when a rank failed): every
+    rank waiting in a host-side barrier stops at once with "Peer rank signaled abort". Ranks waiting on the card (a
+    stream on a flag of the failed rank) do not see it; the driver ends those (woof_rda.ranks.run_ranks)."""
+    p = Path(shm_dir) / "ctrl.bin"
+    try:
+        fd = os.open(str(p), os.O_RDWR)
+    except OSError:
+        return
+    try:
+        with mmap.mmap(fd, _CTRL_PAGE_BYTES, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE) as mm:
+            struct.pack_into("=Q", mm, 0, 1)   # ShmComm._abort_addr is the first word of the control page
+            mm.flush()
+    finally:
+        os.close(fd)
+
+
 class ShmComm:
     """Fast multi-process /dev/shm pinned-DMA halo + collective communicator.
 
@@ -818,10 +835,15 @@ class ShmComm:
             pass
         return out
 
-    def close(self) -> None:
+    def close(self, *, drain: bool = True) -> None:
+        """drain=False, in a rank's error path: nothing is waited on or unmapped. A stream of this rank may be waiting
+        for a flag a failed peer will never write, so waiting on the card could hold the rank (and its card) for ever;
+        the process is ending, and its mappings and card memory go with it."""
         if self._closed:
             return
         self._closed = True
+        if not drain:
+            return
         # Drain all async CUDA DMA / stream memory ops before unregistering & unmapping /dev/shm!
         try:
             cp.cuda.Device().synchronize()
@@ -4331,14 +4353,17 @@ class NvidiaSmiMultiMonitor:
         self._thr.start()
 
     def _run(self) -> None:
-        from woof_rda.devices import card_numbers_by_smi_index
+        from woof_rda.devices import card_numbers_by_smi_index, smi_values_by_card
 
         by_smi = card_numbers_by_smi_index(self.gpu_ids)
         id_arg = ",".join(by_smi)
+        # index and uuid both: a card the caller named by its UUID (CUDA_VISIBLE_DEVICES=GPU-..., as card schedulers
+        # may) is answered under its index. THE BREAKAGE THIS PREVENTS: matched by index alone, such a card never matched and
+        # the receipt said 0 GiB for a card holding 24,994 MiB (two ranks on one 32 GB card, 18 Dec 2026).
         cmd = [
             "nvidia-smi",
             f"--id={id_arg}",
-            "--query-gpu=index,memory.used",
+            "--query-gpu=index,uuid,memory.used",
             "--format=csv,noheader,nounits",
         ]
         while not self._stop.is_set():
@@ -4346,13 +4371,9 @@ class NvidiaSmiMultiMonitor:
                 out = subprocess.check_output(cmd, text=True, timeout=2.0).strip()
                 with self._lock:
                     self.n_samples += 1
-                    for line in out.splitlines():
-                        parts = [x.strip() for x in line.split(",")]
-                        if len(parts) >= 2:
-                            gid = by_smi.get(parts[0], -1)
-                            mib = float(parts[1])
-                            if gid in self.peak_mib_by_gpu and mib > self.peak_mib_by_gpu[gid]:
-                                self.peak_mib_by_gpu[gid] = mib
+                    for gid, mib in smi_values_by_card(out, by_smi):
+                        if gid in self.peak_mib_by_gpu and mib > self.peak_mib_by_gpu[gid]:
+                            self.peak_mib_by_gpu[gid] = mib
             except Exception:
                 pass
             self._stop.wait(self.interval_s)
@@ -4393,7 +4414,9 @@ def _phase_da_worker_main(
 ) -> None:
     """Dedicated per-GPU worker process (isolated CUDA context, 1/P VRAM!)."""
     from woof_rda.devices import card_id
+    from woof_rda.ranks import die_with_parent, report_rank_failure
 
+    die_with_parent()
     os.environ["CUDA_VISIBLE_DEVICES"] = card_id(gpu_id)
     os.environ["WOOF_SATMEDMF_FAST_FLOAT"] = "1"
     os.environ["WOOF_SATMEDMF_SCALAR_PROMOTE"] = "1"
@@ -4401,6 +4424,7 @@ def _phase_da_worker_main(
     os.environ["WOOF_HEX_NUMERICS"] = "fast"
 
     comm = ShmComm(comm_spec, rank, register_cuda_pinned=True)
+    failed = False
     try:
         from woof.hex.cuda_transport_v841 import limiter_species_per_pass
         from woof_rda.engines.fast.cycle_driver import FileAccessTracker
@@ -4645,14 +4669,14 @@ def _phase_da_worker_main(
             s_idx = slot_steps[i]
             raw_s1 = {
                 "z": None, "vr": vr_slots_g[i], "rh": None, "glm": None, "sfc": None,
-                "upper": aux_g["vad_s1"] if (m == win_min and bool(o_cfg.get("vad_wind_profiles", True))) else None,
+                "upper": aux_g["upper_s1"] if m == win_min else None,
                 "abi": None,
             }
             raw_s2 = {
                 "z": z_slots_g[i], "vr": vr_slots_g[i], "rh": rh_slots_g[i],
                 "glm": aux_g["glm_slots"][i] if bool(o_cfg.get("goes_glm_lightning", True)) else None,
                 "sfc": aux_g["sfc_slots"][i],
-                "upper": aux_g["vad_s2"] if (m == win_min and bool(o_cfg.get("vad_wind_profiles", True))) else None,
+                "upper": aux_g["upper_s2"] if m == win_min else None,
                 "abi": None,
             }
             p_s1 = partition_obs_slot_for_rank(raw_s1, g2l, n_own)
@@ -4923,10 +4947,12 @@ def _phase_da_worker_main(
             }
             (Path(run_dir) / "da_receipt.json").write_text(json.dumps(da_out, indent=2) + "\n", encoding="utf-8")
     except Exception:
+        failed = True
+        report_rank_failure(str(Path(run_dir) / "rank-failures"), rank)
         comm.signal_abort()
         raise
     finally:
-        comm.close()
+        comm.close(drain=not failed)
 
 
 def run_distributed_phase_da(
@@ -4963,35 +4989,28 @@ def run_distributed_phase_da(
     )
     part_pkl.write_bytes(pickle.dumps(part_info, protocol=pickle.HIGHEST_PROTOCOL))
 
+    from woof_rda.ranks import run_ranks
+
     mon = NvidiaSmiMultiMonitor(gpu_list, interval_s=0.5)
     mon.start()
     ctx = mp.get_context("spawn")
-    procs: List[mp.Process] = []
+    procs: List[mp.Process] = [
+        ctx.Process(
+            target=_phase_da_worker_main,
+            args=(
+                r, gid, comm_spec, str(part_pkl), routing,
+                str(obs_win_dir), str(aux_obs_root) if aux_obs_root is not None else None,
+                cfg, str(run_dir), bool(warm_start), max_vram_gib,
+            ),
+        )
+        for r, gid in enumerate(gpu_list)
+    ]
     try:
-        for r, gid in enumerate(gpu_list):
-            p = ctx.Process(
-                target=_phase_da_worker_main,
-                args=(
-                    r, gid, comm_spec, str(part_pkl), routing,
-                    str(obs_win_dir), str(aux_obs_root) if aux_obs_root is not None else None,
-                    cfg, str(run_dir), bool(warm_start), max_vram_gib,
-                ),
-            )
-            p.start()
-            procs.append(p)
-        failed = []
-        for r, p in enumerate(procs):
-            p.join()
-            if p.exitcode != 0:
-                failed.append((r, p.exitcode))
-        if failed:
-            raise RuntimeError(f"Distributed multi-GPU 4D-Var workers failed: {failed}")
+        # every rank is waited on at once; one that fails stops the others (woof_rda.ranks)
+        run_ranks(procs, report_dir=str(run_dir / "rank-failures"), abort=lambda: abort_shm_comm_dir(shm_dir),
+                  label="WOOF-RDA multi-card 4D-Var")
     finally:
         vram_report = mon.stop()
-        for p in procs:
-            if p.is_alive():
-                p.terminate()
-                p.join(timeout=5.0)
         shutil.rmtree(shm_dir, ignore_errors=True)
 
     rec_path = run_dir / "da_receipt.json"

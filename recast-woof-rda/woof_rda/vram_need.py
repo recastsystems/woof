@@ -34,6 +34,25 @@ MEASURED = ("RTX 5090, 125,667 cells x 59 levels, 16 Dec 2026: at most 9.8 GiB o
             "29.4 GiB")
 
 
+def card_share_budget_gib(card_total_gib: float, ranks_on_card: int = 1) -> float:
+    """The budget of a rank given none: its share of the card (the ranks of the run on that card share it), less
+    CARD_MARGIN_GIB. The adjoint engine's tape arena is sized inside it, beside the step scratch and the reverse's
+    kernel stack (hbm_adjoint_engine.plan_tape_arena)."""
+    return max(0.0, float(card_total_gib) / max(1, int(ranks_on_card)) - CARD_MARGIN_GIB)
+
+
+#: The global driver's budget given none is the card share, at most this. THE BREAKAGE THIS PREVENTS: above the tape
+#: arena's threshold (64 GiB) the 15 km globe with one rank on each 96 GB card ran out of card memory in the TEMPO
+#: reverse of the first adjoint, at the card share (94 GiB, the arena 52 GiB) with the kernel stack given back or kept
+#: (1.2.8 release box, 18 Dec 2026), and at 92 and 84 on the 1.2.7 box. At 60 it ran (1.2.7 and 1.2.8 boxes).
+GLOBAL_DEFAULT_BUDGET_CAP_GIB = 60.0
+
+
+def global_default_budget_gib(card_total_gib: float, ranks_on_card: int = 1) -> float:
+    """The global driver's budget of a rank given none: card_share_budget_gib, at most GLOBAL_DEFAULT_BUDGET_CAP_GIB."""
+    return min(card_share_budget_gib(card_total_gib, ranks_on_card), GLOBAL_DEFAULT_BUDGET_CAP_GIB)
+
+
 def mesh_size(mesh_receipt_path: Path | str) -> Tuple[int, int]:
     """(cells, levels) from a woof-rda mesh receipt (rc 4 if it is missing, rc 3 if it does not give its cells)."""
     p = Path(mesh_receipt_path)
