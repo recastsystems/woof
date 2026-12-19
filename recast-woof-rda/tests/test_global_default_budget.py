@@ -5,7 +5,8 @@ cards ran out of card memory at the first adjoint. 1.2.8 sizes the arena beside 
 kernel stack, and keeps that stack wherever an arena is made, but on its release box the 15 km globe with one rank on
 each 96 GB card still ran out of card memory in the TEMPO reverse at the card share (94 GiB, a 52 GiB arena). The
 default is the card share, at most 60, so no default run takes the arena; smaller cards and shared cards get their
-share as before.
+share as before. 1.2.9 makes the arena after the first reverse step (tests/test_arena_physics_reverse.py); the default
+stays below it until the 15 km globe has run with that arena.
 """
 from __future__ import annotations
 

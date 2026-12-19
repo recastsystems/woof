@@ -83,6 +83,31 @@ def build_qv_vertical_taper(
     return np.ascontiguousarray(taper, dtype=np.float64)
 
 
+def upper_temperature_taper(p_ref_pa: np.ndarray, upper_T_taper_scale: float) -> np.ndarray:
+    """Smooth symmetric upper-troposphere temperature background-error taper (float32, shape ``(nz,)``): 1.0 for
+    p >= 400 hPa, tapering to ``t_scale`` at 220-120 hPa and ``0.85 * t_scale`` above 120 hPa (prevents 300-200 hPa
+    overheating). ``t_scale`` is ``upper_T_taper_scale`` clipped to [0.2, 1]; 1.0 turns the taper off. The global
+    driver's control transform and the torch-model 4D-Var read it from here."""
+    p_ref_pa = np.asarray(p_ref_pa, dtype=np.float64)
+    nz = int(p_ref_pa.size)
+    t_scale = float(np.clip(upper_T_taper_scale, 0.2, 1.0))
+    p_hpa = np.maximum(p_ref_pa * 0.01, 1.0)
+    t_taper = np.ones((nz,), dtype=np.float32)
+    if t_scale < 0.999:
+        for k in range(nz):
+            ph = float(p_hpa[k])
+            if ph < 400.0:
+                if ph >= 220.0:
+                    frac = (400.0 - ph) / (400.0 - 220.0)
+                    t_taper[k] = np.float32(1.0 - frac * (1.0 - t_scale))
+                elif ph >= 120.0:
+                    frac = (220.0 - ph) / (220.0 - 120.0)
+                    t_taper[k] = np.float32(t_scale * (1.0 - 0.15 * frac))
+                else:
+                    t_taper[k] = np.float32(0.85 * t_scale)
+    return t_taper
+
+
 # ---------------------------------------------------------------------------
 # 2. Calibrated 2-Scale Spherical B Sigmas (fixes 4-5x wind starvation)
 # ---------------------------------------------------------------------------

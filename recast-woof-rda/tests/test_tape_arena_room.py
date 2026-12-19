@@ -148,6 +148,7 @@ def _engine(budget_bytes, cells, frame):
     eng._scratch_cells = int(cells)
     eng.local_frame_bytes = int(frame)
     eng.card_ranks = 1
+    eng.reverse_steps_done = 1          # (1.2.9) the arena is made after the first reverse step; these stand after it
     return eng
 
 

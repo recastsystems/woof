@@ -1,5 +1,77 @@
 # Changelog
 
+## 1.2.9 (2026-12-19)
+
+WOOF 1.2.9 is a patch release on 1.2.8. `recast-woof` and `recast-woof-data`
+move to 1.2.9 with it and change in nothing but their version: the same
+engines (gpuwm 3.0.14, gpuwm-hex 0.7.6) and the same forecasts.
+WOOF-RDA adds 4D-Var with a PyTorch weather model (experimental, opt-in,
+the new `torch` extra); its global ingest leaves out the temperatures of
+stuck aircraft sensors; and at a card budget of 64 GiB or more the global
+driver makes its tape arena beside the physics reverse it measured (not yet
+run on the 15 km globe; the default budget stays at most 60 GiB).
+
+- New, experimental, opt-in: `woof rda torch-4dvar` runs WOOF-RDA's global 4D-Var with a PyTorch weather model as
+  the forecast model, its own torch backward as the adjoint, and RDA's observations, error model, balanced B and
+  L-BFGS on the model's grid and levels; `woof rda torch-frames` writes start frames on the model's grid from the
+  public ARCO-ERA5 store and `woof rda torch-maps` draws a run. It needs the new `torch` extra
+  (`pip install "recast-woof-rda[torch,gpu]"`: torch, transformers 5.26 or later, safetensors, xarray, zarr,
+  gcsfs); without it no module imports torch and every other command is unchanged. WeatherNext 2 (Hugging Face
+  Transformers) is two rows of a model table (`weathernext2-mini`, 1 degree; `weathernext2`, 0.25 degree); another
+  model enters as a row, or from Python as `CallableModel(step, schema)`; only WeatherNext 2 has been run on real
+  cases. WeatherNext 2 at 0.25 degree on one 96 GB card, 6 h window 09-15Z, 9 iterations, 17.6 min a window with
+  its gradient check: withheld surface pressure RMS 126.6 -> 123.1 Pa and 2 m temperature 1.76 -> 1.46 K on
+  2025-01-06, 119.0 -> 106.5 Pa and 1.67 -> 1.51 K on 2023-03-31; 25 and 24 of 31 withheld rows better; the
+  gradient check passes and the gradient repeats bit for bit. Those runs read the surface pressure with the rule
+  the next bullet replaces, and kept the aircraft temperatures the ingest now leaves out. The global solver takes
+  an adapter's own state conversions (optional; the MPAS path is unchanged). Tests: `tests/test_torch_4dvar.py`.
+- `torch-4dvar` reads the surface pressure with the lapse inside the layer, a change made after the runs above. They
+  read it where the model's geopotential profile meets its orography with log pressure linear in height between the
+  levels either side, which leaves out the lapse inside the layer (64.5 Pa low at 2,000 m, between the 850 and 700
+  hPa levels, in a constant-lapse atmosphere); their stations above 1,500 m kept a surface-pressure O-B bias of +71
+  Pa (+71.5 and +70.9 Pa, 952 and 989 withheld reports). The read is now the hypsometric equation from each of the
+  two levels to the ground, with the layer's mean virtual temperature, weighted by where the ground sits between
+  them: within 0.2 Pa of a constant-lapse atmosphere, exact for an isothermal one, and continuous in the ground
+  height and the state. With ERA5 (2025-01-06 12Z, 0.25 degree, its 13 levels) as the background, stations above
+  1,500 m within 500 m of its ground have O-B +54.6 Pa through the old read, +14.4 Pa through the new and +5.7 Pa
+  with ERA5's own surface pressure; the old read was 41 to 63 Pa below ERA5's own surface pressure over ground above
+  1,500 m on 2025-01-06 and 2023-03-31 12Z. The 1 degree model, run with both reads on 2025-01-06 and 2023-03-31
+  (O-B of withheld stations): above 1,500 m (788 and 833 reports) +15.2 and +23.4 Pa through the old read, -21.0 and
+  -22.8 through the new; at or below 500 m -32.4 and -29.2 through the old, -35.9 and -33.6 through the new. The
+  high stations' bias against the low ones falls from 47.5 and 52.7 Pa to 14.8 and 10.7; the RMS over all stations
+  is 134.1 and 123.0 Pa through the old read, 135.1 and 124.5 through the new. The 0.25 degree runs above have not
+  been repeated. The MPAS path reads its own surface pressure and is unchanged. Test:
+  `tests/test_torch_surface_pressure.py`.
+- `global_4dvar` at `--max-vram-gib` 64 or more: the tape arena keeps room for the physics reverse it has measured
+  (the known issue of 1.2.8). The 15 km globe has not been run with this arena, so the default budget is 1.2.8's:
+  each rank's share of its card less 1 GiB, at most 60, below the arena's threshold. The arena's plan kept free the
+  dynamics step's scratch, 4.2 GiB per 100,000 cells. The TEMPO reverse takes 6.4 GiB per 100,000 cells at 55 levels
+  (120 km globe at a 90 s step, 18 Dec 2026), and the first reverse step leaves 1.1 GiB per 100,000 cells more in
+  use. On the 15 km globe with one rank on each 96 GB card, at a 94 GiB budget the 52 GiB arena left 21.5 GiB beside
+  it; the first steps' TEMPO reverse fitted and a later one ran out of card memory. The engine now measures what
+  each physics reverse stage (TEMPO; land, boundary layer and radiation) takes on the card above its entry, and the
+  arena is made after the first whole reverse step, beside the larger of the step scratch and 1.15 times that
+  measure, with the live state that step leaves counted as in use. The first reverse step keeps its tape in the
+  card's pool and host memory, as a run without an arena does. A run whose budget is below 64 GiB makes no arena and
+  is unchanged, and the regional `4dvar` engine keeps 1.2.8's arena. Tests: `tests/test_arena_physics_reverse.py`
+  (on the card: the TEMPO reverse alone at 55 levels takes 4.5 GiB per 100,000 columns, more than the step scratch;
+  a stage of 1.5 times the step scratch runs out of card memory beside an arena sized as 1.2.8 sized it, and runs
+  beside the arena made after the measured first step).
+- The global ingest (`global_4dvar` and `torch-4dvar`) leaves out the temperatures of stuck aircraft sensors (a
+  1.2.8 defect). The GDAS aircraft dumps carry no NCEP quality mark on most reports, and 1.2.8 kept every
+  temperature they hold. On 2025-01-06 09-15Z, 34 aircraft reported 267-276 K wherever they flew, from 1,019 to 206
+  hPa (an independent walk of the dump reads the same values), and 5,727 aircraft temperatures above 300 hPa were
+  warmer than 260 K. The ingest now leaves out all the temperatures of an aircraft whose temperatures span less than
+  a quarter of the standard atmosphere's change across the pressures it reported at (5 reports and 20 K of change at
+  least), or of one with at least 3, and a fifth, of its temperatures outside gross limits (departures from the
+  standard atmosphere of -50 to +30 K above 700 hPa and -90 to +45 K below), and any single temperature outside
+  those limits. Their winds are kept. 2025-01-06 09-15Z: 34 aircraft and 7,176 temperatures left out, and 2 single
+  temperatures; no aircraft temperature above 300 hPa warmer than 260 K is left, and the aircraft left depart from
+  the standard atmosphere above 400 hPa by -19.0 to +21.5 K. 2023-03-31 09-15Z (the pre-flight's cycle): nothing
+  changes. The manifest counts them under `aircraft_temperature_screen`. Test:
+  `tests/test_aircraft_temperature_screen.py` (with the 2025-01-06 files: 5,727 warm temperatures on the 1.2.8
+  ingest, none now).
+
 ## 1.2.8 (2026-12-18)
 
 WOOF 1.2.8 is a patch release on 1.2.7. `recast-woof` and `recast-woof-data`

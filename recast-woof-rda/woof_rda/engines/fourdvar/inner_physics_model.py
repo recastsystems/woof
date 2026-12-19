@@ -802,6 +802,27 @@ class InnerPhysicsCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         a_sw_acc: Optional[cp.ndarray] = None,
         a_lw_acc: Optional[cp.ndarray] = None,
     ) -> Dict[str, cp.ndarray]:
+        """The land, boundary-layer and radiation reverse of a step, its card need measured for a tape arena that waits
+        for it (pool_peak)."""
+        if not self._any_phase3():
+            return xbar
+        if not getattr(self, "arena_waits_for_reverse_step", False):
+            return self._phase3_ad_step_run(phys_snap, step_idx, xbar, a_sw_acc=a_sw_acc, a_lw_acc=a_lw_acc)
+        from .pool_peak import PoolPeak, note_physics_reverse
+
+        with PoolPeak() as pk:
+            out = self._phase3_ad_step_run(phys_snap, step_idx, xbar, a_sw_acc=a_sw_acc, a_lw_acc=a_lw_acc)
+        note_physics_reverse(self, pk.delta)
+        return out
+
+    def _phase3_ad_step_run(
+        self,
+        phys_snap: Mapping[str, Any],
+        step_idx: int,
+        xbar: Dict[str, cp.ndarray],
+        a_sw_acc: Optional[cp.ndarray] = None,
+        a_lw_acc: Optional[cp.ndarray] = None,
+    ) -> Dict[str, cp.ndarray]:
         if not self._any_phase3():
             return xbar
         g_lsm = g_pbl = g_rad = None

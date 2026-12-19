@@ -1,0 +1,50 @@
+{
+  "schema": "woof-rda.torch-model-table/1",
+  "note": "Models the torch-4dvar door loads by name. A row is data: the loader reads the model's own configuration and feature extractor for keys, levels, grid and time step. Any other PyTorch model enters through the Python API (woof_rda.torch_model.CallableModel).",
+  "rows": {
+    "weathernext-community/weathernext2-mini": {
+      "short": "weathernext2-mini",
+      "loader": "transformers-feature-extractor",
+      "model_class": "WeatherNext2ForWeatherForecasting",
+      "extractor_class": "WeatherNext2FeatureExtractor",
+      "revisions": {"main": "trained through 2023", "<2023": "trained through 2022"},
+      "grid": "181 x 360 (1 degree)",
+      "weights_licence": "CC BY 4.0",
+      "credit": "WeatherNext 2 Mini (c) Google DeepMind, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); computed from its weights (modified use) through Hugging Face Transformers; not endorsed by Google DeepMind",
+      "noise": "one fixed standard-normal draw of the FGN noise vector, seeded (--noise-seed), the same at every step",
+      "checkpoint_modules": [
+        {"module": "model.grid_encoder", "split": {"hidden_states": -2, "spatial_features": -2}},
+        {"module": "model.grid_to_mesh.edge_encoder", "split": {"hidden_states": -2}},
+        {"module": "model.grid_to_mesh.edge_update", "split": {"edge_states": -2, "senders": -1}},
+        "model.grid_to_mesh.mesh_node_update",
+        {"module": "model.grid_to_mesh.grid_node_update", "split": {"hidden_states": -2}},
+        {"module": "model.mesh_to_grid.edge_encoder", "split": {"hidden_states": -2}},
+        {"module": "model.mesh_to_grid.edge_update", "split": {"edge_states": -2, "senders": -1, "receivers": -1}},
+        "model.mesh_to_grid.mesh_node_update",
+        {"module": "model.mesh_to_grid.grid_node_update", "split": {"hidden_states": -2}},
+        {"module": "head.mlp", "split": {"hidden_state": -2}}]
+    },
+    "weathernext-community/weathernext2": {
+      "short": "weathernext2",
+      "loader": "transformers-feature-extractor",
+      "model_class": "WeatherNext2ForWeatherForecasting",
+      "extractor_class": "WeatherNext2FeatureExtractor",
+      "revisions": {"main": "trained through 2024"},
+      "grid": "721 x 1440 (0.25 degree)",
+      "weights_licence": "CC BY 4.0",
+      "credit": "WeatherNext 2 (c) Google DeepMind, CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); computed from its weights (modified use) through Hugging Face Transformers; not endorsed by Google DeepMind",
+      "noise": "one fixed standard-normal draw of the FGN noise vector, seeded (--noise-seed), the same at every step",
+      "checkpoint_modules": [
+        {"module": "model.grid_encoder", "split": {"hidden_states": -2, "spatial_features": -2}},
+        {"module": "model.grid_to_mesh.edge_encoder", "split": {"hidden_states": -2}},
+        {"module": "model.grid_to_mesh.edge_update", "split": {"edge_states": -2, "senders": -1}},
+        "model.grid_to_mesh.mesh_node_update",
+        {"module": "model.grid_to_mesh.grid_node_update", "split": {"hidden_states": -2}},
+        {"module": "model.mesh_to_grid.edge_encoder", "split": {"hidden_states": -2}},
+        {"module": "model.mesh_to_grid.edge_update", "split": {"edge_states": -2, "senders": -1, "receivers": -1}},
+        "model.mesh_to_grid.mesh_node_update",
+        {"module": "model.mesh_to_grid.grid_node_update", "split": {"hidden_states": -2}},
+        {"module": "head.mlp", "split": {"hidden_state": -2}}]
+    }
+  }
+}

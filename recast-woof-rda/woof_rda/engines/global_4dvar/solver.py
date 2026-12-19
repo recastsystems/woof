@@ -117,12 +117,21 @@ def run_global_4dvar_lbfgs(
       comm: optional distributed communicator providing ``allreduce_sum_f64`` for
         multi-GPU ``fullres_mgpu`` cost/gradient aggregation across ranks.
 
+    An adapter whose state is not MPAS's (``woof_rda.torch_model``: any PyTorch forecast model) brings its own
+    conversions as ``slot_to_phys(slot)``, ``phys_cot_to_slot(cot_phys, slot)`` and the keys of its gradient as
+    ``grad_keys``; an adapter without them is read through the MPAS conversions, as before.
+
     Returns:
       ``(x0_opt_prog, dx_opt_phys, v_opt, receipt)``
     """
     t0_wall = time.perf_counter()
     obs_steps = sorted(int(s) for s in obs_ops_by_step.keys())
     v = np.zeros((xform.total_size,), dtype=np.float64)
+    _to_phys = getattr(adapter, "slot_to_phys", None)
+    _cot_to_slot = getattr(adapter, "phys_cot_to_slot", None)
+    if (_to_phys is None) != (_cot_to_slot is None):
+        raise ValueError("an adapter brings both slot_to_phys and phys_cot_to_slot, or neither")
+    grad_keys = tuple(getattr(adapter, "grad_keys", PROG_KEYS))
 
     prof = {
         "n_fwd_evals": 0,
@@ -156,10 +165,13 @@ def run_global_4dvar_lbfgs(
         fam_metrics: Dict[str, Dict[str, float]] = {}
         for s in obs_steps:
             prog_s = slots[s]
-            phys_s = prog_to_phys_state(prog_s, adapter.geom)
+            phys_s = _to_phys(prog_s) if _to_phys is not None else prog_to_phys_state(prog_s, adapter.geom)
             jo_s, met_s, cot_phys_s = obs_ops_by_step[s].eval_cost_and_cotangent(phys_s)
             jo_local += jo_s
-            cot_prog_by_step[s] = phys_cotangent_to_prog(cot_phys_s, prog_s, adapter.geom)
+            if _cot_to_slot is not None:
+                cot_prog_by_step[s] = _cot_to_slot(cot_phys_s, prog_s)
+            else:
+                cot_prog_by_step[s] = phys_cotangent_to_prog(cot_phys_s, prog_s, adapter.geom)
             for fname, md in met_s.items():
                 agg = fam_metrics.setdefault(
                     fname, {"jo": 0.0, "n_obs": 0, "n_accepted": 0, "sq_sum": 0.0}
@@ -200,7 +212,7 @@ def run_global_4dvar_lbfgs(
         prof["ad_s"] += time.perf_counter() - ta
         # Convert to host numpy float64 if adapter returned CuPy arrays
         grad_x0_np = {}
-        for k in PROG_KEYS:
+        for k in grad_keys:
             arr = grad_x0_prog[k]
             if type(arr).__module__.startswith("cupy"):
                 import cupy as cp

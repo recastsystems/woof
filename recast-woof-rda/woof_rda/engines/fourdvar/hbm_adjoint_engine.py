@@ -524,10 +524,15 @@ def budget_on_card(budget: int, card_total: int) -> int:
     return c if (b > c > 0) else b
 
 
+#: The arena keeps this much more than the physics reverse's measured need: what a step's need varied by from step to
+#: step (0.5 to 3 % on the 120 km globe, 18 Dec 2026) and the pool's fragmentation.
+PHYSICS_REVERSE_HEADROOM = 1.15
+
+
 def plan_tape_arena(*, asked: int, budget: int, card_total: int, card_free: int, pool_cached: int,
                     step_scratch: int, unpack: int, stack_still_needed: int = 0, card_ranks: int = 1,
                     other_rank_need: int = 0, margin: int = ARENA_MARGIN_BYTES,
-                    min_bytes: int = ARENA_MIN_BYTES) -> int:
+                    min_bytes: int = ARENA_MIN_BYTES, physics_reverse: int = 0) -> int:
     """Bytes of the tape arena: what was asked for, cut to what both the budget and the card leave free.
 
     Counted as taken: everything on the card now (the pool in use; outside the pool the CUDA context, compiled modules
@@ -540,10 +545,20 @@ def plan_tape_arena(*, asked: int, budget: int, card_total: int, card_free: int,
     whatever was on the card already, so nothing was left for the step scratch or for the stack of TEMPO's reverse. On
     the 15 km globe (8 x 96 GB cards, 334,665 cells a rank) at --max-vram-gib 92 every rank, and at 84 three, ran out
     of card memory launching the rain-sedimentation reverse in the first adjoint, about 4 GiB short (17 Dec 2026).
+
+    physics_reverse (1.2.9): the most the reverse's physics stage (TEMPO's above all) took above its entry, measured on
+    the first reverse step; the arena waits for it (HbmFirstCompiledAdjointEngine.arena_waits_for_reverse_step).
+    THE BREAKAGE THIS PREVENTS: the plan kept only the dynamics step's scratch (4.2 GiB per 100,000 cells). TEMPO's
+    reverse takes 6.4 GiB per 100,000 cells at 55 levels (120 km globe at dt 90 s, 18 Dec 2026), 21.3 GiB at the 15 km
+    globe's 334,665 cells a rank, and the live state grows by 1.1 GiB per 100,000 cells after the first reverse step
+    (the dynamics reverse's tables): at 94 GiB a 52 GiB arena left 21.5 GiB, enough for the first step's TEMPO reverse
+    and not the second's (1.2.8 release box).
     """
     in_use = int(card_total) - int(card_free) - int(pool_cached)
     cap = int(card_total) if int(budget) <= 0 else min(int(budget), int(card_total))
-    keep = int(step_scratch) + int(unpack) + int(stack_still_needed) + int(margin)
+    # the dynamics step's scratch and the physics reverse never run at once: the larger of the two is kept
+    work = max(int(step_scratch), int(PHYSICS_REVERSE_HEADROOM * int(physics_reverse)))
+    keep = work + int(unpack) + int(stack_still_needed) + int(margin)
     by_budget = cap - in_use - keep
     by_card = int(card_free) + int(pool_cached) - keep - max(0, int(card_ranks) - 1) * int(other_rank_need)
     n = min(int(asked), by_budget, by_card)
@@ -683,6 +698,13 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
             eff_arena_gib = 0.0
         eff_unpack_gib = min(max(0.0, float(unpack_arena_gib)), max(0.0, max_vram_gib * 0.12)) if eff_arena_gib > 0.0 else 0.0
         self._arena_bytes: int = int(eff_arena_gib * (1024 ** 3))
+        #: The physics reverse's measured need (note_physics_reverse) and the reverse steps finished (note_reverse_step).
+        #: The global driver's model sets arena_waits_for_reverse_step (tuned_compiled_model): the arena is
+        #: then made only after one whole reverse step, so its plan sees that need and the live state the first step
+        #: leaves (the dynamics reverse's tables). Off, the arena is made at its first use, as in 1.2.8.
+        self.physics_reverse_bytes: int = 0
+        self.reverse_steps_done: int = 0
+        self.arena_waits_for_reverse_step: bool = False
         self._arena_buf: cp.ndarray | None = None
         self._arena_off: int = 0
         self._arena_peak_off: int = 0
@@ -723,6 +745,11 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
 
     #: Per-thread stack the driver is set back to before a step's tape is recorded (CUDA's own default).
     LOCAL_MEMORY_STACK_BYTES = 1024
+
+    # the arena's measured plan (see __init__); class defaults for engines made without it
+    physics_reverse_bytes = 0
+    reverse_steps_done = 0
+    arena_waits_for_reverse_step = False
 
     def keeps_local_memory(self) -> bool:
         """keeps_kernel_stack for this engine: ranks on its card, and whether it has made or will make a tape arena."""
@@ -975,16 +1002,47 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         self.__dict__.setdefault("_in_flight", []).append(host)
         return out
 
+    def note_physics_reverse(self, nbytes: int) -> int:
+        """The physics reverse of a step took nbytes above its entry (pool_peak.PoolPeak); returns the stage's own need.
+        An arena made during the stage is not part of it (an engine that does not wait for a reverse step makes its
+        arena at first use, in the TEMPO reverse's preparation). With an arena already made, a need beyond what its
+        plan kept is said once: the next arena plan (a new engine) keeps it."""
+        nb = max(0, int(nbytes) - int(self.__dict__.pop("_arena_made_in_stage", 0) or 0))
+        if nb > self.physics_reverse_bytes:
+            self.physics_reverse_bytes = nb
+            kept = int((getattr(self, "arena_plan", None) or {}).get("work_bytes", 0) or 0)
+            if self.arena_waits_for_reverse_step and self._arena_buf is not None and kept \
+                    and PHYSICS_REVERSE_HEADROOM * nb > kept \
+                    and not getattr(self, "_said_reverse_over", False):
+                self._said_reverse_over = True
+                g = float(1 << 30)
+                print(f"[HbmAdjointEngine] the physics reverse took {nb / g:.1f} GiB beside an arena planned for "
+                      f"{kept / g:.1f} GiB of work room", flush=True)
+        return nb
+
+    def note_reverse_step(self) -> None:
+        """One whole reverse step (physics and dynamics) has run and its tape is given back (reset_step). An arena that
+        waited for it is made now, before the next step's physics reverse, so that stage's measure never holds it."""
+        self.reverse_steps_done += 1
+        if self.arena_waits_for_reverse_step and self.reverse_steps_done == 1:
+            self._ensure_tape_arena()
+            self.__dict__.pop("_arena_made_in_stage", None)
+
     def _ensure_tape_arena(self) -> bool:
         if self._arena_buf is not None:
             return True
         if self._arena_bytes <= 0 or self._arena_alloc_failed:
             return False
+        if self.arena_waits_for_reverse_step and self.reverse_steps_done < 1:
+            return False    # the first reverse step measures; its tape goes to the pool and host memory
+        if self.arena_waits_for_reverse_step:
+            cp.get_default_memory_pool().free_all_blocks()    # the first step's tape, given back, is the arena's room
         target = self.size_tape_arena(int(self._arena_bytes))
         while target >= ARENA_MIN_BYTES:
             try:
                 self._arena_buf = cp.empty((target,), dtype=cp.uint8)
                 self._arena_bytes = target
+                self._arena_made_in_stage = int(target)
                 return True
             except cp.cuda.memory.OutOfMemoryError:
                 cp.get_default_memory_pool().free_all_blocks()
@@ -1027,24 +1085,31 @@ class HbmFirstCompiledAdjointEngine(NativeCompiledAdjointEngine):
         free, total = (int(x) for x in rt.memGetInfo())
         used, cached = int(pool.used_bytes()), int(pool.total_bytes()) - int(pool.used_bytes())
         scratch = int(self._step_scratch_bytes())
-        unpack = int(self._unpack_bytes)
+        waits = bool(self.arena_waits_for_reverse_step)
+        phys = int(self.physics_reverse_bytes) if waits else 0
+        work = max(scratch, int(PHYSICS_REVERSE_HEADROOM * phys))
+        # an unpack scratch made already (in a first reverse step the arena waited out) is in use, not still to take
+        unpack = 0 if waits and getattr(self, "_unpack_buf", None) is not None else int(self._unpack_bytes)
         ranks = max(1, int(self.card_ranks or 1))
         n = plan_tape_arena(asked=asked, budget=int(self.max_vram_bytes), card_total=total, card_free=free,
                             pool_cached=cached, step_scratch=scratch, unpack=unpack, stack_still_needed=still,
-                            card_ranks=ranks, other_rank_need=scratch + unpack + stack + ARENA_MARGIN_BYTES)
+                            card_ranks=ranks, other_rank_need=work + unpack + stack + ARENA_MARGIN_BYTES,
+                            physics_reverse=phys)
         g = float(1 << 30)
         outside = total - free - used - cached
         print(f"[HbmAdjointEngine] tape arena {n / g:.1f} GiB (asked {asked / g:.1f}): card {total / g:.1f} GiB, "
               f"budget {self.max_vram_bytes / g:.1f}, in use {(used + outside) / g:.1f} (pool {used / g:.1f}, outside "
               f"the pool {outside / g:.1f} with a {max(frame, limit):,}-byte stack of {stack / g:.1f}), kept free: "
-              f"step scratch {scratch / g:.1f}, unpack {unpack / g:.1f}, stack still to take {still / g:.1f}, margin "
-              f"{ARENA_MARGIN_BYTES / g:.1f}" + (f", {ranks - 1} other rank(s) on the card" if ranks > 1 else ""),
-              flush=True)
+              f"work {work / g:.1f} (step scratch {scratch / g:.1f}, physics reverse {phys / g:.1f} measured x "
+              f"{PHYSICS_REVERSE_HEADROOM:g}), unpack {unpack / g:.1f}, stack still to take {still / g:.1f}, margin "
+              f"{ARENA_MARGIN_BYTES / g:.1f}" + (f", {ranks - 1} other rank(s) on the card" if ranks > 1 else "")
+              + f"; after {self.reverse_steps_done} reverse step(s)", flush=True)
         self.arena_plan = {"asked_bytes": int(asked), "arena_bytes": int(n), "card_total_bytes": total,
                            "budget_bytes": int(self.max_vram_bytes), "pool_used_bytes": used,
                            "outside_pool_bytes": outside, "stack_frame_bytes": max(frame, limit),
                            "stack_bytes": stack, "step_scratch_bytes": scratch, "unpack_bytes": unpack,
-                           "card_ranks": ranks}
+                           "physics_reverse_bytes": phys, "work_bytes": work,
+                           "reverse_steps_before": int(self.reverse_steps_done), "card_ranks": ranks}
         return n
 
     def _arena_alloc(self, shape: tuple[int, ...], dtype: Any) -> cp.ndarray | None:

@@ -407,6 +407,24 @@ def _cmd_sharp_acars(argv: Sequence[str]) -> int:
     return int(sharp_acars.main(list(argv)))
 
 
+def _cmd_torch_4dvar(argv: Sequence[str]) -> int:
+    from .torch_model.cli import main_4dvar
+
+    return int(main_4dvar(argv, prog=f"{_prog()} torch-4dvar"))
+
+
+def _cmd_torch_maps(argv: Sequence[str]) -> int:
+    from .torch_model.cli import main_maps
+
+    return int(main_maps(argv, prog=f"{_prog()} torch-maps"))
+
+
+def _cmd_torch_frames(argv: Sequence[str]) -> int:
+    from .torch_model.cli import main_frames
+
+    return int(main_frames(argv, prog=f"{_prog()} torch-frames"))
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args_list = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -421,7 +439,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "  build-obs       Fetch Level-II radar and ASOS surface observations for one analysis window (no MRMS)\n"
                 "  mesh-receipt    Write mesh_receipt.json from a WOOF-HEX-A regional work directory\n"
                 "  sharp-acars     Aircraft ascent/descent soundings from the OU SHARP archive into an aux folder (opt-in;\n"
-                "                  research and verification, cases older than 48 hours; the site states no terms)"
+                "                  research and verification, cases older than 48 hours; the site states no terms)\n"
+                "  torch-4dvar     4D-Var with a PyTorch forecast model, e.g. WeatherNext 2 (opt-in, experimental;\n"
+                "                  needs the torch extra)\n"
+                "  torch-frames    ERA5 frames on a PyTorch model's grid from the public ARCO-ERA5 store (torch extra)\n"
+                "  torch-maps      Maps of a torch-4dvar run (background, analysis, increment)"
             )
             return EXIT_OK
         if args_list[0] in ("-V", "--version"):
@@ -442,8 +464,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _cmd_mesh_receipt(rest)
         if sub == "sharp-acars":
             return _cmd_sharp_acars(rest)
+        if sub == "torch-4dvar":
+            return _cmd_torch_4dvar(rest)
+        if sub == "torch-frames":
+            return _cmd_torch_frames(rest)
+        if sub == "torch-maps":
+            return _cmd_torch_maps(rest)
         raise RefusedInputError(
-            f"UNKNOWN COMMAND '{sub}': expected one of run, doctor, verify-receipt, build-obs, mesh-receipt, sharp-acars")
+            f"UNKNOWN COMMAND '{sub}': expected one of run, doctor, verify-receipt, build-obs, mesh-receipt, sharp-acars, "
+            "torch-4dvar, torch-frames, torch-maps")
     except (RefusedInputError, MissingDataError, InsufficientVramError) as exc:
         print(f"REFUSED (rc={exc.exit_code}): {exc}", file=sys.stderr, flush=True)
         return int(exc.exit_code)

@@ -57,6 +57,7 @@ from .compiled_hrrrv5_model import (
 )
 from .fast_compiled_hrrrv5_model import FastCompiledHrrrv5Model, _gpu_used_gib, _peak_vram_gib
 from .fast_tempo_ad import ZeroTapeTempoPhase2
+from .pool_peak import PoolPeak, note_physics_reverse
 from .tuned_dycore_ad import LevelHoistedDycoreKernelSuite, PrunedSnapshotHbmAdjointEngine
 from .obs_and_b_gpu import eval_prog_state_obs_and_cotangent
 from .all7_obs_operators_gpu import eval_all7_extra_obs_and_cotangent
@@ -224,6 +225,10 @@ def _tape_window_cap(eng: Any, cap: Optional[int]) -> None:
 class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
     """Drop-in Tuned Compiled-Adjoint hrrrv5 Model (pure FP32 sm_120, 0 .f64 PTX, 0 wengert_hits)."""
 
+    #: Set by the global driver: the physics reverse is measured (pool_peak) and the tape arena is made after the first
+    #: reverse step, beside that need. Off (the regional 4dvar engine), the arena is made at its first use, as in 1.2.8.
+    arena_waits_for_reverse_step = False
+
     def __init__(
         self,
         *args: Any,
@@ -387,6 +392,10 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
                 getattr(self, "phase2", None), getattr(self, "_raw_phase2", None), getattr(self, "rad_mod", None),
                 getattr(self, "pbl_mod", None), getattr(self, "_pbl_mod_k", None), getattr(self, "lsm_mod", None))
             self._ad_engine.card_ranks = max(1, int(getattr(self, "card_ranks", 1) or 1))
+            # the physics reverse's need measured so far (pool_peak.note_physics_reverse), for the tape arena's plan;
+            # this model counts its reverse steps (_dynamics_ad_step), so the arena can wait for the first one's measure
+            self._ad_engine.physics_reverse_bytes = int(getattr(self, "_physics_reverse_bytes", 0) or 0)
+            self._ad_engine.arena_waits_for_reverse_step = bool(self.arena_waits_for_reverse_step)
             # the stack is taken now, before the first adjoint fills the card, not at the TEMPO reverse's launch
             self._ad_engine.reserve_local_memory()
         else:
@@ -446,6 +455,20 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         return rate
 
     def _phase2_ad_step(
+        self,
+        mid_snap: Mapping[str, np.ndarray],
+        xbar: Mapping[str, cp.ndarray],
+        a_rate: Optional[cp.ndarray],
+    ) -> Dict[str, cp.ndarray]:
+        """The TEMPO reverse of a step, its card need measured for a tape arena that waits for it (pool_peak)."""
+        if not self.arena_waits_for_reverse_step:
+            return self._phase2_ad_step_run(mid_snap, xbar, a_rate)
+        with PoolPeak() as pk:
+            out = self._phase2_ad_step_run(mid_snap, xbar, a_rate)
+        note_physics_reverse(self, pk.delta)
+        return out
+
+    def _phase2_ad_step_run(
         self,
         mid_snap: Mapping[str, np.ndarray],
         xbar: Mapping[str, cp.ndarray],
@@ -573,6 +596,22 @@ class TunedCompiledHrrrv5Model(FastCompiledHrrrv5Model):
         return xbar_mid
 
     def _dynamics_ad_step(
+        self,
+        pre_snap: Mapping[str, np.ndarray],
+        diabatic_host: Optional[np.ndarray],
+        xbar_after: Mapping[str, cp.ndarray],
+        *,
+        step_idx: int = 0,
+    ) -> Tuple[Dict[str, cp.ndarray], Optional[cp.ndarray]]:
+        """The dynamics reverse of a step, the last stage of a reverse step: the engine counts it, and its tape arena
+        is made only after the first (hbm_adjoint_engine.HbmFirstCompiledAdjointEngine.arena_waits_for_reverse_step)."""
+        out = self._dynamics_ad_step_run(pre_snap, diabatic_host, xbar_after, step_idx=step_idx)
+        eng = getattr(self, "_ad_engine", None)
+        if eng is not None and hasattr(eng, "note_reverse_step"):
+            eng.note_reverse_step()
+        return out
+
+    def _dynamics_ad_step_run(
         self,
         pre_snap: Mapping[str, np.ndarray],
         diabatic_host: Optional[np.ndarray],

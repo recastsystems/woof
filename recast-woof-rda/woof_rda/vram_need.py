@@ -44,7 +44,9 @@ def card_share_budget_gib(card_total_gib: float, ranks_on_card: int = 1) -> floa
 #: The global driver's budget given none is the card share, at most this. THE BREAKAGE THIS PREVENTS: above the tape
 #: arena's threshold (64 GiB) the 15 km globe with one rank on each 96 GB card ran out of card memory in the TEMPO
 #: reverse of the first adjoint, at the card share (94 GiB, the arena 52 GiB) with the kernel stack given back or kept
-#: (1.2.8 release box, 18 Dec 2026), and at 92 and 84 on the 1.2.7 box. At 60 it ran (1.2.7 and 1.2.8 boxes).
+#: (1.2.8 release box, 18 Dec 2026), and at 92 and 84 on the 1.2.7 box. At 60 it ran (1.2.7 and 1.2.8 boxes). Since
+#: 1.2.9 the arena is made after the first reverse step, beside the physics reverse it measured
+#: (hbm_adjoint_engine.plan_tape_arena); this goes when the 15 km globe has run with that arena.
 GLOBAL_DEFAULT_BUDGET_CAP_GIB = 60.0
 
 

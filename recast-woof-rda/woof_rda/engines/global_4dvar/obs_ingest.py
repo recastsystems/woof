@@ -1721,6 +1721,94 @@ def dedup_aircraft(d: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], int
     return {k: v[keep] for k, v in d.items()}, int(n - int(keep.sum()))
 
 
+#: The aircraft temperature screen (WOOF-RDA 1.2.9). Most dump reports carry no NCEP quality mark (2025-01-06 12Z:
+#: 47,893 of the aircar dump's 48,163 temperatures unmarked), and some aircraft report a temperature that hardly
+#: moves while they climb or descend through tens of kelvin of the atmosphere's lapse: a stuck sensor. 2025-01-06
+#: 09-15Z had 34 such aircraft, 267-276 K wherever they reported, from the ground to 206 hPa (an independent walk of the
+#: dump reads the same values). The day's 5,727 aircraft temperatures above 300 hPa warmer than 260 K, all but one of
+#: them from those aircraft, were 39 K or more above the standard atmosphere (median 47 K).
+#: An aircraft is stuck when it has at least ``AIRCRAFT_STUCK_MIN_REPORTS`` temperatures, the standard atmosphere's
+#: temperature changes by at least ``AIRCRAFT_STUCK_MIN_SPAN_K`` across the pressures it reported at, and its own
+#: temperatures span less than ``AIRCRAFT_STUCK_RATIO`` of that change (the stuck aircraft of 2025-01-06: 0.07 to
+#: 0.15; every aircraft of 2023-03-31 and every other of 2025-01-06 spanning 20 K: 0.29 or more).
+AIRCRAFT_STUCK_MIN_REPORTS = 5
+AIRCRAFT_STUCK_MIN_SPAN_K = 20.0
+AIRCRAFT_STUCK_RATIO = 0.25
+
+#: Gross limits on an aircraft temperature, as its departure from the standard atmosphere at its pressure (K): above
+#: ``AIRCRAFT_GROSS_SPLIT_PA`` and at or below it. Radiosondes of 2023-03-31 and 2025-01-06 12Z depart by -59 to
+#: +25 K at pressures above 150 hPa, the aircraft temperatures left by the whole screen by -37 to +22 K.
+AIRCRAFT_GROSS_SPLIT_PA = 70000.0
+AIRCRAFT_GROSS_UPPER_K = (-50.0, 30.0)
+AIRCRAFT_GROSS_LOWER_K = (-90.0, 45.0)
+
+#: An aircraft with at least ``AIRCRAFT_GROSS_MIN`` temperatures, and at least this share of its temperatures,
+#: outside the gross limits has all its temperatures left out (a stuck sensor at cruise, where the stuck screen
+#: has no lapse to judge by); otherwise only those outside are.
+AIRCRAFT_GROSS_SHARE = 0.2
+AIRCRAFT_GROSS_MIN = 3
+
+
+def standard_atmosphere_temperature(p_pa: np.ndarray) -> np.ndarray:
+    """Temperature (K) of the ICAO standard atmosphere at a pressure (Pa): the helper's ``std_atm_pressure`` turned
+    round (lapse 6.5 K/km to 11 km, isothermal 216.65 K to 20 km, then warming 1 K/km)."""
+    p = np.maximum(np.asarray(p_pa, dtype=np.float64), 1.0)
+    h_low = (1.0 - (p / 101325.0) ** (1.0 / 5.25588)) / 2.25577e-5
+    h_high = 20000.0 + ((p / 5474.889) ** (-1.0 / 34.16319) - 1.0) / 4.61574e-6
+    return np.where(p >= 22632.06, 288.15 - 0.0065 * h_low,
+                    np.where(p >= 5474.889, 216.65, 216.65 + 0.001 * (h_high - 20000.0)))
+
+
+def screen_aircraft_temperatures(d: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+    """Leave out the temperatures of stuck or broken aircraft sensors (all of an aircraft's temperatures) and single
+    temperatures outside the gross limits. Winds are kept; a record left with neither is dropped."""
+    stats: dict[str, Any] = {"aircraft_stuck": 0, "aircraft_outside_gross_limits": 0,
+                             "temperatures_of_those_aircraft_left_out": 0, "single_temperatures_left_out": 0,
+                             "records_dropped": 0, "aircraft_left_out": []}
+    n_rec = len(d["lat"])
+    if n_rec == 0:
+        return d, stats
+    t_k = d["T_k"].astype(np.float64)
+    p = d["p_pa"].astype(np.float64)
+    idx = np.flatnonzero(np.isfinite(t_k) & np.isfinite(p) & (p > 0.0))
+    if idx.size == 0:
+        return d, stats
+    ids, inv = np.unique(np.asarray(d["station"])[idx], return_inverse=True)
+    ng = len(ids)
+    n = np.bincount(inv, minlength=ng)
+    t_lo = np.full(ng, np.inf)
+    t_hi = np.full(ng, -np.inf)
+    p_lo = np.full(ng, np.inf)
+    p_hi = np.full(ng, -np.inf)
+    np.minimum.at(t_lo, inv, t_k[idx])
+    np.maximum.at(t_hi, inv, t_k[idx])
+    np.minimum.at(p_lo, inv, p[idx])
+    np.maximum.at(p_hi, inv, p[idx])
+    span = standard_atmosphere_temperature(p_hi) - standard_atmosphere_temperature(p_lo)
+    stuck = ((n >= AIRCRAFT_STUCK_MIN_REPORTS) & (span >= AIRCRAFT_STUCK_MIN_SPAN_K)
+             & ((t_hi - t_lo) < AIRCRAFT_STUCK_RATIO * span))
+    dep = t_k[idx] - standard_atmosphere_temperature(p[idx])
+    upper = p[idx] < AIRCRAFT_GROSS_SPLIT_PA
+    lo = np.where(upper, AIRCRAFT_GROSS_UPPER_K[0], AIRCRAFT_GROSS_LOWER_K[0])
+    hi = np.where(upper, AIRCRAFT_GROSS_UPPER_K[1], AIRCRAFT_GROSS_LOWER_K[1])
+    gross = (dep < lo) | (dep > hi)
+    n_gross = np.bincount(inv, weights=gross.astype(np.float64), minlength=ng)
+    broken = (n_gross >= AIRCRAFT_GROSS_MIN) & (n_gross >= AIRCRAFT_GROSS_SHARE * n) & ~stuck
+    whole = (stuck | broken)[inv]
+    out = {k: v.copy() for k, v in d.items()}
+    out["T_k"][idx[whole | gross]] = np.nan
+    stats.update({
+        "aircraft_stuck": int(stuck.sum()), "aircraft_outside_gross_limits": int(broken.sum()),
+        "temperatures_of_those_aircraft_left_out": int(whole.sum()),
+        "single_temperatures_left_out": int((gross & ~whole).sum()),
+        "aircraft_left_out": sorted(str(x) for x in ids[stuck | broken]),
+    })
+    has_wind = np.isfinite(out["u"]) & np.isfinite(out["v"]) if "u" in out and "v" in out else np.zeros(n_rec, bool)
+    keep = np.isfinite(out["T_k"]) | has_wind
+    stats["records_dropped"] = int(n_rec - int(keep.sum()))
+    return {k: v[keep] for k, v in out.items()}, stats
+
+
 def concat_dicts(dicts: list[dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
     keys = list(dicts[0].keys())
     return {k: np.concatenate([d[k] for d in dicts]) for k in keys}
@@ -1778,6 +1866,7 @@ def ingest_global_obs(
     raob_raw = concat_dicts(prep_by_fam[0])
     acft_raw, acft_dups = dedup_aircraft(concat_dicts(prep_by_fam[1]))
     source_stats["aircraft_duplicates_removed"] = acft_dups
+    acft_raw, source_stats["aircraft_temperature_screen"] = screen_aircraft_temperatures(acft_raw)
     sfc_raw = concat_dicts(prep_by_fam[2])
     satwnd_raw = concat_dicts(prep_by_fam[3])
 

@@ -12,7 +12,7 @@ See [Regional gradient checks and their limits](ADJOINT.md) for the measured sco
 ## Install
 
 ```bash
-pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.8"
+pip install "recast-woof[rda,gpu]"        # or: pip install "recast-woof-rda[gpu]==1.2.9"
 woof rda --help                            # the same program as: woof-rda --help
 woof rda doctor --engine fast --gpu 0
 ```
@@ -26,7 +26,7 @@ and fetched on first use where the release offers that (`woof fetch-bridges` sta
 | Engine | Analysis | Forecast | Card |
 |---|---|---|---|
 | `fast` | Incremental 4D-Var with a simplified inner model (semi-Lagrangian dynamics with acoustic filtering, a TEMPO reflectivity operator), Level II reflectivity and radial velocity, then a surface-station step | WOOF-HEX-A `hrrrv5`, +2 h, maps every 15 min | one card with 28.6 GiB free (32 GB class) |
-| `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB RTX 50-series card at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
+| `4dvar` | 4D-Var through WOOF-HEX-A's compiled adjoint of the MPAS-A dynamical core and a TEMPO microphysics twin; the inner loop's boundary layer, land and radiation are simplified linearised stand-ins, not adjoints of the `hrrrv5` schemes | WOOF-HEX-A `hrrrv5`, +3 h | one card sized from the mesh receipt; the tape goes to host memory beyond `--max-vram-gib` (measured: one 32 GB card at 125,667 cells x 59 levels, card peak 29.2 GiB at `--max-vram-gib 28.2`, 98 GiB of host memory) |
 | `global_4dvar` | Multi-rank global 4D-Var for the `gfs_v17` suite (Python modules, a plan command and the driver module `native_15km_8gpu_4dvar`, two or more ranks on any global mesh; no `woof rda` run command) | | measured in 1.2.7: the 60 km globe as two ranks on one 96 GB card, the 15 km globe as eight ranks on eight 96 GB cards at the default budget of 60 GiB a rank |
 
 No analysis reads MRMS; every cycle receipt lists the files it opened. Card numbers (`--gpu`, `--gpus`) count
@@ -92,6 +92,77 @@ analysis reads the radar of the 15-minute window folder `build-obs` writes (`w15
 surface stations it keeps for training; `status.json` counts what the analysis read, and `cycle_receipt.json`
 names the files and gives the stations' fit to the background and to the analysis at the analysis time.
 
+## 4D-Var with a PyTorch forecast model (experimental, opt-in)
+
+`woof rda torch-4dvar` runs WOOF-RDA's global 4D-Var with a PyTorch weather model as the forecast model; the
+model's adjoint is its own torch backward. It needs the `torch` extra; without it, nothing above changes (no other
+module imports torch). WeatherNext 2 (Hugging Face Transformers 5.26 and later) is two rows of a model table
+(`weathernext2-mini`, 1 degree, and `weathernext2`, 0.25 degree); any other model enters as a row or, from Python,
+as `CallableModel(step, schema)`.
+
+```bash
+pip install "recast-woof-rda[torch,gpu]"   # adds torch, transformers>=5.26, safetensors, xarray, zarr, gcsfs
+mkdir -p raw
+# GDAS prepBUFR (NCAR GDEX ds337.0, CC BY 4.0, https://doi.org/10.5065/Z83F-N512) and the NCEP aircraft dumps
+# (NCAR GDEX ds351.0, CC BY 4.0, https://doi.org/10.5065/39C5-Z211) for the 12Z cycle, which covers 09-15Z, from
+# GDEX through the Open Science Data Federation
+curl -sSL https://osdf-director.osg-htc.org/ncar/gdex/d337000/tarfiles/2023/prepbufr.20230331.nr.tar.gz \
+  | tar -xz -C raw prepbufr.gdas.20230331.t12z.nr
+curl -sSL https://osdf-director.osg-htc.org/ncar/gdex/d351000/tarfiles/2023/gdasupaobs.20230331.tar.gz \
+  | tar -xz -C raw gdas.aircar.t12z.20230331.bufr gdas.aircft.t12z.20230331.bufr
+# ERA5 frames on the model's grid from the public ARCO-ERA5 store (no login): the two frames the model's 6 h
+# forecast to the window start is made from, and the static fields
+woof rda torch-frames --model weathernext2-mini --revision "<2023" \
+  --times 2023-03-30T21:00:00Z,2023-03-31T03:00:00Z --out-dir frames
+woof rda torch-4dvar --model weathernext2-mini --revision "<2023" --start 2023-03-31T09:00:00Z --window 6h \
+  --obs-raw raw --frames frames --out-dir run --gradient-checkpointing
+woof rda torch-maps --run run              # run/maps/*.png
+```
+
+What it does:
+
+- **Model.** `step(state, valid_time)` on the card: the model's physical field dictionary (long names, `[1, levels,
+  lat, lon]` aloft and `[1, lat, lon]` at the surface, south to north, longitude east from 0, levels in hPa, SI units)
+  in, the same dictionary one model step later out. The earlier frame the model conditions on, the static fields,
+  the clock forcings and the noise are bound inside. WeatherNext 2's noise vector is one fixed standard-normal draw
+  (`--noise-seed`, default 0), the same at every step and iteration: one deterministic member. Its residual decode
+  is the extractor's, in torch without the extractor's `detach`; the receipt compares it with `postprocess_forecasts`.
+- **Control and cost.** The increment of the window-start state, `dx = B^1/2 v`, and `J = 0.5 v.v + Jo`. B is the
+  global driver's two-scale balanced B (synoptic and mesoscale spherical nodes, its balance and its calibrated
+  sigmas) on the model's grid and levels. Temperature, wind and humidity increments go to every level; geopotential
+  follows hydrostatically; MSLP takes the surface-pressure increment; 2 m temperature and 10 m wind take the
+  increment at the ground (log pressure between the levels either side of the surface pressure); vertical velocity
+  and sea-surface temperature are not changed.
+- **Observations.** The global ingest and its error model (radiosondes, aircraft, surface reports, satellite winds,
+  GNSS-RO when given), on the grid's points through interpolation tables built from the latitudes, longitudes and
+  levels; hourly slots, read linearly in time between the model's states; Huber quality control; 25% of stations,
+  flights and profiles held out by the ingest's fixed hash and never assimilated. Surface pressure is read where the
+  model's geopotential profile meets its orography (hypsometric from the levels either side, virtual temperature
+  linear in height between them), then taken to the station's height by the operator; the sea-level pressure is
+  not read (its reduction over high ground is a convention).
+- **Minimiser.** The global driver's L-BFGS (`run_global_4dvar_lbfgs`, its settings); every iteration runs the
+  model and its backward. Torch's deterministic algorithms are on by default, so the gradient repeats bit for bit
+  (`--nondeterministic` turns them off); `--gradient-checkpointing` recomputes the model's layers in the backward
+  to save card memory.
+- **Receipt** (`run/receipt.json`): J, Jb and Jo per iteration and by observation type, counts, a gradient check
+  (centred differences of J along the steepest descent and random directions, five step sizes), zero-in-zero-out,
+  a repeat of the first gradient, the held-out observations' O-B and O-A bias and RMS by type and level band
+  (surface reports also by station height), time
+  per stage and card peak. The analysis is written in the model's layout (`analysis.nc` at the window start with
+  `history_0.nc` before it, `analysis_end.nc` at the window end; `background.nc`, `increment.nc`, `static.nc`).
+- **Credit.** WeatherNext 2 weights are Google DeepMind's, CC BY 4.0; a map or page that shows output started
+  from them carries that credit. ERA5 frames contain modified Copernicus Climate Change Service information. The
+  observations cite NCAR GDEX ds337.0 and ds351.0 (both CC BY 4.0); `torch-maps` writes all of these on every map.
+- **Scope.** Global, one window per call; the window is a whole number of model steps. Measured with the Mini at 1
+  degree on a 24 GB card: card peak 5.5 GB with `--gradient-checkpointing` (76 s for the whole window with
+  its gradient check), 15.0 GB without it (57 s, atomic kernels). The 0.25 degree model (721 x 1440) with
+  `--gradient-checkpointing` on a 96 GB card: torch peak 48.6 GB (the caching allocator holds up to
+  84 GB when the card has it), host 11.7 GB, 17.6 min for the whole window with its gradient check (57 s a
+  backward). Only models whose inputs it predicts are taken (a model that needs a field it does not forecast is
+  refused by name).
+- **Surface reports** more than 500 m above or below the model's ground (on its grid) are left out and counted in
+  the receipt: through that much assumed column their station pressure is biased low by 1-2 hPa on the 1 degree grid.
+
 ## Exit codes
 
 `run`, `doctor` and `verify-receipt` end a refusal with one line, `REFUSED (rc=N): ...`, and no traceback.
@@ -130,7 +201,9 @@ names the files and gives the stations' fit to the background and to the analysi
   stopped out of card memory at 15 km, and a rank that stopped with an error left the others waiting. In 1.2.8
   one failed rank stops every rank (`RankFailure` names it), and the default budget is each rank's share of its
   card less 1 GiB, at most 60; 64 GiB or more (the tape arena) still runs out of card memory at 15 km with one rank
-  on each 96 GB card. Its plan command writes a plan and exits 3.
+  on each 96 GB card. In 1.2.9 the arena is made after the first reverse step, beside the physics reverse it
+  measured; the 15 km globe has not been run with it, so the default stays at most 60. Its plan command writes a
+  plan and exits 3.
 - The global driver ran from the 1.2.8 wheels on the 60 km globe as two ranks on one 96 GB card, with the 1.2.8
   observations (the GDAS aircraft dumps in: 49,704 aircraft values against 522), at the default budget (46.5 GiB a
   rank): nine iterations lowered the cost from 71,891.7 to 59,003.8 (-17.93 %) in 552 and 542 s, the same analysis
@@ -145,8 +218,12 @@ names the files and gives the stations' fit to the background and to the analysi
   memory without it.
 - The global ingest (`python -m woof_rda.engines.global_4dvar.obs_ingest --raw-dir DIR`) reads the GDAS prepBUFR
   and, for aircraft, the GDAS aircraft dumps in DIR: the public non-restricted prepBUFR (NCAR ds337.0) carries no
-  ACARS; NCAR ds351.0 (`gdasupaobs.YYYYMMDD.tar.gz`, its `gdas.aircar` and `gdas.aircft` files) does. Its data
-  are CC BY 4.0: cite https://doi.org/10.5065/39C5-Z211 where they are used (the manifest names it per file).
+  ACARS; NCAR ds351.0 (`gdasupaobs.YYYYMMDD.tar.gz`, its `gdas.aircar` and `gdas.aircft` files) does. Both are
+  CC BY 4.0: cite https://doi.org/10.5065/Z83F-N512 (ds337.0) and https://doi.org/10.5065/39C5-Z211 (ds351.0) where
+  they are used (the manifest names ds351.0's per file; `torch-4dvar` receipts and maps carry both).
+  The dumps carry no quality mark on most reports: the ingest leaves out the temperatures of an aircraft whose
+  temperature hardly moves while it climbs or descends, or that mostly falls outside gross limits, and any single
+  temperature outside them; their winds are kept (the manifest's `aircraft_temperature_screen` counts them).
 - The global driver leaves out of its cost an upper-air wind more than 25 m/s from the background
   (`--upper-wind-gross-ms`, 0 turns it off).
 - `woof rda sharp-acars` (opt-in) writes aircraft ascent and descent soundings from the OU SHARP archive into an
@@ -157,7 +234,7 @@ names the files and gives the stations' fit to the background and to the analysi
 ## Tests
 
 ```bash
-pip install "recast-woof-rda[gpu,dev]==1.2.8"
+pip install "recast-woof-rda[gpu,dev]==1.2.9"
 CUDA_VISIBLE_DEVICES= python -m pytest recast-woof-rda/tests          # CPU
 WOOF_RDA_TEST_INIT_NC=/path/to/regional/init.nc python -m pytest recast-woof-rda/tests
 ```

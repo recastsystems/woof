@@ -36,6 +36,9 @@ def _run_cli(*args: str):
 ALLOWED_THIRD_PARTY = {
     "numpy", "scipy", "netCDF4", "yaml", "PIL", "requests", "urllib3",
     "cupy", "cupyx", "woof", "eccodes", "woof_rda",
+    # the optional `torch` extra (woof_rda/torch_model only, imported lazily): the forecast model's framework, its
+    # model hub and the ERA5 store reader; none of them assimilates data.
+    "torch", "transformers", "xarray",
 }
 
 

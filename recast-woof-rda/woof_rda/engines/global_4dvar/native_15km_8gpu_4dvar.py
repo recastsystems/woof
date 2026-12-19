@@ -81,6 +81,7 @@ from woof_rda.engines.global_4dvar.physics_calibration import (
     compute_surface_transfer_fields,
     load_surface_transfer_fields_from_init,
     nonlinear_pressure_zero_shock,
+    upper_temperature_taper,
 )
 
 
@@ -573,22 +574,7 @@ class DistributedMultiScaleGlobalControlTransform:
         self.qv_taper_d = cp.asarray(build_qv_vertical_taper(p_ref, qv_ref), dtype=cp.float32)
 
         # Smooth symmetric upper-troposphere temperature taper above 350 hPa (prevents 300-200 hPa overheating)
-        t_scale = float(np.clip(upper_T_taper_scale, 0.2, 1.0))
-        p_hpa = np.maximum(p_ref * 0.01, 1.0)
-        # 1.0 for p >= 400 hPa, smoothly tapers to t_scale at 250-150 hPa, 0.85*t_scale above 150 hPa
-        t_taper = np.ones((self.nz,), dtype=np.float32)
-        if t_scale < 0.999:
-            for k in range(self.nz):
-                ph = float(p_hpa[k])
-                if ph < 400.0:
-                    if ph >= 220.0:
-                        frac = (400.0 - ph) / (400.0 - 220.0)
-                        t_taper[k] = np.float32(1.0 - frac * (1.0 - t_scale))
-                    elif ph >= 120.0:
-                        frac = (220.0 - ph) / (220.0 - 120.0)
-                        t_taper[k] = np.float32(t_scale * (1.0 - 0.15 * frac))
-                    else:
-                        t_taper[k] = np.float32(0.85 * t_scale)
+        t_taper = upper_temperature_taper(p_ref, upper_T_taper_scale)
         self.T_taper_d = cp.asarray(t_taper, dtype=cp.float32)
 
         # Background rho_zz on owned edges
@@ -744,20 +730,30 @@ def load_and_partition_train_obs_for_8gpu(
     dt_s: float = 90.0,
     window_minutes: float = 15.0,
     calibrate_upper_errors: bool = True,
+    cell_lat_lon_deg: Optional[Tuple[np.ndarray, np.ndarray]] = None,
+    withheld: bool = False,
 ) -> Tuple[List[Dict[int, GlobalObsSlot]], Dict[str, Any]]:
     """Load strictly TRAIN (``split_withheld == False``) global obs and partition cleanly
     so EVERY global obs is owned by EXACTLY ONE GPU rank!
 
     When ``true_obs_time=True``, places EVERY observation in ``[-7.5m, window_minutes + 7.5m]``
     at its EXACT NEAREST true physical time slot in ``obs_steps`` (zero temporal cramming!).
+
+    ``cell_lat_lon_deg``: the cells' latitudes and longitudes in degrees, read in place of ``grid_nc`` (a grid that is
+    not an MPAS mesh, e.g. a regular latitude-longitude grid). ``withheld=True`` loads the withheld split instead of
+    the train split, with the same error model, for verification; it is never assimilated.
     """
     import netCDF4 as nc
 
     t0 = time.perf_counter()
     n_ranks = len(layouts)
-    with nc.Dataset(str(grid_nc), "r") as dg:
-        lat_g = np.rad2deg(np.asarray(dg.variables["latCell"][:], dtype=np.float64))
-        lon_g = np.mod(np.rad2deg(np.asarray(dg.variables["lonCell"][:], dtype=np.float64)), 360.0)
+    if cell_lat_lon_deg is not None:
+        lat_g = np.asarray(cell_lat_lon_deg[0], dtype=np.float64).ravel()
+        lon_g = np.mod(np.asarray(cell_lat_lon_deg[1], dtype=np.float64).ravel(), 360.0)
+    else:
+        with nc.Dataset(str(grid_nc), "r") as dg:
+            lat_g = np.rad2deg(np.asarray(dg.variables["latCell"][:], dtype=np.float64))
+            lon_g = np.mod(np.rad2deg(np.asarray(dg.variables["lonCell"][:], dtype=np.float64)), 360.0)
     nC_g = int(lat_g.size)
     xyz_g = latlon_to_unit_xyz(lat_g, lon_g)
     owner_rank = np.full((nC_g,), -1, dtype=np.int32)
@@ -826,7 +822,7 @@ def load_and_partition_train_obs_for_8gpu(
     def _filter_window(d) -> Tuple[np.ndarray, np.ndarray]:
         wh = np.asarray(d["split_withheld"], dtype=bool)
         rel_m = (np.asarray(d["epoch"], dtype=np.float64) - t0_epoch) / 60.0
-        keep = (~wh) & np.isfinite(rel_m) & (rel_m >= win_lo_min) & (rel_m <= win_hi_min)
+        keep = (wh if withheld else ~wh) & np.isfinite(rel_m) & (rel_m >= win_lo_min) & (rel_m <= win_hi_min)
         idx = np.nonzero(keep)[0]
         return idx, _assign_slot(rel_m[idx])
 
@@ -1298,11 +1294,13 @@ def _worker_main(
             halo_exchanger=halo_exch,
         )
         model.card_ranks = card_ranks   # the adjoint engine keeps room on the card for the others' own need
+        model.arena_waits_for_reverse_step = True   # a tape arena is made beside the first reverse step's measured need
         if cfg.get("tape_spill_dir"):
             # the tape that leaves the card goes to files on disk, a folder per rank, in place of pinned host memory
             model.tape_offload_dir = str(Path(cfg["tape_spill_dir"]) / f"rank{rank}")
         if getattr(model, "_ad_engine", None) is not None:
             model._ad_engine.card_ranks = card_ranks
+            model._ad_engine.arena_waits_for_reverse_step = True
         t_model_s = time.perf_counter() - t_b0
         comm.barrier()
         if rank == 0:

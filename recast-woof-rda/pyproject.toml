@@ -26,7 +26,7 @@ requires-python = ">=3.11"
 # (tests/test_distribution.py holds the two together, and the pin below with them).
 dynamic = ["version"]
 dependencies = [
-    "recast-woof==1.2.8",
+    "recast-woof==1.2.9",
     "numpy>=2.0",
     "scipy>=1.11",
     "netCDF4>=1.6",
@@ -52,6 +52,9 @@ classifiers = [
 # The same CuPy line as recast-woof's gpu-cu12 extra: one CuPy per environment.
 gpu = ["cupy-cuda12x[ctk]>=14.0,<14.3"]
 dev = ["pytest>=8.0"]
+# 4D-Var with a PyTorch forecast model (`woof rda torch-4dvar`, `woof rda torch-frames`): experimental, opt-in.
+# Nothing else in WOOF-RDA imports torch; installed without this extra every other command is unchanged.
+torch = ["torch>=2.4", "transformers>=5.26", "safetensors>=0.4", "xarray>=2024.1", "zarr>=2.17", "gcsfs>=2024.2"]
 
 [project.scripts]
 woof-rda = "woof_rda.cli:main"
@@ -71,6 +74,7 @@ woof_rda = ["VERSION"]
 "woof_rda.configs" = ["*.yaml", "*.json"]
 "woof_rda.obs" = ["*.json"]
 "woof_rda.engines.fourdvar" = ["*.cu"]
+"woof_rda.torch_model" = ["*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
